@@ -64,10 +64,10 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   // No session pushes while its attempt is in review, so the head seen after its report is tender's own; a lifted hold takes the head the human left.
   // A foreign-head park that never went out holds nothing: the head is judged again.
   const lost = !!saved.foreign && park("feedback-foreign")?.outcome === "superseded";
-  if (saved.attempt !== t.attempt || saved.held || (saved.foreign && !lost)) Object.assign(saved, { head: pr.headSha, attempt: t.attempt, foreign: undefined, held: undefined });
+  if (saved.attempt !== t.attempt || saved.held || saved.capped || (saved.foreign && !lost)) Object.assign(saved, { head: pr.headSha, attempt: t.attempt, foreign: undefined, held: undefined, ...(saved.capped && { rounds: 0, capped: undefined }) });
   else if (lost) saved.foreign = undefined;
   if (JSON.stringify(saved) !== was) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify(saved), t.id]);
-  const cur: Cursor = saved.capped ? { ...saved, rounds: 0, capped: undefined } : saved;
+  const cur = saved;
   const lines = r.feedbackAuthors.length ? await forge.lineComments(io, t.slug, n) : [];
   const ok = byOperator(r.feedbackAuthors);
   const when = (c: Item) => Date.parse(c.cursorAt ?? c.createdAt);
@@ -92,8 +92,8 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
       const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
       if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause: "feedback foreign head", reason: why }), "foreign";
       const by = { taskId: t.id, attemptId: t.attempt, fence: hold.fence };
-      // Keyed by time too: the branch can come back to a head parked before.
-      const key = `feedback-foreign:${t.id}:${t.attempt}:${pr.headSha}:${at()}`;
+      // Unique: the branch can come back to a head parked before.
+      const key = `feedback-foreign:${t.id}:${t.attempt}:${crypto.randomUUID()}`;
       enqueue(db, at(), null, t.id, { op: "park" }, `${key}:park`, by);
       enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`, by);
       return "foreign";

@@ -197,6 +197,20 @@ test("feedback: a park a human adds while pushing to the branch takes their head
   expect(d.f.calls).toEqual([]);
 });
 
+test("feedback: a round-limit park lifted before the next gate round takes the head the human pushed", async () => {
+  const d = gateRig({ maxRounds: 1 });
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d);
+  d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
+  await d.round();
+  d.t.labels = [];
+  d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "c" });
+  await d.round();
+  expect(d.task().state).toBe("open");
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 rounds on ${d.url}: a human is needed`]);
+});
+
 test("feedback: a park, hand-off, pause or cancel that lands while the round limit is read caps nothing", async () => {
   const d = gateRig();
   const pr = { number: 7, url: d.url, state: "open", base: "main", headSha: "a", mergeState: "dirty", checks: [] } as unknown as Pr;
