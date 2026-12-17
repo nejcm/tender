@@ -13,6 +13,8 @@ export interface Finding {
   type?: unknown;
 }
 export const MAX_FINDINGS = 5;
+/** The labels the hub files a finding with: one trimmed line of 1-100 characters. */
+export const fileableLabel = (l: string) => /^\S(.{0,98}\S)?$/.test(l);
 const MAX_FINDINGS_BYTES = 64 * 1024;
 
 const MAX_SENT_BYTES = 16 * 1024;
@@ -61,8 +63,10 @@ export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: st
     const h = hashOf(f);
     if (sent.includes(h)) continue;
     if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
-    const label = typeof type === "string" && Object.hasOwn(labels, type) ? labels[type] : undefined;
-    if (type !== undefined && !label) io.log(`finding ${t.id}: type ${String(JSON.stringify(type)).slice(0, 40)} is not a configured type, filed without a label`);
+    const typed = typeof type === "string" && Object.hasOwn(labels, type) ? labels[type] : undefined;
+    const label = typed !== undefined && fileableLabel(typed) ? typed : undefined;
+    if (type !== undefined && typed === undefined) io.log(`finding ${t.id}: type ${String(JSON.stringify(type)).slice(0, 40)} is not a configured type, filed without a label`);
+    if (typed !== undefined && !label) io.log(`finding ${t.id}: label ${JSON.stringify(typed)} of type ${type} is not one trimmed line of 1-100 characters, filed without a label`);
     await worker.attach(t.repo, t.id, "finding", { ...f, ...(label && { label }) }).catch((e) => refused(io, `finding ${t.id}`, e));
     sent.push(h);
     put(io, file, JSON.stringify(sent));

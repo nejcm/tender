@@ -2503,7 +2503,7 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
   const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
-  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new ticket\nand links them from ${id}; nobody works on them automatically. Set an entry's optional \`type\` to the kind of problem it is, one of \`planned\`, \`bug\`, \`docs\`,\nand its ticket gets that type's label; leave \`type\` out when none fits. At most 5 entries,`);
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new ticket\nand links them from ${id}; nobody works on them automatically. Set an entry's optional \`type\` to the kind of problem it is, one of \`planned\`, \`bug\`, \`docs\`,\nand its ticket gets that type's label where the tracker supports it; leave \`type\` out when none fits. At most 5 entries,`);
   expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
   expect(def).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
   expect(def).not.toContain("mirrors each phase");

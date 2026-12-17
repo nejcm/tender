@@ -118,6 +118,16 @@ test("plane blockers: open blocked_by items, any project; a listed blocker that 
   await expect(tr.blockers({ id: "ENG-5", ref: w.uuid(5), title: "", body: "", url: "" })).rejects.toThrow("plane 404:");
 });
 
+test("plane files a finding with its type label when the project has it; a missing one is logged and left off", async () => {
+  const w = planeWorld([{ seq: 1 }]);
+  const tr = plane(source(), w.io);
+  const from = { id: "ENG-1", ref: w.uuid(1), title: "", body: "", url: "" };
+  await tr.createTicket(from, "T", "B", undefined, "Agent");
+  await tr.createTicket(from, "U", "UB", undefined, "type:bug");
+  expect(w.reqs.filter((r) => r.method === "POST").map((r) => r.body.labels)).toEqual([["lb-agent"], undefined]);
+  expect(w.logs).toContain('plane ENG: no label "type:bug"; a project admin must create it; filed without it');
+});
+
 test("plane files tickets with labels, finds a marker by its exact line, and links a PR once", async () => {
   const w = planeWorld([{ seq: 1, description_html: "<p>x</p><p>tender-intake: errs:abc</p>" }, { seq: 2, description_html: "<p>tender-intake: errs:ab</p>" }]);
   const tr = plane(source(), w.io);

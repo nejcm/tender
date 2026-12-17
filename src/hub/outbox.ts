@@ -7,6 +7,7 @@ import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "..
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
 import { clean, defang, excerpt, has, hasLabel, landed } from "../util";
 import { plugins } from "../trackers/plugins";
+import { ownLabels } from "../intake";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, pause, pinBlocked, type Standing, standing } from "./tasks";
 
@@ -183,7 +184,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
       throw new Unconfirmed(`an earlier try may have filed it and ${r.adapter_id} cannot search for its marker`);
     }
     if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
-    const label = p.label && !hasLabel([hit.readyLabel ?? "", hit.label ?? ""], p.label) ? p.label : undefined;
+    const workflow = [hit.readyLabel ?? "", hit.label ?? "", ...(route.sources ?? []).filter((s) => s.tracker === r.adapter_id).flatMap(ownLabels)];
+    const label = p.label && !hasLabel(workflow, p.label) ? p.label : undefined;
     await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go, label));
   } else await tr.comment(t, text);
 }

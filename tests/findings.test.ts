@@ -50,6 +50,16 @@ test("findings: a configured type sends its label; an unknown, non-string or lab
   expect(sent).toHaveLength(5);
 });
 
+test("findings: a configured label the hub would refuse files the finding without it, logged, rather than losing it", async () => {
+  const { sent, worker } = sink();
+  const { io, logs } = fakeIo();
+  writeFindings("gh-1", [f(1, { type: "bug" })]);
+  writeFileSync(join(dir(), "gh-1.type"), JSON.stringify({ name: "default", instructions: "default.md", labels: { bug: " bug" } }));
+  await fileFindings(filing(), io, dir(), worker);
+  expect(sent.map((a) => a[3])).toEqual([f(1)]);
+  expect(logs.some((l) => l.includes('label " bug" of type bug is not one trimmed line'))).toBe(true);
+});
+
 test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
   const { sent, worker } = sink();
   writeFindings("gh-1", [f(1)]);

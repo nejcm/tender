@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Worker } from "../node/worker";
-import type { Io, Ticket } from "../types";
+import { findingLabels } from "../config/profile";
+import type { Io, TaskType, Ticket } from "../types";
 import { withFile } from "../ui/tail";
 import { put, readRun } from "../util";
 
@@ -76,11 +77,22 @@ export function phaseProgress(dir: string, id: string) {
   }
 }
 
+const MAX_TYPE_BYTES = 128 * 1024;
+
+/** Records `type` in `file` with the label of each of `types` a finding may be filed as; labels that would not fit are logged and left out. */
+export function saveType(io: Io, file: string, type: TaskType, types: TaskType[]) {
+  const base = { name: type.name, instructions: type.instructions, ...(type.mirrorPhases && { mirrorPhases: true }) };
+  const full = JSON.stringify({ ...base, labels: findingLabels(types) });
+  if (Buffer.byteLength(full) <= MAX_TYPE_BYTES) return put(io, file, full);
+  io.log(`${file}: the types' finding labels are over ${MAX_TYPE_BYTES} bytes, so findings are filed without a label`);
+  put(io, file, JSON.stringify(base));
+}
+
 /** The task type recorded at start in `<dir>/<id>.type`, with the label of each type a finding may be filed as; null if none or invalid. */
 export function savedType(dir: string, id: string) {
   const t = withFile(join(dir, `${id}.type`), (fd, st) => {
     try {
-      return st.size <= 16384 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
+      return st.size <= MAX_TYPE_BYTES ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
     } catch {}
   });
   const labels: Record<string, string> = t?.labels && typeof t.labels === "object" && !Array.isArray(t.labels) && Object.values(t.labels).every((l) => typeof l === "string") ? t.labels : {};

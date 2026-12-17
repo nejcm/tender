@@ -649,15 +649,16 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   for (const bad of [{ body: "no title" }, { title: " " }, { title: "x", extra: 1 }, { title: 1 }]) expect((await post("finding", bad))[1]).toMatchObject({ error: "bad_request" });
 });
 
-test("a finding's label from the runner goes to createTicket, never the source's ready or needs-human label, and does not change its dedupe", async () => {
+test("a finding's label from the runner goes to createTicket, never a workflow label of any source of its tracker, and does not change its dedupe", async () => {
   const s = setup();
   const post = artifactPost(s);
-  const route: Route = (system, id) => s.route(system, id) && { ...s.route(system, id)!, readyLabel: "agent", label: "needs-human" };
+  const { sources } = config({ hub: { sources: [src({ name: "a" }), src({ name: "b", readyLabel: "go", inProgressLabel: "doing" }), src({ name: "c", tracker: "linear", team: "ENG", readyLabel: "type:bug" })] } });
+  const route: Route = Object.assign((system: string, id: string) => s.route(system, id) && { ...s.route(system, id)!, readyLabel: "agent", label: "needs-human" }, { sources });
   const labels: (string | undefined)[] = [];
   s.f.tr.createTicket = async (_t, _title, _body, go, label) => (go?.(), labels.push(label), `https://x/acme/web/issues/${labels.length}`);
-  for (const body of [{ title: "Typed", label: "type:bug" }, { title: "Typed", label: "type:docs" }, { title: "Ready", label: "Agent" }, { title: "Parked", label: "needs-human" }, { title: "Plain" }]) expect((await post("finding", body))[0]).toBe(200);
+  for (const body of [{ title: "Typed", label: "type:bug" }, { title: "Typed", label: "type:docs" }, { title: "Ready", label: "Agent" }, { title: "Parked", label: "needs-human" }, { title: "Other ready", label: "GO" }, { title: "Other lifecycle", label: "doing" }]) expect((await post("finding", body))[0]).toBe(200);
   await drain(s.db, () => T0, route, () => {});
-  expect(labels).toEqual(["type:bug", undefined, undefined, undefined]);
+  expect(labels).toEqual(["type:bug", undefined, undefined, undefined, undefined]);
   for (const label of ["", " x", "a\nb", "x".repeat(101), 5]) expect((await post("finding", { title: "Bad", label }))[1]).toMatchObject({ error: "bad_request" });
 });
 

@@ -11,6 +11,7 @@ import { findingLabels, labelAgent, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
+import { saveType } from "../review/phases";
 import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
 import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
 import { clearParked } from "./parked";
@@ -411,7 +412,7 @@ const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket o
 const NO_MIRROR = "It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. ";
 const filing = (types: TaskType[]) => {
   const names = Object.keys(findingLabels(types)).map((n) => `\`${n}\``);
-  const typed = names.length ? `Set an entry's optional \`type\` to the kind of problem it is, one of ${names.join(", ")},\nand its ticket gets that type's label; leave \`type\` out when none fits. ` : "";
+  const typed = names.length ? `Set an entry's optional \`type\` to the kind of problem it is, one of ${names.join(", ")},\nand its ticket gets that type's label where the tracker supports it; leave \`type\` out when none fits. ` : "";
   return `A tool outside this session files each one once as a new ticket\nand links them from {{id}}; nobody works on them automatically. ${typed}`;
 };
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
@@ -584,7 +585,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
-  if (type) put(io, join(dir, `${id}.type`), JSON.stringify({ name: type.name, instructions: type.instructions, ...(type.mirrorPhases && { mirrorPhases: true }), labels: findingLabels(r.types) }));
+  if (type) saveType(io, join(dir, `${id}.type`), type, r.types);
   if (needs) put(io, needsFile, JSON.stringify(needs));
   const services = needs?.compose ? join(dir, `${id}.compose`) : undefined;
   if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports } satisfies ComposeJob));

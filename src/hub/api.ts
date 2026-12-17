@@ -4,6 +4,7 @@ import { GLOB_RULES, validGlob, validRepo } from "../config/config";
 import { tx } from "../db";
 import { MAX_MERGE_BYTES, parseAssessment } from "../review/merge";
 import { type Phase, parsePhases } from "../review/phases";
+import { fileableLabel } from "../review/findings";
 import { parseVerdict } from "../judge";
 import { parseProposal } from "../guardrail";
 import { adapter, ticketRefs } from "../trackers";
@@ -293,7 +294,7 @@ const artifact = (b: Body) => {
   if (kind === "finding") {
     only("title", "body", "label");
     optStr(body, "body");
-    if (body.label !== undefined && !/^\S(.{0,98}\S)?$/.test(str(body, "label"))) throw bad("label must be one trimmed line of 1-100 characters");
+    if (body.label !== undefined && !fileableLabel(str(body, "label"))) throw bad("label must be one trimmed line of 1-100 characters");
     if (!str(body, "title").trim()) throw bad("title must not be empty");
   }
   if (kind === "notes") {
