@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync,
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { execHandoff, holdLock, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
+import { execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
@@ -705,3 +705,12 @@ test("status on a workspace whose node.db is of another schema prints the refusa
   const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
   expect([code, err]).toEqual([1, `${join(root, NODE_DB)} is not a node store of this tender version (application_id ${0x746e6f64}, schema 4); delete it and its -wal and -shm to start fresh\n`]);
 }, 20_000);
+
+test("hubPolicy.attribution resolves configured repos ignoring case and returns false for unknown repos", () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: "/a", attribution: true }, { name: "acme/api", path: "/b" }] });
+  const policy = hubPolicy(cfg, fakeIo().io, false);
+  expect(policy.attribution("acme/web")).toBe(true);
+  expect(policy.attribution("ACME/Web")).toBe(true);
+  expect(policy.attribution("acme/api")).toBe(false);
+  expect(policy.attribution("other/repo")).toBe(false);
+});

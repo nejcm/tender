@@ -286,7 +286,7 @@ test("openPr: posts the sanitized PR file with tender's footer, records it, labe
   const { io, cmds } = prIo();
   expect(await openPr(web(c), t1(), io, dirOf())).toBe(PULL);
   const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
-  expect(post).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: add thing -f head=agent/gh-1 -f base=main -f body=Did it, cc @​alice.\n\n---\nTicket: https://x/1\nCloses #1\nOpened by tender for gh-1 with Claude (claude-opus-5-5).`);
+  expect(post).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: add thing -f head=agent/gh-1 -f base=main -f body=Did it, cc @​alice.\n\n---\nTicket: https://x/1\nCloses #1`);
   expect(cmds).toContain(`git -C ${web(c).path} ls-remote origin refs/heads/agent/gh-1`);
   expect(cmds).toContain("gh api -X POST repos/acme/web/labels -f name=tender -f color=5319e7 -f description=Opened by tender");
   expect(cmds).toContain("gh api -X POST repos/acme/web/issues/7/labels -f labels[]=tender");
@@ -370,6 +370,33 @@ test("githubUserId resolves a login to its numeric id and refuses an answer with
   await expect(githubUserId(io, "nobody")).rejects.toThrow("no user id");
 });
 
+test("openPr: attribution controls the Opened by tender footer, and a hub-only task with no footer lines emits no bare ---", async () => {
+  prMd("# feat: add thing\n\nDid it.\n");
+  writeFileSync(join(dirOf(), "gh-1.agent"), JSON.stringify({ name: "claude", model: "claude-opus-5-5" }));
+  const on = prIo();
+  const cOn = config({ repos: [{ name: "acme/web", attribution: true }] });
+  expect(await openPr(web(cOn), t1(), on.io, dirOf())).toBe(PULL);
+  expect(on.cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: add thing -f head=agent/gh-1 -f base=main -f body=Did it.\n\n---\nTicket: https://x/1\nCloses #1\nOpened by tender for gh-1 with Claude (claude-opus-5-5).`);
+
+  rmSync(join(dirOf(), "gh-1.prfile"));
+  const hubTask = { ...ticket(1), id: "T-4", ref: "T-4", url: "", repo: "acme/web" };
+  prMd("# feat: hub only\n\nJust the body.\n", "T-4");
+  const off = prIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/T-4\n` } : undefined));
+  expect(await openPr(web(config()), hubTask, off.io, dirOf())).toBe(PULL);
+  expect(off.cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: hub only -f head=agent/T-4 -f base=main -f body=Just the body.`);
+
+  rmSync(join(dirOf(), "T-4.prfile"));
+  prMd("# feat: title only\n", "T-4");
+  const empty = prIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/T-4\n` } : undefined));
+  expect(await openPr(web(config()), hubTask, empty.io, dirOf())).toBe(PULL);
+  expect(empty.cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: title only -f head=agent/T-4 -f base=main -f body=`);
+
+  rmSync(join(dirOf(), "T-4.prfile"));
+  const hubOn = prIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/T-4\n` } : undefined));
+  expect(await openPr(web(cOn), hubTask, hubOn.io, dirOf())).toBe(PULL);
+  expect(hubOn.cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))).toBe(`gh api -X POST repos/acme/web/pulls -f title=feat: title only -f head=agent/T-4 -f base=main -f body=---\nOpened by tender for T-4.`);
+});
+
 test("openPr: the closing line is the hub's, from the ticket's own tracker; a runner reads no adapter for it", async () => {
   const c = config();
   prMd("# fix: it\n", "ENG-4");
@@ -378,7 +405,7 @@ test("openPr: the closing line is the hub's, from the ticket's own tracker; a ru
     const { io, cmds } = prIo();
     await openPr(web(c), { ...t1(), id: "ENG-4", ref: "ENG-4", hub: { system: "plug-only-on-the-hub", phases: false, filing: false, ...(closes && { closes }) } }, io, dirOf());
     const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
-    expect(post.includes("\nFixes ENG-4\n")).toBe(!!closes);
+    expect(post.split("\n").includes("Fixes ENG-4")).toBe(!!closes);
   }
 });
 

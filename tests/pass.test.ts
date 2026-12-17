@@ -14,7 +14,7 @@ import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
 import { lastFailure } from "../src/ui/tail";
-import { pushPhases, RESUME } from "../src/pass";
+import { openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
@@ -164,7 +164,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
-  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"permissions":{"denyInsteadOfPrompting":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
+  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"attribution":{"commit":"","pr":""},"permissions":{"denyInsteadOfPrompting":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
   expect(s).toContain(`]}],"Stop":[{"hooks":[{"type":"command","command":`);
   expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
 });
@@ -195,7 +195,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
 `;
   const nono = (a: string, own = "") => String.raw`nono run --no-rollback-prompt --profile '/tender/nono/tender-${a}.json' --allow '/ws/it'\''s' --allow-unix-socket-subtree-bind '/ws/it'\''s' --allow '/ws/it'\''s.tmpdir' --allow-unix-socket-subtree-bind '/ws/it'\''s.tmpdir' ${own}--read '/src/web/.git/objects' -- `;
   const phantom = String.raw`"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \"$NONO_PROXY_TOKEN\" ] && [ -n \"$CLAUDE_ENV_FILE\" ] && echo '\''if [ -n \"${'$'}{NONO_PROXY_TOKEN:-}\" ]; then export CLAUDE_CODE_OAUTH_TOKEN=\"$NONO_PROXY_TOKEN\"; fi'\'' >> \"$CLAUDE_ENV_FILE\"; exit 0"}]}],`;
-  const claude = (start = "") => String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"permissions":{"denyInsteadOfPrompting":true},"hooks":{${start}"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
+  const claude = (start = "") => String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"attribution":{"commit":"","pr":""},"permissions":{"denyInsteadOfPrompting":true},"hooks":{${start}"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
@@ -2886,4 +2886,42 @@ test("hasRoom counts the workspace's intake attempt dirs against maxConcurrent, 
   mkdirSync(join(intakeRoot(cfg), "T-1.1"), { recursive: true });
   mkdirSync(join(intakeRoot(cfg), "errs-x1"));
   expect([before, intakeRuns(cfg), hasRoom(cfg, wins, "acme/web")]).toEqual([true, 1, false]);
+});
+
+test("attribution controls the prompt's no-attribution rule, Claude's --settings and openPr's footer", async () => {
+  const start = async (id: number, attribution: boolean) => {
+    const c = config({ repos: [{ name: "acme/web", attribution }] });
+    const { tr } = fakeTracker({ ready: [ticket(id)] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    await pass(c, io, () => tr, tenderFixture());
+    return {
+      prompt: readFileSync(join(root, `acme/web/gh-${id}.prompt.md`), "utf8"),
+      script: readFileSync(join(root, `acme/web/gh-${id}.sh`), "utf8"),
+    };
+  };
+  const off = await start(1, false);
+  expect(off.prompt).toContain("- Add no AI or tool attribution:");
+  expect(off.script).toContain('"attribution":{"commit":"","pr":""}');
+  const on = await start(2, true);
+  expect(on.prompt).not.toContain("Add no AI or tool attribution");
+  expect(on.script).not.toContain('"attribution"');
+
+  const dir = join(root, "acme/web");
+  const open = async (attribution: boolean, t: Ticket & { repo: string }) => {
+    worktree(t.id);
+    mkdirSync(join(dir, t.id, ".tender/run"), { recursive: true });
+    writeFileSync(join(dir, t.id, ".tender/run/pr.md"), "# feat: x\n\nSummary.\n");
+    rmSync(join(dir, `${t.id}.prfile`), { force: true });
+    const { io, cmds } = fakeIo((a) =>
+      a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/${t.id}\n` }
+      : a[1] === "api" && a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 7, html_url: "https://github.com/acme/web/pull/7" }) }
+      : noPr(a),
+    );
+    await openPr(web(config({ repos: [{ name: "acme/web", attribution }] })), t, io, dir);
+    return cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
+  };
+  const base = { ...ticket(3), id: "T-3", ref: "T-3", url: "", repo: "acme/web" };
+  expect(await open(false, base)).toEndWith("-f body=Summary.");
+  expect(await open(true, base)).toEndWith("-f body=Summary.\n\n---\nOpened by tender for T-3 with Claude.");
+  expect(await open(false, { ...base, url: "https://x/3" })).toEndWith("-f body=Summary.\n\n---\nTicket: https://x/3");
 });

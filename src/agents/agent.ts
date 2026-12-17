@@ -133,7 +133,7 @@ export interface Agent {
   /** Removes the login copy its source left in `wt`'s sidecar, once the session no longer runs. */
   dropLogin?(wt: string): void;
   /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read; `source`, its selected auth source. */
-  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string; source?: string }): [env: string, argv: string[]];
+  launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string; source?: string; attribution?: boolean }): [env: string, argv: string[]];
   /** The ticket's config dir and its subdir that holds every transcript of `wt`. */
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */

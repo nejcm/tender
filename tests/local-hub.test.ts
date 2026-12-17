@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { hubFile, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
+import { enqueue } from "../src/hub/outbox";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { OPEN_CLAIMS } from "../src/hub/api";
 import { localHub } from "../src/local";
@@ -689,4 +690,44 @@ test("a hub-only host's local hub refuses a runner's claim with no GitHub App, a
   expect(await verdicts({ runner: undefined }, "hub-only")).toEqual({ why: ["not_configured"], claim: "not_configured" });
   expect(await verdicts({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }, "hub-app")).toEqual({ why: ["claimable"], claim: "granted" });
   expect(await verdicts({}, "solo")).toEqual({ why: ["claimable"], claim: "granted" });
+});
+
+test("localHub defaults attribution from cfg ignoring case and forwards an explicit Policy.attribution to outbox filing", async () => {
+  const run = async (repos: { name: string; path: string; attribution?: boolean }[], tasks: { repo: string; n: number }[], attribution?: (repo: string) => boolean) => {
+    const f = fakeTracker({});
+    const tr = { ...f.tr, changes: async () => ({ tickets: [], comments: [], cursor: "c" }) };
+    return withOdd(async () => {
+      const ws = join(root, `attr-${crypto.randomUUID()}`);
+      const cfg = config({ workspaceRoot: ws, repos, hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
+      const local = localHub(cfg, () => {}, fakeIo().io, attribution ? { attribution } : undefined);
+      const { agentId } = redeem(local.db, Date.now(), newAgent(local.db, Date.now(), "box"));
+      for (const { repo, n } of tasks) {
+        const { task } = propose(local.db, Date.now(), agentId, { repo, title: `Odd ${n}`, refs: [{ system: "odd", externalId: `ODD-${n}`, kind: "ticket" }] });
+        const c = claim(local.db, Date.now(), agentId, task.id);
+        tx(local.db, () => enqueue(local.db, Date.now(), agentId, task.id, { op: "file", title: `Bug ${n}`, body: "details" }, `finding:${n}`, { taskId: task.id, attemptId: c.attemptId, fence: c.fence }));
+      }
+      const stop = local.start();
+      try {
+        for (let i = 0; local.db.query("SELECT 1 FROM outbox WHERE op = 'file' AND done_at IS NULL").get(); i++) {
+          if (i > 300) throw new Error(`findings not filed: ${f.calls}`);
+          await Bun.sleep(10);
+        }
+      } finally {
+        await stop();
+        local.db.close();
+      }
+      return f.calls.filter((c) => c.startsWith("file "));
+    }, tr);
+  };
+  const repos = [{ name: "acme/web", path: join(root, "src-web"), attribution: true }, { name: "acme/api", path: join(root, "src-api") }];
+  const fallback = await run(repos, [{ repo: "ACME/Web", n: 7 }, { repo: "acme/api", n: 8 }, { repo: "other/repo", n: 9 }]);
+  expect(fallback).toEqual([
+    expect.stringContaining("---\nFiled by tender from the agent session on odd-7 (https://odd.example/t?key=ODD-7): agent-written, not reviewed by a human.\n\n"),
+    expect.stringContaining("---\nFrom odd-8 (https://odd.example/t?key=ODD-8)\n\n"),
+    expect.stringContaining("---\nFrom odd-9 (https://odd.example/t?key=ODD-9)\n\n"),
+  ]);
+  const explicit = await run([{ name: "acme/web", path: join(root, "src-web") }], [{ repo: "acme/web", n: 10 }], (repo) => repo === "acme/web");
+  expect(explicit).toEqual([
+    expect.stringContaining("---\nFiled by tender from the agent session on odd-10 (https://odd.example/t?key=ODD-10): agent-written, not reviewed by a human.\n\n"),
+  ]);
 });

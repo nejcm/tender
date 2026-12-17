@@ -73,7 +73,7 @@ export const INBOX_HOOK = 'head -c 1048576 >/dev/null; cd "$CLAUDE_PROJECT_DIR" 
 export const INBOX_WAITER = "^[^ ]*sh -c head -c 1048576 .*inbox\\.pid";
 // Claude drops its credential env from the shells it starts; nono's phantom equals NONO_PROXY_TOKEN, which they keep, so a nested `claude` gets it back by name, never by value.
 const phantomHook = (env: string) => `head -c 1048576 >/dev/null; [ -n "$NONO_PROXY_TOKEN" ] && [ -n "$CLAUDE_ENV_FILE" ] && echo 'if [ -n "\${NONO_PROXY_TOKEN:-}" ]; then export ${env}="$NONO_PROXY_TOKEN"; fi' >> "$CLAUDE_ENV_FILE"; exit 0`;
-const sessionSettings = (phantomEnv?: string) => JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, permissions: { denyInsteadOfPrompting: true }, hooks: { ...(phantomEnv && { SessionStart: [{ hooks: [{ type: "command", command: phantomHook(phantomEnv) }] }] }), Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
+const sessionSettings = (phantomEnv?: string, attribution = false) => JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, ...(!attribution && { attribution: { commit: "", pr: "" } }), permissions: { denyInsteadOfPrompting: true }, hooks: { ...(phantomEnv && { SessionStart: [{ hooks: [{ type: "command", command: phantomHook(phantomEnv) }] }] }), Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
 
 const API_KEY_FILE = ".claude-tender/api-key";
 // Claude's interactive key approval records the last 20 characters of the phantom.
@@ -82,7 +82,7 @@ json=$(<"$config") && printf '%s,"customApiKeyResponses":{"approved":["%s"],"rej
 
 export const claude: Agent = {
   binary: "claude",
-  launch: (wt, prompt, nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", quote(sessionSettings(nono ? (a.source === "api-key" ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN") : undefined)), ...(a.mcp?.length ? ["--mcp-config", `${wt}.mcp.json`, "--strict-mcp-config"] : []), "--model", quote(a.model ?? DEFAULT_MODEL), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
+  launch: (wt, prompt, nono, a = {}) => [`export CLAUDE_CONFIG_DIR=${claudeHome(wt)} CODEX_HOME=${codexHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["claude", "--permission-mode", "bypassPermissions", "--settings", quote(sessionSettings(nono ? (a.source === "api-key" ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN") : undefined, a.attribution)), ...(a.mcp?.length ? ["--mcp-config", `${wt}.mcp.json`, "--strict-mcp-config"] : []), "--model", quote(a.model ?? DEFAULT_MODEL), ...(a.effort ? ["--effort", quote(a.effort)] : []), prompt]],
   store: (wt) => [claudeHome(wt), "projects"],
   transcripts: (wt) => jsonl(claudeDir(wt)),
   cwd: (o) => o?.cwd,

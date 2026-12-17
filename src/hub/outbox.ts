@@ -137,7 +137,7 @@ async function onPr(db: Database, r: Row, p: { external_id: string; body: string
   await thread.comment(undefined, `${defang(p.body)}\n\n${marker}`);
 }
 
-async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io) {
+async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io, attribution?: (repo: string) => boolean) {
   const p = JSON.parse(r.payload);
   if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
   const hit = route(r.adapter_id, p.external_id);
@@ -191,7 +191,10 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
     const workflow = [hit.readyLabel ?? "", hit.label ?? "", ...(route.sources ?? []).filter((s) => s.tracker === r.adapter_id).flatMap(ownLabels)];
     const label = p.label && !hasLabel(workflow, p.label) ? p.label : undefined;
-    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\nFiled by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.\n\n${marker}`.trimStart(), go, label));
+    const from = repo && attribution?.(repo)
+      ? `Filed by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.`
+      : `From ${t.id}${t.url ? ` (${t.url})` : ""}`;
+    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\n${from}\n\n${marker}`.trimStart(), go, label));
   } else if (r.op === "unlabel") {
     if (!tr.removeLabels) throw new Superseded(skipped(r, `${r.adapter_id} has no removeLabels here`), "unsupported");
     const fresh = await tr.view(t);
@@ -343,7 +346,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
 }
 
 /** Sends every due outbox row once (a superseded holder write, or an alert's PR no longer the task's own, is dropped) through `route`, or `io`'s code host for a PR, backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
-export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false) {
+export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false, attribution?: (repo: string) => boolean) {
   for (let tried = 0; ; tried++) {
     if (stopped()) return tried;
     const at = now();
@@ -364,7 +367,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     if (!r) return tried;
     let outcome: string | null = null;
     try {
-      await send(db, now, r, route, io);
+      await send(db, now, r, route, io, attribution);
     } catch (e) {
       // A create that may have landed before this try and still cannot be looked up by the 5th try from the one that sent it ends there, so later writes of its phase go on.
       if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 - (r.maybe_try ?? 1) >= ALERT_AFTER - 1 && r.result === "")) {

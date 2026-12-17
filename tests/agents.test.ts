@@ -169,6 +169,18 @@ test("launch passes model and effort as quoted words: claude --model (opus when 
   expect(AGENTS.codex.launch("'/w'", "P", false, {})).toEqual(AGENTS.codex.launch("'/w'", "P", false));
   expect(AGENTS.claude.launch("'/w'", "P", true, { model: "sonnet" })[1].slice(-3)).toEqual(["--model", "'sonnet'", "P"]);
   expect(AGENTS.claude.launch("'/w'", "P", true)[1].slice(-3)).toEqual(["--model", "'opus'", "P"]);
+  const settingsOf = (a?: { attribution?: boolean }) => {
+    const argv = AGENTS.claude.launch("/w", "p", false, a)[1];
+    return JSON.parse(Bun.spawnSync(["sh", "-c", `printf %s ${argv[argv.indexOf("--settings") + 1]}`]).stdout.toString());
+  };
+  expect(settingsOf().attribution).toEqual({ commit: "", pr: "" });
+  expect(settingsOf({ attribution: false }).attribution).toEqual({ commit: "", pr: "" });
+  expect(settingsOf({ attribution: true }).attribution).toBeUndefined();
+  for (const a of [true, false]) {
+    const s = settingsOf({ attribution: a });
+    expect(s.permissions).toBeDefined();
+    expect(s.hooks.Stop).toBeDefined();
+  }
 });
 
 test("an unsandboxed claude env exports the setup token from the host file, and exits before claude when it is unreadable", async () => {

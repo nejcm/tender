@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { memoryDb, openHubDb } from "../src/db";
+import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { createIdentity, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
+import { enqueue, type Route } from "../src/hub/outbox";
 import { DRAIN_MS, loops, serve } from "../src/hub/serve";
 import { claim, LEASE, propose } from "../src/hub/tasks";
-import { root, useTempRoot } from "./helpers";
+import { fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -120,4 +121,35 @@ test("a loops stop waits for the reconcile its poll started", async () => {
   expect(done).toBe(false);
   endReconcile();
   await stopped;
+});
+
+test("loops and serve forward attribution to drain when filing findings", async () => {
+  const run = async (via: "loops" | "serve", attr: (repo: string) => boolean) => {
+    const db = memoryDb();
+    const owner = createIdentity(db, 0, "human", "nejc");
+    const agent = createIdentity(db, 0, "agent", "claude", owner);
+    const { task } = propose(db, 0, agent, { repo: "acme/web", title: "Work", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+    const c = claim(db, 0, agent, task.id);
+    tx(db, () => enqueue(db, 0, agent, task.id, { op: "file", title: "Bug", body: "details" }, "finding:1", { taskId: task.id, attemptId: c.attemptId, fence: c.fence }));
+    const f = fakeTracker({});
+    const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: f.tr, ticket: ticket(12) } : undefined);
+    const stop =
+      via === "loops"
+        ? loops(db, hub(db, () => 0), () => {}, route, [], async () => 0, 60_000, {}, () => 0, undefined, undefined, attr)
+        : serve(db, "127.0.0.1", 0, () => {}, route, [], async () => 0, 60_000, undefined, undefined, {}, undefined, undefined, undefined, undefined, undefined, attr).stop;
+    try {
+      for (let i = 0; db.query("SELECT 1 FROM outbox WHERE op = 'file' AND done_at IS NULL").get(); i++) {
+        if (i > 200) throw new Error("finding not filed");
+        await Bun.sleep(10);
+      }
+    } finally {
+      await stop();
+      db.close();
+    }
+    return f.calls.find((x) => x.startsWith("file "))!;
+  };
+  for (const via of ["loops", "serve"] as const) {
+    expect(await run(via, (repo) => repo === "acme/web")).toContain("---\nFiled by tender from the agent session on gh-12 (https://x/12): agent-written, not reviewed by a human.\n\n");
+    expect(await run(via, () => false)).toContain("---\nFrom gh-12 (https://x/12)\n\n");
+  }
 });
