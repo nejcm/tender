@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import type { State } from "../src/session/state";
-import { agentLogins, authLines, dur, forgeLogin, label, rows, table } from "../src/ui/status";
+import { agentLogins, authLines, authWord, dur, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
 
 useTempRoot();
@@ -184,6 +184,8 @@ test("status reads each selected or installed agent's auth and the forge login l
   expect(lines[2]).toStartWith("forge github  not logged in (gh auth status: X Failed to log in");
   expect(authLines({ agents: { claude: { source: "token", status: "expiry", expires_at: Date.parse("2027-01-01") } }, forge: ok })).toEqual(["auth claude token  expires 2027-01-01", "forge github  logged in  App 7"]);
   expect([8.64e15, -8.64e15].map((expires_at) => authLines({ agents: { claude: { source: "token", status: "expiry", expires_at } }, forge: ok })[0])).toEqual(["auth claude token  expires +275760-09-13", "auth claude token  expires -271821-04-20"]);
+  expect([1e20, NaN, Infinity].map((expires_at) => authWord({ source: "hub", status: "expiry", expires_at }))).toEqual(["expires ?", "expires ?", "expires ?"]);
+  expect([1e20, -1e20, Date.parse("2027-01-01T09:30:00Z")].map((until) => authWord({ source: "hub", status: "paused", until }))).toEqual(["paused", "paused", "paused until 2027-01-01 09:30 UTC"]);
 });
 
 test("status lists an installed Antigravity that hub.judge.agent names, as one runner.auth names", () => {
