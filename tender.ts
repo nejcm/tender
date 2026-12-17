@@ -835,7 +835,7 @@ async function main(argv: string[]) {
         // The forge login is checked once per watch, not every redraw: each check is a network call.
         const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge)}\n`);
+          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}\n`);
           await Bun.sleep(interval * 1000);
         }
       },

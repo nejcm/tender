@@ -39,7 +39,7 @@ test("running, ended and orphan rows with runtime, idle, phases and PR", () => {
   expect(t[0]).toMatch(/^ID\s+REPO\s+AGENT\s+SESSION\s+STATE\s+RUNTIME\s+IDLE\s+PHASES\s+PR$/);
   expect(t[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+unknown\s+1h00m\s+30s\s+1\/3\s+#4$/);
   expect(t[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
-  expect(t.slice(3)).toEqual(["", "1 finished row hidden; pass --all to show"]);
+  expect(t.slice(3)).toEqual(["", "1 ended row hidden; pass --all to show"]);
   const all = table(rs, { all: true }).split("\n");
   expect(all[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+ended\s+ended\s+9m\s+-\s+-\s+held$/);
   expect(all[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
@@ -98,6 +98,14 @@ test("a non-running session whose clone the runner kept shows cleanup blocked in
   expect(lines[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+ended\s+cleanup blocked: 2 local commits not on any remote branch\s/);
   expect(lines.slice(4)).toEqual(["", "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files"]);
   expect(table(rs.slice(1, 2))).not.toContain("kept clones");
+});
+
+test("a kept reason with control characters is cleaned and capped in the row", () => {
+  worktree("PER-1");
+  writeFileSync(join(dir(), "PER-1.kept"), `\x1b[2J\x07${"x".repeat(200)}`);
+  const [r] = rows(config(), wins(), root, T * 1000);
+  expect(r.reason).not.toMatch(/[\x00-\x1f\x7f]/);
+  expect(r.reason!.length).toBeLessThanOrEqual(100);
 });
 
 test("the PR comes from <ID>.pr for any agent; a forged or oversize one is ignored", () => {
@@ -252,7 +260,7 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
     ["PER-2", "ended", "ended", null, 2],
     ["PER-3", "orphan", "ended", "cleanup blocked: 2 local commits not on any remote branch", 2],
     ["PER-4", "ended", "ended", null, null],
-    ["PER-5", "orphan", "ended", "in review #340", null],
+    ["PER-5", "orphan", "ended", "session gone, PR #340", null],
     ["PER-6", "orphan", "ended", "process gone", null],
   ]);
   expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
@@ -260,12 +268,12 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   const def = table(rs).split("\n");
   expect(def[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+working\s+3m\s+-\s+0\/0\s+#335$/);
   expect(def[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+cleanup blocked: 2 local commits not on any remote branch\s+12m\s+-\s+2\/2\s+#337$/);
-  expect(def[3]).toMatch(/^PER-5\s+acme\/web\s+claude\s+orphan\s+in review #340\s+5m\s+-\s+-\s+#340$/);
+  expect(def[3]).toMatch(/^PER-5\s+acme\/web\s+claude\s+orphan\s+session gone, PR #340\s+5m\s+-\s+-\s+#340$/);
   expect(def[4]).toMatch(/^PER-6\s+acme\/web\s+claude\s+orphan\s+process gone\s+4m\s+-\s+-\s+-$/);
   expect(def.slice(5)).toEqual([
     "",
     "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files",
-    "2 finished rows hidden; pass --all to show",
+    "2 ended rows hidden; pass --all to show",
   ]);
   expect(table(rs)).not.toContain("PER-2");
   expect(table(rs)).not.toContain("PER-4");
@@ -273,11 +281,11 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   const all = table(rs, { all: true }).split("\n");
   expect(all[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+ended\s+ended\s+9m\s+-\s+2\/2\s+#312$/);
   expect(all[4]).toMatch(/^PER-4\s+acme\/web\s+claude\s+ended\s+ended\s+13m\s+-\s+-\s+-$/);
-  expect(table(rs, { all: true })).not.toContain("finished row");
+  expect(table(rs, { all: true })).not.toContain("ended row");
 
   const onlyFinished = rs.filter((r) => r.id === "PER-2" || r.id === "PER-4");
-  expect(table(onlyFinished)).toBe("no active worktrees (2 finished rows hidden; pass --all to show)");
-  expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 finished row hidden; pass --all to show)");
+  expect(table(onlyFinished)).toBe("no active worktrees (2 ended rows hidden; pass --all to show)");
+  expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 ended row hidden; pass --all to show)");
 });
 
 test("parked ended rows stay visible by default instead of being hidden as finished", () => {
@@ -286,5 +294,5 @@ test("parked ended rows stay visible by default instead of being hidden as finis
   writeFileSync(join(dir(), "PER-1.parked"), JSON.stringify({ reason: "stall", since: (T - 120) * 1000 }));
   const rs = rows(config(), new Map(), root, T * 1000);
   expect(table(rs).split("\n")[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+ended\s+parked: stall\s/);
-  expect(table(rs)).not.toContain("finished row");
+  expect(table(rs)).not.toContain("ended row");
 });

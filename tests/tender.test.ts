@@ -192,7 +192,7 @@ test("status shows the worktrees alone when the local hub's lock cannot even be 
   expect(err).toContain("local hub not shown");
 }, 20_000);
 
-test("status CLI hides finished rows by default, shows them with --all, and lists all with reason in --json", async () => {
+test("status CLI hides ended rows by default, shows them with --all, and lists all with reason in --json", async () => {
   const t = localCli();
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
   mkdirSync(join(root, "acme/web/PER-1"), { recursive: true });
@@ -209,13 +209,13 @@ test("status CLI hides finished rows by default, shows them with --all, and list
   expect(def.out).toContain("PER-2");
   expect(def.out).toContain("cleanup blocked: 2 local commits not on any remote branch");
   expect(def.out).not.toContain("PER-1");
-  expect(def.out).toContain("1 finished row hidden; pass --all to show");
+  expect(def.out).toContain("1 ended row hidden; pass --all to show");
 
   const all = await run("status", "--all");
   expect(all.code).toBe(0);
   expect(all.out).toContain("PER-1");
   expect(all.out).toContain("PER-2");
-  expect(all.out).not.toContain("finished row hidden");
+  expect(all.out).not.toContain("ended row hidden");
 
   const json = await run("status", "--json");
   expect(json.code).toBe(0);

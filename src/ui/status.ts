@@ -162,7 +162,7 @@ export function rowReason(r: Pick<Row, "session" | "kept" | "pr">) {
   if (r.kept) return `cleanup blocked: ${r.kept}`;
   if (r.session === "orphan") {
     const n = r.pr && prNum(r.pr);
-    return n ? `in review ${n}` : "process gone";
+    return n ? `session gone, PR ${n}` : "process gone";
   }
   return null;
 }
@@ -223,7 +223,7 @@ export function table(rs: Row[], { all = false } = {}) {
   if (!rs.length) return "no worktrees";
   const shown = all ? rs : rs.filter((r) => !finished(r));
   const hidden = rs.length - shown.length;
-  const hiddenLine = hidden ? `${hidden} finished row${hidden === 1 ? "" : "s"} hidden; pass --all to show` : "";
+  const hiddenLine = hidden ? `${hidden} ended row${hidden === 1 ? "" : "s"} hidden; pass --all to show` : "";
   if (!shown.length) return `no active worktrees (${hiddenLine})`;
   const cells = shown.map((r) => [
     r.id,
