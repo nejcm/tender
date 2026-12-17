@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
-import { agentBranch, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
+import { agentBranch, clean, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
 import { nonoRun, withoutSessionSecrets } from "./launcher";
 
 const SCAN_CAP = 100_000;
@@ -28,15 +28,20 @@ export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path
   if (["info/grafts", "commondir", "worktrees"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir or linked worktree");
   const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects"]);
   const tip = `refs/remotes/origin/${branch}`;
-  const tracked = (await git("for-each-ref", "--format=%(objectname)", tip)).trim();
-  const reflog = tracked ? (await git("log", "-g", "-n", String(REFLOG_CAP), "--ignore-missing", "--format=%H", tip)).split("\n") : [];
-  const pushed = [...new Set([...known, tracked, ...reflog])].filter((h): h is string => !!h && SHA.test(h));
-  const out = (await git("rev-list", "--ignore-missing", "HEAD", "--branches", "--not", ...pushed, "--glob=refs/remotes/*", "--")).trim();
-  if (out) {
-    const n = out.split("\n").length;
-    throw new KeptClone(wt, `${n} local commit${n === 1 ? "" : "s"} never pushed`);
+  try {
+    const tracked = (await git("for-each-ref", "--format=%(objectname)", tip)).trim();
+    const reflog = tracked ? (await git("log", "-g", "--no-show-signature", "-n", String(REFLOG_CAP), "--ignore-missing", "--format=%H", tip)).split("\n") : [];
+    const pushed = [...new Set([...known, tracked, ...reflog])].filter((h): h is string => !!h && SHA.test(h));
+    const out = (await git("rev-list", "--ignore-missing", "HEAD", "--branches", "--not", ...pushed, "--glob=refs/remotes/*", "--")).trim();
+    if (out) {
+      const n = out.split("\n").length;
+      throw new KeptClone(wt, `${n} local commit${n === 1 ? "" : "s"} never pushed`);
+    }
+    await git("refs", "verify");
+  } catch (e) {
+    if (e instanceof KeptClone) throw e;
+    throw new KeptClone(wt, clean(((e as Error).message ?? "").split("\n")[0] ?? "") || "git check failed");
   }
-  if ((await git("refs", "verify")).trim()) throw new KeptClone(wt, "refs that fail git refs verify");
 }
 
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.

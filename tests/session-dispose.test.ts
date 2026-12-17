@@ -295,3 +295,76 @@ test("checkFeedbackClone keeps never-pushed commits (branch, detached HEAD, side
   expect(envs.length).toBeGreaterThan(0);
   for (const e of envs) noSessionSecrets(e);
 });
+
+test("checkFeedbackClone wraps corrupt-ref git failures as KeptClone", async () => {
+  const origin = join(root, "origin-corrupt.git");
+  const base = join(root, "src-web-corrupt");
+  expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
+  git(base, "commit", "-q", "--allow-empty", "-m", "base");
+  git(base, "push", "-q", "origin", "HEAD:main");
+  const baseSha = sh("git", "-C", base, "rev-parse", "HEAD").stdout.toString().trim();
+  const { io } = fakeIo((x, o) => real(x, o?.env));
+  const c = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] });
+  const r = web(c);
+  const dir = join(root, "acme/web-corrupt");
+  mkdirSync(dir, { recursive: true });
+  const tenderDir = tenderFixture();
+  const ids = [1, 2];
+  for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
+  const [wt1, wt2] = ids.map((n) => join(dir, `gh-${n}`)) as [string, string];
+
+  writeFileSync(join(wt1, ".git/refs/heads/bad"), "not-a-sha\n");
+  writeFileSync(join(wt2, ".git/refs/heads/sym"), "ref: refs/heads/../x\n");
+
+  const check = (n: number) =>
+    checkFeedbackClone(io, r, join(dir, `gh-${n}`), agentBranch(`gh-${n}`), tenderDir, secretNames(c), [baseSha]).then(
+      () => ({ kind: "ok" as const, reason: "" }),
+      (e) => ({ kind: e instanceof KeptClone ? ("kept" as const) : ("err" as const), reason: e instanceof KeptClone ? e.reason : (e as Error).message }),
+    );
+
+  const r1 = await check(1);
+  const r2 = await check(2);
+  expect(r1.kind).toBe("kept");
+  expect(r1.reason).toContain("refs/heads/bad");
+  expect(r2.kind).toBe("kept");
+  expect(r2.reason).toContain("refs/heads/sym");
+});
+
+test("checkFeedbackClone passes --no-show-signature on git log -g so hostile gpg.program never runs", async () => {
+  const origin = join(root, "origin-gpg.git");
+  const base = join(root, "src-web-gpg");
+  expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
+  expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
+  git(base, "commit", "-q", "--allow-empty", "-m", "base");
+  git(base, "push", "-q", "origin", "HEAD:main");
+  const baseSha = sh("git", "-C", base, "rev-parse", "HEAD").stdout.toString().trim();
+  const logCalls: string[][] = [];
+  const { io } = fakeIo((x, o) => {
+    if (x.includes("log") && x.includes("-g")) logCalls.push(x);
+    return real(x, o?.env);
+  });
+  const c = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] });
+  const r = web(c);
+  const dir = join(root, "acme/web-gpg");
+  mkdirSync(dir, { recursive: true });
+  const tenderDir = tenderFixture();
+  const wt = join(dir, "gh-1");
+  await cloneSession(io, r as Session, wt, agentBranch("gh-1"));
+
+  const rawCommit = sh("git", "-C", wt, "cat-file", "commit", "HEAD").stdout.toString();
+  const signedBody = rawCommit.replace(/\n\n/, "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n");
+  const signedSha = Bun.spawnSync(["git", "-C", wt, "hash-object", "-t", "commit", "-w", "--stdin"], { stdin: new TextEncoder().encode(signedBody), stdout: "pipe", stderr: "pipe" }).stdout.toString().trim();
+  git(wt, "reset", "-q", "--hard", signedSha);
+  git(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  const marker = join(root, "gpg-ran");
+  const gpgScript = join(root, "fake-gpg.sh");
+  writeFileSync(gpgScript, `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 1\n`, { mode: 0o755 });
+  git(wt, "config", "log.showSignature", "true");
+  git(wt, "config", "gpg.program", gpgScript);
+
+  await checkFeedbackClone(io, r, wt, agentBranch("gh-1"), tenderDir, secretNames(c), [baseSha]);
+  expect(existsSync(marker)).toBe(false);
+  expect(logCalls.length).toBeGreaterThan(0);
+  expect(logCalls.every((argv) => argv.includes("--no-show-signature"))).toBe(true);
+});

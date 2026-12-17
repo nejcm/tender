@@ -8,7 +8,7 @@ import { authenticate, createIdentity, issue } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { prFeedback } from "../src/hub/feedback";
 import { deliverEvent } from "../src/node/deliver";
-import { cancel, claim, claimNext, propose, unpark } from "../src/hub/tasks";
+import { cancel, claim, claimNext, MAX_GIVEN_BACK, propose, unpark } from "../src/hub/tasks";
 import { drain } from "../src/hub/outbox";
 import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
@@ -496,4 +496,39 @@ test("release with park: true validates inputs/scope, holds claim-next before dr
   cancel(h.db, h.now(), 1, 1);
   await drain(h.db, h.now, () => undefined, () => {});
   expect(h.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'park'").get()).toEqual({ outcome: "superseded" });
+});
+
+test("release with park: true refuses human non-session claims and session claims without queuing park or comment", async () => {
+  const h = nodeSetup();
+  h.db.run("UPDATE tasks SET labels = '[]', blocked = NULL WHERE id = 1");
+  const humanClaim = (await h.send(h.owner, "/v1/tasks/T-1/claim", {})).body;
+  const humanPark = await h.send(h.owner, "/v1/tasks/T-1/release", { attempt_id: humanClaim.attempt_id, fence: humanClaim.fence, reason: "kept", park: true });
+  expect([humanPark.status, humanPark.body.error]).toEqual([403, "forbidden"]);
+  expect(h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM outbox WHERE op IN ('park', 'comment')").get()!.n).toBe(0);
+  expect(h.state()).toBe("claimed");
+  expect((await h.send(h.owner, "/v1/tasks/T-1/release", { attempt_id: humanClaim.attempt_id, fence: humanClaim.fence, reason: "done" })).status).toBe(200);
+
+  const dev = issue(h.db, h.now(), createIdentity(h.db, h.now(), "agent", "dev", 1), { idle: 60_000, ttl: 60_000 }, null, { repos: ["*"], actions: ["tasks:claim", "tasks:tracker"], claim: "reserved" }).token;
+  const sessionClaim = (await h.send(dev, "/v1/tasks/T-1/claim", { session: true })).body;
+  const sessionPark = await h.send(dev, "/v1/tasks/T-1/release", { attempt_id: sessionClaim.attempt_id, fence: sessionClaim.fence, reason: "kept", park: true });
+  expect([sessionPark.status, sessionPark.body.error]).toEqual([403, "forbidden"]);
+  expect(h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM outbox WHERE op IN ('park', 'comment')").get()!.n).toBe(0);
+  expect(h.state()).toBe("claimed");
+});
+
+test("release with park: true records given_back: 'parked' and never counts toward MAX_GIVEN_BACK", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const id = propose(h.db, h.now(), 1, { repo: "acme/web", title: "Parked repeats" }).task.id;
+  for (let i = 0; i < MAX_GIVEN_BACK + 2; i++) {
+    h.step(14 * 60_000);
+    const c = (await h.send(a.token, `/v1/tasks/T-${id}/claim`, {})).body;
+    expect((await h.send(a.token, `/v1/tasks/T-${id}/release`, { attempt_id: c.attempt_id, fence: c.fence, reason: "1 local commit never pushed", park: true })).status).toBe(200);
+    unpark(h.db, h.now(), 1, id);
+  }
+  const state = h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)?.state;
+  const alerts = h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'alert.retries_exhausted'").get()!.n;
+  const given = h.db.query<{ g: string | number }, [number]>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE subject_id = ? AND kind = 'task.released'").all(id).map((r) => r.g);
+  expect([state, alerts]).toEqual(["open", 0]);
+  expect(given).toEqual(Array(MAX_GIVEN_BACK + 2).fill("parked"));
 });

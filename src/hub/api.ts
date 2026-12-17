@@ -26,7 +26,7 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
@@ -817,7 +817,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason }, outage ? "login_outage" : paused && "agent_paused");
         notIntake(c);
         if (!grants(c.caller.scopes.actions, "tasks:tracker")) throw new HubError("scope_denied", 403, "this token does not cover action tasks:tracker");
-        if (sessionAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, "a session claim cannot park through release");
+        if (freeAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, "a human or session claim cannot park through release");
         return tx(db, () => {
           release(db, c.at, c.caller.identityId, { ...h, reason }, "parked");
           if (!ticketOf(db, c.task.id)) return void pause(db, c.at, c.caller.identityId, c.task.id, true, { by: "holder", cause: "kept_clone", reason, attempt_id: h.attemptId, fence: h.fence });
