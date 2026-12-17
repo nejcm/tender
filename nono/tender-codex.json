@@ -136,6 +136,7 @@
   },
   "environment": {
     "set_vars": {
+      "SHLVL": "1",
       "GIT_CONFIG_COUNT": "3",
       "GIT_CONFIG_KEY_0": "credential.https://github.com.helper",
       "GIT_CONFIG_VALUE_0": "!f() { echo username=x-access-token; echo \"password=$GITHUB_GIT_TOKEN\"; }; f",

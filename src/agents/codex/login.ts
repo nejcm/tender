@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as C, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pick, type AuthSource } from "../agent";
 import type { HubLoginState, LoginBroker } from "../../protocol";
@@ -216,7 +216,13 @@ export function seedCodex(io: Io, dir: string, root: string, servers: Record<str
   rmSync(dir, { recursive: true, force: true });
   rmSync(codexAccount(dir), { force: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (const f of ["AGENTS.md", "skills"]) if (existsSync(join(tpl, f))) symlinkSync(realpathSync(join(tpl, f)), join(dir, f));
+  if (existsSync(join(tpl, "AGENTS.md"))) symlinkSync(realpathSync(join(tpl, "AGENTS.md")), join(dir, "AGENTS.md"));
+  // A dir of links, not a link: Codex rewrites its own `skills/.system` and would fail on the read-only template.
+  if (existsSync(join(tpl, "skills")) && statSync(join(tpl, "skills")).isDirectory()) {
+    const skills = realpathSync(join(tpl, "skills"));
+    mkdirSync(join(dir, "skills"));
+    for (const s of readdirSync(skills)) if (s !== ".system") symlinkSync(join(skills, s), join(dir, "skills", s));
+  }
   // Copies, not links: Codex rewrites config.toml in place, and the template stays out of the sandbox.
   for (const f of ["config.toml", "hooks.json"]) if (existsSync(join(tpl, f))) copyFileSync(join(tpl, f), join(dir, f));
   const cfg = join(dir, "config.toml");

@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -45,6 +45,54 @@ test("launcher: nono reads every agent CLI on PATH and its link target, so a dis
   expect(agentExeGrant(config(), root, ["claude"], `${dispatch}:${bin}`).grants).toEqual([]);
   const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
+});
+
+test("launcher: nono reads a codex release's bin, codex-path and codex-resources, never the release dir, so its tool host starts", () => {
+  const [bin, rel] = ["bin", "releases/0.1.0"].map((d) => join(realpathSync(root), d));
+  for (const d of ["bin", "codex-path", "codex-resources"]) mkdirSync(join(rel!, d), { recursive: true });
+  mkdirSync(bin!);
+  writeFileSync(join(rel!, "bin/codex"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(rel!, "bin/claude"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(rel!, "codex-package.json"), "{}");
+  symlinkSync(join(rel!, "bin/codex"), join(bin!, "codex"));
+  symlinkSync(join(rel!, "bin/claude"), join(bin!, "claude"));
+  expect(agentExeGrant(config(), root, ["codex", "claude"], bin).grants).toEqual([
+    ["--read-file", join(bin!, "codex")],
+    ["--read-file", join(rel!, "bin/codex")],
+    ["--read-file", join(bin!, "claude")],
+    ["--read-file", join(rel!, "bin/claude")],
+    ["--read-file", join(rel!, "codex-package.json")],
+    ["--read", join(rel!, "bin")],
+    ["--read", join(rel!, "codex-path")],
+    ["--read", join(rel!, "codex-resources")],
+  ]);
+});
+
+test("a codex outside a bin dir beside a codex-package.json gets no release grants", () => {
+  const home = realpathSync(root);
+  mkdirSync(join(home, "tools"));
+  writeFileSync(join(home, "tools/codex"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(home, "codex-package.json"), "{}");
+  expect(agentExeGrant(config(), root, ["codex"], join(home, "tools")).grants).toEqual([["--read-file", join(home, "tools/codex")]]);
+});
+
+test("only codex gets release grants, never through a linked helper dir or marker, and only for the dirs a release has", () => {
+  const rel = join(realpathSync(root), "rel");
+  const other = join(realpathSync(root), "acme/web/gh-9");
+  mkdirSync(join(rel, "bin"), { recursive: true });
+  mkdirSync(other, { recursive: true });
+  for (const c of ["codex", "claude"]) writeFileSync(join(rel, "bin", c), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(rel, "codex-package.json"), "{}");
+  expect(agentExeGrant(config(), root, ["claude"], join(rel, "bin")).grants).toEqual([["--read-file", join(rel, "bin/claude")]]);
+  const release: [string, string][] = [["--read-file", join(rel, "codex-package.json")], ["--read", join(rel, "bin")]];
+  expect(agentExeGrant(config(), root, ["codex"], join(rel, "bin")).grants).toEqual([["--read-file", join(rel, "bin/codex")], ...release]);
+  symlinkSync(other, join(rel, "codex-path"));
+  symlinkSync("../acme/web/gh-9", join(rel, "codex-resources"));
+  expect(agentExeGrant(config(), root, ["codex"], join(rel, "bin")).grants).toEqual([["--read-file", join(rel, "bin/codex")], ...release]);
+  rmSync(join(rel, "codex-package.json"));
+  writeFileSync(join(other, "pkg.json"), "{}");
+  symlinkSync(join(other, "pkg.json"), join(rel, "codex-package.json"));
+  expect(agentExeGrant(config(), root, ["codex"], join(rel, "bin")).grants).toEqual([["--read-file", join(rel, "bin/codex")]]);
 });
 
 test("CLI grants skip broken links, directories, non-executables and paths a different session can write", () => {
@@ -112,7 +160,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
-  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
+  expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"permissions":{"denyInsteadOfPrompting":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
   expect(s).toContain(`]}],"Stop":[{"hooks":[{"type":"command","command":`);
   expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
 });
@@ -143,7 +191,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
 `;
   const nono = (a: string, own = "") => String.raw`nono run --no-rollback-prompt --profile '/tender/nono/tender-${a}.json' --allow '/ws/it'\''s' --allow-unix-socket-subtree-bind '/ws/it'\''s' --allow '/ws/it'\''s.tmpdir' --allow-unix-socket-subtree-bind '/ws/it'\''s.tmpdir' ${own}--read '/src/web/.git/objects' -- `;
   const phantom = String.raw`"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \"$NONO_PROXY_TOKEN\" ] && [ -n \"$CLAUDE_ENV_FILE\" ] && echo '\''if [ -n \"${'$'}{NONO_PROXY_TOKEN:-}\" ]; then export CLAUDE_CODE_OAUTH_TOKEN=\"$NONO_PROXY_TOKEN\"; fi'\'' >> \"$CLAUDE_ENV_FILE\"; exit 0"}]}],`;
-  const claude = (start = "") => String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"hooks":{${start}"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
+  const claude = (start = "") => String.raw`claude --permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"permissions":{"denyInsteadOfPrompting":true},"hooks":{${start}"Stop":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; cd \"$CLAUDE_PROJECT_DIR\" && echo $$ > .tender/run/inbox.pid || exit 0; while [ \"$(cat .tender/run/inbox.pid 2>/dev/null)\" = $$ ]; do mv .tender/run/inbox .tender/run/inbox.$$ 2>/dev/null && { head -c 4096 .tender/run/inbox.$$ >&2; rm -f .tender/run/inbox.$$; exit 2; }; sleep 2; done","asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/p.md')"
 `;
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
@@ -732,9 +780,10 @@ test("codexHooksWarning: names the fix unless the template has one begin then on
   expect(codexHooksWarning(root)).toBeUndefined();
 });
 
-test("seedCodex: a fresh dir with copied config, linked instructions and skills, never the template's auth", () => {
+test("seedCodex: a fresh dir with copied config, linked instructions and skills, skipping a skills file, never the template's auth", () => {
   const tpl = join(root, ".codex-tender");
-  mkdirSync(join(root, ".claude/skills"), { recursive: true });
+  mkdirSync(join(root, ".claude/skills/review"), { recursive: true });
+  mkdirSync(join(root, ".claude/skills/.system"));
   mkdirSync(join(tpl, "sessions"), { recursive: true });
   writeFileSync(join(root, ".claude/AGENTS.md"), "a");
   symlinkSync(join(root, ".claude/AGENTS.md"), join(tpl, "AGENTS.md"));
@@ -747,11 +796,17 @@ test("seedCodex: a fresh dir with copied config, linked instructions and skills,
   expect(readdirSync(dir)).toEqual(["sessions"]);
   seedCodex(fakeIo().io, dir, '/w/a"b\\c');
   expect(readdirSync(dir).sort()).toEqual(["AGENTS.md", "config.toml", "skills"]);
-  expect(realpathSync(join(dir, "skills"))).toBe(realpathSync(join(root, ".claude/skills")));
+  expect(lstatSync(join(dir, "skills")).isDirectory()).toBe(true);
+  expect(readdirSync(join(dir, "skills"))).toEqual(["review"]);
+  expect(readlinkSync(join(dir, "skills/review"))).toBe(join(realpathSync(join(root, ".claude/skills")), "review"));
   expect(lstatSync(join(dir, "config.toml")).isFile()).toBe(true);
   const cfg = readFileSync(join(dir, "config.toml"), "utf8");
   expect(cfg).toBe('model = "m"\n\n[projects."/home/u/x"]\ntrust_level = "trusted"\n[projects."/w/a\\"b\\\\c"]\ntrust_level = "trusted"\n');
   expect((Bun.TOML.parse(cfg) as any).projects).toEqual({ "/home/u/x": { trust_level: "trusted" }, '/w/a"b\\c': { trust_level: "trusted" } });
+  rmSync(join(tpl, "skills"));
+  writeFileSync(join(tpl, "skills"), "not a dir");
+  seedCodex(fakeIo().io, dir, "/r");
+  expect(existsSync(join(dir, "skills"))).toBe(false);
 });
 
 test("seedCodex: the trust entry round-trips any path, keeps an existing one, and refuses a template it would break", () => {
@@ -2160,6 +2215,10 @@ test("a session clone that fails half-way is removed, not reused next poll", asy
   expect(["gh-1", "gh-1.tmp", "gh-1.source", "gh-1.agent"].map((f) => existsSync(join(root, "acme/web", f)))).toEqual([false, false, false, false]);
 });
 
+test("session profiles set SHLVL, so a bash on a socket stdin skips the bashrc files it cannot read", () => {
+  for (const a of ["claude", "codex", "antigravity"]) expect([a, JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).environment.set_vars.SHLVL]).toEqual([a, "1"]);
+});
+
 test("sandbox profiles deny host Unix sockets", () => {
   for (const a of ["claude", "codex", "push"]) {
     const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8"));
@@ -2408,17 +2467,35 @@ test("the tmux server tender starts gets no agent secret in its global env", asy
   }
 });
 
-test("{{mirror}} and {{filing}} are filled only in tender's protocol: an instruction file keeps them literal", async () => {
+test("{{mirror}}, {{filing}} and {{sandbox}} are filled only in tender's protocol: an instruction file and the ticket keep them literal", async () => {
+  onPath("codex");
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });
-  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} for {{id}}.");
+  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} for {{id}}.");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
-  const { tr } = fakeTracker({ ready: [ticket(1)] });
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}}" }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
-  expect(prompt).toContain("Literal {{mirror}} {{filing}} for gh-1.");
+  expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} for gh-1.");
+  expect(prompt).toContain("ticket {{sandbox}}");
+  expect(prompt).toContain("run a helper\n`codex` with `-s danger-full-access`");
   expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
+});
+
+test("only a nono session with a codex on PATH is told to run a helper codex with -s danger-full-access", async () => {
+  const prompt = async (sandbox: string, n: number, over: object, ...path: string[]) => {
+    process.env.PATH = path.length ? onPath(...path) : join(root, "empty");
+    const { tr } = fakeTracker({ ready: [ticket(n)] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    await pass(config({ defaults: { sandbox }, ...over }), io, () => tr, tenderFixture());
+    return readFileSync(join(root, `acme/web/gh-${n}.prompt.md`), "utf8");
+  };
+  expect(await prompt("nono", 1, {}, "codex")).toContain("run a helper\n`codex` with `-s danger-full-access`");
+  for (const p of [await prompt("nono", 2, {}), await prompt("none", 3, BARE, "codex")]) {
+    expect(p).not.toContain("helper\n`codex`");
+    expect(p).not.toContain("{{sandbox}}");
+  }
 });
 
 test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and a feedback round's stable keys for every type", async () => {
