@@ -77,9 +77,17 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
 /** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
 export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Database, log: (m: string) => void) {
   let db: Database | undefined;
+  // A reader may hit the same bad file every pass; the hub would ignore the repeats, so they are not posted.
+  const sentWarnings = new Set<string>();
   const send = async (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => {
     db ??= typeof file === "string" ? openNodeDb(file) : file;
     const a = db.query<{ task: string; attempt_id: number; fence: number }, [string, string]>("SELECT task, attempt_id, fence FROM attempts WHERE repo = ? AND ticket = ?").get(repo, ticket);
+    if (kind === "warning") {
+      const key = JSON.stringify([data, repo, ticket, a?.attempt_id ?? new Date().toISOString().slice(0, 13)]);
+      if (sentWarnings.has(key)) return;
+      if (sentWarnings.size >= 1000) sentWarnings.clear();
+      sentWarnings.add(key);
+    }
     // A stall binds to its attempt, which the hub counts it against alone.
     const hold = a && kind === "stall" ? { attempt_id: a.attempt_id } : {};
     await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task: a?.task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));

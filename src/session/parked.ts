@@ -3,25 +3,27 @@ import { join } from "node:path";
 import type { Io, RunnerTracker, Ticket } from "../types";
 import { withFile } from "../agents/agent";
 import { mtime, put, remove, step } from "../util";
+import { invalidRunFile } from "../warnings";
 
 const marker = (dir: string, id: string) => join(dir, `${id}.parked`);
 
-/** `<ID>.parked`: why the ticket carries needs-human and since when (ms); a missing, unsafe or invalid file is not parked. */
-export const readParked = (dir: string, id: string) =>
+/** `<ID>.parked`: why the ticket carries needs-human and since when (ms); a missing, unsafe or invalid file is not parked, and an invalid one calls `invalid`. */
+export const readParked = (dir: string, id: string, invalid?: () => void) =>
   withFile(marker(dir, id), (fd, st) => {
     try {
       const p = st.size <= 1024 ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
-      return typeof p?.reason === "string" && Number.isFinite(p.since) ? { reason: p.reason as string, since: p.since as number } : undefined;
+      if (typeof p?.reason === "string" && Number.isFinite(p.since)) return { reason: p.reason as string, since: p.since as number };
     } catch {}
+    invalid?.();
   }) ?? null;
 
 export const clearParked = (io: Io, dir: string, id: string) => remove(io, marker(dir, id));
 export const setParked = (io: Io, dir: string, id: string, reason: string) => put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 
 // The newest park sidecar names the reason: `.stall` is never cleared, so a later park must outrank it. None: a hand-added label.
-function markParked(io: Io, dir: string, id: string, labeled: boolean) {
+function markParked(io: Io, key: string, dir: string, id: string, labeled: boolean) {
   if (!labeled || !existsSync(join(dir, id))) return clearParked(io, dir, id);
-  if (readParked(dir, id)) return;
+  if (readParked(dir, id, invalidRunFile(io, key, id, "parked"))) return;
   const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
   const why: [string, number][] = [["stall", at("stall")], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
   const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
@@ -35,9 +37,9 @@ export function parkPoll() {
   // Marked open tickets no listing reported this poll: they get a fresh label read after reconcile.
   const recheck = new Map<string, () => Promise<void>>();
   return {
-    listed(io: Io, dir: string, id: string, labeled: boolean) {
+    listed(io: Io, key: string, dir: string, id: string, labeled: boolean) {
       recheck.delete(marker(dir, id));
-      markParked(io, dir, id, labeled && !unparked.has(marker(dir, id)));
+      markParked(io, key, dir, id, labeled && !unparked.has(marker(dir, id)));
     },
     ended(io: Io, dir: string, id: string) {
       unparked.add(marker(dir, id));
@@ -45,7 +47,7 @@ export function parkPoll() {
     },
     // An open ticket whose labels a human removed is in neither listing, so they never clear its marker.
     unlisted(io: Io, tr: RunnerTracker, key: string, dir: string, id: string) {
-      if (readParked(dir, id)) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref: id, repo: key } as Ticket)) && clearParked(io, dir, id))));
+      if (readParked(dir, id, invalidRunFile(io, key, id, "parked"))) recheck.set(marker(dir, id), () => step(io, `parked ${key}/${id}`, async () => void (readParked(dir, id) && !(await tr.parked({ id, ref: id, repo: key } as Ticket)) && clearParked(io, dir, id))));
     },
     async reread() {
       for (const read of recheck.values()) await read();
