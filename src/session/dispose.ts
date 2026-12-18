@@ -88,15 +88,16 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   if (["info/grafts", "commondir", "worktrees", "modules"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir, linked worktree or submodule");
   // A fresh clone has no tags (--revision, tagOpt=--no-tags), so any tag, stash, note or replace ref is the session's own.
   const commits = (out: string) => out.trim().split("\n").length;
-  const checks: [string[], (out: string) => string][] = [
+  const prTips = async () => (prHead && remote.has(prHead) ? ` (PR #${pr}: head ${remote.get(prHead)!.slice(0, 7)}, clone tip ${(await git("rev-parse", "HEAD")).trim().slice(0, 7)})` : "");
+  const checks: [string[], (out: string) => string | Promise<string>][] = [
     [["status", "--porcelain", "--ignore-submodules=none"], () => "uncommitted or untracked changes"],
-    [["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch`],
+    [["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], async (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch${await prTips()}`],
     [["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], () => "local tags, stash, notes or replace refs"],
     [["refs", "verify"], () => "refs that fail git refs verify"],
   ];
   for (const [c, why] of checks) {
     const out = await git(...c);
-    if (out.trim()) throw new KeptClone(wt, why(out));
+    if (out.trim()) throw new KeptClone(wt, await why(out));
   }
   // Last before rm, so a repo created during the git checks is still seen.
   let nested: string | undefined;

@@ -136,8 +136,8 @@ test("keeps a clone holding a nested repository, node_modules included, or a .gi
   expect(existsSync(join(base, "elsewhere/.git"))).toBe(true);
 });
 
-test("removes a clone whose commits a person built on before the PR merged and its branch was deleted, and keeps one with work beyond that PR", async () => {
-  const { origin, wts, outcomes } = await fixture([1, 2]);
+test("removes a clone whose commits a person built on before the PR merged and its branch was deleted, and keeps one with work beyond that PR, naming the PR head and clone tip only when origin advertises that head", async () => {
+  const { origin, wts, outcomes } = await fixture([1, 2, 3]);
   const person = join(root, "person");
   for (const [i, wt] of wts.entries()) {
     git(wt, "commit", "-q", "--allow-empty", "-m", `session ${i + 1}`);
@@ -148,9 +148,12 @@ test("removes a clone whose commits a person built on before the PR merged and i
   git(person, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1", "HEAD:refs/pull/8/head", "HEAD:refs/pull/9/head");
   git(origin, "update-ref", "-d", "refs/heads/agent/gh-1");
   git(origin, "update-ref", "-d", "refs/heads/agent/gh-2");
+  git(origin, "update-ref", "-d", "refs/heads/agent/gh-3");
   writeFileSync(join(root, "acme/web/gh-1.pr"), "https://github.com/acme/web/pull/8");
   writeFileSync(join(root, "acme/web/gh-2.pr"), "https://github.com/acme/web/pull/9");
-  expect(await outcomes()).toEqual(["removed", unpushed(wts[1]!)]);
+  writeFileSync(join(root, "acme/web/gh-3.pr"), "https://github.com/acme/web/pull/10");
+  const short = (dir: string) => sh("git", "-C", dir, "rev-parse", "--short=7", "HEAD").stdout.toString().trim();
+  expect(await outcomes()).toEqual(["removed", kept(wts[1]!, `1 local commit not on any remote branch (PR #9: head ${short(person)}, clone tip ${short(wts[1]!)})`), unpushed(wts[2]!)]);
 });
 
 test("removes a handed-off clone despite another tool's refs, stale remote-tracking refs and an origin/main fetched past the base's; keeps local work and the session's own branch deleted unmerged; a file named HEAD or a ref that shortens to the session's tracking ref changes nothing", async () => {
