@@ -93,7 +93,7 @@ const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail|triage)(\/|\.ts$|$)
 const ROLES = {
   runner: /^src\/(node\/|session\/|agents\/|handoff\/|(pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
-  protocol: /^src\/(protocol|intake-protocol)\.[^/]+$/,
+  protocol: /^src\/(protocol|intake-protocol|warnings)\.[^/]+$/,
 };
 const inRole = (f: string) => Object.values(ROLES).some((re) => re.test(f));
 const notTs = (files: string[]) => files.filter((f) => inRole(f) && !f.endsWith(".ts")).map((f) => `${f}: a role module must be .ts`);
