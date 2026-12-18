@@ -89,6 +89,7 @@ export const codex: Agent = {
   },
   transcriptId: new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["codex", "resume", session] : ["codex", prompt]),
+  interrupt: "Escape",
   userHome: (env, home) => env.CODEX_HOME || join(home, ".codex"),
   hooks: {
     file: "hooks.json",

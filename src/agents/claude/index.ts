@@ -143,6 +143,7 @@ export const claude: Agent = {
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
   inboxWaiter: INBOX_WAITER,
+  interrupt: "Escape",
   userHome: (env, home) => env.CLAUDE_CONFIG_DIR || join(home, ".claude"),
   hooks: {
     file: "settings.json",

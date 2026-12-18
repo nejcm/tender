@@ -15,6 +15,7 @@ const MAX_HISTORY_CHARS = 32_000;
 const OWN = /^\s*tender:\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
+export const INTERRUPT_POINTER = "The operator interrupted you with a comment on the ticket: read .tender/run/message.md";
 export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
 
 export interface QuestionSidecar {
@@ -198,25 +199,34 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
 
 /** Operator comments the hub took in after `<ID>.steer`'s cursor, except those it took as an answer (deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
-export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending) {
+export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending, busyOk = true) {
   const file = join(dir, `${t.id}.steer`);
   const queued = hub?.list() ?? [];
   const steering = existsSync(file);
   if ((!steering && !queued.length) || !/^@\d+$/.test(win)) return false;
   const cursor = steering ? readSteer(file) : 0;
-  if ((await state()) !== "idle") return false;
+  const agent = recordedAgent(dir, t.id);
+  const live = await state();
+  // A busy session can still take a `!` comment (interrupt) or, with a live inbox waiter, any message, so the comments are read first.
+  if (live === "ended" || (live !== "idle" && !(busyOk && agent && (AGENTS[agent].interrupt || AGENTS[agent].inboxWaiter)))) return false;
   const due = steering ? (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!) : [];
   if (!due.length && !queued.length) return false;
-  const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
-  if (pane === undefined) return false;
-  // Cursor first, as answerId: a failure after it loses the delivery, never repeats it.
+  const script = `${join(dir, t.id)}.sh`;
+  const key = live !== "idle" && due.some((c) => /^\s*!(?!\[)/.test(c.body)) ? agent && AGENTS[agent].interrupt : undefined;
+  if (live !== "idle" && !key && !(agent && AGENTS[agent].inboxWaiter)) return false;
+  const pane = await deliveryPane(io, agent, win, script, unit);
+  if (pane === undefined || (live !== "idle" && pane !== null && !key)) return false;
+  const target = key && (pane ?? (await agentPane(io, win, script)));
+  if (key && !target) return false;
+  // Cursor first, as answerId: a failure after it loses the delivery, never repeats it, so one comment interrupts at most once.
   if (due.length) put(io, file, JSON.stringify({ seq: due.at(-1)!.seq }));
   if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
     if (!io.dry) writeRun(wt, "message.md", due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
-    await nudge(io, t.id, wt, pane, due.length ? MESSAGE_POINTER : HUB_POINTER);
+    if (key) await write(io, ["tmux", "send-keys", "-t", target!, key]);
+    await nudge(io, t.id, wt, pane, key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }
