@@ -141,6 +141,8 @@ export interface Agent {
   cwd(entry: any): unknown;
   /** Once per snapshot for the worktrees in `wts`; the lookup gives a worktree's live state. */
   live(home: string, wts: string[]): Promise<Lookup>;
+  /** Why this agent reports no live state or readable transcript, when it does not. */
+  noLiveState?: string;
   efforts: string[];
   /** The session's own config dir, a sidecar of its worktree. */
   home(wt: string): string;

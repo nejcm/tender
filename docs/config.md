@@ -382,7 +382,7 @@ types:
 | key | type | default | |
 |---|---|---|---|
 | `types` | list of types, ≤ 50 | required | matched in file order; the first with a label the ticket has is the ticket's type |
-| `types[].name` | `[a-z0-9][a-z0-9-]{0,31}`, unique | required | shown in the dashboard and tree |
+| `types[].name` | `[a-z0-9][a-z0-9-]{0,31}`, unique | required | shown in the dashboard |
 | `types[].match.labels` | list of 1–20 labels, each ≤ 100 chars | required, except on `default` | labels match case-insensitively; a GitHub issue type adds the label `type:<name>` (lowercased) unless the ticket already has it, and a Linear label group `Type` gives `Type:<name>`. The first is the label a [finding](lifecycle.md#findings) the agent classifies as this type is filed with |
 | `types[].instructions` | relative path to a `.md` file | required | resolved inside the profile, symlinks included; `..` or a path that leaves it is rejected |
 | `types[].agent` | like the repo's `agent` | the repo's `agent` | replaces the repo's `agent` whole, so a provider switch never keeps the repo's model or effort. A ticket label `agent-model:<name>` or `agent-effort:<level>` (prefix case-insensitive; a Linear label group `Agent-model` gives `Agent-model:<name>`; bare `model:` and `effort:` labels do nothing) then overrides that agent's model or effort for the ticket's sessions (the repo's `agent` when the type has none), validated like `agent` with the effort value case-insensitive; labels are read when the session starts, so a label changed later takes effect only at the next fresh start; more than one of either, or an invalid value, leaves the agent unchanged and posts one `tender:` comment per start. A model of the other provider is passed as is, so its CLI fails |

@@ -1,7 +1,12 @@
+import { AGENTS, type AgentName } from "../agents";
+import type { Failure } from "../agents/failure";
+import type { AuthState, FailureCause } from "../protocol";
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
-import { label, sessionLook, type Row } from "./status";
+import type { Action } from "./dash";
+import { authWord, label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
+import { hasPhases, renderTree } from "./tree";
 import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
@@ -118,7 +123,8 @@ export function bar(done: number, total: number, width: number) {
 export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", parked: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
 
 function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
-  const p = r.phases ?? { done: 0, total: 0 };
+  if (!r.phases) return { t: " ".repeat(Math.max(0, width)), bg: P.mono ? undefined : bg };
+  const p = r.phases;
   if (P.mono) {
     const full = p.total ? Math.round((Math.min(p.done, p.total) / p.total) * width) : 0;
     return { t: "█".repeat(full) + "░".repeat(width - full) };
@@ -138,17 +144,83 @@ const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-")
 
 const rowNote = (r: Row) => (r.session === "running" || r.parked ? null : r.reason);
 
+const FAILURE_NOTE: Record<FailureCause, string> = {
+  auth: "auth rejected",
+  quota: "quota limit",
+  rate_limit: "rate limit",
+  context: "context full",
+  model: "model error",
+  network: "network error",
+  refused: "refused",
+};
+
+const FAILURE_DETAIL: Record<FailureCause, string> = {
+  auth: "auth rejected (run tender auth)",
+  quota: "usage limit",
+  rate_limit: "rate limited",
+  context: "context window full",
+  model: "model unavailable",
+  network: "provider unreachable",
+  refused: "safety refusal",
+};
+
+const failureDetail = (f: Failure, now: number) => {
+  const until = f.until !== undefined && Number.isFinite(f.until) && Math.abs(f.until) <= 8.64e15 ? ` (until ${when(f.until, now)})` : "";
+  return `${f.cause}: ${FAILURE_DETAIL[f.cause]}${until}`;
+};
+
+const AUTH_EXPIRY_WARN_MS = 14 * 86_400_000;
+
+function authUnhealthy(x: AuthState, now: number): "bad" | "warn" | undefined {
+  if (x.status === "broken") return "bad";
+  if (x.status === "paused") return "warn";
+  if (x.status === "expiry" && typeof x.expires_at === "number" && Number.isFinite(x.expires_at) && x.expires_at - now <= AUTH_EXPIRY_WARN_MS) return "warn";
+  return undefined;
+}
+
+/** Header chip when any local runner agent login is broken, paused, or expiring within 14 days; empty when all are healthy. */
+export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette, short = false): Line {
+  if (!auth) return [];
+  const bad = (Object.entries(auth) as [AgentName, AuthState][])
+    .map(([a, st]) => ({ a, st, tone: authUnhealthy(st, now) }))
+    .filter((x): x is { a: AgentName; st: AuthState; tone: "bad" | "warn" } => !!x.tone);
+  if (!bad.length) return [];
+  const tone: Tone = bad.some((x) => x.tone === "bad") ? "bad" : "warn";
+  const text =
+    bad.length === 1
+      ? short
+        ? ` auth ${bad[0]!.a} ${tone === "bad" ? "✕" : "!"} `
+        : ` auth ${bad[0]!.a} ${bad[0]!.st.status === "broken" ? "broken" : bad[0]!.st.status === "paused" ? "paused" : "expiring"} `
+      : short
+        ? ` auth ${tone === "bad" ? "✕" : "!"}${bad.length} `
+        : ` auth ${bad.map((x) => x.a).join(",")} ${tone === "bad" ? "✕" : "!"} `;
+  return [s(P, tone, text, { bg: P.head, b: true })];
+}
+
 /** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
 export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
   const look = label(r);
+  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const gone = ["ended", "orphan"].includes(sessionLook(r));
   const bg = selected ? P.sel : undefined;
   const st = { bg, r: selected && P.mono ? true : undefined };
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
   const id = clean(r.id, 40);
-  const note = look === "parked" && r.parked ? clean(r.parked.reason, 24) : clean(rowNote(r) ?? "", 24);
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(note ? [x("warn", `${note}  `)] : []), x("dim", clean(r.repo, 80))];
+  const keptNote = r.session !== "running" && !r.parked && r.kept ? rowNote(r) : null;
+  const cardNote: [Tone, string] | undefined =
+    look === "parked" && r.parked
+      ? ["warn", clean(r.parked.reason, 24)]
+      : keptNote
+        ? ["warn", clean(keptNote, 24)]
+        : r.failure
+          ? ["bad", FAILURE_NOTE[r.failure.cause]]
+          : rowNote(r)
+            ? ["warn", clean(rowNote(r)!, 24)]
+            : noState
+              ? ["dim", clean(noState, 24)]
+              : undefined;
+  const left = [x(noState ? "idle" : TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(cardNote ? [x(cardNote[0], `${cardNote[1]}  `)] : []), x("dim", clean(r.repo, 80))];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
@@ -156,9 +228,14 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
     const right = inner >= 80 ? [x("dim", `${r.agent}  `), barSpan(P, r, 16, bg), count, x("fg", "  "), times] : inner >= 30 ? [barSpan(P, r, Math.min(10, inner - 26), bg), count] : [count];
     return [row(spread(left, right, inner, st))];
   }
-  const bw = Math.max(0, Math.min(18, inner - 2 - 6 - 2 - 11));
+  const timesW = Bun.stringWidth(times.t);
+  const countW = Bun.stringWidth(count.t);
+  const bw = Math.max(0, Math.min(18, inner - 2 - countW - 2 - timesW));
   const bottom = bw >= 4 ? [x("fg", "  "), barSpan(P, r, bw, bg), count] : [x("fg", "  "), count];
-  return [row(spread(left, [x("dim", r.agent)], inner, st)), row(spread(bottom, [times], inner, st))];
+  const agentW = Bun.stringWidth(r.agent);
+  const clipForAgent = (!cardNote || cardNote[0] === "dim") && inner - agentW - 1 >= 6;
+  const topLeft = clipForAgent ? clip(left, Math.min(w(left), inner - agentW - 1), st) : left;
+  return [row(spread(topLeft, [x("dim", r.agent)], inner, st)), row(spread(bottom, [times], inner, st))];
 }
 
 interface Box {
@@ -189,23 +266,31 @@ export interface Layout {
   body: number;
   listW: number;
   listH: number;
+  treeH: number;
   detailH: number;
   tailH: number;
   cardH: 1 | 2;
 }
 
-/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows. */
-export function layout(width: number, height: number, n: number, max: boolean, need: number): Layout {
+const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
+
+/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max). */
+export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0): Layout {
   const body = Math.max(0, height - 2);
-  const base = { body, listW: width, listH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
-  if (max) return { ...base, mode: "max", tailH: body };
+  const base = { body, listW: width, listH: 0, treeH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
+  if (max) {
+    const top = maxTop(body);
+    const usedTree = Math.min(Math.max(0, treeH), top);
+    const detailH = Math.min(Math.max(0, need), top - usedTree);
+    return { ...base, mode: "max", treeH: usedTree, detailH, tailH: body - usedTree - detailH };
+  }
   if (width < 50 || body < 12) {
     const listH = Math.min(Math.max(n, 1), body > 4 ? Math.ceil(body / 2) : body);
     return { ...base, mode: "tiny", listH, tailH: body - listH };
   }
   if (width >= 110) {
     const detailH = Math.max(0, Math.min(need + 2, body - Math.max(6, Math.ceil(body * 0.4))));
-    return { ...base, mode: "wide", listW: Math.max(38, Math.min(42, Math.round(width * 0.27))), listH: body, detailH, tailH: body - detailH, cardH: n * 2 <= body - 2 ? 2 : 1 };
+    return { ...base, mode: "wide", listW: Math.max(38, Math.min(54, Math.round(width * 0.28))), listH: body, detailH, tailH: body - detailH, cardH: n * 2 <= body - 2 ? 2 : 1 };
   }
   const listH = Math.min(Math.max(n, 1) + 2, Math.max(3, Math.floor(body * 0.35)));
   const rest = body - listH;
@@ -216,11 +301,11 @@ export function layout(width: number, height: number, n: number, max: boolean, n
 /** First row index to show so `sel` stays visible in `visible` lines. */
 export const scroll = (sel: number, n: number, visible: number) => Math.max(0, Math.min(sel - Math.floor(visible / 2), n - visible));
 
-export function chips(rs: Row[], P: Palette, compact: boolean): Line {
+export function chips(rs: Row[], P: Palette, compact: boolean, nonZeroOnly = false): Line {
   const c = counts(rs);
   const out: Line = [];
   for (const k of ORDER) {
-    if ((k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
+    if ((nonZeroOnly || k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
     const text = compact ? `${GLYPH[k]}${c[k]}` : `${GLYPH[k]} ${c[k]} ${k}`;
     if (k === "waiting" && c[k]) out.push(P.mono ? { t: ` ${text} `, b: true, r: true } : { t: ` ${text} `, fg: P.ink, bg: P.warn, b: true });
     else if (!c[k]) out.push(s(P, "faint", ` ${text} `, { bg: P.head }));
@@ -229,84 +314,159 @@ export function chips(rs: Row[], P: Palette, compact: boolean): Line {
   return out;
 }
 
+function shortNote(note: string): string {
+  const m = /^maxInReview reached[^:]*:\s*(.+)$/.exec(note);
+  if (!m) return clean(note, 30);
+  const ratio = /\d+\/\d+/.exec(m[1]!)?.[0];
+  return ratio ? `review cap ${ratio}` : "review cap";
+}
+
 export function header(rs: Row[], host: string, at: string, every: number, n: number, P: Palette, note?: string, chip: Line = [], short: Line = []): Line {
   const bg = { bg: P.head };
   const warn = note ? [s(P, "warn", ` ${clean(note, 120)} `, { ...bg, b: true })] : [];
+  const shortWarn = note ? [s(P, "warn", ` ${shortNote(note)} `, { ...bg, b: true })] : [];
   const mark: Span = P.mono ? { t: " tender ", b: true, r: true } : { t: " tender ", fg: P.ink, bg: P.accent, b: true };
   const h = s(P, "dim", ` ${clean(host, 40)} `, bg);
   const time = [s(P, "fg", `${at} `, bg), s(P, "dim", `· every ${every}s `, bg)];
+  const clock = [s(P, "fg", `${at} `, bg)];
   for (const [left, right] of [
     [[mark, h, ...chips(rs, P, false), ...chip, ...warn], time],
     [[mark, h, ...chips(rs, P, true), ...chip, ...warn], time],
-    [[mark, ...chips(rs, P, true), ...short, ...warn], [s(P, "fg", `${at} `, bg)]],
-    [[mark, ...short, ...warn, ...chips(rs, P, true)], []],
+    [[mark, ...chips(rs, P, true), ...short, ...shortWarn], clock],
+    [[mark, ...chips(rs, P, true, true), ...short, ...shortWarn], clock],
+    [[mark, ...short, ...shortWarn, ...chips(rs, P, true, true)], []],
   ] as [Line, Line][])
     if (w(left) + w(right) + 1 <= n || !right.length) return spread(left, right, n, bg);
   return [];
+}
+
+export interface HintItem {
+  line: Line;
+  prio: number;
+}
+
+/** A styled key hint (`key what`) matching the dashboard footer. */
+export const hintKey = (P: Palette, key: string, what: string): Line => [s(P, "fg", ` ${key}`, { b: true }), s(P, "dim", ` ${what} `)];
+
+/** Packs `items` into `n` columns after `prefix`, dropping lower-priority hints at whole-hint boundaries while keeping display order. */
+export function hintBar(items: HintItem[], n: number, prefix: Line = []): Line {
+  let used = w(prefix);
+  const keep = new Array<boolean>(items.length).fill(false);
+  const order = items.map((_, i) => i).sort((a, b) => items[a]!.prio - items[b]!.prio || a - b);
+  for (const i of order) {
+    const iw = w(items[i]!.line);
+    if (used + iw <= n) {
+      keep[i] = true;
+      used += iw;
+    }
+  }
+  return clip([...prefix, ...items.flatMap((x, i) => (keep[i] ? x.line : []))], n);
 }
 
 interface Hints {
   pane: Pane;
   max: boolean;
   help: boolean;
+  ticket: boolean;
   window: boolean;
   pr: boolean;
+  filter?: { text: string; editing: boolean };
 }
 
 export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
-  const k = (key: string, what: string): Line => [s(P, "fg", ` ${key}`, { b: true }), s(P, "dim", ` ${what} `)];
-  const keys: Line[] = h.help
-    ? [k("?", "close help"), k("q", "quit")]
+  const k = (key: string, what: string, prio = 2): HintItem => ({ line: hintKey(P, key, what), prio });
+  if (h.filter?.editing) {
+    const q = clean(h.filter.text, 120);
+    return clip([s(P, "accent", " /", { b: true }), s(P, "fg", q), s(P, "accent", "▌"), s(P, "faint", " "), ...hintKey(P, "⏎", "apply"), ...hintKey(P, "esc", "clear")], n);
+  }
+  const items: HintItem[] = h.help
+    ? [k("?/esc", "close help", 1), k("q", "quit", 1)]
     : [
-        ...(h.pane === "tail" ? [k("j/k", "scroll"), k("g/G", "top/end")] : [k("j/k", "select")]),
-        k("tab", h.pane === "tail" ? "list" : "transcript"),
-        k("⏎", h.max ? "restore" : "maximise"),
-        ...(h.window ? [k("a", "attach")] : []),
-        ...(h.pr ? [k("o", "open PR")] : []),
-        k("r", "refresh"),
-        k("?", "help"),
-        k("q", "quit"),
-        k("t", "tree"),
-        k("i", "intake"),
-        k("w", "team"),
+        ...(h.pane === "tail" ? [k("j/k", "scroll", 1), k("g/G", "top/end", 2)] : [k("j/k", "select", 1)]),
+        k("tab", h.pane === "tail" ? "list" : "transcript", h.max ? 3 : 2),
+        k("⏎", h.max ? "restore" : "maximise", 1),
+        ...(h.max ? [k("t", "tree", 1)] : []),
+        ...(h.window ? [k("a", "attach", 2)] : []),
+        ...(h.pr ? [k("o", "open PR", 2)] : []),
+        k("r", "refresh", h.max ? 3 : 2),
+        k("?", "help", 1),
+        k("q", "quit", 1),
+        k("i", "intake", 3),
+        k("w", "team", 3),
+        ...(h.ticket ? [k("y/u/b/p", "copy", 3)] : []),
+        ...(!h.max ? [k("/", "filter", 3)] : []),
       ];
-  const flat = keys.flat();
-  return msg ? clip([s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│"), ...flat], n) : clip(flat, n);
+  if (msg) return hintBar(items, n, [s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│")]);
+  if (h.filter && !h.help)
+    return hintBar(items, n, [s(P, "accent", ` /${clean(h.filter.text, 40)} `, { b: true }), ...(h.max ? [] : hintKey(P, "esc", "clear")), s(P, "faint", "│")]);
+  return hintBar(items, n);
 }
 
-const HELP: [string, string][] = [
-  ["j k ↓ ↑", "select ticket / scroll transcript"],
-  ["g G", "first / last"],
-  ["tab  ← →", "switch list ↔ transcript"],
-  ["enter", "maximise / restore transcript"],
-  ["a", "attach to the ticket's tmux window"],
-  ["o", "open the PR in a browser"],
-  ["r", "refresh now"],
-  ["i", "intake rules and timer"],
-  ["→ ←", "intake: open error / back"],
-  ["w", "team: sessions and claims"],
-  ["?  esc", "close this help"],
-  ["q", "quit"],
-];
+export type HelpView = "tickets" | "team" | "intake";
+export interface HelpRow {
+  key: string;
+  what: string;
+  actions: readonly Action[];
+}
 
-const TREE_HELP: [string, string][] = [
-  ["t", "switch list ↔ tree"],
-  ["↓ ↑ ← →", "select tree card by position"],
-  ["enter", "open / close tree card detail"],
-  ["tab  ⇧tab", "next ticket in tree view / previous"],
-];
+export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
+  tickets: [
+    { key: "j k ↓ ↑", what: "select ticket / scroll transcript", actions: ["down", "up"] },
+    { key: "g G", what: "first / last (top / follow in tail)", actions: ["first", "last"] },
+    { key: "tab ⇧tab", what: "switch list ↔ transcript", actions: ["tab", "prev"] },
+    { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
+    { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
+    { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
+    { key: "/", what: "filter tickets (enter/esc)", actions: ["filter"] },
+    { key: "a", what: "attach to the ticket's tmux window", actions: ["attach"] },
+    { key: "o", what: "open the PR in a browser", actions: ["open"] },
+    { key: "y", what: "copy ticket ID", actions: ["copyId"] },
+    { key: "u", what: "copy PR URL", actions: ["copyPr"] },
+    { key: "b", what: "copy branch", actions: ["copyBranch"] },
+    { key: "p", what: "copy worktree path", actions: ["copyWorktree"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "i", what: "intake rules and timer", actions: ["intake"] },
+    { key: "w", what: "team: sessions and claims", actions: ["team"] },
+    { key: "?  esc", what: "close help / restore / clear filter", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+  team: [
+    { key: "j k ↓ ↑", what: "select row", actions: ["down", "up"] },
+    { key: "g G", what: "first / last row", actions: ["first", "last"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "i", what: "switch to intake view", actions: ["intake"] },
+    { key: "w  ←", what: "back to tickets", actions: ["team", "left"] },
+    { key: "?  esc", what: "close help / back to tickets", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+  intake: [
+    { key: "j k ↓ ↑", what: "select rule / scroll error", actions: ["down", "up"] },
+    { key: "g G", what: "first / last rule (or top / end)", actions: ["first", "last"] },
+    { key: "enter  →", what: "open / close selected rule's error", actions: ["focus", "right"] },
+    { key: "i  ←", what: "back to tickets (← closes error)", actions: ["intake", "left"] },
+    { key: "r", what: "refresh now", actions: ["refresh"] },
+    { key: "w", what: "switch to team view", actions: ["team"] },
+    { key: "?  esc", what: "close help / error / intake", actions: ["help", "back"] },
+    { key: "q", what: "quit", actions: ["quit"] },
+  ],
+};
 
-/** The key help box drawn over the middle of `screen` rows 1..n-2. */
-export function helpOverlay(screen: Line[], n: number, P: Palette, tree = false): Line[] {
-  const bw = Math.min(n, 50);
-  const lines = (tree ? [...TREE_HELP, ...HELP] : [...HELP, ...TREE_HELP]).map(([key, what]) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
+/** The key help box for `view` drawn over the middle of `screen` rows 1..n-2. */
+export function helpOverlay(screen: Line[], n: number, P: Palette, view: HelpView = "tickets", msg = ""): Line[] {
+  const bw = Math.min(n, 52);
+  const lines = HELP_ROWS[view].map(({ key, what }) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
   const bh = Math.min(lines.length + 2, screen.length - 2);
   if (bh < 3 || bw < 10) return screen;
-  const panel = box({ title: [s(P, "fg", " keys ", { b: true })], focused: true, pad: true }, lines, bw, bh, P).map((l) => l.map((x) => ({ ...x, bg: x.bg ?? P.head })));
+  const title = view === "tickets" ? " keys " : ` keys · ${view} `;
+  const panel = box({ title: [s(P, "fg", title, { b: true })], focused: true, pad: true }, lines, bw, bh, P).map((l) => l.map((x) => ({ ...x, bg: x.bg ?? P.head })));
   const x0 = Math.floor((n - bw) / 2);
   const y0 = 1 + Math.max(0, Math.floor((screen.length - 2 - bh) / 2));
   const out = [...screen];
   put(out, x0, y0, panel);
+  if (out.length >= 2) {
+    const items: HintItem[] = [{ line: hintKey(P, "?/esc", "close help"), prio: 1 }, { line: hintKey(P, "q", "quit"), prio: 1 }];
+    out[out.length - 1] = msg ? hintBar(items, n, [s(P, "warn", ` ${clean(msg, 300)} `, { b: true }), s(P, "faint", "│")]) : hintBar(items, n);
+  }
   return out;
 }
 
@@ -314,7 +474,7 @@ const home = (p: string, h: string) => (h && (p === h || p.startsWith(h + "/")) 
 export const when = (ms: number, now: number) => {
   const d = new Date(ms);
   const t = d.toTimeString().slice(0, 5);
-  return now - ms < 20 * 3600_000 ? t : `${d.toISOString().slice(5, 10)} ${t}`;
+  return Math.abs(now - ms) < 20 * 3600_000 ? t : `${d.toISOString().slice(5, 10)} ${t}`;
 };
 const pct = (done: number, total: number) => (total ? Math.round((done / total) * 100) : 0);
 
@@ -341,14 +501,17 @@ export interface DetailCtx {
   now: number;
   wt: string;
   home: string;
+  auth?: Partial<Record<AgentName, AuthState>>;
 }
 
 /** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
-export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette): Line[] {
-  if (!r) return [[s(P, "dim", "no ticket selected")]];
+export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
+  if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
   const look = label(r);
+  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
+  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, noState ? "idle" : TONE[look])];
+  if (noState) title.push(s(P, "dim", ` ${noState}`));
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
@@ -369,18 +532,25 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
   const cols = (ls: Line[], k: number) => [...ls.slice(0, -1).flatMap((l) => clip(l, Math.floor(n / k))), ...ls.at(-1)!];
   const meta: Line[] =
     n >= 96
-      ? [cols(pairs.map((p) => kv(...p)), 4), cols([branch, tree], 4)]
+      ? [cols(pairs.map((p) => kv(...p)), 4), cols([branch, tree], 2)]
       : n >= 56
         ? [cols([kv(...pairs[0]!), kv(...pairs[1]!)], 2), cols([kv(...pairs[2]!), kv(...pairs[3]!)], 2), branch, tree]
         : [...pairs.map((p) => kv(...p)), branch, tree];
   if (type) meta.push(type);
-  const why = rowNote(r);
-  if (why) meta.push(kv("why", [s(P, "warn", clean(why, 100))]));
+  const agentAuth = ctx.auth?.[r.agent];
+  const authRow = agentAuth
+    ? kv("auth", [s(P, "dim", `${clean(agentAuth.source, 32)}  `), s(P, authUnhealthy(agentAuth, ctx.now) ?? (agentAuth.status === "ok" ? "ok" : "dim"), clean(authWord(agentAuth), 160))])
+    : undefined;
+  if (authRow) meta.push(authRow);
+  const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
+  const whyRow = whyParts.length ? kv("why", [s(P, r.failure ? "bad" : "warn", clean(whyParts.join(" · "), 100))]) : undefined;
+  if (whyRow) meta.push(whyRow);
+  if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
   const p = r.phases;
   const items = p?.items ?? [];
   const phHead: Line = p
     ? [s(P, "dim", "PHASES", { b: true }), s(P, "fg", `  ${p.done}/${p.total}`, { b: true }), s(P, "dim", `  ${pct(p.done, p.total)}%`)]
-    : [s(P, "dim", "PHASES", { b: true }), s(P, "dim", "  none reported")];
+    : [s(P, "dim", "PHASES", { b: true }), s(P, "dim", "  none reported — agent writes .tender/run/phases.json")];
   const strip = p ? [segments(items, n, P)] : [];
   const check = (x: { title: string; status: PhaseStatus }): Line =>
     x.status === "done"
@@ -390,7 +560,18 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
         : [s(P, "faint", "○ "), s(P, "dim", x.title)];
   let room = rows - 2 - strip.length;
   const showMeta = room >= meta.length + Math.min(items.length, 3);
-  if (showMeta) room -= meta.length;
+  let shownMeta: Line[] = [];
+  if (showMeta) {
+    shownMeta = meta;
+    room -= meta.length;
+  } else {
+    const budget = Math.max(0, room - (items.length ? 1 : 0));
+    const urgent = [whyRow, authRow].filter((x): x is Line => !!x).slice(0, budget);
+    const compact: Line = [s(P, "dim", "runtime "), s(P, "fg", dur(r.runtimeMs)), s(P, "dim", "  idle "), s(P, "fg", dur(r.idleMs)), ...(r.pr ? [s(P, "dim", "  PR "), ...pr] : [])];
+    shownMeta = [...urgent];
+    if (shownMeta.length < budget && (shownMeta.length === 0 || room - shownMeta.length > Math.min(items.length, 2))) shownMeta.push(compact);
+    room -= shownMeta.length;
+  }
   let list: Line[] = [];
   if (items.length && room > 0) {
     if (items.length <= room) list = items.map(check);
@@ -401,10 +582,12 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
       const below = items.length - start - vis;
       list = [...items.slice(start, start + vis).map(check), [s(P, "dim", `+${items.length - vis} more${start ? ` (${start} above${below ? `, ${below} below` : ""})` : ""}`)]];
     }
+  } else if (p && !items.length && room > 0) {
+    list = [[s(P, "dim", "no phases listed — agent writes .tender/run/phases.json")]];
   }
   const spare = room - list.length;
-  const gap = (k: number): Line[] => (spare >= k ? [[]] : []);
-  const out = [title, ...gap(showMeta ? 2 : 1), ...(showMeta ? [...meta, ...gap(1)] : []), phHead, ...strip, ...list];
+  const gap = (k: number): Line[] => (showMeta && spare >= k ? [[]] : []);
+  const out = [title, ...gap(2), ...shownMeta, ...(shownMeta.length ? gap(1) : []), phHead, ...strip, ...list];
   return out.slice(0, Math.max(0, rows));
 }
 
@@ -449,6 +632,18 @@ export function wrap(t: string, n: number): string[] {
   return out;
 }
 
+/** Total wrapped rows `evs` take in a transcript pane `n` columns wide. */
+export function tailRowCount(evs: string[], n: number, P: Palette, memo = new Map<string, Line[]>()) {
+  let total = 0;
+  for (const ev of evs) {
+    const k = `${n}\0${ev}`;
+    let r = memo.get(k);
+    if (!r) memo.set(k, (r = event(ev, n, P)));
+    total += r.length;
+  }
+  return total;
+}
+
 /** The last `h` transcript rows `back` rows above the end, and how far back it can go. */
 export function tailView(evs: string[], n: number, h: number, back: number, P: Palette, memo = new Map<string, Line[]>()) {
   const rows: Line[] = [];
@@ -463,13 +658,31 @@ export function tailView(evs: string[], n: number, h: number, back: number, P: P
   return { lines: rows.slice(Math.max(0, rows.length - h - b), rows.length - b), maxBack, back: b };
 }
 
+function tailStatus(back: number, unseen: number, hasEvents: boolean, room: number, P: Palette): Line | undefined {
+  if (back > 0) {
+    const count = unseen > 0 ? ` · ${unseen} new` : "";
+    const full = ` paused${count} · G to follow `;
+    const short = ` paused${count} · G `;
+    const bare = ` paused${count} `;
+    const label = Bun.stringWidth(full) <= room ? full : Bun.stringWidth(short) <= room ? short : bare;
+    return [s(P, "warn", label)];
+  }
+  return hasEvents ? [s(P, "dim", " following ")] : undefined;
+}
+
 export interface Model {
   rs: Row[];
+  /** Unfiltered ticket count while a filter is active. */
+  total?: number;
+  filter?: { text: string; editing: boolean };
   sel: number;
   pane: Pane;
   max: boolean;
+  tree: boolean;
   help: boolean;
   back: number;
+  /** Transcript events appended while scrolled back (`back > 0`). */
+  unseen?: number;
   host: string;
   at: string;
   every: number;
@@ -489,22 +702,42 @@ export interface Model {
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
-  if (h <= 0) return { lines: [] as Line[], maxBack: 0 };
+  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0 };
   const sel = m.rs[m.sel];
-  const need = detail(sel, Math.max(0, n - 4), Infinity, m.ctx, P).length;
-  const L = layout(n, h, m.rs.length, m.max, need);
+  const bodyH = Math.max(0, h - 2);
+  const showTree = m.max && m.tree && hasPhases(sel);
+  const pad = m.max && n >= 4 ? 2 : 0;
+  const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - 4);
+  const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
+  const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
+  const treeLines = treeCap > 0 ? renderTree(sel, n, treeCap, P, m.frame) : [];
+  const L = layout(n, h, m.rs.length, m.max, need, treeLines.length);
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
   let maxBack = 0;
+  let tailBack = 0;
+  let tailW = 1;
+  let tailH = 0;
+
+  const emptyTail = () => {
+    if (!sel) return m.filter?.text ? "no transcript — press esc to clear the filter" : "no transcript — select a ticket or start tender runner run";
+    const noState = AGENTS[sel.agent].noLiveState;
+    if (noState) return sel.window ? `no readable transcript (${noState}) — press a to attach` : `no readable transcript (${noState}) — session is not running`;
+    return sel.window ? `${m.empty} — press a to attach` : `${m.empty} — session is not running; press r to refresh`;
+  };
 
   const tailBox = (bw: number, bh: number, borderless = false): Line[] => {
-    const inner = borderless ? bw : bw - 4;
-    const t = tailView(m.events, Math.max(1, inner), Math.max(0, borderless ? bh : bh - 2), m.back, P, memo);
+    const inner = Math.max(1, borderless ? bw : bw - 4);
+    const innerH = Math.max(0, borderless ? bh : bh - 2);
+    const t = tailView(m.events, inner, innerH, m.back, P, memo);
     maxBack = t.maxBack;
-    const content = m.events.length ? t.lines : [[bar(m.empty)]];
+    tailBack = t.back;
+    tailW = inner;
+    tailH = innerH;
+    const content = m.events.length ? t.lines : wrap(emptyTail(), inner).map((l) => [bar(l)]);
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
     const title: Line = [s(P, m.pane === "tail" ? "fg" : "dim", ` ${m.max ? name : "transcript"} `, { b: m.pane === "tail" })];
-    const foot: Line | undefined = t.back ? [s(P, "warn", ` ↑ ${t.back} · G to follow `)] : m.events.length ? [bar(" following ")] : undefined;
+    const foot = tailStatus(t.back, m.unseen ?? 0, m.events.length > 0, Math.max(0, bw - 6), P);
     return box({ title, foot, focused: m.pane === "tail", pad: true }, content, bw, bh, P);
   };
 
@@ -514,9 +747,22 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const start = scroll(m.sel, m.rs.length, vis);
     const shownRows = m.rs.slice(start, start + vis);
     const idW = Math.min(12, Math.max(0, ...shownRows.map((r) => Bun.stringWidth(clean(r.id, 40)))));
-    const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : [[bar("  no worktrees")]];
+    const emptyList = (): Line[] => {
+      const rows = borderless ? bh : bh - 2;
+      if (!m.filter?.text) {
+        const hint = "start tender runner run or press r to refresh";
+        const one = `  no worktrees — ${hint}`;
+        return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar("  no worktrees")], ...wrap(hint, Math.max(1, inner - 2)).map((l) => [bar(`  ${l}`)])];
+      }
+      const q = clean(m.filter.text, 40);
+      const one = `  no tickets match "${q}"  esc clears`;
+      return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  no tickets match "${q}"`)], [bar("  esc clears")]];
+    };
+    const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : emptyList();
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
-    const title: Line = [s(P, m.pane === "list" ? "fg" : "dim", " tickets ", { b: m.pane === "list" }), bar(`${m.rs.length} `)];
+    const countText = m.filter && m.total !== undefined ? `${m.rs.length}/${m.total}` : `${m.rs.length}`;
+    const tag = m.filter?.text ? [s(P, "accent", ` /${clean(m.filter.text, 24)} `)] : [];
+    const title: Line = [s(P, m.pane === "list" ? "fg" : "dim", " tickets ", { b: m.pane === "list" }), bar(`${countText} `), ...tag];
     const foot: Line | undefined = m.rs.length > vis ? [bar(` ${m.sel + 1}/${m.rs.length} `)] : undefined;
     return box({ title, foot, focused: m.pane === "list", pad: false }, content, bw, bh, P);
   };
@@ -524,21 +770,38 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const detailBox = (bw: number, bh: number): Line[] => box({ title: [bar(" detail ")], focused: false, pad: true }, detail(sel, bw - 4, bh - 2, m.ctx, P), bw, bh, P);
 
   let body: Line[];
-  if (L.mode === "max") body = tailBox(n, L.tailH);
-  else if (L.mode === "tiny") {
-    const head = clip([bar(`── ${name} `)], Math.min(n, Bun.stringWidth(`── ${name} `)));
-    const rule: Line[] = L.tailH > 0 ? [[...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]] : [];
-    body = [...listBox(n, L.listH, 1, true), ...rule, ...(L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [])];
+  if (L.mode === "max") {
+    const info = L.detailH
+      ? detail(sel, detailW, L.detailH, m.ctx, P, !showTree).map((l) => clip([...(pad ? [{ t: " ".repeat(pad) }] : []), ...l], n))
+      : [];
+    body = [...treeLines.slice(0, L.treeH), ...info, ...tailBox(n, L.tailH)];
+  } else if (L.mode === "tiny") {
+    const tailLines = L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [];
+    const rule: Line[] = [];
+    if (L.tailH > 0) {
+      const status = L.tailH > 1 ? tailStatus(tailBack, m.unseen ?? 0, m.events.length > 0, Math.max(0, n - 12), P) : undefined;
+      if (status && n >= 8) {
+        const right = [...clip(status, Math.min(w(status), n - 2)), s(P, "faint", "─")];
+        const leftRoom = n - w(right);
+        const head = leftRoom >= 4 ? clip([bar(`── ${name} `)], Math.min(leftRoom, Bun.stringWidth(`── ${name} `))) : [];
+        const fill = Math.max(0, n - w(head) - w(right));
+        rule.push(clip([...head, ...(fill ? [s(P, "faint", "─".repeat(fill))] : []), ...right], n));
+      } else {
+        const head = clip([bar(`── ${name} `)], Math.min(n, Bun.stringWidth(`── ${name} `)));
+        rule.push([...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]);
+      }
+    }
+    body = [...listBox(n, L.listH, 1, true), ...rule, ...tailLines];
   } else if (L.mode === "narrow") body = [...listBox(n, L.listH, 1), ...detailBox(n, L.detailH), ...tailBox(n, L.tailH)];
   else {
     const left = listBox(L.listW, L.listH, L.cardH);
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, window: !!sel?.window, pr: !!sel?.pr };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr, filter: m.filter };
   let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));
   lines = lines.slice(0, h);
-  return { lines: m.help ? helpOverlay(lines, n, P) : lines, maxBack };
+  return { lines: m.help ? helpOverlay(lines, n, P, "tickets", m.msg) : lines, maxBack, tailW, tailH };
 }

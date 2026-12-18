@@ -2,7 +2,7 @@ import type { HubStatus } from "../protocol";
 import { call, token, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
-import { clip, GLYPH, type Line, type Look, type Palette, s, scroll, type Span, TONE } from "./dash-view";
+import { clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
 import { authWord } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };
@@ -69,26 +69,51 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
   const mark: Span = P.mono ? { t: " team ", b: true, r: true } : { t: " team ", fg: P.ink, bg: P.accent, b: true };
   const bodyH = Math.max(0, h - 2);
   let body: Line[];
-  if (!t) body = [[s(P, "dim", " loading")]];
-  else if ("error" in t) body = [[s(P, "bad", ` ${teamLines(t)[0]}`)]];
-  else {
+  if (!t) body = [[s(P, "dim", " loading team from hub… (w/esc to go back)")]];
+  else if ("error" in t) {
+    const hint = t.error.includes("tender.json")
+      ? "set dev.hub or runner.hub in tender.json (or run tender join), then press w/esc to go back"
+      : "check the hub URL and token or run tender hub serve; press r to retry or w/esc to go back";
+    body = [[s(P, "bad", ` ${teamLines(t)[0]}`)], ...wrap(hint, Math.max(1, n - 1)).map((l) => [s(P, "dim", ` ${l}`)])];
+  } else {
     const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...(t.instances ?? []).map((): Look => "idle"), ...t.claims.map((): Look => "working")];
     const rows = teamLines(t, now);
     sel = Math.max(0, Math.min(sel, rows.length - 1));
-    const start = scroll(sel, rows.length, bodyH);
+    const selRow = rows[sel];
+    const preview = selRow && Bun.stringWidth(selRow) > Math.max(0, n - 3) && bodyH >= 4 ? wrap(selRow, Math.max(1, n - 2)).slice(0, Math.min(3, bodyH - 2)) : [];
+    const listH = Math.max(1, bodyH - (preview.length ? preview.length + 1 : 0));
+    const start = scroll(sel, rows.length, listH);
     body = rows.length
-      ? rows.slice(start, start + bodyH).map((l, i) => {
+      ? rows.slice(start, start + listH).map((l, i) => {
           const look = looks[start + i];
-          const st = start + i === sel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
-          return clip([s(P, look ? TONE[look] : "dim", ` ${look ? GLYPH[look] : " "} `, st), s(P, look ? "fg" : "dim", l, st)], n, st);
+          const isSel = start + i === sel;
+          const st = isSel ? { bg: P.sel, r: P.mono ? true : undefined } : {};
+          const bar = isSel ? s(P, "accent", "▌", { ...st, b: true }) : s(P, "fg", " ", st);
+          return clip([bar, s(P, look ? TONE[look] : "dim", `${look ? GLYPH[look] : " "} `, st), s(P, look ? "fg" : "dim", l, st)], n, st);
         })
-      : [[s(P, "dim", " no sessions or claims")]];
+      : [[s(P, "dim", " no sessions or claims")], ...wrap("start tender node or tender runner run, or press r to refresh", Math.max(1, n - 1)).map((l) => [s(P, "dim", ` ${l}`)])];
+    if (preview.length) {
+      while (body.length < bodyH - preview.length - 1) body.push([]);
+      body.push([s(P, "faint", "─".repeat(n))], ...preview.map((l) => [s(P, "fg", ` ${l}`)]));
+    }
   }
-  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")} ` : " ", bg)];
-  const footer = msg ? [s(P, "warn", ` ${clean(msg, 300)} `, { b: true })] : [s(P, "dim", " j/k select  w/esc back  r refresh  ? help  q quit")];
+  const nodes = t && !("error" in t) && t.instances?.length ? ` · ${plural(t.instances.length, "node")}` : "";
+  const top: Line = [mark, s(P, "dim", t && !("error" in t) ? ` ${plural(t.sessions.length, "session")} · ${plural(t.claims.length, "claim")}${nodes} ` : " ", bg)];
+  const footer = msg
+    ? clip([s(P, "warn", ` ${clean(msg, 300)} `, { b: true })], n)
+    : hintBar(
+        [
+          { line: hintKey(P, "j/k", "select"), prio: 1 },
+          { line: hintKey(P, "w/esc", "back"), prio: 1 },
+          { line: hintKey(P, "r", "refresh"), prio: 2 },
+          { line: hintKey(P, "?", "help"), prio: 1 },
+          { line: hintKey(P, "q", "quit"), prio: 1 },
+        ],
+        n,
+      );
   const lines = [clip(top, n, bg), ...body.slice(0, bodyH).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
-  if (h >= 2) lines.push(clip(footer, n));
+  if (h >= 2) lines.push(footer);
   return lines.slice(0, h);
 }
 
@@ -129,7 +154,7 @@ export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["nod
 export function hubChip(h: HubView | undefined, P: Palette, short = false): Line {
   if (!h) return [];
   const bg = { bg: P.head };
-  if ("error" in h) return [s(P, "warn", " hub ✕ ", { ...bg, b: true })];
+  if ("error" in h) return [s(P, "warn", short ? " hub ✕ (r retry) " : " hub ✕ (check hub; r retry) ", { ...bg, b: true })];
   const f = following(h);
   return [
     s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),

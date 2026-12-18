@@ -12,8 +12,9 @@ import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus, savedType } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
+import type { Failure } from "../agents/failure";
 import type { AuthState } from "../protocol";
-import { stamp, transcript } from "./tail";
+import { lastFailure, stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, dur, mtime } from "../util";
 
@@ -41,6 +42,8 @@ export interface Row {
   /** Why the runner kept a closed ticket's clone (`<ID>.kept`). */
   kept: string | null;
   reason: string | null;
+  /** Provider error the session's newest transcript ends on, from `lastFailure()`. */
+  failure: Failure | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
   window: string | null;
@@ -100,10 +103,13 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const live = resolved.state === "idle" && !pr && openQuestion(dir, id) ? { ...resolved, state: "question" as const } : resolved;
       const tool = live.state === "working" && live.tool ? { name: clean(live.tool.name, 40) || "tool", since: live.tool.since, ageMs: live.tool.since === null ? null : Math.max(0, now - live.tool.since) } : null;
       const kept = keptOf(dir, id);
+      const agentName = agent ?? DEFAULT_AGENT;
+      const fail = t ? lastFailure(wt, agentName, started ?? 0) : undefined;
+      const failure: Failure | null = fail ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }) } : null;
       return {
         id,
         repo: r.key,
-        agent: agent ?? DEFAULT_AGENT,
+        agent: agentName,
         type: typeOf(dir, id),
         session,
         state: live.state,
@@ -119,6 +125,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         parked: parkedOf(dir, id),
         kept,
         reason: rowReason({ session, kept, pr }),
+        failure,
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
       };

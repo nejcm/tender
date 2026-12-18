@@ -91,7 +91,8 @@ test("a local hub read in-process shows following as unknown, and the narrow hea
   expect(top).toContain(" ⇄ 3  1 ask ");
   const limited = header([], "box", "12:00:00", 2, 80, P, "maxInReview reached, no new starts: 1/1 on this host", hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
   expect(Bun.stringWidth(limited)).toBe(80);
-  expect(limited).toContain(" ⇄ 3  1 ask  maxInReview reached");
+  expect(limited).toContain(" ⇄ 3  1 ask  review cap 1/1 ");
+  expect(limited).toContain("12:00:00");
 
   const empty = memoryDb();
   const bareNode = { hub: LOCAL_HUB, tokenFile: `${root}/bare.token` };
@@ -130,7 +131,8 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   const down = await hubStatus({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });
   expect(hubLines(node.hub, down)).toEqual(["hub http://hub.test  connection refused"]);
-  expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ "]);
+  expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ (check hub; r retry) "]);
+  expect(hubChip(down, palette({ NO_COLOR: "1" }), true).map((x) => x.t)).toEqual([" hub ✕ (r retry) "]);
   expect(hubChip(undefined, palette({}))).toEqual([]);
 });
 
@@ -290,10 +292,41 @@ test("teamScreen fills the terminal exactly, with a glyph per row, at every size
         }
   const ls = teamScreen(t, 0, "", T0, 120, 10, palette({})).map(text);
   expect(ls[0]).toMatch(/^ team  4 sessions · 1 claim /);
-  expect(ls.slice(1, 7).map((l) => l.slice(0, 3))).toEqual([" ● ", " ○ ", " ◌ ", " ✕ ", " ● ", "   "]);
+  expect(ls.slice(1, 7).map((l) => l.slice(0, 3))).toEqual(["▌● ", " ○ ", " ◌ ", " ✕ ", " ● ", "   "]);
   expect(ls[5]).toContain("claim T-1  awaiting human");
   expect(ls.at(-1)).toMatch(/^ j\/k select  w\/esc back/);
+  expect(teamScreen(t, 0, "", T0, 80, 10, palette({})).at(-1)!.some((x) => x.b)).toBe(true);
+  const longTeam = {
+    sessions: [],
+    claims: [{ id: "PER-2", state: "blocked", repo: "acme/api-service", holder: "dev-mac", holder_owner: "nejc", title: "Fix auth token refresh on cold start after sleep" }],
+    more: false,
+  };
+  const trunc = teamScreen(longTeam, 0, "", T0, 80, 10, palette({})).map(text);
+  for (const l of trunc) expect(Bun.stringWidth(l)).toBe(80);
+  expect(trunc.slice(1, -1).join(" ")).toContain("after sleep");
+  expect(trunc.at(-1)).toContain("? help");
+  expect(trunc.at(-1)).toContain("q quit");
   expect(teamScreen({ error: "hub: down" }, 0, "", T0, 40, 3, palette({})).map(text)[1]).toMatch(/^ hub: down/);
+
+  const withNodes = teamScreen({ ...t, instances: [{ name: "box", owner: "nejc", pool: null, last_seen_at: T0 }] }, 0, "", T0, 120, 10, palette({})).map(text);
+  expect(withNodes[0]).toMatch(/^ team  4 sessions · 1 claim · 1 node /);
+
+  for (const w of [80, 200]) {
+    const empty = teamScreen({ sessions: [], claims: [], more: false }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of empty) expect(Bun.stringWidth(l)).toBe(w);
+    expect(empty.join("\n")).toContain("no sessions or claims");
+    expect(empty.join("\n")).toContain("tender runner run");
+
+    const noHub = teamScreen({ error: "no dev.hub or runner.hub in tender.json" }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of noHub) expect(Bun.stringWidth(l)).toBe(w);
+    expect(noHub.join("\n")).toContain("no dev.hub or runner.hub in tender.json");
+    expect(noHub.join("\n")).toContain("tender join");
+
+    const err = teamScreen({ error: "connection refused" }, 0, "", T0, w, 12, palette({})).map(text);
+    for (const l of err) expect(Bun.stringWidth(l)).toBe(w);
+    expect(err.join("\n")).toContain("connection refused");
+    expect(err.join("\n")).toContain("press r to retry");
+  }
 });
 
 test("closing the team view stops paging claims", async () => {

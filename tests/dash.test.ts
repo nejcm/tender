@@ -2,11 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { action, animates, attachCmd, exclusive, installed, openable, reduce, refreshed, reselect, settled, type View, watch } from "../src/ui/dash";
+import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
+import { createTestRenderer } from "@opentui/core/testing";
+import { action, animates, attachCmd, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch } from "../src/ui/dash";
+import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
 import { statusRow as row } from "./helpers";
-import { ticketTree, treeLayout } from "../src/ui/tree";
 
-const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, help: false, back: 0, ...over });
+const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
 
 test("keys map to actions; unknown, ctrl and meta combos do nothing", () => {
   const k = (name: string, o = {}) => action({ name, ...o });
@@ -17,24 +19,14 @@ test("keys map to actions; unknown, ctrl and meta combos do nothing", () => {
   expect([k("t"), k("left"), k("right")]).toEqual(["tree", "left", "right"]);
 });
 
-test("tree mode selects cards, toggles detail, cycles tickets and restores the default view", () => {
-  const tree = reduce(v({ pane: "tail", max: true }), "tree", 3);
-  const cards = treeLayout(ticketTree(row()), 120).cards;
-  expect(tree).toEqual(v({ tree: { sel: 0, detail: false } }));
-  const moved = reduce(tree, "down", 3, 0, cards);
-  expect(moved.tree?.sel).toBe(2);
-  expect(reduce(moved, "left", 3, 0, cards).tree?.sel).toBe(1);
-  expect(reduce(tree, "up", 3, 0, cards).tree?.sel).toBe(0);
-  expect(reduce(moved, "last", 3, 0, cards).tree?.sel).toBe(3);
-  expect(reduce({ ...tree, tree: { sel: 3, detail: false } }, "down", 3, 0, cards).tree?.sel).toBe(3);
-  const detail = reduce(moved, "focus", 3);
-  expect(detail.tree).toEqual({ sel: 2, detail: true });
-  expect(reduce(detail, "focus", 3)).toEqual(moved);
-  expect(reduce(detail, "back", 3)).toEqual(moved);
-  expect(reduce({ ...detail, help: true }, "back", 3)).toEqual(detail);
-  expect(reduce(detail, "tab", 3)).toEqual(v({ sel: 1, tree: { sel: 0, detail: false } }));
-  expect(reduce({ ...tree, sel: 2 }, "tab", 3).sel).toBe(0);
-  expect(reduce(tree, "tree", 3)).toEqual(v({ tree: undefined }));
+test("tree toggle flips only in the maximised view and persists across restoring", () => {
+  expect(reduce(v(), "tree", 3)).toEqual(v());
+  const max = reduce(v(), "focus", 3);
+  expect(max).toEqual(v({ max: true, pane: "tail", tree: true }));
+  const hidden = reduce(max, "tree", 3);
+  expect(hidden).toEqual(v({ max: true, pane: "tail", tree: false }));
+  expect(reduce(hidden, "tree", 3)).toEqual(max);
+  expect(reduce(hidden, "focus", 3)).toEqual(v({ tree: false }));
 });
 
 test("reduce clamps selection, resets the scroll on a move, and toggles panes, maximise and help", () => {
@@ -65,26 +57,26 @@ test("movement scrolls the transcript within its range while it has focus", () =
 
 test("i opens the intake view, j/k move its rule, esc or i leave it", () => {
   expect(action({ name: "i" })).toBe("intake");
-  const open = reduce(v({ tree: { sel: 1, detail: false } }), "intake", 3);
-  expect(open).toEqual(v({ intake: { sel: 0 } }));
-  expect(reduce(open, "down", 3, 0, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce({ ...open, intake: { sel: 1 } }, "down", 3, 0, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce(open, "last", 3, 0, [], 0).intake).toEqual({ sel: 0 });
+  const open = reduce(v({ tree: false }), "intake", 3);
+  expect(open).toEqual(v({ tree: false, intake: { sel: 0 } }));
+  expect(reduce(open, "down", 3, 0, 2).intake).toEqual({ sel: 1 });
+  expect(reduce({ ...open, intake: { sel: 1 } }, "down", 3, 0, 2).intake).toEqual({ sel: 1 });
+  expect(reduce(open, "last", 3, 0, 0).intake).toEqual({ sel: 0 });
   expect(reduce(open, "down", 3).sel).toBe(0);
-  expect(reduce(open, "back", 3)).toEqual(v());
+  expect(reduce(open, "back", 3)).toEqual(v({ tree: false }));
   expect(reduce({ ...open, help: true }, "back", 3)).toEqual(open);
-  expect(reduce(open, "intake", 3)).toEqual(v());
-  expect(reduce(open, "tree", 3).intake).toBeUndefined();
-  expect(reduce(open, "focus", 3, 4, [], 2)).toEqual(open);
+  expect(reduce(open, "intake", 3)).toEqual(v({ tree: false }));
+  expect(reduce(open, "tree", 3)).toEqual(open);
+  expect(reduce(open, "focus", 3, 4, 2)).toEqual(open);
   const e = "acme/web:errs";
-  const detail = reduce({ ...open, help: true }, "focus", 3, 4, [], 2, e);
+  const detail = reduce({ ...open, help: true }, "focus", 3, 4, 2, e);
   expect(detail).toEqual({ ...open, intake: { sel: 0, detail: 0, of: e } });
-  expect(reduce(detail, "down", 3, 4, [], 2, e).intake?.detail).toBe(1);
-  expect(reduce({ ...detail, intake: { sel: 0, detail: 4, of: e } }, "down", 3, 4, [], 2, e).intake?.detail).toBe(4);
-  expect(reduce(detail, "up", 3, 4, [], 2, e).intake?.detail).toBe(0);
-  expect(reduce(detail, "last", 3, 4, [], 2, e).intake?.detail).toBe(4);
-  expect(reduce(detail, "back", 3, 4, [], 2, e)).toEqual(open);
-  expect(reduce(detail, "focus", 3, 4, [], 2, e)).toEqual(open);
+  expect(reduce(detail, "down", 3, 4, 2, e).intake?.detail).toBe(1);
+  expect(reduce({ ...detail, intake: { sel: 0, detail: 4, of: e } }, "down", 3, 4, 2, e).intake?.detail).toBe(4);
+  expect(reduce(detail, "up", 3, 4, 2, e).intake?.detail).toBe(0);
+  expect(reduce(detail, "last", 3, 4, 2, e).intake?.detail).toBe(4);
+  expect(reduce(detail, "back", 3, 4, 2, e)).toEqual(open);
+  expect(reduce(detail, "focus", 3, 4, 2, e)).toEqual(open);
 });
 
 test("an intake detail closes once its rule's error clears or another rule is selected, so j/k select again", () => {
@@ -92,8 +84,8 @@ test("an intake detail closes once its rule's error clears or another rule is se
   expect(settled(detail, undefined)).toEqual(v({ intake: { sel: 0 } }));
   expect(settled(detail, "acme/web:deps")).toEqual(v({ intake: { sel: 0 } }));
   expect(settled(detail, "acme/web:errs")).toBe(detail);
-  expect(reduce(detail, "down", 3, 4, [], 2).intake).toEqual({ sel: 1 });
-  expect(reduce(v({ intake: { sel: 7 } }), "up", 3, 0, [], 3).intake).toEqual({ sel: 1 });
+  expect(reduce(detail, "down", 3, 4, 2).intake).toEqual({ sel: 1 });
+  expect(reduce(v({ intake: { sel: 7 } }), "up", 3, 0, 3).intake).toEqual({ sel: 1 });
 });
 
 test("reselect follows the ticket across refreshes, else clamps", () => {
@@ -103,15 +95,12 @@ test("reselect follows the ticket across refreshes, else clamps", () => {
   expect(reselect(undefined, [], 3)).toBe(0);
 });
 
-test("refresh keeps the selected ticket's scroll and tree, and resets both when it changes", () => {
+test("refresh keeps the selected ticket's scroll and tree flag, and resets scroll when it changes", () => {
   const rs = [row({ id: "A" }), row({ id: "B" }), row({ id: "C" })];
-  const gone = refreshed(v({ sel: 1, back: 3 }), rs, [rs[0]!, rs[2]!]);
+  const gone = refreshed(v({ sel: 1, back: 3, tree: false }), rs, [rs[0]!, rs[2]!]);
   expect(gone.rs.map((r) => r.id)).toEqual(["A", "C"]);
-  expect(gone.view).toEqual(v({ sel: 1, back: 0 }));
-  expect(refreshed(v({ sel: 1, back: 3 }), rs, [row({ id: "0" }), ...rs]).view).toEqual(v({ sel: 2, back: 3 }));
-  const fewer = row({ id: "B", phases: { done: 0, total: 1, items: [{ key: "a", title: "Do a", status: "todo", startedAt: null, endedAt: null }] } });
-  expect(refreshed(v({ sel: 1, tree: { sel: 3, detail: true } }), rs, [rs[0]!, fewer, rs[2]!]).view.tree).toEqual({ sel: 1, detail: true });
-  expect(refreshed(v({ sel: 1, tree: { sel: 2, detail: true } }), rs, [rs[0]!, rs[2]!]).view.tree).toEqual({ sel: 0, detail: false });
+  expect(gone.view).toEqual(v({ sel: 1, back: 0, tree: false }));
+  expect(refreshed(v({ sel: 1, back: 3, tree: false }), rs, [row({ id: "0" }), ...rs]).view).toEqual(v({ sel: 2, back: 3, tree: false }));
 });
 
 test("attach targets the window id, switches inside tmux and suspends outside", () => {
@@ -181,7 +170,7 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "tender.json"), JSON.stringify({ host: "box", workspaceRoot: join(dir, "ws"), defaults: { sandbox: "nono" }, repos: ["acme/web"], hub: { sources: [{ name: "gh", tracker: "github" }] }, runner: { tmuxSession: "tendertest-none" } }));
     const cmd = `NO_COLOR= HOME=${dir} PATH=${dir}/bin:$PATH ${process.execPath} ${join(repo, "tender.ts")} watch --config ${dir}/tender.json; echo EXIT=$? > ${dir}/out; stty -a >> ${dir}/out; sleep 30`;
-    expect(tmux("new-session", "-d", "-x", "80", "-y", "20", cmd).exitCode).toBe(0);
+    expect(tmux("new-session", "-d", "-x", "80", "-y", "24", cmd).exitCode).toBe(0);
     const pane = () => tmux("capture-pane", "-p").stdout.toString();
     const until = async (ok: () => boolean) => {
       for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(50);
@@ -195,21 +184,21 @@ test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a 
     expect(await until(() => /▌. PER-2\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
     expect(pane()).toMatch(/│ . PER-1\s+process gone\s+acme\/web/);
     tmux("send-keys", "t");
-    expect(await until(() => pane().includes("Tab ticket"))).toBe(true);
+    await Bun.sleep(150);
+    expect(pane()).toMatch(/▌. PER-2\s+process gone\s+acme\/web/);
+    expect(pane().split("\n").at(-1)).not.toContain("t tree");
+    tmux("send-keys", "Enter");
+    expect(await until(() => pane().includes("t tree") && pane().includes("Verify behavior") && pane().includes("◐ Active"))).toBe(true);
     expect(pane()).toContain("PER-2");
-    expect(pane()).toContain("Verify behavior");
-    tmux("send-keys", "Down", "Left", "Enter");
-    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
-    expect(pane()).toContain("[Enter Close]");
-    tmux("send-keys", "Right");
-    expect(await until(() => pane().includes("phase · review · Todo"))).toBe(true);
-    tmux("send-keys", "Left");
-    expect(await until(() => pane().includes("phase · verify · Active"))).toBe(true);
-    tmux("send-keys", "Enter", "Tab");
-    expect(await until(() => pane().includes("PER-1 · acme/web"))).toBe(true);
-    expect(pane()).not.toContain("[Enter Close]");
+    expect(pane()).toContain("Review result");
+    expect(pane()).not.toContain("PHASES");
     tmux("send-keys", "t");
-    expect(await until(() => /▌. PER-1\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
+    expect(await until(() => pane().includes("PHASES") && !pane().includes("◐ Active"))).toBe(true);
+    expect(pane()).toContain("Verify behavior");
+    tmux("send-keys", "t");
+    expect(await until(() => pane().includes("◐ Active") && !pane().includes("PHASES"))).toBe(true);
+    tmux("send-keys", "Escape");
+    expect(await until(() => /▌. PER-2\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
     const restored = async (status: string) => {
       expect(await until(() => out().includes("icanon"))).toBe(true);
       expect(out()).toStartWith(status);
@@ -264,15 +253,239 @@ test("installed walks up to a hoisted node_modules without resolving the package
   }
 });
 
-test("the frame clock runs only for a live ticket in the focused tree, and never with TENDER_MOTION=off", () => {
-  const tree = v({ tree: { sel: 0, detail: false } });
-  expect(animates(tree, row(), true, {})).toBe(true);
-  expect(animates(tree, row({ state: "waiting" }), true, {})).toBe(true);
-  expect(animates(tree, row({ state: "idle" }), true, {})).toBe(false);
-  expect(animates(tree, row({ state: "unknown" }), true, {})).toBe(false);
-  expect(animates(tree, undefined, true, {})).toBe(false);
-  expect(animates(tree, row(), true, { TENDER_MOTION: "off" })).toBe(false);
-  expect(animates(tree, row(), false, {})).toBe(false);
-  expect(animates({ ...tree, help: true }, row(), true, {})).toBe(false);
+test("the frame clock runs only for a live ticket with phases in a focused maximised view with the tree shown, and never with TENDER_MOTION=off", () => {
+  const max = v({ max: true, tree: true });
+  expect(animates(max, row(), true, {})).toBe(true);
+  expect(animates(max, row({ state: "waiting" }), true, {})).toBe(true);
+  expect(animates(max, row({ state: "question" }), true, {})).toBe(true);
+  expect(animates(max, row({ state: "idle" }), true, {})).toBe(false);
+  expect(animates(max, row({ state: "unknown" }), true, {})).toBe(false);
+  expect(animates(max, row({ phases: null }), true, {})).toBe(false);
+  expect(animates(max, row({ phases: { done: 0, total: 0, items: [] } }), true, {})).toBe(false);
+  expect(animates(max, undefined, true, {})).toBe(false);
+  expect(animates(max, row(), true, { TENDER_MOTION: "off" })).toBe(false);
+  expect(animates(max, row(), false, {})).toBe(false);
+  expect(animates({ ...max, help: true }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, tree: false }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, team: { sel: 0 } }, row(), true, {})).toBe(false);
+  expect(animates({ ...max, intake: { sel: 0 } }, row(), true, {})).toBe(false);
   expect(animates(v(), row(), true, {})).toBe(false);
+});
+
+test("copy calls copyToClipboardOSC52 and flashes the count or unsupported message, skipping empty strings", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  const fake = (ok: boolean) => ({
+    copyToClipboardOSC52: (t: string) => {
+      seen.push(t);
+      return ok;
+    },
+  });
+  expect(copy(fake(true), "hello", (m) => said.push(m))).toBe(true);
+  expect(copy(fake(true), "x", (m) => said.push(m))).toBe(true);
+  expect(copy(fake(false), "hello", (m) => said.push(m))).toBe(false);
+  expect(
+    copy(
+      {
+        copyToClipboardOSC52: () => {
+          throw new Error("InvalidPhase");
+        },
+      },
+      "hello",
+      (m) => said.push(m),
+    ),
+  ).toBe(false);
+  expect(copy(fake(true), "", (m) => said.push(m))).toBe(false);
+  expect(seen).toEqual(["hello", "x", "hello"]);
+  expect(said).toEqual(["copied 5 chars", "copied 1 char", "copy not supported by this terminal", "copy failed"]);
+});
+
+test("copyTicket copies ID, PR URL, branch and worktree via copy and flashes when missing or unsupported", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  let allow = true;
+  const fake = { copyToClipboardOSC52: (t: string) => (seen.push(t), allow) };
+  const say = (m: string) => void said.push(m);
+  const r = row({ id: "PER-1", pr: "https://github.com/acme/web/pull/4" });
+  const wt = "/home/u/ws/acme/web/PER-1";
+
+  expect(copyTicket(fake, "copyId", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyPr", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyBranch", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyWorktree", r, wt, say)).toBe(true);
+  expect(copyTicket(fake, "copyPr", row({ id: "PER-2", pr: null }), wt, say)).toBe(false);
+  expect(copyTicket(fake, "copyWorktree", r, "", say)).toBe(false);
+  expect(copyTicket(fake, "copyId", undefined, "", say)).toBe(false);
+  allow = false;
+  expect(copyTicket(fake, "copyId", r, wt, say)).toBe(false);
+
+  expect(seen).toEqual(["PER-1", "https://github.com/acme/web/pull/4", "agent/PER-1", wt, "PER-1"]);
+  expect(said).toEqual([
+    "copied 5 chars",
+    "copied 34 chars",
+    "copied 11 chars",
+    `copied ${wt.length} chars`,
+    "no PR for this ticket",
+    "no worktree for this ticket",
+    "no ticket selected",
+    "copy not supported by this terminal",
+  ]);
+});
+
+test("cleanSelection strips box side borders and padding while preserving wrapped indentation", () => {
+  expect(cleanSelection("First transcript line   ")).toBe("First transcript line");
+  expect(cleanSelection("│ 11:58:01 say    hello world   │")).toBe("11:58:01 say    hello world");
+  expect(cleanSelection("table │ a │ b │", { left0: false, rightLast: false })).toBe("table │ a │ b │");
+  expect(cleanSelection("│ table │ a │ b │", { left0: true, rightLast: false })).toBe("table │ a │ b │");
+  expect(cleanSelection("table │ a │ b │   │", { left0: false, rightLast: true })).toBe("table │ a │ b │");
+  expect(
+    cleanSelection(
+      [
+        "First line with URL https://example.com   │",
+        "│ 11:58:02 Bash   git status              │",
+        "│                 wrapped continuation    │",
+        "│                                         │",
+        "│ 11:58:03 say    after blank             │",
+        "│                                         │",
+      ].join("\n"),
+    ),
+  ).toBe(["First line with URL https://example.com", "11:58:02 Bash   git status", "                wrapped continuation", "", "11:58:03 say    after blank"].join("\n"));
+  expect(cleanSelection("│   │\n│   │")).toBe("");
+});
+
+test("copySelection copies finished non-empty selections only in the maximised view", () => {
+  const seen: string[] = [];
+  const said: string[] = [];
+  const fake = { copyToClipboardOSC52: (t: string) => (seen.push(t), true) };
+  const sel = (text: string, isDragging = false) => ({ isDragging, getSelectedText: () => text });
+  const max = v({ max: true, pane: "tail" });
+
+  expect(copySelection(fake, max, sel("│ hello │"), (m) => said.push(m))).toBe(true);
+  expect(copySelection(fake, max, sel("hello", true), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, max, sel("│   │"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, max, null, (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, v(), sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, help: true }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, team: { sel: 0 } }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(copySelection(fake, { ...max, intake: { sel: 0 } }, sel("hello"), (m) => said.push(m))).toBe(false);
+  expect(seen).toEqual(["hello"]);
+  expect(said).toEqual(["copied 5 chars"]);
+});
+
+test("mouse drag over rendered transcript rows copies in maximised view, freezes mid-drag redraws, and ignores list layout", async () => {
+  const P = palette();
+  const baseEvents = [
+    "11:58:01 say    First transcript line https://example.com/a",
+    "11:58:02 Bash   git status --short",
+    "11:58:03 say    table │ a │ b │",
+  ];
+  const makeModel = (max: boolean, events = baseEvents): Model => ({
+    rs: [row({ id: "PER-1" }), row({ id: "PER-2", state: "idle" })],
+    sel: 0,
+    pane: max ? "tail" : "list",
+    max,
+    tree: true,
+    help: false,
+    back: 0,
+    host: "box",
+    at: "12:00:00",
+    every: 2,
+    msg: "",
+    events,
+    empty: "no transcript yet",
+    ctx: { now: Date.UTC(2026, 0, 1, 12, 0), home: "/home/u", wt: "/home/u/ws/acme/web/PER-1" },
+  });
+  const styled = (l: Line) =>
+    new StyledText(
+      l.map((x) => ({
+        __isChunk: true as const,
+        text: x.t,
+        fg: x.fg ? RGBA.fromHex(x.fg) : undefined,
+        bg: x.bg ? RGBA.fromHex(x.bg) : undefined,
+        attributes: (x.b ? A.BOLD : 0) | (x.d ? A.DIM : 0) | (x.u ? A.UNDERLINE : 0) | (x.r ? A.INVERSE : 0),
+      })),
+    );
+
+  const run = async (width: number, height: number, max: boolean) => {
+    const { renderer, mockMouse, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width, height });
+    try {
+      renderer.root.flexDirection = "column";
+      const pool: TextRenderable[] = [];
+      const shown = new WeakMap<object, string>();
+      const addLine = (i: number) => {
+        const t = new TextRenderable(renderer, { id: `line-${i}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
+        renderer.root.add(t);
+        return t;
+      };
+      const drawModel = (events = baseEvents) => syncLines(renderer, pool, shown, screen(makeModel(max, events), width, height, P).lines, addLine, styled);
+      expect(drawModel()).toBe(true);
+      await renderOnce();
+      const rows = captureCharFrame().split("\n");
+      const r1 = rows.findIndex((r) => r.includes("11:58:01"));
+      const r2 = rows.findIndex((r) => r.includes("11:58:02"));
+      const r3 = rows.findIndex((r) => r.includes("11:58:03"));
+      const copied: string[] = [];
+      const said: string[] = [];
+      let allow = true;
+      const clip = { copyToClipboardOSC52: (t: string) => (copied.push(t), allow), width: renderer.width };
+      const view = v({ max, pane: max ? "tail" : "list" });
+      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m)));
+
+      const x0 = rows[r1]!.indexOf("First");
+      await mockMouse.drag(x0, r1, x0 + "First transcript line".length - 1, r1);
+      await renderOnce();
+
+      renderer.clearSelection();
+      const x1 = rows[r1]!.indexOf("11:58:01");
+      const x2 = rows[r2]!.indexOf("--short") + "--short".length - 1;
+      await mockMouse.drag(x1, r1, x2, r2);
+      await renderOnce();
+
+      renderer.clearSelection();
+      const xt = rows[r3]!.indexOf("table");
+      await mockMouse.drag(xt, r3, xt + "table │ a │ b │".length - 1, r3);
+      await renderOnce();
+
+      renderer.clearSelection();
+      await mockMouse.pressDown(x1, r1);
+      await mockMouse.moveTo(x2, r2);
+      const later = [...baseEvents, ...Array.from({ length: 12 }, (_, i) => `11:59:${String(i).padStart(2, "0")} say    NEW EVENT ${i}`)];
+      expect(drawModel(later)).toBe(false);
+      await mockMouse.release(x2, r2);
+      await renderOnce();
+      expect(drawModel(later)).toBe(true);
+      await renderOnce();
+      expect(captureCharFrame()).toContain("NEW EVENT 11");
+
+      renderer.clearSelection();
+      allow = false;
+      const updated = captureCharFrame().split("\n");
+      const rNew = updated.findIndex((r) => r.includes("NEW EVENT 11"));
+      const xn = updated[rNew]!.indexOf("NEW");
+      await mockMouse.drag(xn, rNew, xn + 2, rNew);
+      await renderOnce();
+
+      renderer.clearSelection();
+      await mockMouse.click(xn, rNew);
+      await renderOnce();
+
+      return { copied, said };
+    } finally {
+      await dispose();
+    }
+  };
+
+  const maxRes = await run(80, 24, true);
+  expect(maxRes.copied).toEqual([
+    "First transcript line",
+    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+    "table │ a │ b │",
+    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+    "NEW",
+  ]);
+  expect(maxRes.said).toEqual(["copied 21 chars", "copied 94 chars", "copied 15 chars", "copied 94 chars", "copy not supported by this terminal"]);
+
+  const wideRes = await run(120, 40, false);
+  expect(wideRes.copied).toEqual([]);
+  expect(wideRes.said).toEqual([]);
 });

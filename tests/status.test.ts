@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
+import { codexHome } from "../src/agents/codex";
 import type { State } from "../src/session/state";
 import { agentLogins, authLines, authWord, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
@@ -335,4 +336,37 @@ test("status --json carries each phase's startedAt and endedAt from <ID>.phase-t
     ],
   });
   expect(JSON.parse(JSON.stringify([r1, r2]))).toEqual([r1, r2]);
+});
+
+test("rows populates failure from local claude and codex transcripts, clears it after recovery, and round-trips JSON", () => {
+  for (const id of ["PER-1", "PER-2", "PER-3", "PER-4"]) worktree(id);
+  for (const id of ["PER-1", "PER-2", "PER-3", "PER-4"]) at(join(dir(), `${id}.sh`), T - 600);
+  const ts = new Date((T - 60) * 1000).toISOString();
+  const apiErr = JSON.stringify({ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: ts, message: { content: [{ type: "text", text: "You've hit your session limit" }] } });
+  const okSay = JSON.stringify({ type: "assistant", timestamp: ts, message: { content: [{ type: "text", text: "resumed" }] } });
+  claudeFile(join(dir(), "PER-1"), "s.jsonl", apiErr);
+  claudeFile(join(dir(), "PER-2"), "s.jsonl", apiErr, okSay);
+
+  writeFileSync(join(dir(), "PER-3.agent"), "codex");
+  const wt3 = join(dir(), "PER-3");
+  const sd = join(codexHome(wt3), "sessions/2026/11/12");
+  mkdirSync(sd, { recursive: true });
+  writeFileSync(
+    join(sd, "rollout.jsonl"),
+    [
+      JSON.stringify({ type: "session_meta", timestamp: ts, payload: { cwd: wt3 } }),
+      JSON.stringify({ type: "event_msg", timestamp: ts, payload: { type: "task_complete", error: { codex_error_info: "usage_limit_exceeded" } } }),
+    ].join("\n") + "\n",
+  );
+
+  writeFileSync(join(dir(), "PER-4.agent"), "antigravity");
+
+  const rs = rows(config(), wins("PER-1", "PER-2", "PER-3", "PER-4"), root, T * 1000);
+  expect(rs.map((r) => [r.id, r.failure])).toEqual([
+    ["PER-1", { cause: "quota" }],
+    ["PER-2", null],
+    ["PER-3", { cause: "quota" }],
+    ["PER-4", null],
+  ]);
+  expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
 });

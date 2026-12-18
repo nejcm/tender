@@ -1,34 +1,44 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { KeyEvent } from "@opentui/core";
+import type { KeyEvent, Selection } from "@opentui/core";
+import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
-import { helpOverlay, type Line, type Pane, palette, screen, sortRows } from "./dash-view";
+import { authChip, helpOverlay, type HelpView, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
 import { forgeOf } from "../forges";
-import { type Row, reviewLimit, snapshot } from "./status";
+import type { AuthState } from "../protocol";
+import { agentLogins, type Row, reviewLimit, snapshot } from "./status";
 import { follower } from "./tail";
-import { clean } from "../util";
-import { ticketTree, treeFit, treeLive, treeMove, treeScreen, type TreeSelection } from "./tree";
+import { agentBranch, clean } from "../util";
+import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "attach" | "open" | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "filter" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export interface Filter {
+  text: string;
+  editing: boolean;
+}
 export interface View {
   sel: number;
   pane: Pane;
   max: boolean;
+  tree: boolean;
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
-  tree?: TreeSelection;
+  /** Transcript events appended while scrolled back (`back > 0`). */
+  unseen?: number;
+  filter?: Filter;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
   /** The selected row while the team view is open. */
   team?: { sel: number };
 }
 
-const KEYS = new Map<string, Action>([
+export const KEYS: ReadonlyMap<string, Action> = new Map<string, Action>([
   ["j", "down"],
   ["down", "down"],
   ["k", "up"],
@@ -42,8 +52,13 @@ const KEYS = new Map<string, Action>([
   ["linefeed", "focus"],
   ["tab", "tab"],
   ["escape", "back"],
+  ["/", "filter"],
   ["a", "attach"],
   ["o", "open"],
+  ["y", "copyId"],
+  ["u", "copyPr"],
+  ["b", "copyBranch"],
+  ["p", "copyWorktree"],
   ["r", "refresh"],
   ["?", "help"],
   ["q", "quit"],
@@ -60,13 +75,12 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
 /** `v` without an intake detail that no longer matches `errored`, the selected rule's id while it has an error. */
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
-/** Applies `a` on `n` tickets, laid-out `cards`, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
-export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards: ReturnType<typeof treeFit>["cards"] = [], rules = 0, errored?: string): View {
+/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
+export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string): View {
   v = settled(v, errored);
   const last = Math.max(0, n - 1);
-  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, tree: undefined, team: undefined };
-  if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, tree: undefined, intake: undefined };
-  if (a === "tree") return { ...v, tree: v.tree ? undefined : { sel: 0, detail: false }, intake: undefined, team: undefined, pane: "list", max: false, back: 0 };
+  if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, team: undefined };
+  if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, intake: undefined };
   if (v.team) {
     const pick = (sel: number) => ({ ...v, team: { sel: Math.max(0, Math.min(rules - 1, sel)) } });
     const cur = Math.min(v.team.sel, rules - 1);
@@ -85,7 +99,9 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     if (a === "up") return to(d - 1);
     if (a === "first") return to(0);
     if (a === "last") return to(maxBack);
-    if (a === "focus" || a === "back" || a === "left") return { ...v, intake: { sel: v.intake.sel } };
+    if (a === "back" || a === "left") return v.help ? { ...v, help: false } : { ...v, intake: { sel: v.intake.sel } };
+    if (a === "focus") return { ...v, help: false, intake: { sel: v.intake.sel } };
+    if (a === "help") return { ...v, help: !v.help };
     return v;
   }
   if (v.intake) {
@@ -101,23 +117,16 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
     if (a === "help") return { ...v, help: !v.help };
     return v;
   }
-  if (v.tree) {
-    const t = v.tree;
-    const moveNode = (sel: number) => ({ ...v, tree: { ...t, sel: Math.max(0, Math.min(cards.length - 1, sel)) } });
-    if (a === "down" || a === "right" || a === "up" || a === "left") return moveNode(treeMove(cards, t.sel, a));
-    if (a === "first") return moveNode(0);
-    if (a === "last") return moveNode(cards.length - 1);
-    if (a === "focus") return { ...v, tree: { ...t, detail: !t.detail } };
-    if (a === "tab" || a === "prev") return { ...v, sel: n ? (v.sel + (a === "tab" ? 1 : n - 1)) % n : 0, tree: { sel: 0, detail: false } };
-    if (a === "back") return v.help ? { ...v, help: false } : { ...v, tree: t.detail ? { ...t, detail: false } : undefined };
-    if (a === "help") return { ...v, help: !v.help };
-    return v;
-  }
+  if (a === "tree") return v.max ? { ...v, tree: !v.tree } : v;
+  if (a === "filter") return v.max || v.help ? v : { ...v, pane: "list", filter: { text: v.filter?.text ?? "", editing: true } };
   const move = (i: number) => {
     const sel = Math.max(0, Math.min(last, i));
-    return sel === v.sel ? v : { ...v, sel, back: 0 };
+    return sel === v.sel ? v : { ...v, sel, back: 0, unseen: undefined };
   };
-  const scrollTo = (b: number) => ({ ...v, back: Math.max(0, Math.min(maxBack, b)) });
+  const scrollTo = (b: number) => {
+    const back = Math.max(0, Math.min(maxBack, b));
+    return { ...v, back, unseen: back ? v.unseen : undefined };
+  };
   const tail = v.pane === "tail";
   if (a === "down") return tail ? scrollTo(v.back - 1) : move(v.sel + 1);
   if (a === "up") return tail ? scrollTo(v.back + 1) : move(v.sel - 1);
@@ -127,13 +136,15 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, cards:
   if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail" };
   if (a === "right") return v.max ? v : { ...v, pane: "tail" };
   if (a === "left") return { ...v, max: false, pane: "list" };
-  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v;
+  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v.filter ? { ...v, filter: undefined } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
 }
 
-/** Keys that act on the selected ticket, which the team view hides. */
-export const inert = (v: View, a: Action) => !!v.team && (a === "attach" || a === "open");
+const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree", "filter"]);
+
+/** Keys that act on the selected ticket, which the team and intake views hide. */
+export const inert = (v: View, a: Action) => !!(v.team || v.intake) && TICKET_ACTIONS.has(a);
 
 type TeamView = Team | { error: string };
 
@@ -161,8 +172,9 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
   return { open: () => (reset(true), load()), close: () => reset(false), tick: load };
 }
 
-/** Whether the tree's frame clock runs: tree shown, help closed, terminal focused, motion on and the ticket live. */
-export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) => !!v.tree && !v.help && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r);
+/** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
+export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
+  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r) && hasPhases(r);
 
 const key = (r: Row | undefined) => (r ? `${r.repo}/${r.id}` : undefined);
 
@@ -172,20 +184,61 @@ export function reselect(prev: string | undefined, next: Row[], sel: number) {
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
-// The tree steps through tickets with Tab, so a state change must not reshuffle them under it.
-const keepOrder = (old: Row[], next: Row[]) => {
-  const at = new Map(old.map((r, i) => [key(r), i]));
-  return next.map((r, i) => ({ r, k: at.get(key(r)) ?? old.length + i })).sort((a, b) => a.k - b.k).map((x) => x.r);
+/** Tickets whose ID, repo or agent contain `text` (case-insensitive substring); empty text returns `rs`. */
+export function filtered(rs: Row[], text?: string): Row[] {
+  const q = text?.toLowerCase() ?? "";
+  if (!q) return rs;
+  return rs.filter((r) => r.id.toLowerCase().includes(q) || r.repo.toLowerCase().includes(q) || r.agent.toLowerCase().includes(q));
+}
+
+export interface KeyLike {
+  name: string;
+  sequence?: string;
+  shift?: boolean;
+  ctrl?: boolean;
+  meta?: boolean;
+}
+
+const printable = (k: KeyLike): string | undefined => {
+  if (k.ctrl || k.meta) return undefined;
+  if (k.name === "space") return " ";
+  if (k.sequence && [...k.sequence].length === 1 && !/[\x00-\x1f\x7f-\x9f]/.test(k.sequence)) return k.sequence;
+  if ([...k.name].length === 1 && !/[\x00-\x1f\x7f-\x9f]/.test(k.name)) return k.shift && k.name >= "a" && k.name <= "z" ? k.name.toUpperCase() : k.name;
+  return undefined;
 };
 
-/** `next` sorted (kept in place while the tree is open) and reselected; a changed ticket resets scroll and tree like a manual selection change. */
+/** Keeps the previously selected ticket in `rs` after a filter change, resetting scroll if it changes. */
+export function reselectFilter(v: View, next: View, rs: Row[]): View {
+  const before = filtered(rs, v.filter?.text);
+  const after = filtered(rs, next.filter?.text);
+  const prev = key(before[v.sel]);
+  const sel = reselect(prev, after, v.sel);
+  const same = prev === key(after[sel]);
+  return { ...next, sel, back: same ? next.back : 0, unseen: same ? next.unseen : undefined };
+}
+
+/** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
+export function filterKey(v: View, k: KeyLike, rs: Row[]): View {
+  if (!v.filter?.editing) return v;
+  if (k.name === "escape") return reselectFilter(v, { ...v, filter: undefined }, rs);
+  if (k.name === "return" || k.name === "linefeed") return { ...v, filter: v.filter.text ? { text: v.filter.text, editing: false } : undefined };
+  if (k.name === "backspace") {
+    const text = [...v.filter.text].slice(0, -1).join("");
+    return text === v.filter.text ? v : reselectFilter(v, { ...v, filter: { text, editing: true } }, rs);
+  }
+  const ch = printable(k);
+  if (!ch) return v;
+  return reselectFilter(v, { ...v, filter: { text: v.filter.text + ch, editing: true } }, rs);
+}
+
+/** `next` sorted and reselected; a changed ticket resets scroll like a manual selection change. */
 export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: View } {
-  const prev = key(rs[v.sel]);
-  const sorted = v.tree ? keepOrder(rs, sortRows(next)) : sortRows(next);
-  const sel = reselect(prev, sorted, v.sel);
-  const same = prev === key(sorted[sel]);
-  const tree = v.tree && (same ? { ...v.tree, sel: Math.min(v.tree.sel, sorted[sel]?.phases?.items.length ?? 0) } : { sel: 0, detail: false });
-  return { rs: sorted, view: { ...v, sel, tree, back: same ? v.back : 0 } };
+  const prev = key(filtered(rs, v.filter?.text)[v.sel]);
+  const sorted = sortRows(next);
+  const listed = filtered(sorted, v.filter?.text);
+  const sel = reselect(prev, listed, v.sel);
+  const same = prev === key(listed[sel]);
+  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0, unseen: same ? v.unseen : undefined } };
 }
 
 /** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
@@ -196,6 +249,88 @@ export function attachCmd(session: string, win: string | null, inTmux: boolean) 
 }
 
 export const openable = (url: string | null): url is string => !!url && forgeOf().isPrUrl(url);
+
+/** Copies `text` via OSC 52 and flashes the outcome; an empty string is a no-op. */
+export function copy(r: { copyToClipboardOSC52(text: string): boolean }, text: string, say: (m: string) => void): boolean {
+  if (!text) return false;
+  try {
+    const ok = r.copyToClipboardOSC52(text);
+    say(ok ? `copied ${text.length} ${text.length === 1 ? "char" : "chars"}` : "copy not supported by this terminal");
+    return ok;
+  } catch {
+    say("copy failed");
+    return false;
+  }
+}
+
+/** Copies a field of the selected ticket (`id`, PR URL, branch, or worktree path) via `copy`. */
+export function copyTicket(
+  r: { copyToClipboardOSC52(text: string): boolean },
+  a: CopyAction,
+  row: Pick<Row, "id" | "pr"> | undefined,
+  wt: string,
+  say: (m: string) => void,
+): boolean {
+  if (!row) return say("no ticket selected"), false;
+  if (a === "copyId") return copy(r, row.id, say);
+  if (a === "copyPr") return row.pr ? copy(r, row.pr, say) : (say("no PR for this ticket"), false);
+  if (a === "copyBranch") return copy(r, agentBranch(row.id), say);
+  return wt ? copy(r, wt, say) : (say("no worktree for this ticket"), false);
+}
+
+const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string }, width?: number) => {
+  if (width === undefined || !sel.anchor || !sel.focus || sel.behavior === "line") return { left0: true, rightLast: true };
+  const [a, b] = sel.anchor.y < sel.focus.y || (sel.anchor.y === sel.focus.y && sel.anchor.x <= sel.focus.x) ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
+  return { left0: a.x === 0, rightLast: b.x >= width - 1 };
+};
+
+/** Strips box side borders at box edges and trailing padding from a maximised-view mouse selection. */
+export function cleanSelection(text: string, edges = { left0: true, rightLast: true }) {
+  const lines = text.split("\n");
+  return lines
+    .map((l, i) => {
+      if (i > 0 || edges.left0) l = l.replace(/^│ ?/, "");
+      if (i < lines.length - 1 || edges.rightLast) l = l.replace(/ ?│$/, "");
+      return l.trimEnd();
+    })
+    .join("\n")
+    .replace(/^\n+|\n+$/g, "");
+}
+
+/** Copies a finished mouse selection in the maximised view; ignores drags elsewhere so mixed panes are never copied. */
+export function copySelection(
+  r: { copyToClipboardOSC52(text: string): boolean; width?: number },
+  v: View,
+  sel: { isDragging: boolean; anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string; getSelectedText(): string } | null | undefined,
+  say: (m: string) => void,
+): boolean {
+  if (!v.max || v.help || v.team || v.intake || !sel || sel.isDragging) return false;
+  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width)), say);
+}
+
+/** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */
+export function syncLines<T extends { visible: boolean; content: unknown }>(
+  r: { getSelection(): { isDragging: boolean } | null },
+  pool: T[],
+  shown: WeakMap<object, string>,
+  lines: Line[],
+  add: (i: number) => T,
+  style: (l: Line) => unknown,
+): boolean {
+  if (r.getSelection()?.isDragging) return false;
+  while (pool.length < lines.length) pool.push(add(pool.length));
+  // Lines are hidden, not removed: OpenTUI keeps removed renderables registered until destroyed.
+  pool.forEach((t, i) => {
+    const l = lines[i];
+    if (t.visible !== !!l) t.visible = !!l;
+    const k = l ? JSON.stringify(l) : "";
+    if (l && shown.get(t) !== k) {
+      shown.set(t, k);
+      t.content = style(l);
+    }
+  });
+  return true;
+}
 
 /** Wraps `fn` so a call while one is in flight is skipped (resolves false). */
 export function exclusive(fn: () => Promise<void>) {
@@ -225,6 +360,41 @@ export async function watch(o: { plain: boolean; tty: boolean; dash: () => Promi
 
 const MAX_TAIL = 500;
 
+export interface TailState {
+  path: string | null;
+  lines: string[];
+}
+
+/** Appends new transcript events to `tail`, anchoring `view.back` and counting `view.unseen` while scrolled back. */
+export function appendTail(
+  tail: TailState,
+  view: View,
+  path: string | null,
+  switched: boolean,
+  add: string[],
+  tailW: number,
+  tailH: number,
+  P: Palette = palette({ NO_COLOR: "1" }),
+  memo?: Map<string, Line[]>,
+  maxTail = MAX_TAIL,
+): { tail: TailState; view: View } {
+  // events() already clean()s every field; cleaning again would collapse its column padding.
+  if (switched) {
+    return {
+      tail: { path, lines: add.slice(-maxTail) },
+      view: view.back || view.unseen ? { ...view, back: 0, unseen: undefined } : view,
+    };
+  }
+  if (!add.length) return { tail, view };
+  const lines = [...tail.lines, ...add].slice(-maxTail);
+  if (!view.back) return { tail: { path: tail.path, lines }, view };
+  const added = tailRowCount(add, tailW, P, memo);
+  const maxBack = Math.max(0, tailRowCount(lines, tailW, P, memo) - tailH);
+  const back = Math.max(0, Math.min(maxBack, view.back + added));
+  const unseen = back > 0 ? (view.unseen ?? 0) + add.length : undefined;
+  return { tail: { path: tail.path, lines }, view: { ...view, back, unseen } };
+}
+
 const SIGNALS = new Map<NodeJS.Signals, number>([["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129], ["SIGQUIT", 131], ["SIGPIPE", 141]]);
 
 // Bun auto-installs (downloads) a bare import when no node_modules exists, so check for the package first.
@@ -235,6 +405,14 @@ export function installed(from = import.meta.dir) {
     } catch {}
     if (dirname(d) === d) return false;
   }
+}
+
+/** Full and narrow-header chip sets for the dashboard's hub, intake and local auth state. */
+export function headerChips(hub: HubView | undefined, info: IntakeInfo | undefined, auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette) {
+  return {
+    chip: [...hubChip(hub, P), ...intakeChip(info, P), ...authChip(auth, now, P)],
+    short: [...hubChip(hub, P, true), ...intakeChip(info, P, true), ...authChip(auth, now, P, true)],
+  };
 }
 
 /** Runs the OpenTUI dashboard until quit; resolves once it is on screen, rejects if OpenTUI cannot start. */
@@ -271,16 +449,19 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   for (const [sig, code] of SIGNALS) process.on(sig, () => void exit(code));
 
   let rs: Row[] = [];
-  let view: View = { sel: 0, pane: "list", max: false, help: false, back: 0 };
+  let view: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
   let maxBack = 0;
   let at = "--:--:--";
   let msg = "";
   let note: string | undefined;
   let info: IntakeInfo | undefined;
   let hub: HubView | undefined;
+  let auth: Partial<Record<AgentName, AuthState>> | undefined;
   let crew: TeamView | undefined;
   const runners = () => (crew && !("error" in crew) && hub && !("error" in hub) ? { ...crew, instances: hub.nodes } : crew);
-  let tail: { path: string | null; lines: string[] } = { path: null, lines: [] };
+  let tail: TailState = { path: null, lines: [] };
+  let tailW = 80;
+  let tailH = 20;
   const read = follower();
   const P = palette();
   const home = homedir();
@@ -289,10 +470,16 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let frame = 0;
   let focused = true;
   let held = false;
+  let deferred = false;
 
   r.root.flexDirection = "column";
   const pool: InstanceType<typeof TextRenderable>[] = [];
   const shown = new WeakMap<object, string>();
+  const addLine = (i: number) => {
+    const t = new TextRenderable(r, { id: `line-${i}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
+    r.root.add(t);
+    return t;
+  };
   const rgba = new Map<string, InstanceType<typeof RGBA>>();
   const color = (hex: string | undefined) => (hex === undefined ? undefined : rgba.get(hex) ?? rgba.set(hex, RGBA.fromHex(hex)).get(hex));
   const styled = (l: Line) =>
@@ -313,12 +500,12 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     paint();
   }
 
+  const listed = () => filtered(rs, view.filter?.text);
+
   function pump() {
-    const p = rs[view.sel]?.transcript ?? null;
+    const p = listed()[view.sel]?.transcript ?? null;
     const { switched, events: add } = read(p);
-    if (switched) tail = { path: p, lines: [] };
-    // events() already clean()s every field; cleaning again would collapse its column padding.
-    if (add.length) tail.lines = [...tail.lines, ...add].slice(-MAX_TAIL);
+    ({ tail, view } = appendTail(tail, view, p, switched, add, tailW, tailH, P, memo));
   }
 
   function paint() {
@@ -328,7 +515,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   function animate() {
-    const on = !exiting && !held && animates(view, rs[view.sel], focused);
+    const on = !exiting && !held && animates(view, listed()[view.sel], focused);
     if (on && !anim)
       anim = setInterval(() => {
         frame++;
@@ -340,36 +527,39 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     }
   }
 
+  const wtOf = (row: Row | undefined) => (row ? join(repoDir(cfg, row.repo), row.id) : "");
+
   function draw() {
     if (exiting) return;
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
-    const sel = rs[view.sel];
-    const model = { ...view, rs, host: cfg.host, at, every: interval, note, chip: [...hubChip(hub, P), ...intakeChip(info, P)], short: hubChip(hub, P, true), msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now: Date.now(), home, wt: sel ? join(repoDir(cfg, sel.repo), sel.id) : "" }, frame: motion ? frame : undefined };
-    const overlay = (lines: Line[]) => (view.help ? helpOverlay(lines, width, P) : lines);
-    const out = view.team
-      ? { lines: overlay(teamScreen(runners(), view.team.sel, msg, Date.now(), width, height, P)), maxBack: 0 }
-      : view.intake
-      ? ((o) => ({ ...o, lines: overlay(o.lines) }))(intakeScreen(info, view.intake.sel, msg, Date.now(), width, height, P, view.intake.detail))
-      : view.tree
-        ? treeScreen(model, width, height, P, view.tree)
-        : screen(model, width, height, P, memo);
-    maxBack = out.maxBack;
-    while (pool.length < out.lines.length) {
-      const t = new TextRenderable(r, { id: `line-${pool.length}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
-      pool.push(t);
-      r.root.add(t);
+    const rows = listed();
+    const sel = rows[view.sel];
+    const now = Date.now();
+    const { chip, short } = headerChips(hub, info, auth, now, P);
+    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip, short, msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
+    const overlay = (lines: Line[], which: HelpView) => (view.help ? helpOverlay(lines, width, P, which, msg) : lines);
+    let lines: Line[];
+    if (view.team) {
+      lines = overlay(teamScreen(runners(), view.team.sel, msg, now, width, height, P), "team");
+      maxBack = 0;
+    } else if (view.intake) {
+      const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail);
+      lines = overlay(o.lines, "intake");
+      maxBack = o.maxBack;
+    } else {
+      const o = screen(model, width, height, P, memo);
+      lines = o.lines;
+      maxBack = o.maxBack;
+      tailW = o.tailW;
+      tailH = o.tailH;
+      if (view.back > o.maxBack) view = { ...view, back: o.maxBack, unseen: o.maxBack ? view.unseen : undefined };
     }
-    // Lines are hidden, not removed: OpenTUI keeps removed renderables registered until destroyed.
-    pool.forEach((t, i) => {
-      const l = out.lines[i];
-      if (t.visible !== !!l) t.visible = !!l;
-      const k = l ? JSON.stringify(l) : "";
-      if (l && shown.get(t) !== k) {
-        shown.set(t, k);
-        t.content = styled(l);
-      }
-    });
+    if (!syncLines(r, pool, shown, lines, addLine, styled)) {
+      deferred = true;
+      return;
+    }
+    deferred = false;
     animate();
   }
 
@@ -381,6 +571,13 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
       if (node) hub = await hubStatus(io, node, inProc);
+      const heard = !!hub && !("error" in hub);
+      if (hub && !("error" in hub)) hearHub(hub.logins);
+      try {
+        auth = cfg.runner ? agentLogins(cfg, io.home, undefined, heard) : undefined;
+      } catch {
+        auth = undefined;
+      }
       view = settled(view, errorOf(info, view.intake?.sel ?? 0));
     } catch (e) {
       say(`refresh failed: ${(e as Error).message}`);
@@ -396,7 +593,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));
 
   async function attach() {
-    const row = rs[view.sel];
+    const row = listed()[view.sel];
     if (!row) return say("no ticket selected");
     const cmd = attachCmd(cfg.tmuxSession, row.window, !!process.env.TMUX);
     if (!cmd) return say(`${clean(row.id)} has no tmux window`);
@@ -429,7 +626,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   function open() {
-    const url = rs[view.sel]?.pr ?? null;
+    const url = listed()[view.sel]?.pr ?? null;
     if (!openable(url)) return say("no PR for this ticket");
     try {
       Bun.spawn(["xdg-open", url], { stdio: ["ignore", "ignore", "ignore"], detached: true }).unref();
@@ -440,20 +637,24 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   r.keyInput.on("keypress", (k: KeyEvent) => {
+    if (view.filter?.editing) {
+      view = filterKey(view, k, rs);
+      paint();
+      return;
+    }
     const a = action(k);
     if (!a) return;
     if (a === "quit") return void exit(0);
-    if (inert(view, a)) return say("a and o act on tickets; leave the team view first");
+    if (inert(view, a)) return say(`ticket keys do nothing here; leave the ${view.team ? "team" : "intake"} view first`);
     if (a === "attach") return void attach();
     if (a === "open") return open();
+    const visible = listed();
+    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, visible[view.sel], wtOf(visible[view.sel]), say);
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
-    const row = rs[view.sel];
-    const cards = view.tree && row ? treeFit(ticketTree(row), r.width).cards : [];
-    const wasTree = !!view.tree;
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
-    view = reduce(view, a, rs.length, maxBack, cards, rows, errorOf(info, view.intake?.sel ?? 0));
-    if (wasTree && !view.tree) ({ rs, view } = refreshed(view, rs, rs));
+    const next = reduce(view, a, visible.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0));
+    view = next.filter?.text !== view.filter?.text ? reselectFilter(view, next, rs) : next;
     if (view.team && !wasTeam) void crewPane.open();
     if (wasTeam && !view.team) {
       crewPane.close();
@@ -465,6 +666,11 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   r.on("resize", paint);
   r.on("focus", () => ((focused = true), draw()));
   r.on("blur", () => ((focused = false), draw()));
+  r.on("selection", (sel: Selection) => {
+    if (exiting || held) return;
+    copySelection(r, view, sel, say);
+    if (deferred) paint();
+  });
 
   paint();
   startTimer();

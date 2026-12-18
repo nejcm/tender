@@ -159,10 +159,17 @@ test("chip: next run, errors or a stalled timer in warn; dropped before the cloc
   expect(text(intakeChip({ ...ok, timer: "late" }, C))).toBe(" intake timer? ");
   expect(intakeChip(undefined, C)).toEqual([]);
   for (const n of [160, 60, 30]) {
-    const top = text(header([], "box", "12:00:00", 2, n, C, undefined, intakeChip(ok, C)));
+    const top = text(header([], "box", "12:00:00", 2, n, C, undefined, intakeChip(ok, C), intakeChip(ok, C, true)));
     expect(Bun.stringWidth(top)).toBe(n);
     expect(top.includes("intake")).toBe(n === 160);
   }
+  expect(text(intakeChip(ok, C, true))).toBe("");
+  expect(text(intakeChip(INFO, C, true))).toBe(" intake ✕1 ");
+  expect(text(intakeChip({ ...ok, timer: "late" }, C, true))).toBe(" intake timer? ");
+  const narrowErr = text(header([], "box", "12:00:00", 2, 80, C, undefined, intakeChip(INFO, C), intakeChip(INFO, C, true)));
+  expect(Bun.stringWidth(narrowErr)).toBe(80);
+  expect(narrowErr).toContain("intake ✕1");
+  expect(narrowErr).toContain("12:00:00");
 });
 
 test("review: a named-rule run's .intake.lock is no heartbeat; render-path git never lazy-fetches", async () => {
@@ -267,4 +274,74 @@ test("review 4: rule labels are pairwise distinct at every width, lines stay n c
       expect(rows.map((l) => l.slice(w + 1))).toEqual(plain.slice(head + 1, head + 1 + rules.length).map((l) => l.slice(w + 1)));
     }
   }
+});
+
+test("intake empty and error states say what is missing and what to do at 80 and 200 columns", () => {
+  for (const w of [80, 200]) {
+    const absent = scr(undefined, 0, "", NOW, w, 14, C).map(text);
+    for (const l of absent) expect(Bun.stringWidth(l)).toBe(w);
+    expect(absent.join("\n")).toContain("no intake in tender.json");
+    expect(absent.join("\n")).toContain("hub.intake.enabled");
+
+    const empty = scr({ ...INFO, rules: [], errors: 0 }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of empty) expect(Bun.stringWidth(l)).toBe(w);
+    expect(empty.join("\n")).toContain("no rules");
+    expect(empty.join("\n")).toContain(".tender/config.yaml");
+
+    const noTimer = scr({ ...INFO, timer: "none" }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of noTimer) expect(Bun.stringWidth(l)).toBe(w);
+    expect(noTimer.join("\n")).toContain("timer not running");
+    expect(noTimer.join("\n")).toContain("tender service intake");
+
+    const badDb = scr({ ...INFO, problem: "tender.db unreadable: locked" }, 0, "", NOW, w, 14, C).map(text);
+    for (const l of badDb) expect(Bun.stringWidth(l)).toBe(w);
+    expect(badDb.join("\n")).toContain("tender.db unreadable: locked");
+    expect(badDb.join("\n")).toContain("tender check");
+  }
+});
+
+test("phase 8: intake footer omits untruncated rule ID, keeps ? help and q quit, caps rule col at 200, and draws ▌", () => {
+  const wide120 = scr(INFO, 0, "", NOW, 120, 20, C);
+  expect(text(wide120.at(-1)!)).not.toContain("(acme/web:errs)");
+  expect(text(wide120.at(-1)!)).toContain("? help");
+  expect(text(wide120.at(-1)!)).toContain("q quit");
+  expect(wide120.at(-1)!.some((x) => x.b)).toBe(true);
+  expect(wide120.map(text).some((l) => l.startsWith("▌acme/web:errs"))).toBe(true);
+
+  const narrow80 = scr(INFO, 0, "", NOW, 80, 20, C).map(text);
+  expect(narrow80.at(-1)).toContain("⏎ full error");
+  expect(narrow80.at(-1)).toContain("? help");
+  expect(narrow80.at(-1)).toContain("q quit");
+
+  const detail80 = scr(INFO, 0, "", NOW, 80, 20, C, 0).map(text);
+  expect(detail80.at(-1)).toContain("? help");
+  expect(detail80.at(-1)).toContain("q quit");
+
+  const wide200 = scr(INFO, 0, "", NOW, 200, 20, C).map(text);
+  for (const l of wide200) expect(Bun.stringWidth(l)).toBe(200);
+  const head200 = wide200.find((l) => l.startsWith(" rule"))!;
+  expect(head200.indexOf("mode")).toBeLessThan(60);
+
+  const longId = "my-company-platform/infrastructure-terraform:stale-dependency-updates";
+  const longInfo: IntakeInfo = {
+    ...INFO,
+    rules: [{ ...INFO.rules[1]!, id: longId, repo: "my-company-platform/infrastructure-terraform", name: "stale-dependency-updates" }],
+  };
+  const long200 = scr(longInfo, 0, "", NOW, 200, 20, C).map(text);
+  for (const l of long200) expect(Bun.stringWidth(l)).toBe(200);
+  expect(long200.join("\n")).toContain(`▌${longId}`);
+  expect(long200.at(-1)).not.toContain(`(${longId})`);
+  expect(long200.find((l) => l.startsWith(" rule"))!.indexOf("mode")).toBeLessThan(85);
+
+  const long120 = scr(longInfo, 0, "", NOW, 120, 20, C).map(text);
+  for (const l of long120) expect(Bun.stringWidth(l)).toBe(120);
+  expect(long120.at(-1)).toContain(`(${longId})`);
+  expect(long120.at(-1)).toContain("? help");
+  expect(long120.at(-1)).toContain("q quit");
+
+  const long80 = scr(longInfo, 0, "", NOW, 80, 20, C).map(text);
+  for (const l of long80) expect(Bun.stringWidth(l)).toBe(80);
+  expect(long80.at(-1)).toContain("(my-company-platform/infrastructure-terraform:");
+  expect(long80.at(-1)).toContain("? help");
+  expect(long80.at(-1)).toContain("q quit");
 });
