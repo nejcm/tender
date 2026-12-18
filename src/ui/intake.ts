@@ -7,12 +7,13 @@ import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
-import { type WarningVolume, warningVolume, WARNINGS } from "../warnings";
+import { type WarningCode, type WarningVolume, warningVolume, WARNINGS } from "../warnings";
 import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
 
 const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
+const SELF_REPORT = "tender:self-report";
 /** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
 /** SQL: when the latest event of kind `?1` happened. */
@@ -40,11 +41,14 @@ export interface RuleInfo {
   gone?: number;
   still?: number;
 }
+export type Filing = { code: WarningCode; state: "filing" | "quarantined"; since?: string };
 export interface IntakeInfo {
   timer: "ok" | "late" | "none";
   beat?: number;
   judge?: { agent: string; model: string; maxPerRun: number; last?: number };
   guardrails?: { last?: number };
+  /** `hub.intake.selfReport` with its last run and its unresolved and quarantined filings. */
+  selfReport?: { repo: string; threshold: number; window: string; ranAt?: number; error?: string; filings: Filing[] };
   rules: RuleInfo[];
   errors: number;
   /** Set when tender.db could not be read. */
@@ -87,10 +91,11 @@ function history(file: string) {
   const runs: Runs = new Map();
   const counts: Counts = new Map();
   const last: Record<string, number | undefined> = {};
-  if (!existsSync(file)) return { runs, counts, last };
+  const filings: Filing[] = [];
+  if (!existsSync(file)) return { runs, counts, last, filings };
   const db = new Database(file, { readonly: true });
   try {
-    if (!isStore(db, SCHEMA, file)) return { runs, counts, last };
+    if (!isStore(db, SCHEMA, file)) return { runs, counts, last, filings };
     const count = (rule: string) => counts.get(rule) ?? counts.set(rule, {}).get(rule)!;
     for (const r of db.query<{ rule: string; ran_at: string; error: string | null; task: number | null; state: string | null }, []>("SELECT r.rule, r.ran_at, r.error, t.id AS task, t.state FROM intake_runs r LEFT JOIN tasks t ON t.id = r.task_id").all())
       runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }), ...(r.task !== null && { pending: { task: `T-${r.task}`, state: r.state === "blocked" ? "blocked" : r.state === "done" ? "filing" : "waiting" } }) });
@@ -102,7 +107,9 @@ function history(file: string) {
       const at = db.query<{ at: string | null }, [string]>(LAST_OF_KIND).get(k)?.at;
       last[k] = at ? Date.parse(at) : undefined;
     }
-    return { runs, counts, last };
+    for (const r of db.query<{ key: string; state: Filing["state"]; filed_at: string | null }, [string]>("SELECT key, state, filed_at FROM intake_seen WHERE rule = ? AND state IN ('filing', 'quarantined') ORDER BY state, key").all(SELF_REPORT))
+      if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") && { since: r.filed_at!.slice(0, 10) }) });
+    return { runs, counts, last, filings };
   } finally {
     db.close();
   }
@@ -113,7 +120,7 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   if (!cfg.intake) return;
   const beat = mtime(join(cfg.workspaceRoot, HEARTBEAT));
   const timer = beat === undefined ? "none" : now - beat > STALE ? "late" : "ok";
-  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {} };
+  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {}, filings: [] };
   let problem: string | undefined;
   try {
     h = history(hubFile(cfg));
@@ -136,12 +143,16 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
     const { at: next, due } = nextRun(run?.ranAt, rule.every, now);
     return { ...info, ...h.counts.get(id), ranAt: run?.ranAt, error: run?.error, ...(run?.pending && { pending: run.pending }), next, due };
   });
+  const sr = cfg.intake.selfReport;
+  const srRun = h.runs.get(SELF_REPORT);
+  const selfReport = sr && { repo: sr.repo, threshold: sr.threshold, window: sr.window, ranAt: srRun?.ranAt, ...(srRun?.error && { error: srRun.error }), filings: h.filings };
   return {
     timer,
     beat,
     ...(cfg.judge && { judge: { agent: cfg.judge.agent, model: cfg.judge.model, maxPerRun: cfg.judge.maxPerRun, last: h.last.judge }, ...(cfg.judge.guardrails && { guardrails: { last: h.last.guardrail } }) }),
+    ...(selfReport && { selfReport }),
     rules,
-    errors: rules.filter((r) => r.error || (r.enabled && r.problem)).length,
+    errors: rules.filter((r) => r.error || (r.enabled && r.problem)).length + (selfReport?.error ? 1 : 0),
     ...(problem && { problem }),
   };
 }
@@ -272,6 +283,14 @@ function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
   ]);
 }
 
+function selfReportLines(sr: NonNullable<IntakeInfo["selfReport"]>, now: number, P: Palette): Line[] {
+  return [
+    [sp(P, "dim", " self-report "), sp(P, "fg", `${clean(sr.repo, 120)} · threshold ${sr.threshold}/${sr.window} · last run ${ago(sr.ranAt, now)}`)],
+    ...(sr.error ? [[sp(P, "bad", ` self-report: ${clean(sr.error, 300)}`)]] : []),
+    ...sr.filings.map((f) => [sp(P, "warn", f.state === "filing" ? ` unresolved: ${WARNINGS[f.code].title}${f.since ? ` · since ${f.since}` : ""}` : ` quarantined: ${WARNINGS[f.code].title}`)]),
+  ];
+}
+
 /** The intake view (`i`): globals, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
@@ -298,6 +317,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     const pre: Line[] = [
       [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
       [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
+      ...(info.selfReport ? selfReportLines(info.selfReport, now, P) : []),
       ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
       ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
       ...(warnings && !(info.problem && warnings.problem) ? warningLines(warnings, now, n, P) : []),

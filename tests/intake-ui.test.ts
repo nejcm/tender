@@ -8,6 +8,8 @@ import { propose } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
 import { header, type Line, palette } from "../src/ui/dash-view";
 import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
+import { SELF_REPORT } from "../src/hub/self-report";
+import { WARNINGS } from "../src/warnings";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
 useTempRoot();
@@ -344,4 +346,63 @@ test("phase 8: intake footer omits untruncated rule ID, keeps ? help and q quit,
   expect(long80.at(-1)).toContain("(my-company-platform/infrastructure-terraform:");
   expect(long80.at(-1)).toContain("? help");
   expect(long80.at(-1)).toContain("q quit");
+});
+
+const SR = { repo: "acme/web", threshold: 3, window: "7d" };
+const srText = (info: IntakeInfo, w = 100) => intakeScreen(info, 0, "", NOW, w, 30, palette({})).lines.map((l) => l.map((x) => x.t).join(""));
+
+test("intakeInfo: self-report config, its run and only filing/quarantined rows with registry codes; off shows nothing", async () => {
+  const { cfg, io, info } = setup({ hub: { intake: { enabled: ["acme/web:errs"], selfReport: SR } } });
+  expect((await info())?.selfReport).toEqual({ ...SR, ranAt: undefined, filings: [] });
+  db((d) => {
+    d.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES (?, ?, ?)", [SELF_REPORT, at(NOW - 5 * MIN), "acme/web is \x1b[31mPUBLIC; hub.intake.selfReport.public must be true to file there"]);
+    const row = (key: string, state: string, url: string | null = null) => d.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES (?, ?, ?, ?, ?, ?)", [SELF_REPORT, key, url, "2025-12-30T08:00:00Z", at(NOW), state]);
+    row("run_file.invalid", "filing");
+    row("EVIL-QUARANTINED", "quarantined");
+    row("EVIL-CODE", "filing");
+    row("run_file.invalid:open", "open");
+  });
+  const got = (await intakeInfo(cfg, io, NOW))!;
+  expect(got.selfReport).toMatchObject({ ...SR, ranAt: NOW - 5 * MIN });
+  expect(got.selfReport?.error).toContain("is PUBLIC");
+  expect(got.selfReport!.filings.map((f) => f.code)).not.toContain("EVIL-CODE");
+  expect(got.selfReport!.filings[0]).toEqual({ code: "run_file.invalid", state: "filing", since: "2025-12-30" });
+  expect(got.errors).toBe(1);
+  const lines = srText(got);
+  const text = lines.join("\n");
+  expect(text).toContain(`self-report acme/web · threshold 3/7d · last run`);
+  expect(text).toContain(`unresolved: ${WARNINGS["run_file.invalid"].title} · since 2025-12-30`);
+  expect(text).toContain("self-report: acme/web is PUBLIC; hub.intake.selfReport.public");
+  expect(text).not.toContain("\x1b");
+  expect(text).not.toMatch(/EVIL|URL-LEAK/);
+  for (const w of [40, 80, 120]) for (const l of srText(got, w)) expect(Bun.stringWidth(l)).toBe(w);
+  db((d) => d.run("UPDATE intake_seen SET state = 'quarantined', ticket_url = 'https://evil.example/URL-LEAK' WHERE key = 'run_file.invalid'"));
+  const q = srText((await intakeInfo(cfg, io, NOW))!).join("\n");
+  expect(q).toContain(`quarantined: ${WARNINGS["run_file.invalid"].title}`);
+  expect(q).not.toMatch(/unresolved|EVIL|URL-LEAK/);
+  for (const state of ["open", "done", "reopened", "closed"]) {
+    db((d) => d.run("UPDATE intake_seen SET state = ? WHERE key = 'run_file.invalid'", [state]));
+    const g = (await intakeInfo(cfg, io, NOW))!;
+    expect(g.selfReport!.filings).toEqual([]);
+    expect(srText(g).join("\n")).not.toMatch(/unresolved|quarantined/);
+  }
+  db((d) => d.run("UPDATE intake_seen SET state = 'filing', filed_at = ? WHERE key = 'run_file.invalid'", ["\x1b[31mLEAK\n"]));
+  const bad = (await intakeInfo(cfg, io, NOW))!;
+  expect(bad.selfReport!.filings).toEqual([{ code: "run_file.invalid", state: "filing" }]);
+  expect(srText(bad).join("\n")).not.toContain("LEAK");
+  const { info: off } = setup();
+  expect((await off())?.selfReport).toBeUndefined();
+  expect((await off())?.errors).toBe(0);
+  expect(srText((await off())!).join("\n")).not.toContain("self-report");
+});
+
+test("intakeInfo: self-report without a store has no run and no filings; a long error is clipped to the width", async () => {
+  const { info } = setup({ hub: { intake: { enabled: [], selfReport: SR } } });
+  const got = (await info())!;
+  expect(got.selfReport).toEqual({ ...SR, ranAt: undefined, filings: [] });
+  expect(srText(got).join("\n")).toContain("last run never");
+  const long = { ...got, selfReport: { ...got.selfReport!, error: "x".repeat(500) } };
+  const clipped = srText(long, 60);
+  for (const l of clipped) expect(Bun.stringWidth(l)).toBe(60);
+  expect(clipped.some((l) => /^ self-report: x+…$/.test(l))).toBe(true);
 });
