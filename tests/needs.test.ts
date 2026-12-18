@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { exitLines } from "../src/redact";
 import { launcher, scopeUnit } from "../src/session/launcher";
-import { allocatePorts, checkMappings, checkSources, composeProject, portFree, requireLandlock } from "../src/session/needs";
+import { allocatePorts, checkMappings, checkSources, composeDown, composeProject, portFree, requireLandlock } from "../src/session/needs";
 import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
@@ -99,6 +99,13 @@ test("a start with a type that needs ports and services records both before the 
   const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
   expect(script).toContain(`'${dir}/gh-1.compose') || exit 1\n`);
   expect(script).toContain(`--open-port '${ports[0]}' --open-port '${ports[1]}' --`);
+});
+
+test("a compose error keeps its last 64 KiB from a line start, so the cut cannot split a value from its name", async () => {
+  const err = `${"TOKEN=FAKE_PRIVATE_VALUE\n".repeat(4000)}last line`;
+  const x = fakeIo((a) => (a[0] === "docker" ? { code: 1, err } : undefined));
+  const msg = await composeDown(x.io, "p").then(() => "", (e: Error) => e.message);
+  expect([msg.startsWith("docker compose down: TOKEN=FAKE_PRIVATE_VALUE\n"), msg.endsWith("\nlast line"), msg.length <= 65_536 + 22]).toEqual([true, true, true]);
 });
 
 test("done: a session's services are taken down before its clone goes; a failed down keeps everything", async () => {

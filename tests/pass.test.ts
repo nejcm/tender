@@ -1992,6 +1992,35 @@ test("a launch note redacts a short URL password once, so the pass does not matc
   expect(calls.find((c) => c.startsWith("comment gh-1 "))).toContain("```\nconnect [redacted]: refused\nexit status 1\n```");
 });
 
+test("a launch note loses the value a session launched with after its secrets file is replaced", async () => {
+  const file = secretFile("rotated", "FAKE_LAUNCH_VALUE_1");
+  const cfg = config({ runner: { maxConcurrent: 4 }, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web"), secrets: { API_ID: { file, url: "https://api.example.com" } } }] });
+  const started = fakeIo((a) => (a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  await pass(cfg, started.io, () => fakeTracker({ ready: [ticket(1)] }).tr, tenderFixture());
+  writeFileSync(file, "FAKE_NEW_VALUE_2");
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), "\nold FAKE_LAUNCH_VALUE_1 and new FAKE_NEW_VALUE_2\nexit status 1\n");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture());
+  expect(calls.find((c) => c.startsWith("comment gh-1 "))).toContain("```\nold [redacted] and new [redacted]\nexit status 1\n```");
+  expect(logs.some((l) => l.includes("FAKE_LAUNCH_VALUE_1"))).toBe(false);
+});
+
+test("a compose error is redacted whole before its cut, so a configured value near its start is not cut into a fragment", async () => {
+  const cfg = valueSecrets();
+  worktree("gh-1");
+  mkdirSync(join(root, "acme/web/gh-1.compose"));
+  const head = "tender: services did not start: docker compose up: ";
+  writeFileSync(join(root, "acme/web/gh-1.compose/error"), `${head}${"x".repeat(2000 - head.length - 16)} ${PLAIN_SECRET} failed\n${"y\n".repeat(200)}`);
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture());
+  const comment = calls.find((c) => c.startsWith("comment gh-1 "))!;
+  expect(comment).toContain("x [redacted] failed\ny\n");
+  for (const out of [comment, ...logs]) expect(out).not.toContain("FAKE_PLAIN_SEC");
+});
+
 test("<ID>.exit is only a fallback: the transcript's last message wins with no launch log line, and a compose error wins over it", async () => {
   for (const n of [1, 2]) {
     worktree(`gh-${n}`);

@@ -149,10 +149,14 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     let started = false;
     let held: { broken: AgentName } | { paused: AgentName } | undefined;
     let parked: string | undefined;
+    const wt = join(repoDir(cfg, key), t.id);
     try {
       const coAuthor = await worker.github(key, t.id);
       const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
+      launchValues.set(wt, secretValues(cfg));
       started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id));
+      // The launch script reads the files after start returns, once its services are up.
+      if (started) launchValues.set(wt, secretValues(cfg, wt));
     } catch (e) {
       if (e instanceof BrokenAuth) {
         await worker.waitFor(g.task.id, e.agent);
@@ -164,6 +168,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     } finally {
       worker.started(key, t.id);
       if (!started) {
+        launchValues.delete(wt);
         const ok = await worker.release(key, t.id, parked ?? "session not started", parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
         if (parked && ok) {
           setParked(io, repoDir(cfg, key), t.id, parked);
@@ -187,13 +192,17 @@ function lastMessage(dir: string, id: string) {
   }
 }
 
+// A session keeps the values its launch exported after the files are replaced; memory only, so a runner restart forgets them.
+const launchValues = new Map<string, string[]>();
+
 // No shape catches a repo secret's own value, which a sandbox "none" session holds in its env and can read from any repo's file, nor a URL value's password printed alone.
-function secretValues(cfg: Config) {
-  return [...new Set(Object.values(cfg.repos).flatMap((r) => Object.values(r.secrets).map((s) => s.file)))].flatMap((file) => {
+function secretValues(cfg: Config, wt?: string) {
+  const now = [...new Set(Object.values(cfg.repos).flatMap((r) => Object.values(r.secrets).map((s) => s.file)))].flatMap((file) => {
     const v = readKey(file);
     const password = v && /^[a-z][a-z0-9+.-]*:\/\/[^/?#:@]*:([^/?#]+)@/i.exec(v)?.[1];
     return v ? [v, ...(password ? [password] : [])] : [];
   });
+  return [...new Set([...now, ...((wt && launchValues.get(wt)) || [])])];
 }
 
 // The launch script's pane history, agent-written as a stall note is, then its exit status.
@@ -260,7 +269,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  const note = noteExcerpt(paneText(rows), secretValues(cfg));
+  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
@@ -330,7 +339,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const dead = failure ? undefined : failureOf(dir, t.id);
         const ending = failure || (dead && stopped(cfg, io, t.id, dead));
         const said = lastMessage(dir, t.id);
-        const values = secretValues(cfg);
+        const values = secretValues(cfg, join(dir, t.id));
         const composed = said === undefined ? composeError(join(dir, `${t.id}.compose`)) : undefined;
         const exited = said === undefined && composed === undefined ? exitNote(dir, t.id, values) : undefined;
         const launch = composed ?? exited;
@@ -341,6 +350,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
         put(io, ended, new Date().toISOString());
+        launchValues.delete(join(dir, t.id));
       });
   });
 }
@@ -452,6 +462,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
         }
         worker.drop(r.key, id);
+        launchValues.delete(join(dir, id));
       });
     }
   }

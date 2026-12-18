@@ -244,6 +244,7 @@ test("exitLines: rows of spaces or no-break spaces do not count toward the last 
 test("exitLines: nono's capability banner is dropped, its failure summary and the agent's error stay", () => {
   const raw = readFileSync(join(import.meta.dir, "fixtures/nono-0.81.0.exit"), "utf8");
   expect(exitLines(raw)).toBe("API_KEY=[redacted]\nfakeagent: cause: could not reach provider\nCommand exited with code 3.\nNo path denials were observed during this session.\nThe failure may be unrelated to sandbox restrictions.\nexit status 3");
+  expect(exitLines(raw, ["ap"])).toBe(exitLines(raw));
   const unfinished = "\n  nono v0.81.0\n  Capabilities:\n    r   /usr/bin (dir)\nnono: failed\nexit status 1\n";
   expect(exitLines(unfinished)).toBe(unfinished.slice(1).trimEnd());
   expect(exitLines("\n  nono v0.81.0\nreal cause: disk full\n  Applying sandbox...\nexit status 1\n")).toBe("  nono v0.81.0\nreal cause: disk full\n  Applying sandbox...\nexit status 1");
@@ -254,6 +255,12 @@ test("exitLines: a key opened inside nono's banner is still dropped, not left ba
   const raw = `\n  nono v0.81.0\n  Capabilities:\n${KEY[0]}\n  Applying sandbox...\n${KEY.slice(1, -1).join("\n")}\nexit status 1\n`;
   expect(exitLines(raw)).toBe("  nono v0.81.0\n  Capabilities:\nexit status 1");
   expect(exitLines("\n  nono v0.81.0\n-----BEGIN PRIVATE KEY-----\n  Applying sandbox...\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCFAKEKEYBODY1\nexit status 1\n")).toBe("  nono v0.81.0\nexit status 1");
+});
+
+test("exitLines: a banner holding a paired key marker is kept for redaction, and one whose end line holds more is not dropped", () => {
+  expect(exitLines(`\n  nono v0.81.0\n  Capabilities:\n${KEY[0]}\n  Applying sandbox...\n${KEY.slice(1).join("\n")}\nafter\nexit status 1\n`)).toBe("  nono v0.81.0\n  Capabilities:\n[redacted]\nafter\nexit status 1");
+  expect(exitLines(`\nbefore\n${KEY.slice(0, -1).join("\n")}\n  nono v0.81.0\n  Capabilities:\n${KEY.at(-1)}\n  Applying sandbox...\nafter\nexit status 1\n`)).toBe("before\n[redacted]\n  Applying sandbox...\nafter\nexit status 1");
+  expect(exitLines('\n  nono v0.81.0\n  Capabilities:\n  Applying sandbox... KEY="ghp_123456789012345678901234567890123456\nSECRET_NEXT_LINE"\nexit status 1\n')).toBe("  nono v0.81.0\n  Capabilities:\n  Applying sandbox... KEY=[redacted]\nexit status 1");
 });
 
 test("exitLines: the banner filter stays linear in the pane's size when its end line is missing", () => {
