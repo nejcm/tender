@@ -15,8 +15,8 @@ const MAX_CANDIDATES = 20;
 export const JUDGE_MARK = "tender: judge ";
 /** SQL: the host's judge verdict on repo `?1`'s ticket `?2`. */
 export const JUDGED = "SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL";
-/** The dedupe-key prefix of the hub's judge and guardrail tasks. */
-export const ASKS = ["intake:judge:", "intake:guardrail:"] as const;
+/** The dedupe-key prefix of the hub's judge, guardrail and triage tasks. */
+export const ASKS = ["intake:judge:", "intake:guardrail:", "intake:triage:"] as const;
 
 export interface Verdict {
   worth: number;

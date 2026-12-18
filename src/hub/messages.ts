@@ -65,14 +65,14 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   return { message_id: id, trust };
 }
 
-/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task (`notes` replace the task's earlier ones; equal to the latest, nothing is stored), and queues what it mirrors on the task's ticket (`mirror`), naming the phase keys it dropped; a `phases` batch whose only new keys were dropped is not stored, so it cannot use up the task's quota (the task's latest `phases` is answered). */
-export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: Record<string, unknown> }) {
+/** Attaches the holder's typed artifact to its task, up to `MAX_ARTIFACTS` a task (`notes` replace the task's earlier ones; equal to the latest, nothing is stored), and queues what it mirrors on the task's ticket (`mirror`, a finding held for triage when `triage`), naming the phase keys it dropped; a `phases` batch whose only new keys were dropped is not stored, so it cannot use up the task's quota (the task's latest `phases` is answered). */
+export function attach(db: Database, at: number, actor: number, h: Hold & { kind: (typeof ARTIFACT_KINDS)[number]; body: Record<string, unknown> }, triage = false) {
   const s = standing(db, at, actor, h);
   accepted(s, actor, h, (s.as === "holder" && s.live) || (s.as === "review" && s.of === "work"));
   const last = h.kind === "notes" ? db.query<{ id: number; body: string }, [number]>("SELECT id, body FROM artifacts WHERE task_id = ? AND kind = 'notes' ORDER BY id DESC LIMIT 1").get(h.taskId) : null;
   if (last?.body === JSON.stringify(h.body)) return { artifact_id: last.id };
   if (last) db.run("DELETE FROM artifacts WHERE task_id = ? AND kind = 'notes'", [h.taskId]);
-  const { dropped, sent } = mirror(db, at, actor, h);
+  const { dropped, sent } = mirror(db, at, actor, h, triage);
   if (dropped.length && !sent) return { artifact_id: db.query<{ id: number }, [number]>("SELECT id FROM artifacts WHERE task_id = ? AND kind = 'phases' ORDER BY id DESC LIMIT 1").get(h.taskId)?.id ?? null, dropped };
   if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts`);
   const id = Number(db.run("INSERT INTO artifacts (task_id, kind, body, author_id, attempt_id, fence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [h.taskId, h.kind, JSON.stringify(h.body), actor, h.attemptId, h.fence, at]).lastInsertRowid);

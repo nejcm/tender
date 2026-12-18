@@ -120,8 +120,8 @@ export const GUARDRAIL_KINDS = ["lint", "type", "test", "api"] as const;
 export const MAX_TITLE = 120;
 export const MAX_PROPOSAL_BODY = 2000;
 
-/** What a judge task asks the agent for: the verdict on a filed ticket, or a guardrail proposal from a PR's feedback. Both CLIs' strict structured output wants every key required, so an absent value is null. */
-export const SPECS: Record<"verdict" | "proposal", Spec> = {
+/** What a judge task asks the agent for: the verdict on a filed ticket, a guardrail proposal from a PR's feedback, or a session's findings matched to existing issues. Both CLIs' strict structured output wants every key required, so an absent value is null. */
+export const SPECS: Record<"verdict" | "proposal" | "triage", Spec> = {
   verdict: {
     system: "You score tickets. Reply only with the JSON object asked for.",
     schema: {
@@ -149,6 +149,30 @@ export const SPECS: Record<"verdict" | "proposal", Spec> = {
         title: { type: ["string", "null"] },
         body: { type: ["string", "null"] },
         reason: { type: "string" },
+      },
+    },
+  },
+  triage: {
+    system: "You match bug reports to existing issues. Reply only with the JSON object asked for.",
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["decisions"],
+      properties: {
+        decisions: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["finding", "action", "ref", "reason"],
+            properties: {
+              finding: { type: "integer" },
+              action: { type: "string", enum: ["new", "update", "skip"] },
+              ref: { type: ["string", "null"] },
+              reason: { type: "string" },
+            },
+          },
+        },
       },
     },
   },

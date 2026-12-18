@@ -5,7 +5,7 @@ import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, hubMarker, notifyOwners, quoted, readyHead, type Route, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, HOLD_MS, hubMarker, notifyOwners, quoted, readyHead, release as releaseHeld, type Route, settle, trackerWrite } from "../src/hub/outbox";
 import { MAX_ARTIFACTS } from "../src/hub/messages";
 import { serve } from "../src/hub/serve";
 import { alert, cancel, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
@@ -1029,4 +1029,134 @@ test("a session's quoted words are capped to the tail, stripped of escapes, cont
   expect(breakout.split("\n")[2]).toBe("``````");
   expect(breakout.endsWith("\n``````")).toBe(true);
   expect(quoted("Last message", "ask @alice", "github")).toBe(". Last message:\n\n```\nask @\u200balice\n```");
+});
+
+const issue = (repo: string, n: string): Ticket => ({ id: `gh-${n}`, ref: n, repo, externalId: `${repo}#${n}`, title: "", body: "", url: `https://x/${repo}/issues/${n}` });
+// A judge hub whose tracker lists recent issues, routing every acme issue; `closed` ones view as closed.
+const triageHub = (s: ReturnType<typeof setup>, closed: string[] = []) => {
+  s.f.tr.listRecent = async () => [];
+  s.f.tr.view = async (t) => ({ title: "", body: "", labels: [], open: !closed.includes(t.id) });
+  const route: Route = (system, id) => {
+    if (system !== "github") return undefined;
+    if (id === TICKET.externalId) return { tracker: s.f.tr, ticket: TICKET };
+    const m = /^(acme\/[a-z]+)#(\d+)$/.exec(id);
+    return m ? { tracker: s.f.tr, ticket: issue(m[1]!, m[2]!) } : undefined;
+  };
+  const api = hub(s.db, () => T0, [], () => {}, undefined, undefined, undefined, route, undefined, undefined, undefined, undefined, { agent: "claude", repos: ["acme/web"] });
+  const post = async (body: object) => (await api.fetch(new Request("http://hub/v1/tasks/T-1/artifacts", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ attempt_id: s.hold.attemptId, fence: s.hold.fence, kind: "finding", body }) }))).status;
+  return { route, post };
+};
+const held = (db: Database) => db.query<{ id: number; next_try_at: number; payload: string; idempotency_key: string }, []>("SELECT id, next_try_at, payload, idempotency_key FROM outbox WHERE op = 'file' ORDER BY id").all();
+const bare = (calls: string[]) => calls.map((c) => c.split("\n\ntender-hub")[0]);
+const TRIAGED = "out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):";
+
+test("a finding on a judge hub whose tracker lists recent issues is held HOLD_MS, also across a restart, then filed as new; release makes one due at once", async () => {
+  const file = path(root, "hub.db");
+  let s = setup(openHubDb(file));
+  let t = triageHub(s);
+  expect(await t.post({ title: "A" })).toBe(200);
+  expect(await t.post({ title: "A" })).toBe(200);
+  expect(await t.post({ title: "B" })).toBe(200);
+  expect(held(s.db).map((r) => [r.next_try_at, JSON.parse(r.payload).triage])).toEqual([[T0 + HOLD_MS, true], [T0 + HOLD_MS, true]]);
+  for (const title of ["C", "D", "E"]) expect(await t.post({ title })).toBe(200);
+  expect(await t.post({ title: "F" })).toBe(400);
+  expect(await drain(s.db, () => T0 + HOLD_MS - 1, t.route, () => {})).toBe(0);
+  s.db.close();
+  s = { ...s, db: openHubDb(file) };
+  t = triageHub(s);
+  releaseHeld(s.db, T0 + 1, [held(s.db)[4]!.id]);
+  expect(await drain(s.db, () => T0 + 1, t.route, () => {})).toBe(2);
+  expect(bare(s.f.calls)).toEqual(["file gh-12 E | ---\nFrom gh-12", "comment gh-12 out-of-scope finding from this session, filed as a new ticket (not picked up automatically):\n- https://x/acme/web/issues/1 E"]);
+  expect(await drain(s.db, () => T0 + HOLD_MS, t.route, () => {})).toBe(8);
+  expect(s.f.calls.filter((c) => c.startsWith("file ")).length).toBe(5);
+  s.db.close();
+});
+
+test("a finding is not held without a judge or on a tracker that cannot list recent issues", async () => {
+  for (const judge of [false, true]) {
+    const s = setup();
+    const t = triageHub(s);
+    if (judge) delete s.f.tr.listRecent;
+    const api = hub(s.db, () => T0, [], () => {}, undefined, undefined, undefined, t.route, undefined, undefined, undefined, undefined, judge ? { agent: "claude", repos: ["acme/web"] } : undefined);
+    const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/artifacts", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": "k" }, body: JSON.stringify({ attempt_id: s.hold.attemptId, fence: s.hold.fence, kind: "finding", body: { title: "A" } }) }));
+    expect(res.status).toBe(200);
+    expect(held(s.db).map((r) => [r.next_try_at, r.payload])).toEqual([[T0, JSON.stringify({ external_id: TICKET.externalId, title: "A", body: "" })]]);
+  }
+});
+
+test("a settled batch files its new finding, comments its update once on the open issue, writes nothing for its skip, and posts one summary after its last row", async () => {
+  const s = setup();
+  const t = triageHub(s);
+  for (const title of ["A", "B", "C", "D"]) expect(await t.post({ title, body: `about ${title}` })).toBe(200);
+  const [a, b, c, d] = held(s.db);
+  s.db.run("UPDATE outbox SET attempts = 1 WHERE id = ?", [d!.id]);
+  tx(s.db, () => settle(s.db, T0 + 1, 99, [{ row: a!.id, action: "new" }, { row: b!.id, action: "update", externalId: "acme/web#5", url: "https://x/acme/web/issues/5" }, { row: c!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }, { row: d!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }]));
+  expect(s.db.query("SELECT 1 FROM outbox WHERE idempotency_key = 'triage:T-99:summary'").get()).toBeNull();
+  expect(await drain(s.db, () => T0 + 1, t.route, () => {})).toBe(3);
+  expect(s.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'file' ORDER BY id").all().map((r) => r.outcome)).toEqual([null, "triaged", "skipped", null]);
+  expect(s.f.calls.map((c) => c.split("\n\ntender-hub")[0])).toEqual([
+    "file gh-12 A | about A\n\n---\nFrom gh-12",
+    "comment gh-5 Another agent session on gh-12 met this problem again:\n\nB\n\nabout B\n\n---\nFrom gh-12",
+    "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- filed https://x/acme/web/issues/1: A\n- added to https://x/acme/web/issues/5: B\n- already covered by https://x/acme/web/issues/6: C",
+  ]);
+  expect(s.f.calls[1]).toEndWith(`\n\n${hubMarker(1, `${b!.idempotency_key}:update`)}`);
+  s.db.run("UPDATE outbox SET done_at = NULL, attempts = 1 WHERE idempotency_key = ?", [`${b!.idempotency_key}:update`]);
+  await drain(s.db, () => T0 + 10 * BACKOFF, t.route, () => {});
+  expect(s.f.calls.length).toBe(3);
+});
+
+test("a skip-only batch queues its summary at once; an update to a closed issue or to another repo's is dropped and logged, and the summary says not filed", async () => {
+  const s = setup();
+  const t = triageHub(s, ["gh-5"]);
+  for (const title of ["A", "B", "C"]) expect(await t.post({ title })).toBe(200);
+  const [a, b, c] = held(s.db);
+  tx(s.db, () => settle(s.db, T0, 7, [{ row: a!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }]));
+  expect(s.db.query("SELECT 1 FROM outbox WHERE idempotency_key = 'triage:T-7:summary'").get()).not.toBeNull();
+  tx(s.db, () => settle(s.db, T0, 8, [{ row: b!.id, action: "update", externalId: "acme/web#5", url: "https://x/acme/web/issues/5" }, { row: c!.id, action: "update", externalId: "acme/api#3", url: "https://x/acme/api/issues/3" }]));
+  const logs: string[] = [];
+  await drain(s.db, () => T0, t.route, (m) => logs.push(m));
+  expect(logs).toEqual(["outbox 5 (T-1 update) dropped: github:acme/web#5 is closed", "outbox 6 (T-1 update) dropped: github:acme/api#3 is not an issue of T-1's repo acme/web"]);
+  expect(s.f.calls.map((x) => x.split("\n\ntender-hub")[0])).toEqual([
+    "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- already covered by https://x/acme/web/issues/6: A",
+    "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- not filed (superseded): B\n- not filed (superseded): C",
+  ]);
+});
+
+test("a row settled into one batch is not taken by a second settle, so the first batch still gets its summary", async () => {
+  const s = setup();
+  const t = triageHub(s);
+  expect(await t.post({ title: "A" })).toBe(200);
+  const [a] = held(s.db);
+  tx(s.db, () => settle(s.db, T0, 60, [{ row: a!.id, action: "new" }]));
+  tx(s.db, () => settle(s.db, T0, 61, [{ row: a!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }]));
+  expect(JSON.parse(held(s.db)[0]!.payload).batch).toBe(60);
+  await drain(s.db, () => T0, t.route, () => {});
+  expect(s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox WHERE idempotency_key LIKE 'triage:%'").all().map((r) => r.idempotency_key)).toEqual(["triage:T-60:summary"]);
+});
+
+test("an update whose issue routes nowhere is dropped and logged; a batch's unsupported and unconfirmed finds are named in its summary", async () => {
+  const s = setup();
+  const t = triageHub(s);
+  for (const title of ["A", "B"]) expect(await t.post({ title })).toBe(200);
+  const [a, b] = held(s.db);
+  tx(s.db, () => settle(s.db, T0, 7, [{ row: a!.id, action: "update", externalId: "other/repo#3", url: "https://x/other/repo/issues/3" }, { row: b!.id, action: "new" }]));
+  delete (s.f.tr as Partial<typeof s.f.tr>).createTicket;
+  const logs: string[] = [];
+  await drain(s.db, () => T0, t.route, (m) => logs.push(m));
+  expect(logs).toContain("outbox 3 (T-1 update) dropped: github:other/repo#3 is not an issue of T-1's repo acme/web");
+  expect(bare(s.f.calls)).toEqual([`comment gh-12 ${TRIAGED}\n- not filed (superseded): A\n- not filed (unsupported): B`]);
+
+  const u = setup();
+  const v = triageHub(u);
+  expect(await v.post({ title: "C" })).toBe(200);
+  tx(u.db, () => settle(u.db, T0, 8, [{ row: held(u.db)[0]!.id, action: "new" }]));
+  delete (u.f.tr as Partial<typeof u.f.tr>).findMarker;
+  const create = u.f.tr.createTicket!;
+  u.f.tr.createTicket = async (...x) => {
+    await create(...x);
+    throw new Error("socket hang up");
+  };
+  await drain(u.db, () => T0, v.route, () => {});
+  await drain(u.db, () => nextTry(u)(), v.route, () => {});
+  expect(bare(u.f.calls).at(-1)).toBe(`comment gh-12 ${TRIAGED}\n- maybe filed (unconfirmed, check the tracker): C`);
 });

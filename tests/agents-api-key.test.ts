@@ -75,13 +75,13 @@ test("keyWarnings warns when the judge's api-key reaches a none repo's unboxed j
   const judged = config({ repos, hub });
   const line = (repos: string) => `WARN antigravity api-key: the judge's calls for sandbox "none" repos (${repos}) see the real key`;
   const sessions = 'WARN antigravity api-key: sandbox "none" sessions (acme/web) see the real key';
-  expect(keyWarnings(judged, new Map())).toEqual([line("acme/web, acme/api")]);
-  expect(keyWarnings(judged, new Map<string, Set<AgentName>>([["acme/web", new Set(["antigravity"])], ["acme/api", new Set(["claude"])]]))).toEqual([sessions, line("acme/api")]);
+  expect(keyWarnings(judged, new Map())).toEqual([line("acme/web, acme/api, acme/docs")]);
+  expect(keyWarnings(judged, new Map<string, Set<AgentName>>([["acme/web", new Set(["antigravity"])], ["acme/api", new Set(["claude"])]]))).toEqual([sessions, line("acme/api, acme/docs")]);
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, guardrails: true } } }), new Map())).toEqual([line("acme/web, acme/api, acme/docs")]);
   expect(keyWarnings(config({ repos, hub, runner: { auth: { antigravity: "login" } } }), new Map())).toEqual([]);
   expect(keyWarnings(config({ repos, hub, runner: undefined }), new Map())).toEqual([]);
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } } }), new Map())).toEqual([]);
-  expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } }, runner: { auth: { claude: "api-key" } } }), new Map())).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/api) see the real key']);
+  expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } }, runner: { auth: { claude: "api-key" } } }), new Map())).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/api, acme/docs) see the real key']);
   expect(keyWarnings({ ...judged, agentAuth: { codex: "hub" } }, new Map())).toEqual([]);
 });
 
@@ -95,7 +95,7 @@ test("keyWarnings goes by a remote hub's judge when this config has no hub.judge
   expect(keyWarnings(remote, new Map(), { ...judge, agent: "codex" })).toEqual([]);
   expect(keyWarnings({ ...remote, agentAuth: { ...remote.agentAuth, codex: "hub" } }, new Map(), judge)).toEqual([]);
   const own = config({ repos, hub: { intake: { enabled: ["acme/api:scan"] }, judge: { agent: "claude" as AgentName, model: "sonnet" } }, runner: { auth: { claude: "api-key" } } });
-  expect(keyWarnings(own, new Map(), judge)).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/api) see the real key']);
+  expect(keyWarnings(own, new Map(), judge)).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/api, acme/docs) see the real key']);
 });
 
 test("a shared API-key source stores its env var or a pasted key as a private file, replacing a link", async () => {

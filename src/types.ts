@@ -258,6 +258,8 @@ export interface Tracker {
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
   blockers?(t: Ticket): Promise<string[]>;
   addLabels?(t: Ticket, labels: string[]): Promise<void>;
+  /** Open issues and issues closed in the last 30 days in `from`'s repo, minus `from` itself and pull requests; at most 150. */
+  listRecent?(from: Ticket): Promise<{ ref: string; externalId: string; url: string; title: string; body: string; labels: string[]; open: boolean; reason?: "completed" | "not_planned" }[]>;
   /** Removes `labels` and nothing else; the hub calls it to clear tender's state labels off a ticket closed outside its merge. */
   removeLabels?(t: Ticket, labels: string[]): Promise<void>;
   listPhases?(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;
@@ -294,7 +296,7 @@ export type Target = { repo: string; config?: unknown };
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number; signal?: AbortSignal; detached?: boolean }) => Promise<{ code: number; out: string; err: string }>;
 
-export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "question", "phase"] as const;
+export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "triage", "question", "phase"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 export interface Io {

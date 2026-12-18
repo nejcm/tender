@@ -30,6 +30,7 @@ import { INTAKE_KIND } from "../src/protocol";
 import { runTask } from "../src/session/intake";
 import { judgeRule } from "../src/judge";
 import { guardrails } from "../src/guardrail";
+import { triage } from "../src/triage";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
@@ -154,7 +155,7 @@ export const config = (over: object = {}): Config => parseConfig(raw(over), TEND
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
 
-export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]> }) {
+export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]>; recent?: Awaited<ReturnType<NonNullable<Tracker["listRecent"]>>> }) {
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
@@ -207,13 +208,14 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     },
     addLabels: async (t, labels) => void calls.push(`label ${t.id} [${labels}]`),
     removeLabels: async (t, labels) => void calls.push(`unlabel ${t.id} [${labels}]`),
+    ...(s.recent && { listRecent: async (t: Ticket) => (calls.push(`recent ${t.id}`), s.recent!) }),
     listPhases: async () => subs.map((x) => ({ body: "", ...x })),
     setPhase: async (_t, ref, st) => void calls.push(`set ${ref} ${st}`),
   };
   return { tr, calls, subs, asked, ready: () => s.ready ?? [] };
 }
 
-const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr", "removeLabels"];
+const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr", "removeLabels", "listRecent"];
 /** `tr` with every optional capability removed: a tracker that implements only the required core. */
 export const requiredOnly = (tr: Tracker): Tracker => Object.fromEntries(Object.entries(tr).filter(([k]) => !OPTIONAL.includes(k))) as unknown as Tracker;
 
@@ -751,6 +753,13 @@ export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: 
   await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
   await runAsks(cfg, io, db, clock, call);
   await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
+}
+
+/** One triage round at `now`: the hub asks about its held findings, a runner answers through `call`, and the hub's next pass settles them. */
+export async function triageCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, route: Route, call: Parameters<typeof runTask>[5], now: number) {
+  await triage(cfg, io, db, budget, route, now);
+  await runAsks(cfg, io, db, now, call);
+  await triage(cfg, io, db, { left: 0 }, route, now + 1);
 }
 
 const GATE_PR = "https://github.com/acme/web/pull/7";

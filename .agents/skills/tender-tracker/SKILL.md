@@ -28,7 +28,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | intake | `INTAKE` in `src/types.ts`, plus `fromUrl` on the adapter (`canFile` in `src/intake.ts`) |
 | judge | `ownComments` and `addLabels`, plus `fromUrl` (`judgeRule` in `src/judge.ts`) |
 | intake and judge routing | unless `repoNative`: `parseRepo` (and `files` with several sources), and the repo's `.tender/config.yaml` `tracker.<system>` block (`intakeSource` in `src/intake.ts`) |
-| singles | `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, `removeLabels` (only the named labels, nothing else), each on its own; the hub calls `blockers` with a ticket rebuilt by `ticket()`, so it must read the tracker, not a listing's cache, and throw when it cannot tell |
+| singles | `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, `removeLabels` (only the named labels, nothing else), `listRecent` (open and last-30-days-closed issues of the ticket's repo, at most 150), each on its own; the hub calls `blockers` with a ticket rebuilt by `ticket()`, so it must read the tracker, not a listing's cache, and throw when it cannot tell |
 
 Phases, intake and judge need every member listed; each single is checked on its own, so add every one the API backs. Leave out what the API cannot back; never fake one with a stub that pretends to work. Show the user the table and the groups left out before writing code.
 

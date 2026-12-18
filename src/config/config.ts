@@ -43,9 +43,8 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: judge tasks go to a repo with an enabled rule, guardrails to any. */
-export const judgeOf = (cfg: Config): HubJudge | undefined =>
-  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails ? Object.keys(cfg.repos) : [...new Set((cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))))] };
+/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: findings triage asks it for every repo. */
+export const judgeOf = (cfg: Config): HubJudge | undefined => cfg.judge && { agent: cfg.judge.agent, repos: Object.keys(cfg.repos) };
 // Mirrors `takesIntake`: a runner with a hub-held login takes no judge task.
 const judgedHere = (cfg: Config, judge: HubJudge | undefined, a: AgentName, key: string) =>
   !!cfg.runner && judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
