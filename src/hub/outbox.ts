@@ -18,7 +18,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string } | { op: "unlabel"; labels: string[] };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
@@ -29,6 +29,9 @@ type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payl
 export const PR_THREAD = "@pr";
 
 const FILED = "out-of-scope finding from this session, filed as a new ticket (not picked up automatically):";
+const TRIAGED = "out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):";
+/** How long a finding the hub triages waits for its verdict before it is filed as new. */
+export const HOLD_MS = 6 * 3_600_000;
 /** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
 /** Whether a tracker comment is one the hub wrote, so intake never reads it as a human's. */
@@ -140,13 +143,14 @@ async function onPr(db: Database, r: Row, p: { external_id: string; body: string
 async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io, attribution?: (repo: string) => boolean) {
   const p = JSON.parse(r.payload);
   if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
+  const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
   const hit = route(r.adapter_id, p.external_id);
+  if (r.op === "update" && (!repo || hit?.ticket.repo !== repo)) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped: ${r.adapter_id}:${p.external_id} is not an issue of T-${r.task_id}'s repo ${repo}`);
   if (!hit) throw new Error(`no configured tracker for ${r.adapter_id}:${p.external_id}`);
   const { tracker: tr, ticket: t } = hit;
-  const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
   if (t.repo !== undefined && t.repo !== repo) throw new Error(`${r.adapter_id}:${p.external_id} is not in T-${r.task_id}'s repo ${repo}`);
   const marker = hubMarker(r.task_id, r.idempotency_key);
-  const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" || r.op === "to_ready" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : undefined;
+  const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" || r.op === "to_ready" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : r.op === "update" ? updateNote(db, r, route, p, repo, attribution) : undefined;
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
   if (note !== undefined && r.attempts > 0 && (await landed(tr, t, r.created_at - SKEW, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
@@ -191,10 +195,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (!tr.createTicket) throw new Superseded(skipped(r, `${r.adapter_id} has no createTicket here`), "unsupported");
     const workflow = [hit.readyLabel ?? "", hit.label ?? "", ...(route.sources ?? []).filter((s) => s.tracker === r.adapter_id).flatMap(ownLabels)];
     const label = p.label && !hasLabel(workflow, p.label) ? p.label : undefined;
-    const from = repo && attribution?.(repo)
-      ? `Filed by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.`
-      : `From ${t.id}${t.url ? ` (${t.url})` : ""}`;
-    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\n${from}\n\n${marker}`.trimStart(), go, label));
+    await created(db, r, "createTicket", (go) => tr.createTicket!(t, p.title, `${defang(p.body)}\n\n---\n${signed(t, repo, attribution)}\n\n${marker}`.trimStart(), go, label));
   } else if (r.op === "unlabel") {
     if (!tr.removeLabels) throw new Superseded(skipped(r, `${r.adapter_id} has no removeLabels here`), "unsupported");
     const fresh = await tr.view(t);
@@ -202,7 +203,18 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
       throw new Superseded(`outbox ${r.id} (T-${r.task_id} unlabel) dropped: the ticket or its task came back`);
     const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
     if (stale.length) await tr.removeLabels(t, stale);
+  } else if (r.op === "update") {
+    if (!(await tr.view(t)).open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped: ${r.adapter_id}:${p.external_id} is closed`);
+    await tr.comment(t, text);
   } else await tr.comment(t, text);
+}
+const signed = (t: Ticket, repo: string | undefined, attribution?: (repo: string) => boolean) =>
+  repo && attribution?.(repo) ? `Filed by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.` : `From ${t.id}${t.url ? ` (${t.url})` : ""}`;
+function updateNote(db: Database, r: Row, route: Route, p: { title: string; body: string }, repo: string | undefined, attribution?: (repo: string) => boolean) {
+  const ref = ticketRef(db, r.task_id);
+  const from = ref && route(ref.system, ref.external_id)?.ticket;
+  if (!from) throw new Error(`no configured tracker for T-${r.task_id}'s ticket`);
+  return [`Another agent session on ${from.id}${from.url ? ` (${from.url})` : ""} met this problem again:`, p.title, p.body, `---\n${signed(from, repo, attribution)}`].filter(Boolean).join("\n\n");
 }
 // `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.
 const keep = (db: Database, r: Row, result: string) => {
@@ -223,8 +235,8 @@ async function created(db: Database, r: Row, name: string, create: (go: () => vo
 }
 const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
 
-/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content. Drops and returns a task's phase keys past the 20th besides the round keys, and counts the writes queued; refuses its 6th finding. */
-export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }) {
+/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content, held `HOLD_MS` for triage when `triage`. Drops and returns a task's phase keys past the 20th besides the round keys, and counts the writes queued; refuses its 6th finding. */
+export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }, triage = false) {
   const out = { dropped: [] as string[], sent: 0 };
   const ref = ticketRef(db, h.taskId);
   if (!ref) return out;
@@ -235,7 +247,8 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
     const key = `finding:T-${h.taskId}:${createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex")}`;
     if (!f.title || queued(key)) return out;
     if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= MAX_FINDINGS) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${MAX_FINDINGS} findings`);
-    enqueue(db, at, actor, h.taskId, { op: "file", ...f, ...(typeof h.body.label === "string" && { label: h.body.label }) }, key, h, ref);
+    const id = enqueue(db, at, actor, h.taskId, { op: "file", ...f, ...(typeof h.body.label === "string" && { label: h.body.label }), ...(triage && { triage: true as const }) }, key, h, ref);
+    if (triage) db.run("UPDATE outbox SET next_try_at = ? WHERE id = ?", [at + HOLD_MS, id]);
     return { ...out, sent: 1 };
   }
   if (h.kind !== "phases") return out;
@@ -255,9 +268,49 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
   return out;
 }
 
+const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0";
+
+/** Makes the held findings `ids` due at `at`, in the caller's transaction, to be filed as new. */
+export const release = (db: Database, at: number, ids: number[]) => {
+  for (const id of ids) db.run(`UPDATE outbox SET next_try_at = ?1 WHERE id = ?2 AND ${HELD} AND next_try_at > ?1`, [at, id]);
+};
+
+export type Decision = { row: number } & ({ action: "new" } | { action: "update" | "skip"; externalId: string; url: string });
+const SETTLED = { new: null, update: "triaged", skip: "skipped" } as const;
+
+/** Applies triage ask `batch`'s decisions to the findings still held, in the caller's transaction: `new` files, `update` comments on the issue instead, `skip` ends the row; the summary follows the batch's last row. */
+export function settle(db: Database, at: number, batch: number, decisions: Decision[]) {
+  const tasks = new Set<number>();
+  for (const d of decisions) {
+    const r = db.query<Row, [number]>(`SELECT * FROM outbox WHERE id = ? AND ${HELD}`).get(d.row);
+    if (!r) continue;
+    tasks.add(r.task_id);
+    const p = JSON.parse(r.payload);
+    const done = d.action === "new" ? null : at;
+    db.run("UPDATE outbox SET payload = ?, next_try_at = ?, done_at = ?, outcome = ? WHERE id = ?", [JSON.stringify({ ...p, batch, ...(d.action !== "new" && { url: d.url }) }), at, done, SETTLED[d.action], r.id]);
+    if (d.action === "update") enqueue(db, at, null, r.task_id, { op: "update", title: p.title, body: p.body, batch }, `${r.idempotency_key}:update`, undefined, { system: r.adapter_id, external_id: d.externalId });
+  }
+  for (const taskId of tasks) summarize(db, at, taskId, batch);
+}
+
+function summarize(db: Database, at: number, taskId: number, batch: number) {
+  const rows = db.query<Row & { done_at: number | null; outcome: string | null }, [number, number]>("SELECT * FROM outbox WHERE task_id = ? AND json_extract(payload, '$.batch') = ? ORDER BY id").all(taskId, batch);
+  if (rows.some((r) => r.done_at === null)) return;
+  const lines = rows.filter((r) => r.op === "file").map((f) => {
+    const p = JSON.parse(f.payload);
+    const update = rows.find((u) => u.idempotency_key === `${f.idempotency_key}:update`);
+    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : `not filed (${update?.outcome ?? f.outcome ?? "error"})`;
+    return `- ${what}: ${p.title}`;
+  });
+  if (lines.length) enqueue(db, at, null, taskId, { op: "comment", body: [TRIAGED, ...lines].join("\n") }, `triage:T-${batch}:summary`);
+}
+const batchOf = (r: Row): number | undefined => JSON.parse(r.payload).batch;
+
 function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {
   tx(db, () => {
     db.run("UPDATE outbox SET error = ?, done_at = ?, outcome = ? WHERE id = ?", [error, outcome ? at : null, outcome ?? null, r.id]);
+    const batch = batchOf(r);
+    if (outcome && batch !== undefined) summarize(db, at, r.task_id, batch);
     if (!outcome && r.attempts + 1 !== ALERT_AFTER) return;
     const info = { outbox_id: r.id, op: r.op, attempts: r.attempts + 1, error, ...(outcome && { outcome }) };
     append(db, { at, actorId: null, kind: "task.sync_failed", subjectType: "task", subjectId: r.task_id, payload: info });
@@ -385,8 +438,10 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     }
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
+      const batch = batchOf(r);
+      if (batch !== undefined) summarize(db, now(), r.task_id, batch);
       if (outcome) return;
-      if (r.op === "file" && r.result) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
+      if (r.op === "file" && r.result && batch === undefined) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });
   }

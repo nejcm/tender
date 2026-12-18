@@ -1014,7 +1014,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
         // The runner maps a finding's type to a label from its own config; a session's agent never picks one.
         if (c.caller.bound && a.kind === "finding" && a.body.label !== undefined) throw new HubError("scope_denied", 403, "only the runner labels a finding");
-        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a });
+        const triage = a.kind === "finding" && !!judge && !!safeRouted(db, route, c.task.id)?.hit?.tracker.listRecent;
+        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a }, triage);
       },
     },
     {
