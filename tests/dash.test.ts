@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { action, animates, attachCmd, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch } from "../src/ui/dash";
+import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
 import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
 import { statusRow as row } from "./helpers";
 
@@ -488,4 +488,132 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
   const wideRes = await run(120, 40, false);
   expect(wideRes.copied).toEqual([]);
   expect(wideRes.said).toEqual([]);
+});
+
+test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenTUI mockMouse.scroll", async () => {
+  const P = palette({});
+  const many = row({
+    phases: {
+      done: 12,
+      total: 20,
+      items: Array.from({ length: 20 }, (_, i) => ({
+        key: `p${i + 1}`,
+        title: `Phase ${i + 1}: step`,
+        status: i < 12 ? "done" : i === 12 ? "in-progress" : "todo",
+        startedAt: null,
+        endedAt: null,
+      })),
+    },
+  });
+  const evs = Array.from({ length: 60 }, (_, i) => `11:58:${String(i % 60).padStart(2, "0")} say    Event ${i}`);
+  const makeModel = (view: View): Model => ({
+    ...view,
+    rs: [many],
+    host: "devbox",
+    at: "12:00:00",
+    every: 2,
+    msg: "",
+    events: evs,
+    empty: "no transcript yet",
+    ctx: { now: 0, wt: "/ws/acme/web/PER-1", home: "/home/u" },
+  });
+
+  const width = 160;
+  const height = 45;
+  const { renderer, mockMouse, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width, height });
+  try {
+    renderer.root.flexDirection = "column";
+    const pool: TextRenderable[] = [];
+    const shown = new WeakMap<object, string>();
+    const addLine = (i: number) => {
+      const t = new TextRenderable(renderer, { id: `line-${i}`, content: "", height: 1, flexShrink: 0, wrapMode: "none", fg: RGBA.defaultForeground() });
+      renderer.root.add(t);
+      return t;
+    };
+    const styled = (l: Line) =>
+      new StyledText(
+        l.map((x) => ({
+          __isChunk: true as const,
+          text: x.t,
+          fg: x.fg ? RGBA.fromHex(x.fg) : undefined,
+          bg: x.bg ? RGBA.fromHex(x.bg) : undefined,
+          attributes: (x.b ? A.BOLD : 0) | (x.d ? A.DIM : 0) | (x.u ? A.UNDERLINE : 0) | (x.r ? A.INVERSE : 0),
+        })),
+      );
+
+    let view = v({ max: true, pane: "tail", tree: true });
+    let active = true;
+    let out = screen(makeModel(view), width, height, P);
+    const areaOf = () => ({
+      treeH: out.treeH,
+      treeOffset: out.treeOffset,
+      maxTreeScroll: out.maxTreeScroll,
+      tailRect: out.tailRect,
+      maxBack: out.maxBack,
+    });
+    const paint = () => {
+      out = screen(makeModel(view), width, height, P);
+      syncLines(renderer, pool, shown, out.lines, addLine, styled);
+    };
+    bindWheel(renderer.root, () => ({ view, area: areaOf(), active }), (next) => ((view = next), paint()));
+
+    paint();
+    await renderOnce();
+    expect(out.treeH).toBe(18);
+    expect(out.treeOffset).toBe(25);
+    expect(out.maxTreeScroll).toBe(29);
+    expect(captureCharFrame()).toContain("pgup/dn scroll tree");
+
+    await mockMouse.scroll(40, 5, "up");
+    await renderOnce();
+    expect(view.treeScroll).toBe(22);
+    expect(view.back).toBe(0);
+
+    await mockMouse.scroll(40, 5, "down");
+    await renderOnce();
+    expect(view.treeScroll).toBe(25);
+
+    await mockMouse.scroll(40, out.tailRect.y + 2, "up");
+    await renderOnce();
+    expect(view.treeScroll).toBe(25);
+    expect(view.back).toBe(3);
+
+    view = { ...view, back: 2, unseen: 5 };
+    await mockMouse.scroll(40, out.tailRect.y + 2, "down");
+    await renderOnce();
+    expect(view.back).toBe(0);
+    expect(view.unseen).toBeUndefined();
+
+    await mockMouse.scroll(40, 1 + out.treeH, "up");
+    await renderOnce();
+    expect(view.treeScroll).toBe(25);
+    expect(view.back).toBe(0);
+
+    view = { ...view, help: true };
+    paint();
+    await renderOnce();
+    await mockMouse.scroll(40, 5, "up");
+    await mockMouse.scroll(40, out.tailRect.y + 2, "up");
+    await renderOnce();
+    expect(view.treeScroll).toBe(25);
+    expect(view.back).toBe(0);
+
+    view = v({ max: false, pane: "list", tree: true });
+    paint();
+    await renderOnce();
+    expect(out.tailRect.x).toBeGreaterThan(0);
+    await mockMouse.scroll(out.tailRect.x + 5, out.tailRect.y + 2, "up");
+    await renderOnce();
+    expect(view.back).toBe(0);
+
+    view = v({ max: true, pane: "tail", tree: true });
+    active = false;
+    paint();
+    await renderOnce();
+    await mockMouse.scroll(40, 5, "up");
+    await renderOnce();
+    expect(view.treeScroll).toBeUndefined();
+  } finally {
+    await dispose();
+  }
 });

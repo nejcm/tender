@@ -6,7 +6,7 @@ import type { PhaseStatus } from "../review/phases";
 import type { Action } from "./dash";
 import { authWord, label, sessionLook, type Row } from "./status";
 import { fit, KIND } from "./tail";
-import { hasPhases, renderTree } from "./tree";
+import { hasPhases, treeView } from "./tree";
 import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
@@ -371,6 +371,7 @@ interface Hints {
   window: boolean;
   pr: boolean;
   filter?: { text: string; editing: boolean };
+  treeScroll?: boolean;
 }
 
 export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
@@ -386,6 +387,7 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         k("tab", h.pane === "tail" ? "list" : "transcript", h.max ? 3 : 2),
         k("⏎", h.max ? "restore" : "maximise", 1),
         ...(h.max ? [k("t", "tree", 1)] : []),
+        ...(h.treeScroll ? [k("pgup/dn", "scroll tree", 2)] : []),
         ...(h.window ? [k("a", "attach", 2)] : []),
         ...(h.pr ? [k("o", "open PR", 2)] : []),
         k("r", "refresh", h.max ? 3 : 2),
@@ -417,6 +419,7 @@ export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
     { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
     { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
     { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
+    { key: "pgup/pgdn", what: "scroll phase tree (^u/^d, wheel)", actions: ["treeUp", "treeDown"] },
     { key: "/", what: "filter tickets (enter/esc)", actions: ["filter"] },
     { key: "a", what: "attach to the ticket's tmux window", actions: ["attach"] },
     { key: "o", what: "open the PR in a browser", actions: ["open"] },
@@ -679,6 +682,8 @@ export interface Model {
   pane: Pane;
   max: boolean;
   tree: boolean;
+  /** Manual scroll offset for the maximised phase tree; unset auto-centres on the active phase. */
+  treeScroll?: number;
   help: boolean;
   back: number;
   /** Transcript events appended while scrolled back (`back > 0`). */
@@ -702,7 +707,7 @@ export interface Model {
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
-  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0 };
+  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 } };
   const sel = m.rs[m.sel];
   const bodyH = Math.max(0, h - 2);
   const showTree = m.max && m.tree && hasPhases(sel);
@@ -710,7 +715,8 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - 4);
   const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
   const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
-  const treeLines = treeCap > 0 ? renderTree(sel, n, treeCap, P, m.frame) : [];
+  const tree = treeCap > 0 ? treeView(sel, n, treeCap, P, m.frame, m.treeScroll) : { lines: [] as Line[], offset: 0, maxScroll: 0 };
+  const treeLines = tree.lines;
   const L = layout(n, h, m.rs.length, m.max, need, treeLines.length);
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
@@ -798,10 +804,24 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr, filter: m.filter };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: tree.maxScroll > 0 };
   let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));
   lines = lines.slice(0, h);
-  return { lines: m.help ? helpOverlay(lines, n, P, "tickets", m.msg) : lines, maxBack, tailW, tailH };
+  const tailRect = {
+    x: L.mode === "wide" ? L.listW : 0,
+    y: L.mode === "max" ? 1 + L.treeH + L.detailH : L.mode === "wide" ? 1 + L.detailH : L.mode === "narrow" ? 1 + L.listH + L.detailH : 1 + L.listH,
+    h: L.tailH,
+  };
+  return {
+    lines: m.help ? helpOverlay(lines, n, P, "tickets", m.msg) : lines,
+    maxBack,
+    tailW,
+    tailH,
+    treeH: L.treeH,
+    treeOffset: tree.offset,
+    maxTreeScroll: tree.maxScroll,
+    tailRect,
+  };
 }

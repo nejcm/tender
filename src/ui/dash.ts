@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { KeyEvent, Selection } from "@opentui/core";
+import type { KeyEvent, MouseEvent, Selection } from "@opentui/core";
 import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
 import { authChip, helpOverlay, type HelpView, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
@@ -16,7 +16,7 @@ import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
 export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
-export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "filter" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "intake" | "team";
+export type Action = "down" | "up" | "left" | "right" | "first" | "last" | "focus" | "tab" | "prev" | "back" | "filter" | "attach" | "open" | CopyAction | "refresh" | "help" | "quit" | "tree" | "treeUp" | "treeDown" | "intake" | "team";
 export interface Filter {
   text: string;
   editing: boolean;
@@ -26,6 +26,8 @@ export interface View {
   pane: Pane;
   max: boolean;
   tree: boolean;
+  /** Manual scroll offset for the maximised phase tree; unset auto-centres on the active phase. */
+  treeScroll?: number;
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
@@ -46,6 +48,8 @@ export const KEYS: ReadonlyMap<string, Action> = new Map<string, Action>([
   ["left", "left"],
   ["right", "right"],
   ["t", "tree"],
+  ["pageup", "treeUp"],
+  ["pagedown", "treeDown"],
   ["i", "intake"],
   ["w", "team"],
   ["return", "focus"],
@@ -65,7 +69,7 @@ export const KEYS: ReadonlyMap<string, Action> = new Map<string, Action>([
 ]);
 
 export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?: boolean }): Action | undefined {
-  if (k.ctrl) return undefined;
+  if (k.ctrl) return k.name === "u" ? "treeUp" : k.name === "d" ? "treeDown" : undefined;
   if (k.meta) return undefined;
   if (k.name === "g") return k.shift ? "last" : "first";
   if (k.name === "tab" && k.shift) return "prev";
@@ -75,8 +79,20 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
 /** `v` without an intake detail that no longer matches `errored`, the selected rule's id while it has an error. */
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
-/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), or transcript scroll bounded by `maxBack`. */
-export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string): View {
+export interface TreeScrollRange {
+  offset: number;
+  max: number;
+  step: number;
+}
+
+function scrollTree(v: View, range: { offset: number; max: number } | undefined, delta: number): View {
+  if (!range || range.max <= 0) return v.treeScroll !== undefined ? { ...v, treeScroll: undefined } : v;
+  const next = Math.max(0, Math.min(range.max, (v.treeScroll ?? range.offset) + delta));
+  return next === v.treeScroll ? v : { ...v, treeScroll: next };
+}
+
+/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), transcript scroll bounded by `maxBack`, or maximised tree scroll bounded by `tree`. */
+export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string, tree?: TreeScrollRange): View {
   v = settled(v, errored);
   const last = Math.max(0, n - 1);
   if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, team: undefined };
@@ -117,11 +133,16 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
     if (a === "help") return { ...v, help: !v.help };
     return v;
   }
-  if (a === "tree") return v.max ? { ...v, tree: !v.tree } : v;
+  if (a === "tree") return v.max ? { ...v, tree: !v.tree, treeScroll: undefined } : v;
+  if (a === "treeUp" || a === "treeDown") {
+    if (!v.max || !v.tree || v.help) return v;
+    const step = Math.max(1, tree?.step ?? 1);
+    return scrollTree(v, tree, a === "treeDown" ? step : -step);
+  }
   if (a === "filter") return v.max || v.help ? v : { ...v, pane: "list", filter: { text: v.filter?.text ?? "", editing: true } };
   const move = (i: number) => {
     const sel = Math.max(0, Math.min(last, i));
-    return sel === v.sel ? v : { ...v, sel, back: 0, unseen: undefined };
+    return sel === v.sel ? v : { ...v, sel, back: 0, unseen: undefined, treeScroll: undefined };
   };
   const scrollTo = (b: number) => {
     const back = Math.max(0, Math.min(maxBack, b));
@@ -132,13 +153,54 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
   if (a === "up") return tail ? scrollTo(v.back + 1) : move(v.sel - 1);
   if (a === "first") return tail ? scrollTo(maxBack) : move(0);
   if (a === "last") return tail ? scrollTo(0) : move(last);
-  if (a === "focus") return v.max ? { ...v, max: false, pane: "list" } : { ...v, max: true, pane: "tail" };
-  if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail" };
+  if (a === "focus") return v.max ? { ...v, max: false, pane: "list", treeScroll: undefined } : { ...v, max: true, pane: "tail" };
+  if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail", treeScroll: undefined };
   if (a === "right") return v.max ? v : { ...v, pane: "tail" };
-  if (a === "left") return { ...v, max: false, pane: "list" };
-  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list" } : v.filter ? { ...v, filter: undefined } : v;
+  if (a === "left") return { ...v, max: false, pane: "list", treeScroll: undefined };
+  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list", treeScroll: undefined } : v.filter ? { ...v, filter: undefined } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
+}
+
+export interface WheelArea {
+  treeH: number;
+  treeOffset: number;
+  maxTreeScroll: number;
+  tailRect: { x: number; y: number; h: number };
+  maxBack: number;
+}
+
+export function wheelScroll(
+  v: View,
+  ev: { x: number; y: number; scroll?: { direction: string; delta?: number } },
+  area: WheelArea,
+): View {
+  if (!v.max || v.help || v.team || v.intake || v.filter?.editing) return v;
+  const dir = ev.scroll?.direction;
+  if (dir !== "up" && dir !== "down") return v;
+  const step = Math.max(1, (ev.scroll?.delta ?? 1) * 3);
+  if (v.tree && area.treeH > 0 && ev.y >= 1 && ev.y < 1 + area.treeH) {
+    return scrollTree(v, { offset: area.treeOffset, max: area.maxTreeScroll }, dir === "down" ? step : -step);
+  }
+  const { x, y, h } = area.tailRect;
+  if (h > 0 && ev.x >= x && ev.y >= y && ev.y < y + h) {
+    const back = Math.max(0, Math.min(area.maxBack, v.back + (dir === "up" ? step : -step)));
+    return back === v.back ? v : { ...v, back, unseen: back ? v.unseen : undefined };
+  }
+  return v;
+}
+
+export function bindWheel(
+  root: { onMouseScroll?: ((ev: MouseEvent) => void) | undefined },
+  get: () => { view: View; area: WheelArea; active: boolean },
+  apply: (next: View) => void,
+) {
+  root.onMouseScroll = (ev: MouseEvent) => {
+    const { view, area, active } = get();
+    if (!active) return;
+    const next = wheelScroll(view, ev, area);
+    if (next !== view) apply(next);
+  };
 }
 
 const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree", "filter"]);
@@ -214,7 +276,7 @@ export function reselectFilter(v: View, next: View, rs: Row[]): View {
   const prev = key(before[v.sel]);
   const sel = reselect(prev, after, v.sel);
   const same = prev === key(after[sel]);
-  return { ...next, sel, back: same ? next.back : 0, unseen: same ? next.unseen : undefined };
+  return { ...next, sel, back: same ? next.back : 0, unseen: same ? next.unseen : undefined, treeScroll: same ? next.treeScroll : undefined };
 }
 
 /** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
@@ -238,7 +300,7 @@ export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: V
   const listed = filtered(sorted, v.filter?.text);
   const sel = reselect(prev, listed, v.sel);
   const same = prev === key(listed[sel]);
-  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0, unseen: same ? v.unseen : undefined } };
+  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0, unseen: same ? v.unseen : undefined, treeScroll: same ? v.treeScroll : undefined } };
 }
 
 /** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
@@ -451,6 +513,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let rs: Row[] = [];
   let view: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
   let maxBack = 0;
+  let area: WheelArea = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
   let at = "--:--:--";
   let msg = "";
   let note: string | undefined;
@@ -543,17 +606,24 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (view.team) {
       lines = overlay(teamScreen(runners(), view.team.sel, msg, now, width, height, P), "team");
       maxBack = 0;
+      area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
     } else if (view.intake) {
       const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail);
       lines = overlay(o.lines, "intake");
       maxBack = o.maxBack;
+      area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: o.maxBack };
     } else {
       const o = screen(model, width, height, P, memo);
       lines = o.lines;
       maxBack = o.maxBack;
       tailW = o.tailW;
       tailH = o.tailH;
+      area = { treeH: o.treeH, treeOffset: o.treeOffset, maxTreeScroll: o.maxTreeScroll, tailRect: o.tailRect, maxBack: o.maxBack };
       if (view.back > o.maxBack) view = { ...view, back: o.maxBack, unseen: o.maxBack ? view.unseen : undefined };
+      if (view.treeScroll !== undefined) {
+        if (o.maxTreeScroll <= 0) view = { ...view, treeScroll: undefined };
+        else if (view.treeScroll > o.maxTreeScroll) view = { ...view, treeScroll: o.maxTreeScroll };
+      }
     }
     if (!syncLines(r, pool, shown, lines, addLine, styled)) {
       deferred = true;
@@ -653,7 +723,8 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
-    const next = reduce(view, a, visible.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0));
+    const tree = { offset: area.treeOffset, max: area.maxTreeScroll, step: Math.max(1, Math.floor(area.treeH / 2)) };
+    const next = reduce(view, a, visible.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0), tree);
     view = next.filter?.text !== view.filter?.text ? reselectFilter(view, next, rs) : next;
     if (view.team && !wasTeam) void crewPane.open();
     if (wasTeam && !view.team) {
@@ -663,9 +734,10 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     }
     paint();
   });
-  r.on("resize", paint);
+  r.on("resize", () => ((view = view.treeScroll !== undefined ? { ...view, treeScroll: undefined } : view), paint()));
   r.on("focus", () => ((focused = true), draw()));
   r.on("blur", () => ((focused = false), draw()));
+  bindWheel(r.root, () => ({ view, area, active: !exiting && !held }), (next) => ((view = next), paint()));
   r.on("selection", (sel: Selection) => {
     if (exiting || held) return;
     copySelection(r, view, sel, say);

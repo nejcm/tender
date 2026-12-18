@@ -211,28 +211,41 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(help).not.toContain("next ticket in tree view");
 });
 
-test("maximised view embeds the compact tree within 40% of the body, hides phase checklist while shown, and restores it when hidden or absent", () => {
+test("maximised view embeds the tree within 40% of the body (compact on small screens, roomy 7-row cards on large ones), hides phase checklist while shown, and restores it when hidden or absent", () => {
   const evs = ["12:00:00 say    hello", "12:00:01 Bash   ls"];
-  for (const [w, h] of [[80, 24], [120, 40], [200, 50]] as const) {
+  for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const) {
     const body = h - 2;
     const maxTree = Math.ceil(body * 0.4);
+    const roomy = maxTree >= 17;
     for (const total of [1, 3, 20]) {
       const done = total > 1 ? 1 : 0;
       const r = row({ phases: { done, total, items: items(total, done) } });
-      const lines = screen(model({ rs: [r], max: true, pane: "tail", tree: true, events: evs }), w, h, C).lines;
-      expect(lines).toHaveLength(h);
-      for (const l of lines) expect(W(l)).toBe(w);
-      const rendered = lines.map(text);
-      const bodyLines = rendered.slice(1, -1);
-      const infoIdx = bodyLines.findIndex((l) => l.includes("PER-1  acme/web"));
-      const tailIdx = bodyLines.findIndex((l) => l.startsWith("╭─ PER-1 · acme/web"));
-      expect(infoIdx).toBeGreaterThan(0);
-      expect(infoIdx).toBeLessThanOrEqual(maxTree);
-      expect(tailIdx).toBeGreaterThan(infoIdx);
-      expect(bodyLines.length - tailIdx).toBeGreaterThanOrEqual(Math.ceil(body * 0.5));
-      expect(bodyLines.slice(infoIdx, tailIdx).join("\n")).not.toContain("PHASES");
-      expect(bodyLines.slice(0, infoIdx).join("\n")).toContain("Active");
-      if (total === 20) expect(bodyLines.slice(0, infoIdx).join("\n")).toContain("↓ ");
+      for (const P of [C, M]) {
+        const lines = screen(model({ rs: [r], max: true, pane: "tail", tree: true, events: evs }), w, h, P).lines;
+        expect(lines).toHaveLength(h);
+        for (const l of lines) expect(W(l)).toBe(w);
+        if (P.mono) expect(lines.flat().some((s) => s.fg || s.bg)).toBe(false);
+        const rendered = lines.map(text);
+        const bodyLines = rendered.slice(1, -1);
+        const infoIdx = bodyLines.findIndex((l) => l.includes("PER-1  acme/web"));
+        const tailIdx = bodyLines.findIndex((l) => l.startsWith("╭─ PER-1 · acme/web"));
+        expect(infoIdx).toBeGreaterThan(0);
+        expect(infoIdx).toBeLessThanOrEqual(maxTree);
+        expect(tailIdx).toBeGreaterThan(infoIdx);
+        expect(bodyLines.length - tailIdx).toBeGreaterThanOrEqual(Math.ceil(body * 0.5));
+        expect(bodyLines.slice(infoIdx, tailIdx).join("\n")).not.toContain("PHASES");
+        const treeText = bodyLines.slice(0, infoIdx).join("\n");
+        expect(treeText).toContain("Active");
+        if (total === 20) expect(treeText).toContain("↓ ");
+        else if (roomy) {
+          expect(infoIdx).toBe(17);
+          expect(treeText).toContain("phase · p0");
+          expect(treeText).toContain("0 / 1");
+        } else {
+          expect(infoIdx).toBe(9);
+          expect(treeText).not.toContain("0 / 1");
+        }
+      }
     }
   }
 

@@ -15,8 +15,9 @@ interface TreeCard extends TreeNode {
   phase: boolean;
   noState?: boolean;
   motion?: "spin" | "pulse";
-  progress?: { done: number; total: number } | null;
-  bar?: Tone;
+  activity: string;
+  progress: { done: number; total: number } | null;
+  bar: Tone;
   pr: string;
   children: TreeCard[];
 }
@@ -38,17 +39,21 @@ interface ConnectorPath {
   points: Point[];
 }
 
-export function treeLayout(root: TreeNode, width: number) {
+export function treeLayout(root: TreeNode, width: number, roomy = false) {
   let maxLevel = 1;
   for (let lv: TreeNode[] = [root]; lv.length; lv = lv.flatMap((n) => n.children)) maxLevel = Math.max(maxLevel, lv.length);
   const margin = width >= 10 ? 2 : 0;
   const room = Math.max(0, width - margin * 2);
-  const gapX = width >= 100 ? 3 : 2;
+  const gapX = roomy || width >= 100 ? 3 : 2;
   const fullCols = Math.floor((room + gapX) / (34 + gapX));
-  const maxCols = Math.max(1, fullCols >= 3 ? fullCols : Math.floor((room + gapX) / (23 + gapX)));
+  const maxCols = roomy
+    ? Math.max(1, Math.floor((room + 3) / 31))
+    : Math.max(1, fullCols >= 3 ? fullCols : Math.floor((room + gapX) / (23 + gapX)));
   const columns = Math.min(maxCols, maxLevel);
   const cardW = Math.min(34, Math.floor((room - (columns - 1) * gapX) / columns));
-  const cardH = 4;
+  const cardH = roomy && cardW >= 26 ? 7 : 4;
+  const step = cardH === 7 ? 2 : 1;
+  const gapY = cardH === 7 ? 3 : 1;
   const cards: CardRect[] = [];
   const connectors: ConnectorPath[] = [];
   let level: { node: TreeNode; parent?: CardRect }[] = [{ node: root }];
@@ -64,26 +69,26 @@ export function treeLayout(root: TreeNode, width: number) {
         if (parent) {
           const a = { x: parent.x + Math.floor(parent.width / 2), y: parent.y + parent.height - 1 };
           const b = { x: rect.x + Math.floor(cardW / 2), y };
-          const bus = a.y + 1;
+          const bus = a.y + step;
           connectors.push({
             from: parent.id,
             to: node.id,
-            points: [a, { x: a.x, y: bus }, ...(bus === y - 1 ? [] : [{ x: 0, y: bus }, { x: 0, y: y - 1 }]), { x: b.x, y: y - 1 }, b],
+            points: [a, { x: a.x, y: bus }, ...(bus === y - step ? [] : [{ x: 0, y: bus }, { x: 0, y: y - step }]), { x: b.x, y: y - step }, b],
           });
         }
         next.push(...node.children.map((child) => ({ node: child, parent: rect })));
       });
-      y += cardH + 1;
+      y += cardH + gapY;
     }
     level = next;
   }
-  return { cards, connectors, height: y - 1 };
+  return { cards, connectors, height: y - gapY };
 }
 
-/** `treeLayout` inset one column from each edge, as `renderTree` draws it. */
-export function treeFit(root: TreeNode, width: number) {
+/** `treeLayout` inset one column from each edge, as `treeView` draws it. */
+export function treeFit(root: TreeNode, width: number, roomy = false) {
   const g = width >= 10 ? 1 : 0;
-  const L = treeLayout(root, width - 2 * g);
+  const L = treeLayout(root, width - 2 * g, roomy);
   const at = <T extends Point>(p: T) => ({ ...p, x: p.x + g });
   return { ...L, cards: L.cards.map(at), connectors: L.connectors.map((c) => ({ ...c, points: c.points.map(at) })) };
 }
@@ -111,6 +116,7 @@ export function ticketTree(r: Row): TreeCard {
     phase: false,
     noState: look === "unknown" && !!AGENTS[r.agent].noLiveState,
     motion: live === "working" ? "spin" : live === "waiting" || live === "question" ? "pulse" : undefined,
+    activity: clean(r.waitingFor ?? items.find((p) => p.status === "in-progress")?.title ?? (r.phases ? "No phase in progress" : "No phases reported"), 120),
     progress: r.phases,
     bar: barTone(r),
     pr: pr === "-" ? "" : pr,
@@ -123,6 +129,9 @@ export function ticketTree(r: Row): TreeCard {
         status,
         phase: true,
         motion: status === "working" && live === "working" ? "spin" : undefined,
+        activity: p.status === "done" ? "Completed" : p.status === "in-progress" ? "In progress" : "Not started",
+        progress: { done: p.status === "done" ? 1 : 0, total: 1 },
+        bar: PHASE[status][2],
         pr: "",
         children: [],
       };
@@ -142,7 +151,16 @@ function card(node: TreeCard, rect: CardRect, P: Palette, frame?: number): Line[
   const name: Line = [s(P, "fg", node.name, { b: true })];
   const pillW = Bun.stringWidth(pill.t);
   let content: Line[];
-  if (node.phase) {
+  if (rect.height >= 7) {
+    const title = n >= 22 ? spread(clip(name, Math.max(1, n - pillW - 1)), [pill], n) : clip(name, n);
+    const sub = node.phase ? `phase · ${node.subtitle}` : node.subtitle;
+    const pr: Line = node.pr ? [s(P, "accent", node.pr)] : [];
+    const p = node.progress;
+    const progress: Line = p
+      ? [s(P, node.bar, bar(p.done, p.total, Math.max(1, n - 8)).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }), s(P, "dim", ` ${p.done} / ${p.total}`)]
+      : [s(P, "dim", "Progress unavailable")];
+    content = [title, spread([s(P, "dim", sub)], pr, n), [], [s(P, "fg", node.activity)], progress];
+  } else if (node.phase) {
     const leftW = n - pillW - 1;
     const second = leftW >= 2 ? spread(clip([s(P, "dim", node.subtitle)], leftW), [pill], n) : clip([pill], n);
     content = [clip(name, n), second];
@@ -155,7 +173,7 @@ function card(node: TreeCard, rect: CardRect, P: Palette, frame?: number): Line[
     const showPr = withPr >= 4 && !!pr;
     const bw = showPr ? withPr : Math.max(1, n - Bun.stringWidth(frac));
     const second: Line = [
-      s(P, node.bar!, bar(p.done, p.total, bw).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }),
+      s(P, node.bar, bar(p.done, p.total, bw).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }),
       s(P, "dim", frac),
       ...(showPr ? [s(P, "accent", pr)] : []),
     ];
@@ -169,22 +187,38 @@ function card(node: TreeCard, rect: CardRect, P: Palette, frame?: number): Line[
 const RANK: Tone[] = ["faint", "faint", "ok", "accent"];
 const JOINT: Record<number, string> = { 1: "│", 2: "─", 3: "╰", 4: "│", 5: "│", 6: "╭", 7: "├", 8: "─", 9: "╯", 10: "─", 11: "┴", 12: "╮", 13: "┤", 14: "┬", 15: "┼" };
 
-/** Compact phase tree for `r` drawn into `width`×(at most `maxH`), auto-scrolled to the active phase. */
-export function renderTree(r: Row | undefined, width: number, maxH: number, P: Palette, frame?: number): Line[] {
-  if (!r || !hasPhases(r) || width <= 0 || maxH <= 0) return [];
+const ROOMY_H = 17;
+
+/** Phase tree for `r` drawn into `width`×(at most `maxH`), using full 7-row cards when room allows and compact 4-row cards otherwise, auto-scrolled to the active phase unless `scroll` is set. */
+export function treeView(
+  r: Row | undefined,
+  width: number,
+  maxH: number,
+  P: Palette,
+  frame?: number,
+  scroll?: number,
+): { lines: Line[]; offset: number; maxScroll: number } {
+  if (!r || !hasPhases(r) || width <= 0 || maxH <= 0) return { lines: [], offset: 0, maxScroll: 0 };
   const root = ticketTree(r);
-  const L = treeFit(root, width);
+  const L = treeFit(root, width, maxH >= ROOMY_H);
   const nodes = [root];
   for (const node of nodes) nodes.push(...node.children);
   const h = Math.min(L.height, maxH);
-  const items = r.phases!.items;
-  const active = items.findIndex((p) => p.status === "in-progress");
-  const done = active < 0 ? items.findLastIndex((p) => p.status === "done") : -1;
-  const targetIdx = active >= 0 ? active + 1 : done >= 0 ? done + 1 : 0;
-  const target = L.cards[targetIdx];
+  const maxScroll = Math.max(0, L.height - h);
   let offset = 0;
-  if (L.height > h && target && target.y + target.height > h) {
-    offset = Math.max(0, Math.min(target.y - Math.floor((h - target.height) / 2), L.height - h));
+  if (maxScroll > 0) {
+    if (scroll !== undefined) {
+      offset = Math.max(0, Math.min(scroll, maxScroll));
+    } else {
+      const items = r.phases!.items;
+      const active = items.findIndex((p) => p.status === "in-progress");
+      const done = active < 0 ? items.findLastIndex((p) => p.status === "done") : -1;
+      const targetIdx = active >= 0 ? active + 1 : done >= 0 ? done + 1 : 0;
+      const target = L.cards[targetIdx];
+      if (target && target.y + target.height > h) {
+        offset = Math.max(0, Math.min(target.y - Math.floor((h - target.height) / 2), maxScroll));
+      }
+    }
   }
   const body: Line[] = Array.from({ length: h }, () => clip([], width));
   const masks = new Map<string, number>();
@@ -259,5 +293,5 @@ export function renderTree(r: Row | undefined, width: number, maxH: number, P: P
   if (hiddenBelow > 0 && h >= 2) {
     body[h - 1] = clip([s(P, "warn", ` ↓ ${hiddenBelow} more `, { b: true })], width);
   }
-  return body.map((l) => clip(l, width));
+  return { lines: body.map((l) => clip(l, width)), offset, maxScroll };
 }
