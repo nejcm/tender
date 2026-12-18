@@ -17,6 +17,7 @@ export const POINTER = "Your question was answered by the operator: read .tender
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
 export const INTERRUPT_POINTER = "The operator interrupted you with a comment on the ticket: read .tender/run/message.md";
 export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
+const INTERRUPT_PAUSE_MS = 300;
 
 export interface QuestionSidecar {
   hash: string;
@@ -225,8 +226,12 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
     if (!io.dry) writeRun(wt, "message.md", due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
-    if (key) await write(io, ["tmux", "send-keys", "-t", target!, key]);
-    await nudge(io, t.id, wt, pane, key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
+    // After the key, a pause so the CLI never reads Escape and paste as one Alt+Esc, and a paste, not the inbox: the key may cancel its waiter, and no Stop hook starts another.
+    if (key) {
+      await write(io, ["tmux", "send-keys", "-t", target!, key]);
+      await (io.sleep ?? Bun.sleep)(INTERRUPT_PAUSE_MS);
+    }
+    await nudge(io, t.id, wt, key ? target! : pane, key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }

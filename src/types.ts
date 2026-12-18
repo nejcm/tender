@@ -303,6 +303,7 @@ export interface Io {
   dry: boolean;
   log: (msg: string) => void;
   home: string;
+  sleep?: (ms: number) => Promise<unknown>;
   /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. `about` reaches only `runner.notify`, never the store. */
   event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string, about?: NotifyAbout) => void;
 }

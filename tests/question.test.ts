@@ -234,7 +234,7 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
   w.comments = (repo, id, after = 0) => (reads.push(after), comments(repo, id, after));
   const run = () => pass(cfg, io, () => f.tr, tenderFixture(), opts.state ?? (async (_d, id) => (states.push(id), state)));
   return {
-    ...f, cmds, logs, reads, states, order, run, w,
+    ...f, io, cmds, logs, reads, states, order, run, w,
     answer: (text = "Use Postgres") => {
       const a = f.db.query<{ id: number; to_owner_id: number }, []>("SELECT id, to_owner_id FROM asks WHERE kind = 'question' AND state = 'open' ORDER BY id DESC").get()!;
       hubAnswer(f.db, Date.now(), a.to_owner_id, a.id, text);
@@ -796,28 +796,29 @@ test("message: a busy Claude with a live inbox waiter gets plain comments throug
 
 const escape = "tmux send-keys -t %5 Escape";
 
-test("message: a `!` comment on a busy Codex session sends one Escape after the cursor, then pastes the interrupt pointer; never again for it", async () => {
+test("message: a `!` comment on a busy Codex session sends one Escape after the cursor, pauses, then pastes the interrupt pointer; never again for it", async () => {
   const d = deliver();
+  d.io.sleep = async (ms) => void d.cmds.push(`sleep ${ms}`);
   steer(0);
   d.setState("working");
   listed(d, [c("m1", iso(at + 1000), "op", "plain"), c("m2", iso(at + 2000), "op", "  !stop and do C")]);
   await d.run();
   expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\nplain\n</message>\n<message from="op" ticket="gh-1">\n  !stop and do C\n</message>\n');
-  expect(d.keys()).toEqual([escape, ...pasted(INTERRUPT_POINTER)]);
+  expect(d.cmds.filter((c) => /^(sleep|tmux (set-buffer|paste-buffer|send-keys))/.test(c))).toEqual([escape, "sleep 300", ...pasted(INTERRUPT_POINTER)]);
   expect(seen()).toBe(seqOf(d, "m2"));
   await d.run();
   expect(d.keys()).toHaveLength(4);
 });
 
-test("message: a `!` comment on a busy Claude with a live waiter sends Escape to its launcher pane and the pointer through the inbox", async () => {
+test("message: a `!` comment on a busy Claude with a live waiter sends Escape to its launcher pane and pastes the pointer there, never through the inbox the Escape may have cancelled", async () => {
   let atEscape: number | undefined;
   const d = deliver({ agent: "claude", respond: (a) => (a.at(-1) === "Escape" && (atEscape = seen()), waiter(true)(a) ?? (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined)) });
   steer(0);
   d.setState("working");
   listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
   await d.run();
-  expect(d.keys()).toEqual([escape]);
-  expect(readFileSync(inbox(), "utf8")).toBe(`${INTERRUPT_POINTER}\n`);
+  expect(d.keys()).toEqual([escape, ...pasted(INTERRUPT_POINTER)]);
+  expect(existsSync(inbox())).toBe(false);
   expect(atEscape).toBe(seqOf(d, "m1"));
 });
 
@@ -842,12 +843,30 @@ test("message: a failed Escape is logged and loses the pointer, with message.md 
   expect(d.logs).toContainEqual(expect.stringContaining("message gh-1 not delivered"));
 });
 
-test("message: a `!` comment on an idle session is a plain message, with no Escape", async () => {
+test("message: a `!` comment on an idle session is a plain message, with no Escape or pause", async () => {
   const d = deliver();
+  d.io.sleep = async (ms) => void d.cmds.push(`sleep ${ms}`);
   steer(0);
   listed(d, [c("m1", iso(at + 1000), "op", "!now")]);
   await d.run();
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
+  expect(d.cmds.filter((c) => c.startsWith("sleep"))).toEqual([]);
+});
+
+test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no read, Escape or inbox write; an idle one still gets its messages", async () => {
+  let pr = false;
+  const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
+  await d.run();
+  d.db.run("UPDATE tasks SET feedback = 'f'");
+  pr = true;
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
+  await d.run();
+  expect([d.reads, d.keys(), existsSync(inbox()), existsSync(message()), seen()]).toEqual([[], [], false, false, 0]);
+  d.setState("idle");
+  await d.run();
+  expect([d.reads, d.keys(), readFileSync(inbox(), "utf8"), seen()]).toEqual([[0], [], `${MESSAGE_POINTER}\n`, seqOf(d, "m1")]);
 });
 
 test("message: a comment starting with an image embed, or any `!` on an ended session, interrupts nothing", async () => {
