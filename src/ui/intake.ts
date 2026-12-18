@@ -108,7 +108,7 @@ function history(file: string) {
       last[k] = at ? Date.parse(at) : undefined;
     }
     for (const r of db.query<{ key: string; state: Filing["state"]; filed_at: string | null }, [string]>("SELECT key, state, filed_at FROM intake_seen WHERE rule = ? AND state IN ('filing', 'quarantined') ORDER BY state, key").all(SELF_REPORT))
-      if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(r.state === "filing" && r.filed_at && { since: r.filed_at.slice(0, 10) }) });
+      if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") && { since: r.filed_at!.slice(0, 10) }) });
     return { runs, counts, last, filings };
   } finally {
     db.close();
