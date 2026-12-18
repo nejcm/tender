@@ -33,7 +33,7 @@ interface Seen {
   commented_at: string | null;
   done_at: string | null;
 }
-type Save = (sql: string, ...params: (string | number | null)[]) => void;
+export type Save = (sql: string, ...params: (string | number | null)[]) => void;
 
 // Its own file, touched only by a full pass: the dashboard reads its mtime.
 function heartbeat(cfg: Config, now: number) {
@@ -268,7 +268,7 @@ const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FR
 const recorded = (io: Io, repo: string, t: Ticket, id: string, key: string, state: "gone" | "still") => io.event?.("recheck", repo, t.id, { rule: id, key, state }, `${id}:${key}`);
 
 // Done tickets wait `recheckAfter` from their merge; a `still` reopens one once, ever: the recheck comment's marker is the tracker-side record. Returns the keys due a script recheck.
-async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: IntakeRule, now: number) {
+export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter">, now: number) {
   const iso = new Date(now).toISOString();
   const set = (key: string, state: string, doneAt?: string) => save(`UPDATE intake_seen SET state = ?${doneAt ? ", done_at = ?" : ""} WHERE rule = ? AND key = ?`, state, ...(doneAt ? [doneAt] : []), id, key);
   const due: IntakeRun["rechecks"] = [];
@@ -309,7 +309,7 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
 }
 
 // The runner's answers for keys still Done; one failing row must not starve the others or collect, and its state says where the next run resumes.
-async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, answers: IntakeResult["rechecks"]) {
+export async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, answers: IntakeResult["rechecks"]) {
   const set = (key: string, state: string) => save("UPDATE intake_seen SET state = ? WHERE rule = ? AND key = ?", state, id, key);
   for (const a of answers) {
     const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, a.key);

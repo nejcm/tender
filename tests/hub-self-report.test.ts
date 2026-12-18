@@ -27,7 +27,8 @@ function seed(db: Database, evs: Ev[]) {
 const three = (o: Ev = {}): Ev[] => [1, 2, 3].map((attempt) => ({ attempt, ...o }));
 
 const cfgOf = (o: object = {}) => config({ hub: { intake: { enabled: [], selfReport: { repo: "acme/web", ...o } } } });
-const vis = (v: string | Error = "PRIVATE") => fakeIo((a) => (a[1] === "repo" && a[2] === "view" && a.includes("visibility") ? (v instanceof Error ? { code: 1, err: v.message } : { out: `${v}\n` }) : undefined));
+const vis = (v: string | Error = "PRIVATE", merged: number[] = []) =>
+  fakeIo((a) => (a[1] === "repo" && a[2] === "view" && a.includes("visibility") ? (v instanceof Error ? { code: 1, err: v.message } : { out: `${v}\n` }) : a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(merged.map((m) => ({ mergedAt: new Date(m).toISOString() }))) } : undefined));
 const run = (cfg: Config, io: ReturnType<typeof fakeIo>["io"], db: Database, tr: Tracker, now = NOW) => selfReport(cfg, io, db, { now, tracker: () => tr });
 const seen = (db: Database) => db.query<{ key: string; ticket_url: string | null; state: string; filed_at: string | null }, [string]>("SELECT key, ticket_url, state, filed_at FROM intake_seen WHERE rule = ? ORDER BY key").all(SELF_REPORT);
 const runRow = (db: Database) => db.query<{ ran_at: string; error: string | null }, [string]>("SELECT ran_at, error FROM intake_runs WHERE rule = ?").get(SELF_REPORT);
@@ -185,8 +186,11 @@ test("an existing marker issue: tender's own with its exact text is adopted; ano
     expect([what, seen(db).map((r) => r.state)]).toEqual([what, [state]]);
     expect([what, creates(f.calls)]).toEqual([what, []]);
     if (state === "quarantined") expect(logs.some((l) => l.startsWith("self-report: quarantined run_file.invalid: "))).toBe(true);
-    await run(cfgOf(), io, db, fakeTracker({}).tr, NOW + HOUR);
+    const settled = fakeTracker({});
+    let searched = 0;
+    await run(cfgOf(), io, db, { ...settled.tr, markerTickets: async (...a) => (searched++, settled.tr.markerTickets!(...a)) }, NOW + HOUR);
     expect(seen(db).map((r) => r.state)).toEqual([state]);
+    expect([what, searched]).toEqual([what, 0]);
   }
 });
 
@@ -298,4 +302,130 @@ test("a dry run reads the store file and the tracker, writes and sends nothing; 
   expect(seen(after)).toEqual([]);
   expect(runRow(after)).toBeNull();
   after.close();
+});
+
+const R = `tender-intake-recheck: ${SELF_REPORT}:${CODE}`;
+const RECHECKED = `comment gh-101 intake ${SELF_REPORT} still sees this after it was done, so it is reopened without the ready label.\n\n${R}`;
+const doneRow = (db: Database) => db.query<{ state: string; done_at: string | null }, [string]>("SELECT state, done_at FROM intake_seen WHERE rule = ?").get(SELF_REPORT);
+const side = (calls: string[]) => calls.filter((c) => /^(comment|reopen|intake) /.test(c));
+type St = { done: string[]; canceled: string[]; comments: Record<string, { id: string; body: string; createdAt: string; author: string }[]> };
+async function filedReport() {
+  const st: St = { done: [], canceled: [], comments: {} };
+  const f = fakeTracker(st);
+  const db = memoryDb();
+  seed(db, three());
+  await run(cfgOf(), vis().io, db, f.tr);
+  expect(seen(db)[0]!.ticket_url).toBe("https://github.com/acme/web/issues/101");
+  return { db, f, st };
+}
+
+test("a Done report whose code reaches threshold again after its merge waits recheckAfter, then is commented and reopened once; closed again, it stays closed", async () => {
+  const { db, f, st } = await filedReport();
+  const { io, logs } = vis("PRIVATE", [NOW + HOUR]);
+  const events: unknown[][] = [];
+  io.event = (...a) => void events.push(a);
+  st.done.push("gh-101");
+  await run(cfgOf(), io, db, f.tr, NOW + 2 * HOUR);
+  expect(doneRow(db)).toEqual({ state: "done", done_at: new Date(NOW + HOUR).toISOString() });
+  seed(db, three({ at: NOW + 3 * HOUR }));
+  await run(cfgOf(), io, db, f.tr, NOW + 20 * HOUR);
+  expect(doneRow(db)!.state).toBe("done");
+  await run(cfgOf(), io, db, f.tr, NOW + 26 * HOUR);
+  expect(side(f.calls).slice(1)).toEqual([RECHECKED, "reopen gh-101"]);
+  expect(doneRow(db)!.state).toBe("reopened");
+  expect(events).toEqual([["recheck", "acme/web", "gh-101", { rule: SELF_REPORT, key: CODE, state: "still" }, `${SELF_REPORT}:${CODE}`]]);
+  expect(logs).toContain(`intake ${SELF_REPORT}: recheck ${CODE} (gh-101): still`);
+  seed(db, three({ at: NOW + 27 * HOUR }));
+  await run(cfgOf(), io, db, f.tr, NOW + 28 * HOUR);
+  await run(cfgOf(), io, db, f.tr, NOW + 60 * HOUR);
+  expect(doneRow(db)!.state).toBe("closed");
+  expect(side(f.calls)).toHaveLength(3);
+});
+
+test("a Done report sees only events after its done time; below threshold until window after it, it is closed and never filed or reopened again", async () => {
+  const { db, f, st } = await filedReport();
+  const { io } = vis();
+  const events: unknown[][] = [];
+  io.event = (...a) => void events.push(a);
+  st.done.push("gh-101");
+  await run(cfgOf(), io, db, f.tr, NOW + HOUR);
+  expect(doneRow(db)).toEqual({ state: "done", done_at: new Date(NOW + HOUR).toISOString() });
+  seed(db, [...[4, 5, 6].map((attempt) => ({ attempt, at: NOW + HOUR / 2 })), { attempt: 7, at: NOW + HOUR }, ...[8, 9].map((attempt) => ({ attempt, at: NOW + 3 * HOUR }))]);
+  await run(cfgOf(), io, db, f.tr, NOW + 26 * HOUR);
+  await run(cfgOf(), io, db, f.tr, NOW + HOUR + WEEK - 1);
+  expect(doneRow(db)!.state).toBe("done");
+  await run(cfgOf(), io, db, f.tr, NOW + HOUR + WEEK);
+  expect(doneRow(db)!.state).toBe("closed");
+  expect(events).toEqual([["recheck", "acme/web", "gh-101", { rule: SELF_REPORT, key: CODE, state: "gone" }, `${SELF_REPORT}:${CODE}`]]);
+  seed(db, three({ at: NOW + HOUR + WEEK + 1 }));
+  await run(cfgOf(), io, db, f.tr, NOW + 2 * WEEK);
+  expect(side(f.calls)).toHaveLength(1);
+});
+
+test("a canceled report is closed for good: later events file and reopen nothing", async () => {
+  const { db, f, st } = await filedReport();
+  st.canceled.push("gh-101");
+  await run(cfgOf(), vis().io, db, f.tr, NOW + HOUR);
+  expect(doneRow(db)!.state).toBe("closed");
+  st.canceled.length = 0;
+  st.done.push("gh-101");
+  seed(db, three({ at: NOW + 2 * HOUR }));
+  await run(cfgOf(), vis().io, db, f.tr, NOW + 30 * HOUR);
+  expect(doneRow(db)!.state).toBe("closed");
+  expect(side(f.calls)).toHaveLength(1);
+});
+
+test("a reopen that fails is finished next run without a second comment; one that fails but lands counts as reopened", async () => {
+  const { db, f, st } = await filedReport();
+  const { io, logs } = vis();
+  let refuse = true;
+  const flaky: Tracker = { ...f.tr, reopen: async (t) => (refuse ? Promise.reject(new Error("HTTP 502")) : f.tr.reopen!(t)) };
+  st.done.push("gh-101");
+  await run(cfgOf(), io, db, flaky, NOW + HOUR);
+  seed(db, three({ at: NOW + 2 * HOUR }));
+  await run(cfgOf(), io, db, flaky, NOW + 26 * HOUR);
+  expect(doneRow(db)!.state).toBe("reopening");
+  expect(logs).toContain(`intake ${SELF_REPORT}: recheck ${CODE} failed: HTTP 502`);
+  refuse = false;
+  await run(cfgOf(), io, db, flaky, NOW + 27 * HOUR);
+  expect(side(f.calls).slice(1)).toEqual([RECHECKED, "reopen gh-101"]);
+  expect(doneRow(db)!.state).toBe("reopened");
+
+  const b = await filedReport();
+  const lands: Tracker = { ...b.f.tr, reopen: async () => ((b.st.done.length = 0), Promise.reject(new Error("HTTP 502"))) };
+  b.st.done.push("gh-101");
+  await run(cfgOf(), io, b.db, lands, NOW + HOUR);
+  seed(b.db, three({ at: NOW + 2 * HOUR }));
+  await run(cfgOf(), io, b.db, lands, NOW + 26 * HOUR);
+  expect(doneRow(b.db)!.state).toBe("reopened");
+  expect(side(b.f.calls).slice(1)).toEqual([RECHECKED]);
+});
+
+test("a Done report whose recheck comment is already on the ticket (the store lost) is closed, not commented or reopened again", async () => {
+  const db = memoryDb();
+  db.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, ?, 'https://github.com/acme/web/issues/101', 'done', ?)", [SELF_REPORT, CODE, new Date(NOW).toISOString()]);
+  const f = fakeTracker({ done: ["gh-101"], comments: { "gh-101": [{ id: "c-1", body: `earlier\n\n${R}`, createdAt: new Date(NOW).toISOString(), author: "tender" }] } });
+  seed(db, three({ at: NOW + HOUR }));
+  await run(cfgOf(), vis().io, db, f.tr, NOW + 25 * HOUR);
+  expect(doneRow(db)!.state).toBe("closed");
+  expect(side(f.calls)).toEqual([]);
+});
+
+test("a dry run on a Done report due a reopen, or one left mid-reopen, says would reopen and sends and writes nothing", async () => {
+  await withCode("zz.other", async () => {
+    const cfg = cfgOf();
+    const file = openHubDb(hubFile(cfg));
+    file.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, ?, 'https://github.com/acme/web/issues/101', 'done', ?), (?, 'zz.other', 'https://github.com/acme/web/issues/102', 'reopening', ?)", [SELF_REPORT, CODE, new Date(NOW).toISOString(), SELF_REPORT, new Date(NOW).toISOString()]);
+    seed(file, three({ at: NOW + HOUR }));
+    file.close();
+    const dry = fakeIo((a) => (a[1] === "repo" && a[2] === "view" ? { out: "PRIVATE\n" } : undefined), true);
+    const f = fakeTracker({ done: ["gh-101", "gh-102"] });
+    await intake(cfg, dry.io, { now: NOW + 25 * HOUR, only: SELF_REPORT, tracker: () => f.tr });
+    expect(dry.logs).toContain(`dry: self-report: would reopen ${CODE}`);
+    expect(dry.logs).toContain("dry: self-report: would reopen gh-102");
+    expect(side(f.calls)).toEqual([]);
+    const after = openHubDb(hubFile(cfg));
+    expect(seen(after).map((r) => r.state)).toEqual(["done", "reopening"]);
+    after.close();
+  });
 });
