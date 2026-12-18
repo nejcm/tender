@@ -258,6 +258,7 @@ export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]
   const io: Io = {
     dry,
     home: root,
+    sleep: async () => {},
     fetch: (() => Promise.reject(new Error("no network"))) as any,
     log: (m) => logs.push(m),
     run: async (full, _cwd, _secs, opts) => {
