@@ -656,3 +656,14 @@ test("detail keeps checklist rows for a one-phase ticket with steps where meta w
     expect(out.at(-1)).toMatch(/^\+\d+ more/);
   }
 });
+
+test("detail keeps a no-steps ticket's compact runtime line at five rows, with steps absent or empty", () => {
+  const plain = row();
+  const empty = row({ phases: { ...plain.phases!, items: plain.phases!.items.map((x) => ({ ...x, steps: [] })) } });
+  for (const r of [plain, empty]) expect(detail(r, 76, 5, ctx, C).map(text).slice(1)).toEqual(["runtime 1h00m  idle 5s  PR #4", "PHASES  1/3  33%", expect.stringMatching(/^━/), "+3 more"]);
+});
+
+test("detail shows the current phase, not the one before it, when the checklist has room for one line", () => {
+  expect(detail(row(), 76, 6, ctx, C).map(text).slice(-2)).toEqual(["◐ Do b", "+2 more (1 above, 1 below)"]);
+  expect(detail(row(), 76, 7, ctx, C).map(text).slice(-3)).toEqual(["✓ Do a", "◐ Do b", "○ Do c"]);
+});

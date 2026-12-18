@@ -584,7 +584,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
     if (checklist.length <= room) list = checklist;
     else {
       const vis = room - 1;
-      const start = Math.max(0, Math.min(curLine - 1, checklist.length - vis));
+      const start = Math.max(0, Math.min(vis === 1 ? curLine : curLine - 1, checklist.length - vis));
       const below = checklist.length - start - vis;
       list = [...checklist.slice(start, start + vis), [s(P, "dim", `+${checklist.length - vis} more${start ? ` (${start} above${below ? `, ${below} below` : ""})` : ""}`)]];
     }
