@@ -11,3 +11,4 @@ TODO.md
 dist/
 docs/model/**/states/
 .repos/
+.claude/worktrees/
