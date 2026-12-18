@@ -15,7 +15,7 @@ const MAX_LABELS = 10;
 
 type Issue = Awaited<ReturnType<NonNullable<Tracker["listRecent"]>>>[number];
 type Candidate = NonNullable<JudgeRun["candidates"]>[number];
-export type Triaged = { finding: number; action: "new" | "update" | "skip"; candidate?: Candidate; reason: string };
+type Triaged = { finding: number; action: "new" | "update" | "skip"; candidate?: Candidate; reason: string };
 
 const INSTRUCTIONS = `A coding agent working on one ticket noticed the problems under "findings" and did not fix them. Decide for each finding, against the repo's open and recently closed issues under "issues":
 - "skip" with the ref of an issue, open or closed, that already covers it: nothing is filed;
@@ -100,6 +100,13 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
         free(`${ref.system}:${ref.id} routes to no tracker that lists recent issues`);
         continue;
       }
+      const findings = held.map((r) => JSON.parse(r.payload));
+      try {
+        triagePrompt(findings, []);
+      } catch (e) {
+        free((e as Error).message);
+        continue;
+      }
       if (budget.left <= 0) {
         if (!full) io.log(`triage: maxPerRun ${cfg.judge.maxPerRun} reached, T-${taskId} waits for the next run`);
         full = true;
@@ -110,7 +117,7 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
         free("the repo has no open or recently closed issues");
         continue;
       }
-      const { prompt, issues } = triagePrompt(held.map((r) => JSON.parse(r.payload)), recent);
+      const { prompt, issues } = triagePrompt(findings, recent);
       budget.left--;
       if (io.dry) {
         io.log(`dry: ${name} with ${cfg.judge.agent} ${cfg.judge.model}`);
@@ -129,21 +136,23 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
 function apply(io: Io, db: Database, now: number, name: string, last: Task, run: JudgeRun, asked: ReturnType<typeof heldFindings>, route: Route) {
   const ids = asked.map((r) => r.id);
   let triaged: Triaged[];
+  let got: ReturnType<typeof answerOf> | undefined;
   try {
-    const got = answerOf(db, last);
-    if ("error" in got) throw new Error(`${got.timeout ? "timed out: " : ""}${got.error}`);
+    got = answerOf(db, last);
+    if ("error" in got) throw new Error(got.error);
     triaged = parseTriage(got.reply, run.rows!.length, run.candidates ?? []);
   } catch (e) {
     tx(db, () => release(db, now, ids));
-    io.log(`${name}: T-${last.id} failed, ${ids.length} finding(s) filed as new: ${(e as Error).message}`);
+    const ended = got && "timeout" in got && got.timeout ? "timed out" : last.state === "done" ? "failed" : last.state;
+    io.log(`${name}: T-${last.id} ${ended}, ${ids.length} finding(s) filed as new${last.state === "done" ? `: ${(e as Error).message}` : ""}`);
     return;
   }
   const decided = triaged.map((t) => ({ ...t, row: run.rows![t.finding - 1]! })).filter((t) => ids.includes(t.row));
   const decisions = decided.map((t): Decision => (t.candidate ? { row: t.row, action: t.action as "update" | "skip", externalId: t.candidate.externalId!, url: t.candidate.url } : { row: t.row, action: "new" }));
   const p = JSON.parse(asked[0]!.payload);
   const ticket = route(asked[0]!.adapter_id, p.external_id)?.ticket.id ?? p.external_id;
-  tx(db, () => settle(db, now, last.id, decisions));
-  for (const t of decided) {
+  const settled = tx(db, () => settle(db, now, last.id, decisions));
+  for (const t of decided.filter((t) => settled.includes(t.row))) {
     const reason = clean(t.reason, 300);
     io.event?.("triage", asked[0]!.repo, ticket, { action: t.action, ref: t.candidate?.ref ?? null, reason, row: t.row }, `row ${t.row}`);
     io.log(`${name}: finding ${t.row} ${t.action}${t.candidate ? ` ${t.candidate.url}` : ""}: ${reason}`);

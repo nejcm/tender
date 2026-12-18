@@ -43,15 +43,24 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: findings triage asks it for every repo. */
-export const judgeOf = (cfg: Config): HubJudge | undefined => cfg.judge && { agent: cfg.judge.agent, repos: Object.keys(cfg.repos) };
+/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: guardrails and findings triage (a source whose tracker lists recent issues) ask it for any repo, judge tasks only for a repo with an enabled rule. */
+export const judgeOf = (cfg: Config): HubJudge | undefined =>
+  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : [...new Set((cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))))] };
+// A tracker that cannot be made here counts as listing, so the warnings err on the side of showing.
+const listsRecent = (cfg: Config, s: Source) => {
+  try {
+    return !!makeTracker(s, PROBE_IO, Object.keys(cfg.repos)).listRecent;
+  } catch {
+    return true;
+  }
+};
 // Mirrors `takesIntake`: a runner with a hub-held login takes no judge task.
 const judgedHere = (cfg: Config, judge: HubJudge | undefined, a: AgentName, key: string) =>
   !!cfg.runner && judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
 /** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. `hubJudge`: a remote hub's judge from `GET /v1/status`, used when this config has no `hub.judge`. */
-export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJudge?: HubJudge) =>
-  AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
-    const judge = judgeOf(cfg) ?? hubJudge;
+export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJudge?: HubJudge) => {
+  const judge = judgeOf(cfg) ?? hubJudge;
+  return AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
     const bare = Object.values(cfg.repos).filter((r) => r.sandbox === "none").map((r) => r.key);
     const sessions = bare.filter((k) => uses.get(k)?.has(a));
     const judged = bare.filter((k) => !sessions.includes(k) && judgedHere(cfg, judge, a, k));
@@ -60,6 +69,7 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJ
       ...(judged.length ? [`WARN ${a} api-key: the judge's calls for sandbox "none" repos (${judged.join(", ")}) see the real key`] : []),
     ];
   });
+};
 /** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
 export const noneWarnings = (cfg: Config) => {
   const repos = Object.values(cfg.repos);

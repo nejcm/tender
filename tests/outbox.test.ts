@@ -1105,7 +1105,7 @@ test("a settled batch files its new finding, comments its update once on the ope
   expect(s.f.calls.length).toBe(3);
 });
 
-test("a skip-only batch queues its summary at once; an update to a closed issue or to another repo's is dropped and logged, and the summary says not filed", async () => {
+test("a skip-only batch queues its summary at once; an update to a closed issue or to another repo's is dropped and logged, and its finding filed as new", async () => {
   const s = setup();
   const t = triageHub(s, ["gh-5"]);
   for (const title of ["A", "B", "C"]) expect(await t.post({ title })).toBe(200);
@@ -1115,11 +1115,14 @@ test("a skip-only batch queues its summary at once; an update to a closed issue 
   tx(s.db, () => settle(s.db, T0, 8, [{ row: b!.id, action: "update", externalId: "acme/web#5", url: "https://x/acme/web/issues/5" }, { row: c!.id, action: "update", externalId: "acme/api#3", url: "https://x/acme/api/issues/3" }]));
   const logs: string[] = [];
   await drain(s.db, () => T0, t.route, (m) => logs.push(m));
-  expect(logs).toEqual(["outbox 5 (T-1 update) dropped: github:acme/web#5 is closed", "outbox 6 (T-1 update) dropped: github:acme/api#3 is not an issue of T-1's repo acme/web"]);
+  expect(logs).toEqual(["outbox 5 (T-1 update) dropped, its finding filed as new: github:acme/web#5 is closed", "outbox 6 (T-1 update) dropped, its finding filed as new: github:acme/api#3 is not an issue of T-1's repo acme/web"]);
   expect(s.f.calls.map((x) => x.split("\n\ntender-hub")[0])).toEqual([
     "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- already covered by https://x/acme/web/issues/6: A",
-    "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- not filed (superseded): B\n- not filed (superseded): C",
+    "file gh-12 B | ---\nFrom gh-12",
+    "file gh-12 C | ---\nFrom gh-12",
+    "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- filed https://x/acme/web/issues/2: B\n- filed https://x/acme/web/issues/3: C",
   ]);
+  expect(s.f.calls.filter((x) => /gh-5|acme\/api/.test(x.split(" ")[1]!))).toEqual([]);
 });
 
 test("a row settled into one batch is not taken by a second settle, so the first batch still gets its summary", async () => {
@@ -1134,7 +1137,7 @@ test("a row settled into one batch is not taken by a second settle, so the first
   expect(s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox WHERE idempotency_key LIKE 'triage:%'").all().map((r) => r.idempotency_key)).toEqual(["triage:T-60:summary"]);
 });
 
-test("an update whose issue routes nowhere is dropped and logged; a batch's unsupported and unconfirmed finds are named in its summary", async () => {
+test("an update whose issue routes nowhere is dropped and logged, its finding filed as new; a batch's unsupported and unconfirmed finds are named in its summary", async () => {
   const s = setup();
   const t = triageHub(s);
   for (const title of ["A", "B"]) expect(await t.post({ title })).toBe(200);
@@ -1143,8 +1146,8 @@ test("an update whose issue routes nowhere is dropped and logged; a batch's unsu
   delete (s.f.tr as Partial<typeof s.f.tr>).createTicket;
   const logs: string[] = [];
   await drain(s.db, () => T0, t.route, (m) => logs.push(m));
-  expect(logs).toContain("outbox 3 (T-1 update) dropped: github:other/repo#3 is not an issue of T-1's repo acme/web");
-  expect(bare(s.f.calls)).toEqual([`comment gh-12 ${TRIAGED}\n- not filed (superseded): A\n- not filed (unsupported): B`]);
+  expect(logs).toContain("outbox 3 (T-1 update) dropped, its finding filed as new: github:other/repo#3 is not an issue of T-1's repo acme/web");
+  expect(bare(s.f.calls)).toEqual([`comment gh-12 ${TRIAGED}\n- not filed (unsupported): A\n- not filed (unsupported): B`]);
 
   const u = setup();
   const v = triageHub(u);

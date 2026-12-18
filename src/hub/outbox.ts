@@ -145,7 +145,11 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
   const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
   const hit = route(r.adapter_id, p.external_id);
-  if (r.op === "update" && (!repo || hit?.ticket.repo !== repo)) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped: ${r.adapter_id}:${p.external_id} is not an issue of T-${r.task_id}'s repo ${repo}`);
+  // A comment that landed before the route changed counts as sent, so its finding is never filed too.
+  if (r.op === "update" && (!repo || hit?.ticket.repo !== repo)) {
+    if (hit && r.attempts > 0 && (await landed(hit.tracker, hit.ticket, r.created_at - SKEW, hubMarker(r.task_id, r.idempotency_key)))) return;
+    throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped, its finding filed as new: ${r.adapter_id}:${p.external_id} is not an issue of T-${r.task_id}'s repo ${repo}`);
+  }
   if (!hit) throw new Error(`no configured tracker for ${r.adapter_id}:${p.external_id}`);
   const { tracker: tr, ticket: t } = hit;
   if (t.repo !== undefined && t.repo !== repo) throw new Error(`${r.adapter_id}:${p.external_id} is not in T-${r.task_id}'s repo ${repo}`);
@@ -204,7 +208,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
     if (stale.length) await tr.removeLabels(t, stale);
   } else if (r.op === "update") {
-    if (!(await tr.view(t)).open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped: ${r.adapter_id}:${p.external_id} is closed`);
+    if (!(await tr.view(t)).open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped, its finding filed as new: ${r.adapter_id}:${p.external_id} is closed`);
     await tr.comment(t, text);
   } else await tr.comment(t, text);
 }
@@ -282,19 +286,22 @@ export const release = (db: Database, at: number, ids: number[]) => {
 export type Decision = { row: number } & ({ action: "new" } | { action: "update" | "skip"; externalId: string; url: string });
 const SETTLED = { new: null, update: "triaged", skip: "skipped" } as const;
 
-/** Applies triage ask `batch`'s decisions to the findings still held, in the caller's transaction: `new` files, `update` comments on the issue instead, `skip` ends the row; the summary follows the batch's last row. */
+/** Applies triage ask `batch`'s decisions to the findings still held, in the caller's transaction: `new` files, `update` comments on the issue instead, `skip` ends the row; the summary follows the batch's last row. Returns the rows it settled. */
 export function settle(db: Database, at: number, batch: number, decisions: Decision[]) {
   const tasks = new Set<number>();
+  const settled: number[] = [];
   for (const d of decisions) {
     const r = db.query<Row, [number]>(`SELECT * FROM outbox WHERE id = ? AND ${HELD}`).get(d.row);
     if (!r) continue;
     tasks.add(r.task_id);
+    settled.push(r.id);
     const p = JSON.parse(r.payload);
     const done = d.action === "new" ? null : at;
     db.run("UPDATE outbox SET payload = ?, next_try_at = ?, done_at = ?, outcome = ? WHERE id = ?", [JSON.stringify({ ...p, batch, ...(d.action !== "new" && { url: d.url }) }), at, done, SETTLED[d.action], r.id]);
     if (d.action === "update") enqueue(db, at, null, r.task_id, { op: "update", title: p.title, body: p.body, batch }, `${r.idempotency_key}:update`, undefined, { system: r.adapter_id, external_id: d.externalId });
   }
   for (const taskId of tasks) summarize(db, at, taskId, batch);
+  return settled;
 }
 
 function summarize(db: Database, at: number, taskId: number, batch: number) {
@@ -303,7 +310,7 @@ function summarize(db: Database, at: number, taskId: number, batch: number) {
   const lines = rows.filter((r) => r.op === "file").map((f) => {
     const p = JSON.parse(f.payload);
     const update = rows.find((u) => u.idempotency_key === `${f.idempotency_key}:update`);
-    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : unsent(update?.outcome ?? f.outcome);
+    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : unsent(f.outcome);
     return `- ${what}: ${p.title}`;
   });
   if (lines.length) enqueue(db, at, null, taskId, { op: "comment", body: [TRIAGED, ...lines].join("\n") }, `triage:T-${batch}:summary`);
@@ -424,6 +431,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     });
     if (!r) return tried;
     let outcome: string | null = null;
+    let why = "";
     try {
       await send(db, now, r, route, io, attribution);
     } catch (e) {
@@ -439,15 +447,23 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
         continue;
       }
       outcome = e.outcome;
-      log(e.message || dropped(r));
+      why = e.message || dropped(r);
+      log(why);
     }
+    let refiled: number | undefined;
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
+      if (r.op === "update" && outcome) refiled = db.query<{ id: number }, [number, string]>("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ? WHERE idempotency_key = ? AND op = 'file' AND outcome = 'triaged' RETURNING id").get(now(), r.idempotency_key.slice(0, -":update".length))?.id;
       const batch = batchOf(r);
       if (batch !== undefined) summarize(db, now(), r.task_id, batch);
       if (outcome) return;
       if (r.op === "file" && r.result && batch === undefined) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });
+    if (refiled !== undefined && io?.event) {
+      const to = safeRouted(db, route, r.task_id);
+      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)!.slug;
+      io.event("triage", repo, to?.hit?.ticket.id ?? to?.ref.external_id ?? `T-${r.task_id}`, { action: "new", ref: null, reason: clean(why, 300), row: refiled }, `row ${refiled} refiled`);
+    }
   }
 }
