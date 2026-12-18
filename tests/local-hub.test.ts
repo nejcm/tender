@@ -220,14 +220,14 @@ test("a local hub caps its runner's open claims at the host's maxConcurrent, not
   expect(got).toEqual([...Array(max).fill(200), 429]);
 });
 
-test("a local hub's status shows its runner the hub's judge, with every repo for findings triage", async () => {
+test("a local hub's status shows its runner the hub's judge, with no source that lists recent issues only the repos of its enabled rules", async () => {
   const ws = join(root, "judge-ws");
   const repos = ["web", "api"].map((n) => ({ name: `acme/${n}`, path: join(root, `src-${n}`) }));
   const cfg = config({ workspaceRoot: ws, repos, hub: { sources: [], intake: { enabled: ["acme/api:scan"] }, judge: { agent: "codex", model: "gpt" } } });
   const local = localHub(cfg, () => {}, fakeIo().io, { node: true });
   const token = readFileSync(join(ws, "node.token"), "utf8").trim();
   const status = await (await local.route(fetch)(`${LOCAL_HUB}/v1/status`, { headers: { authorization: `Bearer ${token}` } })).json();
-  expect(status.judge).toEqual({ agent: "codex", repos: ["acme/web", "acme/api"] });
+  expect(status.judge).toEqual({ agent: "codex", repos: ["acme/api"] });
 });
 
 test("a hub-only host's local hub allows the hub's default open claims, as hub serve does", async () => {

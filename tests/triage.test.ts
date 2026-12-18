@@ -7,13 +7,13 @@ import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub
 import { adapterIdentity } from "../src/hub/intake";
 import { intake, reportResult } from "../src/hub/intake-rules";
 import { attach } from "../src/hub/messages";
-import { drain, HOLD_MS, type Route } from "../src/hub/outbox";
-import { cancel, claim, claimNext, propose } from "../src/hub/tasks";
+import { drain, HOLD_MS, hubMarker, type Route } from "../src/hub/outbox";
+import { cancel, claim, claimNext, findTask, propose, requeue } from "../src/hub/tasks";
 import { SPECS } from "../src/intake-protocol";
 import { INTAKE_KIND } from "../src/protocol";
 import { MAX_PROMPT, parseTriage, triage, triagePrompt } from "../src/triage";
 import type { Config } from "../src/types";
-import { config, fakeIo, fakeTracker, root, runAsks, ticket, triageCycle, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, root, runAsks, src, ticket, triageCycle, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -29,7 +29,7 @@ const judged = (over: object = {}, hub: object = {}) => config({ hub: { intake: 
 const SUMMARY = "out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):";
 const FILED = "out-of-scope finding from this session, filed as a new ticket (not picked up automatically):";
 
-function setup({ reply = (): unknown => ({ decisions: [] }), cfg = judged() }: { reply?: () => unknown; cfg?: Config } = {}) {
+function setup({ reply = (): unknown => ({ decisions: [] }), cfg = judged(), body = (title: string) => `about ${title}` }: { reply?: () => unknown; cfg?: Config; body?: (title: string) => string } = {}) {
   const db = openHubDb(hubFile(cfg));
   open.push(db);
   ownerToken(db, T0, "nejc");
@@ -38,7 +38,7 @@ function setup({ reply = (): unknown => ({ decisions: [] }), cfg = judged() }: {
     const { task } = propose(db, T0, agentId, { repo: "acme/web", title: `Fix ${n}`, refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }] });
     const c = claim(db, T0, agentId, task.id);
     return async (...titles: string[]) => {
-      for (const title of titles) tx(db, () => attach(db, T0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, kind: "finding", body: { title, body: `about ${title}` } }, true));
+      for (const title of titles) tx(db, () => attach(db, T0, agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, kind: "finding", body: { title, body: body(title) } }, true));
     };
   };
   const f = fakeTracker({ recent: [issue(5), issue(6, false)] });
@@ -105,23 +105,103 @@ test("a reply that fails the schema, a judge error, a timeout or a canceled ask 
       throw new Error("judge crashed");
     },
   };
-  for (const how of [...Object.keys(replies), "timeout", "cancel"]) {
+  const schema = "triage: must be { decisions: one { finding: 1-2, action: \"new\" | \"update\" | \"skip\", ref, reason: ≤ 300 chars } per finding }, got ";
+  const said: Record<string, string> = { error: ": judge crashed", short: `: ${schema}`, forged: `: ${schema}`, long: `: ${schema}` };
+  for (const how of [...Object.keys(replies), "timeout", "cancel", "stalled"]) {
     const s = setup({ reply: replies[how], cfg: judged({}, { db: join(root, `${how}.db`) }) });
     await s.post("A", "B");
     await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 1);
     const ask = s.asks()[0]!;
     if (how === "cancel") cancel(s.db, T0 + 1, adapterIdentity(s.db, T0 + 1, "intake"), ask.id, true);
-    else if (how === "timeout") {
+    else if (how === "stalled") {
+      const node = createIdentity(s.db, T0, "node", "intake-runner");
+      for (let c; (c = claimNext(s.db, T0 + 1, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) tx(s.db, () => requeue(s.db, T0 + 1, null, findTask(s.db, `T-${c.task.id}`)!, "stalled"));
+    } else if (how === "timeout") {
       const node = createIdentity(s.db, T0, "node", "intake-runner");
       for (let c; (c = claimNext(s.db, T0 + 1, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) reportResult(s.db, T0 + 1, node, { taskId: c.task.id, attemptId: c.attemptId, fence: c.fence, verdict: { error: "ran out of time", timeout: true } });
     } else await runAsks(s.cfg, s.io, s.db, T0 + 1, s.call);
     await triage(s.cfg, s.io, s.db, { left: 0 }, s.route, T0 + 2);
-    expect(s.logs.filter((l) => l.startsWith(`triage T-1: T-${ask.id} failed, 2 finding(s) filed as new`)).length, how).toBe(1);
+    expect(s.asks()[0]!.state, how).toBe({ cancel: "canceled", short: "done", forged: "done", long: "done", error: "done" }[how as string] ?? "failed");
+    const ended = { timeout: "timed out", cancel: "canceled" }[how as string] ?? "failed";
+    const line = s.logs.filter((l) => l.startsWith("triage T-1: T-"));
+    expect(line.length, how).toBe(1);
+    const head = `triage T-1: T-${ask.id} ${ended}, 2 finding(s) filed as new${said[how] ?? ""}`;
+    if (said[how] === `: ${schema}`) expect(line[0]!.startsWith(head), how).toBe(true);
+    else expect(line[0], how).toBe(head);
     expect(s.files().map((r) => [r.next_try_at, JSON.parse(r.payload).batch]), how).toEqual([[T0 + 2, undefined], [T0 + 2, undefined]]);
     await s.send(T0 + 2);
     expect(bare(s.f.calls).filter((c) => !c.startsWith("recent")), how).toEqual(["file gh-12 A | about A\n\n---\nFrom gh-12 (https://x/12)", "file gh-12 B | about B\n\n---\nFrom gh-12 (https://x/12)", `comment gh-12 ${FILED}\n- https://x/acme/web/issues/2 A`, `comment gh-12 ${FILED}\n- https://x/acme/web/issues/3 B`]);
     expect(s.events(), how).toEqual([]);
   }
+});
+
+test("an update whose issue closed by send time, or that is in another repo, files the finding as new instead", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "update", "5"), d(2, "update", "7")] }) });
+  s.f.tr.listRecent = async () => [issue(5), issue(7, true, { externalId: "acme/api#7" })];
+  const view = s.f.tr.view;
+  s.f.tr.view = async (t) => ({ ...(await view(t)), open: t.id !== "gh-5" });
+  await s.post("A", "B");
+  await triageCycle(s.cfg, s.io, s.db, { left: 10 }, s.route, s.call, T0 + 1);
+  await s.send(T0 + 2);
+  expect(s.logs.filter((l) => l.includes("dropped, its finding filed as new")).length).toBe(2);
+  expect(bare(s.f.calls)).toEqual([
+    "view gh-5",
+    "file gh-12 A | about A\n\n---\nFrom gh-12 (https://x/12)",
+    "file gh-12 B | about B\n\n---\nFrom gh-12 (https://x/12)",
+    `comment gh-12 ${SUMMARY}\n- filed https://x/acme/web/issues/2: A\n- filed https://x/acme/web/issues/3: B`,
+  ]);
+  expect(s.f.calls.filter((c) => c.startsWith("file")).every((c) => /\ntender-hub: T-1 finding:T-1:[0-9a-f]+$/.test(c))).toBe(true);
+  expect(s.files().map((r) => r.outcome)).toEqual([null, null]);
+});
+
+test("a dropped update records a triage event for its refile, and one that already landed before its route changed is never refiled", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "update", "5"), d(2, "update", "7")] }) });
+  s.f.tr.listRecent = async () => [issue(5), issue(7, true, { externalId: "acme/api#7" })];
+  const view = s.f.tr.view;
+  s.f.tr.view = async (t) => ({ ...(await view(t)), open: t.id !== "gh-5" });
+  await s.post("A", "B");
+  await triageCycle(s.cfg, s.io, s.db, { left: 10 }, s.route, s.call, T0 + 1);
+  const b = s.db.query<{ id: number; idempotency_key: string }, []>("SELECT id, idempotency_key FROM outbox WHERE op = 'update' ORDER BY id").all()[1]!;
+  s.db.run("UPDATE outbox SET attempts = 1 WHERE id = ?", [b.id]);
+  s.f.tr.comments = async (t) => (t.id === "api-7" ? [{ id: "c1", author: "tender", body: `Another agent session\n\n${hubMarker(1, b.idempotency_key)}`, createdAt: "" }] : []);
+  const route: Route = (system, id) => (id === "acme/api#7" ? { tracker: s.f.tr, ticket: { ...ticket(7, "acme/api"), id: "api-7", externalId: id } } : s.route(system, id));
+  await drain(s.db, () => T0 + 2, route, (m) => s.logs.push(m), s.io);
+  expect(bare(s.f.calls)).toEqual(["view gh-5", "file gh-12 A | about A\n\n---\nFrom gh-12 (https://x/12)", `comment gh-12 ${SUMMARY}\n- filed https://x/acme/web/issues/2: A\n- added to https://github.com/acme/web/issues/7: B`]);
+  expect(s.events().slice(2)).toEqual([{ ticket: "gh-12", action: "new", ref: null, reason: "outbox 3 (T-1 update) dropped, its finding filed as new: github:acme/web#5 is closed", row: 1 }]);
+});
+
+test("findings that alone overflow the prompt are filed as new at once, with no tracker read", async () => {
+  const s = setup({ body: () => "\ud800".repeat(4000) });
+  await s.post("A", "B", "C", "D", "E");
+  await triage(s.cfg, s.io, s.db, { left: 0 }, s.route, T0 + 1);
+  expect(s.logs).toEqual([`triage T-1: 5 finding(s) filed as new: the findings alone take the prompt over ${MAX_PROMPT} bytes`]);
+  expect([s.f.calls, s.asks()]).toEqual([[], []]);
+  expect(s.files().map((r) => r.next_try_at)).toEqual(Array(5).fill(T0 + 1));
+  const t = setup({ body: () => "\ud800".repeat(4000), cfg: judged({}, { db: join(root, "budget.db") }) });
+  await t.post("A", "B", "C", "D", "E");
+  const budget = { left: 10 };
+  await triage(t.cfg, t.io, t.db, budget, t.route, T0 + 1);
+  expect([t.f.calls, t.asks(), budget.left]).toEqual([[], [], 10]);
+});
+
+test("a decided row that drain claimed meanwhile gets no triage event or log", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "skip", "5")] }) });
+  await s.post("A");
+  await s.session(13)("B");
+  const list = s.f.tr.listRecent!;
+  let pass = 1;
+  s.f.tr.listRecent = async (t) => {
+    if (t.id === "gh-12" && pass === 1) throw new Error("gh: 502");
+    if (t.id === "gh-12") s.db.run("UPDATE outbox SET attempts = 1 WHERE id = 2");
+    return list(t);
+  };
+  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 1);
+  await runAsks(s.cfg, s.io, s.db, T0 + 1, s.call);
+  pass = 2;
+  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 2);
+  expect(s.events()).toEqual([]);
+  expect(s.logs.filter((l) => l.startsWith("triage T-2: finding"))).toEqual([]);
+  expect(s.files()[1]!.outcome).toBeNull();
 });
 
 test("a finding whose hold runs out is filed as new without the judge, and a late answer changes nothing", async () => {
@@ -273,8 +353,15 @@ test("parseTriage takes one decision per finding and turns refs outside the cand
     expect(() => parseTriage(bad, bad && "decisions" in bad && bad.decisions.length === 2 ? 2 : 1, candidates)).toThrow("triage: must be");
 });
 
-test("judgeOf lists every repo when the judge is set", () => {
-  const cfg = config({ repos: [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b" }], hub: { intake: { enabled: [] }, judge: { agent: "codex", model: "gpt" } } });
-  expect(judgeOf(cfg)).toEqual({ agent: "codex", repos: ["acme/web", "acme/api"] });
+test("judgeOf lists every repo when a source's tracker lists recent issues, else only its rules' repos", () => {
+  const repos = [{ name: "acme/web", path: "/a" }, { name: "acme/api", path: "/b" }];
+  const judge = { agent: "codex", model: "gpt" };
+  expect(judgeOf(config({ repos, hub: { intake: { enabled: [] }, judge } }))).toEqual({ agent: "codex", repos: ["acme/web", "acme/api"] });
+  const linear = { sources: [src({ tracker: "linear", team: "ENG" })], intake: { enabled: ["acme/api:scan"] } };
+  expect(judgeOf(config({ repos, hub: { ...linear, judge } }))).toEqual({ agent: "codex", repos: ["acme/api"] });
+  expect(judgeOf(config({ repos, hub: { ...linear, judge: { ...judge, guardrails: true } } }))).toEqual({ agent: "codex", repos: ["acme/web", "acme/api"] });
+  const unmade = config({ repos, hub: { ...linear, judge } });
+  unmade.sources = [{ ...unmade.sources[0]!, tracker: "unregistered" }];
+  expect(judgeOf(unmade)).toEqual({ agent: "codex", repos: ["acme/web", "acme/api"] });
   expect(judgeOf(config({ hub: { intake: { enabled: [] } } }))).toBeUndefined();
 });

@@ -77,9 +77,9 @@ export const lastAsk = (db: Database, key: string) => {
   return id === undefined ? undefined : findTask(db, `T-${id}`);
 };
 
-/** A closed ask's verdict artifact, or why it has none. */
+/** A closed ask's verdict artifact, or why it has none, with `timeout` when its last attempt timed out. */
 export const answerOf = (db: Database, t: Task): JudgeResult => {
-  if (t.state !== "done") return { error: `T-${t.id} ${t.state}` };
+  if (t.state !== "done") return { error: `T-${t.id} ${t.state}`, ...(t.state === "failed" && db.query<{ end_reason: string | null }, [number]>("SELECT end_reason FROM attempts WHERE task_id = ? ORDER BY id DESC LIMIT 1").get(t.id)?.end_reason === "timed_out" && { timeout: true as const }) };
   const stored = db.query<{ body: string }, [number]>("SELECT body FROM artifacts WHERE task_id = ? AND kind = 'verdict' ORDER BY id DESC LIMIT 1").get(t.id);
   return stored ? JSON.parse(stored.body) : { error: `T-${t.id} ended with no verdict` };
 };

@@ -7,7 +7,7 @@ import { authCommand } from "../src/agents/agent";
 import { apiKey } from "../src/agents/api-key";
 import { keyWarnings } from "../src/config/config";
 import { quote } from "../src/util";
-import { BARE, config, FAKE_API_KEY, fakeApiKey, fakeIo, root, useTempRoot } from "./helpers";
+import { BARE, config, FAKE_API_KEY, fakeApiKey, fakeIo, root, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -78,6 +78,7 @@ test("keyWarnings warns when the judge's api-key reaches a none repo's unboxed j
   expect(keyWarnings(judged, new Map())).toEqual([line("acme/web, acme/api, acme/docs")]);
   expect(keyWarnings(judged, new Map<string, Set<AgentName>>([["acme/web", new Set(["antigravity"])], ["acme/api", new Set(["claude"])]]))).toEqual([sessions, line("acme/api, acme/docs")]);
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, guardrails: true } } }), new Map())).toEqual([line("acme/web, acme/api, acme/docs")]);
+  expect(keyWarnings(config({ repos, hub: { ...hub, sources: [src({ tracker: "linear", team: "ENG" })] } }), new Map())).toEqual([line("acme/web, acme/api")]);
   expect(keyWarnings(config({ repos, hub, runner: { auth: { antigravity: "login" } } }), new Map())).toEqual([]);
   expect(keyWarnings(config({ repos, hub, runner: undefined }), new Map())).toEqual([]);
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } } }), new Map())).toEqual([]);
