@@ -125,7 +125,7 @@ test("a nono launcher runs env HOME=<sidecar> agy inside the sandbox, after the 
   expect(s).toEndWith(run);
   expect(s.indexOf(env)).toBeLessThan(s.indexOf("nono run "));
   expect(s.slice(0, s.indexOf("nono run "))).not.toMatch(/(^|\s)HOME=/);
-  expect(s).toContain("unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\n");
+  expect(s).toContain("unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\n");
 });
 
 test("seed makes a fresh private .gemini when the session runs agy or is sandboxed, and only logs under dry run", () => {

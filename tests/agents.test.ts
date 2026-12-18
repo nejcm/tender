@@ -129,7 +129,7 @@ test("inbox hook: exits 2 with the inbox line and consumes it; exits 0 outside a
   expect(await new Response(old.stderr).text()).toBe("");
 });
 
-test("only sandboxed Claude restores a nested shell's phantom by reference, for either auth source", () => {
+test("sandboxed Claude restores a nested shell's phantom by reference, for either auth source", () => {
   const file = join(root, "session env");
   const proxy = "a".repeat(64);
   const env = { PATH: process.env.PATH!, CLAUDE_ENV_FILE: file, NONO_PROXY_TOKEN: proxy };
@@ -140,7 +140,6 @@ test("only sandboxed Claude restores a nested shell's phantom by reference, for 
     return JSON.parse(settings).hooks.SessionStart?.[0].hooks[0].command;
   };
   for (const [source, name] of [["token", "CLAUDE_CODE_OAUTH_TOKEN"], ["api-key", "ANTHROPIC_API_KEY"]] as const) {
-    expect(hook(false, source)).toBeUndefined();
     const command = hook(true, source);
     rmSync(file, { force: true });
     expect(Bun.spawnSync(["sh", "-c", command], { env: { ...env, NONO_PROXY_TOKEN: "" } }).exitCode).toBe(0);
@@ -150,6 +149,27 @@ test("only sandboxed Claude restores a nested shell's phantom by reference, for 
     const sourceFile = `. "$CLAUDE_ENV_FILE"; sh -c 'test "$${name}" = "$expected"'`;
     expect(Bun.spawnSync(["bash", "-uc", sourceFile], { env: { ...env, expected: proxy } }).exitCode).toBe(0);
     expect(Bun.spawnSync(["bash", "-uc", sourceFile], { env: { PATH: env.PATH, CLAUDE_ENV_FILE: file, [name]: "existing", expected: "existing" } }).exitCode).toBe(0);
+  }
+});
+
+test("unsandboxed Claude restores a nested shell's credential by reference, for either auth source", () => {
+  const file = join(root, "session env");
+  const secret = "sk-secret-value";
+  for (const [source, name] of [["token", "CLAUDE_CODE_OAUTH_TOKEN"], ["api-key", "ANTHROPIC_API_KEY"]] as const) {
+    const [line, argv] = AGENTS.claude.launch("/w", "p", false, { source });
+    const settings = Bun.spawnSync(["sh", "-c", `printf %s ${argv[argv.indexOf("--settings") + 1]}`]).stdout.toString();
+    const command = JSON.parse(settings).hooks.SessionStart?.[0].hooks[0].command;
+    expect(command).toBeString();
+    rmSync(file, { force: true });
+    const session = (script: string) => Bun.spawnSync(["bash", "-c", `${line}\nenv -u ${name} bash -uc "$0"`, script], { env: { PATH: process.env.PATH!, CLAUDE_ENV_FILE: file, [name]: secret, command } });
+    expect(session(`sh -c "$command"`).exitCode).toBe(0);
+    const written = readFileSync(file, "utf8");
+    expect(written).not.toContain(secret);
+    expect(written).toContain(`export ${name}="$`);
+    expect(session(`. "$CLAUDE_ENV_FILE"; sh -c 'test "$${name}" = ${secret}'`).exitCode).toBe(0);
+    rmSync(file, { force: true });
+    expect(Bun.spawnSync(["sh", "-c", command], { env: { PATH: process.env.PATH!, CLAUDE_ENV_FILE: file } }).exitCode).toBe(0);
+    expect(existsSync(file)).toBe(false);
   }
 });
 
