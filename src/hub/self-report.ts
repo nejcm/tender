@@ -42,9 +42,13 @@ export const counts = (db: Database, since: string, skip: string[]): Count[] =>
     .map((r) => ({ code: r.code, score: r.attempts + r.unbound, first: r.first, last: r.last }))
     .sort((a, b) => b.score - a.score || (a.code < b.code ? -1 : 1));
 
+type Found = Awaited<ReturnType<With<"markerTickets">["markerTickets"]>>;
+const adoptable = (code: WarningCode, found: Found) => (found.length === 1 && found[0]!.own && fits(code, found[0]!.body) ? found[0]! : undefined);
+const doubt = (found: Found) =>
+  !found.length ? "no issue carries its marker yet" : found.length > 1 ? `${found.length} issues carry its marker` : found[0]!.own ? `${clean(found[0]!.url)} carries its marker with edited text` : `${clean(found[0]!.url)} carries its marker but tender's GitHub user did not file it`;
+
 type Ok = { s: Source; tr: With<"fileTicket" | "markerTickets">; target: Target };
 
-// A string says why nothing is filed.
 async function preflight(cfg: Config, io: Io, sr: SelfReport, tracker: (s: Source) => Tracker): Promise<Ok | string> {
   const native = cfg.sources.filter((s) => adapter(s.tracker)?.repoNative);
   if (native.length !== 1) return `${native.length} ${adapters().filter((a) => a.repoNative).map((a) => a.system).join(" or ")} sources in hub.sources, need exactly one`;
@@ -95,6 +99,25 @@ async function report(cfg: Config, io: Io, db: Database, now: number, tracker: (
 async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfReport, now: number, say: (m: string) => void, fail: (m: string) => void) {
   const iso = new Date(now).toISOString();
   const seen = db.query<{ key: string; ticket_url: string | null; state: string; filed_at: string | null }, [string]>("SELECT key, ticket_url, state, filed_at FROM intake_seen WHERE rule = ?").all(SELF_REPORT);
+  const set = (code: string, url: string | null, state: string) =>
+    void (io.dry || db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state", [SELF_REPORT, code, url, iso, iso, state]));
+  // Whatever the code's count is now: the create may have landed where the search does not see it yet, so it is never sent twice.
+  for (const row of seen.filter((r) => r.state === "filing" && Object.hasOwn(WARNINGS, r.key))) {
+    const code = row.key as WarningCode;
+    try {
+      const found = await tr.markerTickets(target, marker(SELF_REPORT, code));
+      const mine = adoptable(code, found);
+      if (!mine) {
+        say(`${code} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${doubt(found)}, so nothing is filed`);
+        continue;
+      }
+      say(`${io.dry ? "would adopt" : "adopted"} ${code} as ${clean(mine.url)}`);
+      set(code, mine.url, "open");
+      Object.assign(row, { ticket_url: mine.url, state: "open" });
+    } catch (e) {
+      fail(`${code}: ${(e as Error).message}`);
+    }
+  }
   // Warnings raised while an agent works a self-report would otherwise report themselves; the hub stores a bound one under its task.
   const skip = seen.flatMap((r) => {
     const t = r.ticket_url ? ticketAt(r.ticket_url, target.repo, [s]) : undefined;
@@ -102,28 +125,19 @@ async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfRep
     const tasks = db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").all(s.tracker, t.externalId);
     return [`${target.repo} ${t.id}`, ...tasks.map((x) => `${target.repo} T-${x.task_id}`)];
   });
-  const set = (code: string, url: string | null, state: string) =>
-    void (io.dry || db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state", [SELF_REPORT, code, url, iso, iso, state]));
   let filed = 0;
   for (const c of counts(db, new Date(now - ms(sr.window)).toISOString(), skip).filter((x) => x.score >= sr.threshold)) {
-    const row = seen.find((r) => r.key === c.code);
-    if (row && row.state !== "filing") continue;
+    if (seen.some((r) => r.key === c.code)) continue;
     try {
       const found = await tr.markerTickets(target, marker(SELF_REPORT, c.code));
-      const mine = found.length === 1 && found[0]!.own && fits(c.code, found[0]!.body) ? found[0]! : undefined;
+      const mine = adoptable(c.code, found);
       if (mine) {
         say(`${io.dry ? "would adopt" : "adopted"} ${c.code} as ${clean(mine.url)}`);
         set(c.code, mine.url, "open");
         continue;
       }
-      // The create may have landed where the search does not see it yet, so it is never sent twice.
-      if (row) {
-        say(`${c.code} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: no issue of tender's carries its marker yet, so nothing is filed`);
-        continue;
-      }
       if (found.length) {
-        const why = found.length > 1 ? `${found.length} issues carry its marker` : found[0]!.own ? `${clean(found[0]!.url)} carries its marker with edited text` : `${clean(found[0]!.url)} carries its marker but tender's GitHub user did not file it`;
-        say(`${io.dry ? "would quarantine" : "quarantined"} ${c.code}: ${why}; nothing filed`);
+        say(`${io.dry ? "would quarantine" : "quarantined"} ${c.code}: ${doubt(found)}; nothing filed`);
         set(c.code, null, "quarantined");
         continue;
       }

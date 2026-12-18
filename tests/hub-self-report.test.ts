@@ -119,7 +119,7 @@ test("a create that fails after its intent is written is never sent again: a lag
   expect(runRow(db)!.error).toBe("run_file.invalid: gh: timed out");
   await run(cfgOf(), io, db, lost, NOW + 24 * HOUR);
   expect(sent).toBe(1);
-  expect(logs).toContain("self-report: run_file.invalid unresolved since 2026-06-08: no issue of tender's carries its marker yet, so nothing is filed");
+  expect(logs).toContain("self-report: run_file.invalid unresolved since 2026-06-08: no issue carries its marker yet, so nothing is filed");
   const other = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
   await run(cfgOf(), io, db, { ...other.tr, fileTicket: lost.fileTicket }, NOW + 25 * HOUR);
   expect(seen(db)[0]!.state).toBe("filing");
@@ -128,6 +128,29 @@ test("a create that fails after its intent is written is never sent again: a lag
   expect(sent).toBe(1);
   expect(seen(db)).toEqual([{ key: CODE, ticket_url: URL, state: "open", filed_at: new Date(NOW).toISOString() }]);
   expect(runRow(db)!.error).toBeNull();
+});
+
+test("an unresolved filing is searched every run, also once its events left the window, and adopting it guards its ticket at once", async () => {
+  const db = memoryDb();
+  const { io, logs } = vis();
+  const f = fakeTracker({});
+  const lost: Tracker = { ...f.tr, fileTicket: async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("gh: timed out"))) };
+  seed(db, [{ attempt: 1, at: NOW - WEEK + 5 * 60_000 }, { attempt: 2, hoursAgo: 1 }, { attempt: 3, hoursAgo: 0.5 }]);
+  await run(cfgOf(), io, db, lost);
+  expect(seen(db)[0]!.state).toBe("filing");
+  await run(cfgOf(), io, db, lost, NOW + 15 * 60_000);
+  expect(logs.at(-1)).toBe("self-report: run_file.invalid unresolved since 2026-06-08: no issue carries its marker yet, so nothing is filed");
+  const other = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
+  await run(cfgOf(), io, db, { ...other.tr, fileTicket: lost.fileTicket }, NOW + 30 * 60_000);
+  expect(logs.at(-1)).toBe(`self-report: run_file.invalid unresolved since 2026-06-08: ${URL} carries its marker but tender's GitHub user did not file it, so nothing is filed`);
+  await withCode("zz.other", async () => {
+    seed(db, three({ repo: "acme/web", ticket: "gh-77", hoursAgo: 0.1, code: "zz.other" }));
+    const own = fakeTracker({ markerTickets: { [M]: [found()] } });
+    await run(cfgOf(), io, db, own.tr, NOW + HOUR);
+    expect(seen(db)).toEqual([{ key: CODE, ticket_url: URL, state: "open", filed_at: new Date(NOW).toISOString() }]);
+    expect(creates(own.calls)).toEqual([]);
+    expect(runRow(db)!.error).toBeNull();
+  });
 });
 
 test("a create that fails before its intent leaves no row and is retried", async () => {
@@ -174,7 +197,13 @@ test("fails closed: no or two GitHub sources, a repo not in repos, PUBLIC or INT
   none.sources = [];
   const away = cfgOf();
   away.intake!.selfReport!.repo = "acme/api";
-  const cases: [Config, string | Error, string][] = [
+  const owned = cfgOf();
+  owned.sources[0]!.readyLabel = "no-automerge";
+  const unsearchable = cfgOf({ public: true });
+  const cases: [Config, string | Error, string, ((tr: Tracker) => Tracker)?][] = [
+    [owned, "PRIVATE", "nothing filed: no-automerge is one of web's own labels"],
+    [unsearchable, "PRIVATE", "nothing filed: web cannot file self-reports", (tr) => ({ ...tr, markerTickets: undefined })],
+    [unsearchable, "PRIVATE", "nothing filed: web cannot file self-reports", (tr) => ({ ...tr, fileTicket: undefined })],
     [none, "PRIVATE", "nothing filed: 0 github sources in hub.sources, need exactly one"],
     [two, "PRIVATE", "nothing filed: 2 github sources in hub.sources, need exactly one"],
     [away, "PRIVATE", "nothing filed: acme/api is not in repos"],
@@ -184,12 +213,12 @@ test("fails closed: no or two GitHub sources, a repo not in repos, PUBLIC or INT
     [cfgOf({ public: true }), "SECRET", "nothing filed: acme/web is of unknown visibility"],
     [cfgOf({ public: true }), new Error("HTTP 404"), "nothing filed: acme/web is of unknown visibility: "],
   ];
-  for (const [cfg, v, why] of cases) {
+  for (const [cfg, v, why, strip = (tr: Tracker) => tr] of cases) {
     const db = memoryDb();
     const { io, logs } = vis(v);
     const f = fakeTracker({});
     seed(db, three());
-    await run(cfg, io, db, f.tr);
+    await run(cfg, io, db, strip(f.tr));
     expect(runRow(db)!.error).toStartWith(why);
     expect(logs.some((l) => l.startsWith(`self-report: ${why}`))).toBe(true);
     expect(f.calls).toEqual([]);
@@ -262,6 +291,9 @@ test("a dry run reads the store file and the tracker, writes and sends nothing; 
   const adopt = fakeTracker({ markerTickets: { [M]: [found()] } });
   await intake(cfg, dry.io, { now: NOW, only: SELF_REPORT, tracker: () => adopt.tr });
   expect(dry.logs).toContain(`dry: self-report: would adopt run_file.invalid as ${URL}`);
+  const foreign = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
+  await intake(cfg, dry.io, { now: NOW, only: SELF_REPORT, tracker: () => foreign.tr });
+  expect(dry.logs.at(-1)).toStartWith("dry: self-report: would quarantine run_file.invalid: ");
   const after = openHubDb(hubFile(cfg));
   expect(seen(after)).toEqual([]);
   expect(runRow(after)).toBeNull();
