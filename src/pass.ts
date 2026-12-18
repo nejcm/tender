@@ -330,7 +330,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
-          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId)));
+          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending) return;

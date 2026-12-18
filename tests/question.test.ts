@@ -298,15 +298,12 @@ test("answer: a question rewritten after the hub took an answer to it waits unti
 
 const waiter = (live: boolean) => (a: string[]) => (a[0] === "systemctl" && a[2] === "show" ? { out: "/app.slice/s.scope\n" } : a[0] === "pgrep" ? { code: live ? 0 : 1 } : undefined);
 
-test("answer: Claude with a live inbox waiter in its scope gets the pointer in .tender/run/inbox, never keys, without looking up a pane", async () => {
+test("answer: Claude with a live inbox waiter in its scope gets the pointer in .tender/run/inbox while busy, never keys, without looking up a pane", async () => {
   const d = deliver({ agent: "claude", respond: waiter(true) });
   ask("Which DB?");
   await d.run();
   d.answer();
   d.setState("working");
-  await d.run();
-  expect(existsSync(inbox())).toBe(false);
-  d.setState("idle");
   await d.run();
   expect(d.sidecar().answerId).toBe("ask:1");
   expect(readFileSync(inbox(), "utf8")).toBe(`${POINTER}\n`);
@@ -317,11 +314,32 @@ test("answer: Claude with a live inbox waiter in its scope gets the pointer in .
   expect(d.cmds).toContain(`pgrep -f --cgroup /app.slice/s.scope ${INBOX_WAITER}`);
 });
 
+test("answer: in a feedback round (a PR, no pr.md yet) a busy Claude with a live waiter waits for idle", async () => {
+  let pr = false;
+  const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
+  await d.run();
+  d.db.run("UPDATE tasks SET feedback = 'f'");
+  pr = true;
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  d.setState("working");
+  await d.run();
+  expect([d.sidecar().answerId, existsSync(inbox())]).toEqual([undefined, false]);
+  d.setState("idle");
+  await d.run();
+  expect([d.sidecar().answerId, readFileSync(inbox(), "utf8")]).toEqual(["ask:1", `${POINTER}\n`]);
+});
+
 test("answer: Claude without a waiter (launched before the hook, or its last turn ended without Stop) gets the idle-gated paste", async () => {
   const d = deliver({ agent: "claude", respond: waiter(false) });
   ask("Which DB?");
   await d.run();
   d.answer();
+  d.setState("working");
+  await d.run();
+  expect([d.sidecar().answerId, d.keys()]).toEqual([undefined, []]);
+  d.setState("idle");
   await d.run();
   expect(d.sidecar().answerId).toBe("ask:1");
   expect(existsSync(inbox())).toBe(false);
