@@ -350,6 +350,7 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
   merge: null,
   parked: null,
   kept: null,
+  closed: null,
   reason: null,
   failure: null,
   transcript: null,

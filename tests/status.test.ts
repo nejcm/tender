@@ -287,6 +287,50 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 ended row hidden; pass --all to show)");
 });
 
+test("closed tickets read merged #n or closed, an orphan one stays shown; a running session with no plan reads no plan yet", () => {
+  for (const id of ["CLO-1", "CLO-2", "CLO-3", "CLO-4", "CLO-5", "CLO-6", "CLO-7"]) worktree(id);
+  at(join(dir(), "CLO-1.sh"), T - 60);
+  at(join(dir(), "CLO-2.sh"), T - 600);
+  at(join(dir(), "CLO-2.ended"), T - 60);
+  writeFileSync(join(dir(), "CLO-2.pr"), "https://github.com/acme/web/pull/312");
+  writeFileSync(join(dir(), "CLO-2.closed"), "merged");
+  writeFileSync(join(dir(), "CLO-3.pr"), "https://github.com/acme/web/pull/337");
+  writeFileSync(join(dir(), "CLO-3.closed"), "merged\n");
+  writeFileSync(join(dir(), "CLO-3.kept"), "2 local commits not on any remote branch");
+  writePhases("CLO-3", [phase("a", "done"), phase("b", "done")]);
+  at(join(dir(), "CLO-4.ended"), T - 60);
+  writeFileSync(join(dir(), "CLO-5.closed"), "done");
+  writeFileSync(join(dir(), "CLO-5.pr"), "https://github.com/acme/web/pull/340");
+  at(join(dir(), "CLO-6.ended"), T - 60);
+  writeFileSync(join(dir(), "CLO-6.closed"), "canceled");
+  writeFileSync(join(dir(), "CLO-7.closed"), "reopened");
+
+  const rs = rows(config(), wins("CLO-1"), root, T * 1000, { claude: () => ({ state: "working", since: (T - 30) * 1000, waitingFor: null }) });
+  expect(rs.map((r) => [r.id, r.session, r.closed, r.reason, r.phases])).toEqual([
+    ["CLO-1", "running", null, null, null],
+    ["CLO-2", "ended", "merged", "merged #312", null],
+    ["CLO-3", "orphan", "merged", "merged #337, cleanup blocked: 2 local commits not on any remote branch", expect.objectContaining({ done: 2, total: 2 })],
+    ["CLO-4", "ended", null, null, null],
+    ["CLO-5", "orphan", "done", "closed", null],
+    ["CLO-6", "ended", "canceled", "closed", null],
+    ["CLO-7", "orphan", null, "process gone", null],
+  ]);
+  expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
+
+  const def = table(rs).split("\n");
+  expect(def[1]).toMatch(/^CLO-1\s+acme\/web\s+claude\s+running\s+working\s+1m\s+-\s+no plan yet\s+-$/);
+  expect(def[2]).toMatch(/^CLO-3\s+acme\/web\s+claude\s+orphan\s+merged #337, cleanup blocked: 2 local commits not on any remote branch\s+.*\s2\/2\s+#337$/);
+  expect(def[3]).toMatch(/^CLO-5\s+acme\/web\s+claude\s+orphan\s+closed\s/);
+  expect(def[4]).toMatch(/^CLO-7\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
+  expect(def.at(-1)).toBe("3 ended rows hidden; pass --all to show");
+
+  const all = table(rs, { all: true }).split("\n");
+  expect(all[2]).toMatch(/^CLO-2\s+acme\/web\s+claude\s+ended\s+merged #312\s+9m\s+-\s+-\s+#312$/);
+  expect(all[4]).toMatch(/^CLO-4\s+acme\/web\s+claude\s+ended\s+ended\s+.*\s-\s+-$/);
+  expect(all[5]).toMatch(/^CLO-5\s+acme\/web\s+claude\s+orphan\s+closed\s/);
+  expect(all[6]).toMatch(/^CLO-6\s+acme\/web\s+claude\s+ended\s+closed\s/);
+});
+
 test("parked ended rows stay visible by default instead of being hidden as finished", () => {
   worktree("PER-1");
   at(join(dir(), "PER-1.ended"), T - 60);
