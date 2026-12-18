@@ -6,7 +6,8 @@ import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, HOLD_MS, hubMarker, notifyOwners, quoted, readyHead, release as releaseHeld, type Route, settle, trackerWrite } from "../src/hub/outbox";
-import { MAX_ARTIFACTS } from "../src/hub/messages";
+import { MAX_ARTIFACTS, MAX_PHASES_ARTIFACT } from "../src/hub/messages";
+import { parsePhases } from "../src/review/phases";
 import { serve } from "../src/hub/serve";
 import { alert, cancel, claim, exited, LEASE, propose, release, report } from "../src/hub/tasks";
 import type { FailureCause } from "../src/protocol";
@@ -597,6 +598,38 @@ test("a session's phases never finalize: only the runner, which knows the PR exi
   for (const kind of ["plan", "contract"]) expect((await send(token, "artifacts", { kind, body: { final: true } })).status).toBe(200);
   await drain(s.db, () => T0, s.route, () => {});
   expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan", "set sub-1 in-progress"]);
+});
+
+test("a phases attach with steps, from a session or the runner, is stored and queued without them", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0);
+  const send = (token: string, path: string, body: object) => api.fetch(new Request(`http://hub/v1/tasks/T-1/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+  const { token } = (await (await send(s.agent, "session-token", { attempt_id: s.hold.attemptId, fence: s.hold.fence })).json()) as { token: string };
+  const steps = [{ title: "Build", status: "done" }, { title: "Review", status: "in-progress" }];
+  expect((await send(token, "artifacts", { kind: "phases", body: { phases: [{ key: "build", title: "Build", status: "in-progress", steps }] } })).status).toBe(200);
+  const stored = s.db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'phases'").all().map((r) => r.body);
+  const queued = s.db.query<{ payload: string }, []>("SELECT payload FROM outbox WHERE op LIKE 'phase%'").all().map((r) => r.payload);
+  expect(stored).toHaveLength(1);
+  expect(queued.length).toBeGreaterThan(0);
+  for (const raw of [...stored, ...queued]) expect(raw).not.toContain("steps");
+  expect(JSON.parse(stored[0]!).phases).toEqual([{ key: "build", title: "Build", body: "", status: "in-progress" }]);
+  expect((await artifactPost(s)("phases", { phases: [{ key: "build", title: "Build", status: "done", steps }] }))[0]).toBe(200);
+  const bodies = s.db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'phases'").all().map((r) => r.body);
+  expect(bodies).toHaveLength(2);
+  for (const raw of [...bodies, ...s.db.query<{ payload: string }, []>("SELECT payload FROM outbox").all().map((r) => r.payload)]) expect(raw).not.toContain("steps");
+});
+
+test("the hub takes a phases file at the runner's 64 KiB cap once wrapped and parsed, and refuses a body over its own cap", async () => {
+  const post = artifactPost(setup());
+  const file = (body: (i: number) => number) => JSON.stringify(Array.from({ length: 20 }, (_, i) => ({ key: `p${i}`, title: "T", status: "todo", body: "x".repeat(body(i)) })));
+  const short = 64 * 1024 - Buffer.byteLength(file(() => 0));
+  const atCap = file((i) => Math.floor(short / 20) + (i === 0 ? short % 20 : 0));
+  expect(Buffer.byteLength(atCap)).toBe(64 * 1024);
+  const phases = parsePhases(atCap);
+  expect(JSON.stringify({ phases, final: false }).length).toBeGreaterThan(64 * 1024);
+  expect((await post("phases", { phases, final: false }))[0]).toBe(200);
+  const over = { phases: [{ key: "a", title: "T", status: "todo", body: "" }], final: false, pad: "x".repeat(MAX_PHASES_ARTIFACT) };
+  expect(await post("phases", over)).toEqual([400, expect.objectContaining({ error: "bad_request", message: expect.stringContaining(`at most ${MAX_PHASES_ARTIFACT} characters`) })]);
 });
 
 test("a phases artifact is validated and its task gets at most 20 phase keys", async () => {

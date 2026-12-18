@@ -307,7 +307,7 @@ const artifact = (b: Body) => {
     only("phases", "final");
     if (body.final !== undefined && typeof body.final !== "boolean") throw bad("final must be a boolean");
     try {
-      body.phases = parsePhases(JSON.stringify(body.phases));
+      body.phases = parsePhases(JSON.stringify(body.phases)).map(({ steps: _, ...p }) => p);
     } catch (e) {
       throw bad((e as Error).message);
     }

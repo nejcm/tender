@@ -15,10 +15,12 @@ Once the PR is open, rewriting the file ends a feedback round (below); the PR ke
 Read GitHub only with `gh api repos/{{repo}}/...` (GET; no `-f`/`-F`, which turn it into a POST). `gh pr` and
 `gh issue` commands and every GitHub write fail in this session.
 
-{{sandbox}}Record the work as phases in the phases file (below) before you start the first step: one phase per step of
-the instructions before "When the work is done". The file is your progress
-for the operator. If those instructions say when to write the phases file or which phases it holds,
-they win, within the rules below.
+{{sandbox}}Record the work as phases in the phases file (below) before you start the first step. If the instructions before
+"When the work is done" say when to write the phases file or which phases it holds, they win, within the rules
+below. Otherwise, use one phase per top-level part of the work. Record stages repeated within a part (for example
+build, review and fix rounds) as `steps` of that phase, not as extra phases; keep a review of the whole change as
+its own phase. Add steps as they start, including ones a skill shows after you wrote the file. The file is your
+progress for the operator.
 
 Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`; never commit it).
 {{mirror}}Format:
@@ -26,19 +28,25 @@ Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`
 ```json
 [
   { "key": "parse-config", "title": "Parse the new config key", "body": "What and why, short.", "status": "done" },
-  { "key": "wire-cli", "title": "Wire it into the CLI", "body": "", "status": "in-progress" }
+  { "key": "wire-cli", "title": "Wire it into the CLI", "body": "", "status": "in-progress",
+    "steps": [{ "title": "Build", "status": "done" }, { "title": "Review", "status": "in-progress" }] }
 ]
 ```
 
 - `key`: stable id, `[a-z0-9-]` starting with a letter or digit, max 40 chars, unique. Never rename a key or
-  reuse one for a different step; after a restart, keep the keys already in the phases file. `feedback` and
+  reuse one for a different part; after a restart, keep the keys already in the phases file. `feedback` and
   `review` are kept for a feedback round (below): use other keys before it.
 - `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:
-  group steps if there are more.
+  group parts if there are more.
 - `status`: `todo`, `in-progress` or `done`. Set `in-progress` when you start a phase and
   `done` when it is finished. Status only moves forward; going back is ignored. There is no `skipped` status:
   mark a skipped phase `done` and say why in its title.
-- Add new phases by appending entries; do not delete entries. Rewrite the whole file as valid JSON.
+- `steps`: optional, at most 8 per phase, each `{ "title", "status" }` with a one-line title of max 80 chars and the
+  same statuses. Append steps; never delete or reorder them. Past 8, retitle the last step (`Fix, round 3`) and set
+  it back to `in-progress`. Mark a phase `done` only when its steps are done or skipped: retitle a skipped step
+  `Skipped: <reason>` and mark it `done`. Steps are progress only: nothing mirrors or pushes them.
+- Add new phases by appending entries; do not delete entries. Rewrite the whole file as valid JSON, under 64 KiB:
+  shorten bodies first.
 - Mark every finished phase `done` before you write the PR file.
 
 Findings file: `.tender/run/findings.json` in this clone (git ignores `.tender/run/`; never commit it), problems
@@ -88,7 +96,7 @@ PR. The plan behind the PR is settled: of the steps before "When the work is don
 plans it or asks for approval, and do not stop for approval, whatever those instructions say; the feedback is the work, and
 their other rules and their test, verify and review steps still apply. Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`
 (run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those
-instructions say. Never write `.tender/run/feedback.md` yourself.
+instructions say. Record the round's stages as `steps` of `feedback` and `review`. Never write `.tender/run/feedback.md` yourself.
 
 Merge file: `.tender/run/merge.json` in this clone (git ignores `.tender/run/`; never commit it), your own
 assessment of the change. A tool outside this session uses it only to hold back an automatic

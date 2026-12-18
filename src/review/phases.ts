@@ -4,15 +4,20 @@ import type { Worker } from "../node/worker";
 import { findingLabels } from "../config/profile";
 import type { Io, TaskType, Ticket } from "../types";
 import { withFile } from "../agents/agent";
-import { put, readRun } from "../util";
+import { clean, put, readRun } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
+export interface Step {
+  title: string;
+  status: PhaseStatus;
+}
 export interface Phase {
   key: string;
   title: string;
   body: string;
   status: PhaseStatus;
+  steps?: Step[];
 }
 export const RANK: Record<PhaseStatus, number> = { todo: 0, "in-progress": 1, done: 2 };
 export const MAX_PHASES = 20;
@@ -21,6 +26,18 @@ export const ROUND_KEYS = ["feedback", "review"];
 export const PHASE_KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const PHASE_MARK = "tender-phase: ";
 export const footer = (body: string) => body.trimEnd().split("\n").at(-1)!.trim();
+export const MAX_STEPS = 8;
+
+const validStatus = (v: unknown): v is PhaseStatus => typeof v === "string" && Object.hasOwn(RANK, v);
+const validStep = (x: any) =>
+  x && typeof x === "object" && Object.keys(x).every((k) => ["title", "status"].includes(k)) &&
+  typeof x.title === "string" && clean(x.title).length > 0 && x.title.length <= 80 && !/[\x00-\x1f\x7f]/.test(x.title) && validStatus(x.status);
+
+// Steps are display-only, so a bad list is dropped rather than failing the file that pushes and mirrors run on.
+function parseSteps(v: unknown): Step[] | undefined {
+  if (!Array.isArray(v) || v.length > MAX_STEPS || !v.every(validStep)) return undefined;
+  return v.map((x) => ({ title: x.title.trim(), status: x.status }));
+}
 
 /** Validates the agent-written phases file; it is untrusted, so anything off throws. */
 export function parsePhases(raw: string): Phase[] {
@@ -29,14 +46,15 @@ export function parsePhases(raw: string): Phase[] {
   const keys = new Set<string>();
   return a.map((p, i) => {
     const ok =
-      p && typeof p === "object" && Object.keys(p).every((k) => ["key", "title", "body", "status"].includes(k)) &&
+      p && typeof p === "object" && Object.keys(p).every((k) => ["key", "title", "body", "status", "steps"].includes(k)) &&
       typeof p.key === "string" && PHASE_KEY.test(p.key) && !keys.has(p.key) &&
-      typeof p.title === "string" && p.title.trim().length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
+      typeof p.title === "string" && clean(p.title).length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
       typeof (p.body ?? "") === "string" && (p.body ?? "").length <= 4000 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(p.body ?? "") &&
-      typeof p.status === "string" && Object.hasOwn(RANK, p.status);
+      validStatus(p.status);
     if (!ok) throw new Error(`phases[${i}]: invalid`);
     keys.add(p.key);
-    return { key: p.key, title: p.title.trim(), body: p.body ?? "", status: p.status };
+    const steps = parseSteps(p.steps);
+    return { key: p.key, title: p.title.trim(), body: p.body ?? "", status: p.status, ...(steps && { steps }) };
   });
 }
 
@@ -139,9 +157,9 @@ export function phaseProgress(dir: string, id: string) {
     const all = live ?? (synced && Object.entries(synced).map(([key, status]) => ({ key, title: key, status })));
     if (!all) return null;
     const times = readPhaseTimes(dir, id);
-    const items = all.slice(0, MAX_PHASES).map(({ key, title, status }) => {
+    const items = all.slice(0, MAX_PHASES).map(({ key, title, status, steps }: { key: string; title: string; status: PhaseStatus; steps?: Step[] }) => {
       const t = Object.hasOwn(times, key) ? times[key] : undefined;
-      return { key, title, status, startedAt: t?.startedAt ?? null, endedAt: t?.endedAt ?? null };
+      return { key, title, status, startedAt: t?.startedAt ?? null, endedAt: t?.endedAt ?? null, ...(steps && { steps }) };
     });
     return { done: all.filter((p) => p.status === "done").length, total: all.length, items };
   } catch {

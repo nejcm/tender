@@ -122,6 +122,8 @@ export function ticketTree(r: Row): TreeCard {
     pr: pr === "-" ? "" : pr,
     children: items.map((p) => {
       const status = p.status === "done" ? "done" : p.status === "in-progress" ? "working" : "idle";
+      const steps = p.steps ?? [];
+      const current = steps.find((x) => x.status === "in-progress") ?? steps.find((x) => x.status === "todo");
       return {
         id: `${id}/${p.key}`,
         name: clean(p.title, 120),
@@ -129,8 +131,8 @@ export function ticketTree(r: Row): TreeCard {
         status,
         phase: true,
         motion: status === "working" && live === "working" ? "spin" : undefined,
-        activity: p.status === "done" ? "Completed" : p.status === "in-progress" ? "In progress" : "Not started",
-        progress: { done: p.status === "done" ? 1 : 0, total: 1 },
+        activity: p.status === "done" ? "Completed" : clean(current?.title ?? (p.status === "in-progress" ? "In progress" : "Not started"), 80),
+        progress: steps.length ? { done: p.status === "done" ? steps.length : steps.filter((x) => x.status === "done").length, total: steps.length } : { done: p.status === "done" ? 1 : 0, total: 1 },
         bar: PHASE[status][2],
         pr: "",
         children: [],

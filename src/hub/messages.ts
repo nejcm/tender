@@ -11,7 +11,8 @@ export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result"
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;
 export const MAX_MESSAGE = 8000;
-export const MAX_PHASES_ARTIFACT = 64 * 1024;
+// A 64 KiB phases file grows when sent: the `{phases, final}` wrapper plus a `body` parsePhases fills in per phase.
+export const MAX_PHASES_ARTIFACT = 65 * 1024;
 export const MAX_ARTIFACTS = 100;
 /** SQL: the tasks that need task `?1`. */
 export const NEEDING = "SELECT task_id FROM task_needs WHERE needs_task_id = ? ORDER BY task_id";

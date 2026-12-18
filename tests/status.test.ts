@@ -414,3 +414,13 @@ test("rows populates failure from local claude and codex transcripts, clears it 
   ]);
   expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
 });
+
+test("status --json carries each phase's steps as reported with titles cleaned, and none when the phase has none", () => {
+  writePhases("PER-1", [phase("build", "done", { steps: [{ title: "Build", status: "done" }, { title: "\u009b31mReview\u202e", status: "todo" }] }), phase("docs", "todo"), phase("bad", "todo", { steps: [{ title: "Build", status: "nope" }] }), phase("empty", "todo", { steps: [] })]);
+  const [r] = rows(config(), wins("PER-1"), root, T * 1000);
+  expect(r!.phases!.items.map((p) => p.steps)).toEqual([[{ title: "Build", status: "done" }, { title: "31mReview", status: "todo" }], undefined, undefined, []]);
+  const json = JSON.parse(JSON.stringify(r));
+  expect(json.phases.items[0].steps).toEqual([{ title: "Build", status: "done" }, { title: "31mReview", status: "todo" }]);
+  expect(Object.hasOwn(json.phases.items[1], "steps")).toBe(false);
+  expect(table([r!])).toContain("1/4");
+});
