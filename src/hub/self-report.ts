@@ -6,13 +6,15 @@ import { canFile, marker, ownLabels, ticketAt } from "../intake";
 import { ms } from "../intake-protocol";
 import { redact } from "../redact";
 import { adapter, adapters } from "../trackers";
-import type { Config, Io, SelfReport, Source, Target, Tracker, With } from "../types";
+import type { Config, Io, SelfReport, Source, Target, Ticket, Tracker, With } from "../types";
 import { clean, defang, hasLabel } from "../util";
 import { WARNING_COUNTS, WARNINGS, type WarningCode } from "../warnings";
+import { recheck, type Save, sweep } from "./intake-rules";
 
 /** The self-report's `intake_runs` / `intake_seen` rule id, and its named run `tender intake tender:self-report`. */
 export const SELF_REPORT = "tender:self-report";
 const LABEL = "no-automerge";
+const RECHECK = { recheck: true, recheckAfter: "24h" };
 const PROVENANCE = "Filed by tender's self-report: tender recorded this warning in enough runs to cross its threshold. Every line here comes from tender's warning registry and its own counts.";
 const STATS = /^Seen in ([1-9]\d*) attempts? between (\d{4}-\d{2}-\d{2}) and (\d{4}-\d{2}-\d{2})\.$/m;
 
@@ -47,7 +49,7 @@ const adoptable = (code: WarningCode, found: Found) => (found.length === 1 && fo
 const doubt = (found: Found) =>
   !found.length ? "no issue carries its marker yet" : found.length > 1 ? `${found.length} issues carry its marker` : found[0]!.own ? `${clean(found[0]!.url)} carries its marker with edited text` : `${clean(found[0]!.url)} carries its marker but tender's GitHub user did not file it`;
 
-type Ok = { s: Source; tr: With<"fileTicket" | "markerTickets">; target: Target };
+type Ok = { s: Source; tr: With<"fileTicket" | "markerTickets" | "reopen">; target: Target };
 
 async function preflight(cfg: Config, io: Io, sr: SelfReport, tracker: (s: Source) => Tracker): Promise<Ok | string> {
   const native = cfg.sources.filter((s) => adapter(s.tracker)?.repoNative);
@@ -67,7 +69,7 @@ async function preflight(cfg: Config, io: Io, sr: SelfReport, tracker: (s: Sourc
   return { s, tr: tr as Ok["tr"], target: { repo: sr.repo } };
 }
 
-/** `tender intake`'s self-report: files one GitHub issue, labelled `no-automerge`, per warning code whose score reaches `threshold` within `window`, at most once ever; any doubt files nothing, and the run row says why. A dry run reads the store file, never `db`. */
+/** `tender intake`'s self-report: files one GitHub issue, labelled `no-automerge`, per warning code whose score reaches `threshold` within `window`, at most once ever, and reopens a Done one once if it recurs; any doubt files nothing, and the run row says why. A dry run reads the store file, never `db`. */
 export async function selfReport(cfg: Config, io: Io, db: Database, { now = Date.now(), tracker }: { now?: number; tracker: (s: Source) => Tracker }) {
   if (!io.dry) return report(cfg, io, db, now, tracker);
   const file = hubFile(cfg);
@@ -96,7 +98,8 @@ async function report(cfg: Config, io: Io, db: Database, now: number, tracker: (
   if (!io.dry) db.run("INSERT INTO intake_runs (rule, ran_at, error) VALUES (?, ?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at, error = excluded.error", [SELF_REPORT, new Date(now).toISOString(), errors.length ? clean(errors.join("; "), 300) : null]);
 }
 
-async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfReport, now: number, say: (m: string) => void, fail: (m: string) => void) {
+async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: number, say: (m: string) => void, fail: (m: string) => void) {
+  const { s, tr, target } = ok;
   const iso = new Date(now).toISOString();
   const seen = db.query<{ key: string; ticket_url: string | null; state: string; filed_at: string | null }, [string]>("SELECT key, ticket_url, state, filed_at FROM intake_seen WHERE rule = ?").all(SELF_REPORT);
   const set = (code: string, url: string | null, state: string) =>
@@ -119,14 +122,14 @@ async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfRep
     }
   }
   // Warnings raised while an agent works a self-report would otherwise report themselves; the hub stores a bound one under its task.
-  const skip = seen.flatMap((r) => {
+  const skip = () => seen.flatMap((r) => {
     const t = r.ticket_url ? ticketAt(r.ticket_url, target.repo, [s]) : undefined;
     if (!t?.externalId) return [];
     const tasks = db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").all(s.tracker, t.externalId);
     return [`${target.repo} ${t.id}`, ...tasks.map((x) => `${target.repo} T-${x.task_id}`)];
   });
   let filed = 0;
-  for (const c of counts(db, new Date(now - ms(sr.window)).toISOString(), skip).filter((x) => x.score >= sr.threshold)) {
+  for (const c of counts(db, new Date(now - ms(sr.window)).toISOString(), skip()).filter((x) => x.score >= sr.threshold)) {
     if (seen.some((r) => r.key === c.code)) continue;
     try {
       const found = await tr.markerTickets(target, marker(SELF_REPORT, c.code));
@@ -134,6 +137,7 @@ async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfRep
       if (mine) {
         say(`${io.dry ? "would adopt" : "adopted"} ${c.code} as ${clean(mine.url)}`);
         set(c.code, mine.url, "open");
+        seen.push({ key: c.code, ticket_url: mine.url, state: "open", filed_at: iso });
         continue;
       }
       if (found.length) {
@@ -164,4 +168,18 @@ async function fileOver(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfRep
       fail(`${c.code}: ${(e as Error).message}`);
     }
   }
+  await recur(io, db, ok, sr, now, skip(), say);
+}
+
+async function recur(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfReport, now: number, skip: string[], say: (m: string) => void) {
+  const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+  // sweep finishes a reopen it finds half done, which a dry run must not send or record.
+  const quiet = io.dry ? { ...tr, comment: async () => {}, reopen: async (t: Ticket) => say(`would reopen ${t.id}`) } : tr;
+  const answers = (await sweep(io.dry ? { ...io, event: undefined } : io, save, db, quiet, s, target.repo, SELF_REPORT, RECHECK, now)).flatMap(({ key, done_at }) => {
+    const since = Date.parse(done_at);
+    const still = (counts(db, new Date(since + 1).toISOString(), skip).find((c) => c.code === key)?.score ?? 0) >= sr.threshold;
+    return still || now - since >= ms(sr.window) ? [{ key, state: still ? ("still" as const) : ("gone" as const), detail: "" }] : [];
+  });
+  if (!io.dry) return recheck(io, save, db, tr, s, target.repo, SELF_REPORT, answers);
+  for (const a of answers) say(`would ${a.state === "still" ? "reopen" : "close"} ${a.key}`);
 }
