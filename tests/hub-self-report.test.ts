@@ -411,21 +411,38 @@ test("a Done report whose recheck comment is already on the ticket (the store lo
   expect(side(f.calls)).toEqual([]);
 });
 
-test("a dry run on a Done report due a reopen, or one left mid-reopen, says would reopen and sends and writes nothing", async () => {
-  await withCode("zz.other", async () => {
+test("a dry run on a Done report due a reopen or a close, or one left mid-reopen, says so and sends, writes and records nothing", async () => {
+  await withCode("zz.other", () => withCode("zz.third", async () => {
     const cfg = cfgOf();
     const file = openHubDb(hubFile(cfg));
-    file.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, ?, 'https://github.com/acme/web/issues/101', 'done', ?), (?, 'zz.other', 'https://github.com/acme/web/issues/102', 'reopening', ?)", [SELF_REPORT, CODE, new Date(NOW).toISOString(), SELF_REPORT, new Date(NOW).toISOString()]);
+    file.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, ?, 'https://github.com/acme/web/issues/101', 'done', ?), (?, 'zz.other', 'https://github.com/acme/web/issues/102', 'reopening', ?), (?, 'zz.third', 'https://github.com/acme/web/issues/103', 'done', ?)", [SELF_REPORT, CODE, new Date(NOW).toISOString(), SELF_REPORT, new Date(NOW).toISOString(), SELF_REPORT, new Date(NOW - WEEK).toISOString()]);
     seed(file, three({ at: NOW + HOUR }));
     file.close();
     const dry = fakeIo((a) => (a[1] === "repo" && a[2] === "view" ? { out: "PRIVATE\n" } : undefined), true);
-    const f = fakeTracker({ done: ["gh-101", "gh-102"] });
+    const events: unknown[] = [];
+    dry.io.event = (...a) => void events.push(a);
+    const f = fakeTracker({ done: ["gh-101", "gh-102", "gh-103"] });
     await intake(cfg, dry.io, { now: NOW + 25 * HOUR, only: SELF_REPORT, tracker: () => f.tr });
     expect(dry.logs).toContain(`dry: self-report: would reopen ${CODE}`);
     expect(dry.logs).toContain("dry: self-report: would reopen gh-102");
+    expect(dry.logs).toContain("dry: self-report: would close zz.third");
     expect(side(f.calls)).toEqual([]);
+    expect(events).toEqual([]);
     const after = openHubDb(hubFile(cfg));
-    expect(seen(after).map((r) => r.state)).toEqual(["done", "reopening"]);
+    expect(seen(after).map((r) => r.state)).toEqual(["done", "reopening", "done"]);
     after.close();
+  }));
+});
+
+test("warnings on a self-report's own issue, also one adopted in the same run, never count toward reopening a Done report", async () => {
+  await withCode("zz.other", async () => {
+    const db = memoryDb();
+    db.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, ?, 'https://github.com/acme/web/issues/101', 'done', ?)", [SELF_REPORT, CODE, new Date(NOW - 26 * HOUR).toISOString()]);
+    seed(db, [...three({ repo: "acme/web", ticket: "gh-101" }), ...[4, 5, 6].map((attempt) => ({ attempt, repo: "acme/web", ticket: "gh-77" })), ...[7, 8, 9].map((attempt) => ({ attempt, code: "zz.other" }))]);
+    const other = { url: URL, body: render("zz.other" as typeof CODE, { score: 9, first: "2026-05-01", last: "2026-05-03" }).body, own: true };
+    const f = fakeTracker({ done: ["gh-101"], markerTickets: { [marker(SELF_REPORT, "zz.other")]: [other] } });
+    await run(cfgOf(), vis().io, db, f.tr);
+    expect(seen(db).map((r) => [r.key, r.state])).toEqual([[CODE, "done"], ["zz.other", "open"]]);
+    expect(side(f.calls)).toEqual([]);
   });
 });

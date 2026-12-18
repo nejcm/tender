@@ -122,14 +122,14 @@ async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: numbe
     }
   }
   // Warnings raised while an agent works a self-report would otherwise report themselves; the hub stores a bound one under its task.
-  const skip = seen.flatMap((r) => {
+  const skip = () => seen.flatMap((r) => {
     const t = r.ticket_url ? ticketAt(r.ticket_url, target.repo, [s]) : undefined;
     if (!t?.externalId) return [];
     const tasks = db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").all(s.tracker, t.externalId);
     return [`${target.repo} ${t.id}`, ...tasks.map((x) => `${target.repo} T-${x.task_id}`)];
   });
   let filed = 0;
-  for (const c of counts(db, new Date(now - ms(sr.window)).toISOString(), skip).filter((x) => x.score >= sr.threshold)) {
+  for (const c of counts(db, new Date(now - ms(sr.window)).toISOString(), skip()).filter((x) => x.score >= sr.threshold)) {
     if (seen.some((r) => r.key === c.code)) continue;
     try {
       const found = await tr.markerTickets(target, marker(SELF_REPORT, c.code));
@@ -137,6 +137,7 @@ async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: numbe
       if (mine) {
         say(`${io.dry ? "would adopt" : "adopted"} ${c.code} as ${clean(mine.url)}`);
         set(c.code, mine.url, "open");
+        seen.push({ key: c.code, ticket_url: mine.url, state: "open", filed_at: iso });
         continue;
       }
       if (found.length) {
@@ -167,15 +168,14 @@ async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: numbe
       fail(`${c.code}: ${(e as Error).message}`);
     }
   }
-  await recur(io, db, ok, sr, now, skip, say);
+  await recur(io, db, ok, sr, now, skip(), say);
 }
 
-// A Done report whose code reaches `threshold` again after it was done is reopened once, through the rules' recheck path; below it until `window` after, it is closed.
 async function recur(io: Io, db: Database, { s, tr, target }: Ok, sr: SelfReport, now: number, skip: string[], say: (m: string) => void) {
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
-  // sweep finishes a reopen it finds half done, which a dry run must not send.
+  // sweep finishes a reopen it finds half done, which a dry run must not send or record.
   const quiet = io.dry ? { ...tr, comment: async () => {}, reopen: async (t: Ticket) => say(`would reopen ${t.id}`) } : tr;
-  const answers = (await sweep(io, save, db, quiet, s, target.repo, SELF_REPORT, RECHECK, now)).flatMap(({ key, done_at }) => {
+  const answers = (await sweep(io.dry ? { ...io, event: undefined } : io, save, db, quiet, s, target.repo, SELF_REPORT, RECHECK, now)).flatMap(({ key, done_at }) => {
     const since = Date.parse(done_at);
     const still = (counts(db, new Date(since + 1).toISOString(), skip).find((c) => c.code === key)?.score ?? 0) >= sr.threshold;
     return still || now - since >= ms(sr.window) ? [{ key, state: still ? ("still" as const) : ("gone" as const), detail: "" }] : [];
