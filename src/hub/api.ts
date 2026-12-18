@@ -25,7 +25,7 @@ import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
-import { record, runs } from "./runs";
+import { record, type RunEvent, runs } from "./runs";
 import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
@@ -34,6 +34,7 @@ import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type 
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
+import { checkWarning } from "../warnings";
 
 export const WRITES_PER_MINUTE = 120;
 export const OPEN_CLAIMS = 8;
@@ -426,6 +427,23 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
+  };
+  // Identity, time, attempt, stored ticket and `once` come from hub state; a task binds only while the caller live-holds it.
+  // Unbound rows key on the identity id: a host name is unique only per owner.
+  const warningEvent = (c: Ctx, repo: string): RunEvent => {
+    if (!db.query("SELECT 1 FROM repos WHERE slug = ?").get(repo)) throw bad("repo is not on this hub");
+    let w: ReturnType<typeof checkWarning>;
+    try {
+      w = checkWarning(c.body.data);
+    } catch (e) {
+      throw bad((e as Error).message);
+    }
+    const ref = optStr(c.body, "task");
+    const t = ref === undefined ? undefined : findTask(db, ref);
+    const live = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo && (HOLDING.includes(t.state) || awaiting(db, t)) ? t : undefined;
+    const key = `${w.code}:${JSON.stringify(w.data)}`;
+    if (live) return { kind: "warning", repo, ticket: `T-${live.id}`, data: { ...w, attempt_id: live.attempt_id }, once: `${key}:a${live.attempt_id}`, taskId: live.id };
+    return { kind: "warning", repo, ticket: "-", data: { ...w, attempt_id: null }, once: `${key}:i${c.caller.identityId}:h${new Date(c.at).toISOString().slice(0, 13)}` };
   };
   const ownTask = (c: Caller, taskId: number | undefined) => {
     if (c.bound && taskId !== c.bound.taskId) throw new HubError("scope_denied", 403, `this session token covers only T-${c.bound.taskId}`);
@@ -901,6 +919,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         inScope(c.caller, repo);
         const ticket = str(c.body, "ticket");
         if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
+        const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
+        if (kind === "warning") return record(db, c.at, host, c.caller.identityId, warningEvent(c, repo));
         const all = c.body.data === undefined ? undefined : obj(c.body.data, "data");
         if (all && JSON.stringify(all).length > MAX_EVENT_DATA) throw bad(`data must be at most ${MAX_EVENT_DATA} characters of JSON`);
         // A stall's pane lines go to its owner alert alone, never the run log.
@@ -914,7 +934,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         // Only the holder's events count in a task's run log.
         // A stall binds only to the attempt it was sent under, so one landing after the next claim is not that claim's.
         const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo && (kind !== "stall" || c.body.attempt_id === t.attempt_id) ? t.id : undefined;
-        const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
         if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null, ...(note && { note }) }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
       },
