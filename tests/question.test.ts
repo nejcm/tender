@@ -9,10 +9,11 @@ import { propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { ticketInbox } from "../src/node/registry";
+import { RESUME } from "../src/pass";
 import { agentPane, answerFrame, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
-import { config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
+import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -810,6 +811,25 @@ test("message: a busy Claude with a live inbox waiter gets plain comments throug
     expect([existsSync(inbox()) && readFileSync(inbox(), "utf8"), existsSync(message()), d.keys()]).toEqual(live ? [`${MESSAGE_POINTER}\n`, true, []] : [false, false, []]);
     expect(seen()).toBe(live ? seqOf(d, "m1") : 0);
   }
+});
+
+test("message: a resume prompt through the inbox holds a busy Claude's message to the next pass, so neither overwrites the other", async () => {
+  const d = deliver({ agent: "claude", respond: waiter(true) });
+  const wt = join(root, "acme/web/gh-1");
+  const ago = (min: number) => new Date(Date.now() - min * 60_000);
+  writeFileSync(`${wt}.sh`, "");
+  utimesSync(`${wt}.sh`, ago(40), ago(40));
+  const tx = claudeFile(wt, "s.jsonl");
+  utimesSync(tx, ago(16), ago(16));
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "also do B")]);
+  await d.run();
+  expect([readFileSync(inbox(), "utf8"), existsSync(message()), seen()]).toEqual([`${RESUME}\n`, false, 0]);
+  rmSync(inbox());
+  await d.run();
+  expect([readFileSync(inbox(), "utf8"), existsSync(message()), seen()]).toEqual([`${MESSAGE_POINTER}\n`, true, seqOf(d, "m1")]);
+  expect(d.keys()).toEqual([]);
 });
 
 const escape = "tmux send-keys -t %5 Escape";

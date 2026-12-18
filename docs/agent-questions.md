@@ -65,7 +65,7 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 
 ### 6. Operator messages
 
-- `src/session/question.ts`: `deliverMessages`: cursor `<ID>.steer` → question window → live state (`idle`, or busy for an agent with an `interrupt` key or inbox waiter) → comments after the cursor, by `seq` → pane (busy: a live waiter, or a `!` comment and the agent's `interrupt` key with its launcher pane) → record cursor and drop the queued hub messages → `writeRun(message.md)` → `send-keys <interrupt>` for a busy `!`, a 300 ms pause (`io.sleep`) and the pointer pasted into the launcher pane → otherwise nudge. `src/pass.ts` runs it before `deliverAnswer`; an answer waits a pass behind a message. `src/session/launcher.ts` writes the cursor at a fresh start and drops a stale `message.md`.
+- `src/session/question.ts`: `deliverMessages`: cursor `<ID>.steer` → question window → live state (`idle`, or busy for an agent with an `interrupt` key or inbox waiter) → comments after the cursor, by `seq` → pane (busy: a live waiter, or a `!` comment and the agent's `interrupt` key with its launcher pane) → record cursor and drop the queued hub messages → `writeRun(message.md)` → `send-keys <interrupt>` for a busy `!`, a 300 ms pause (`io.sleep`) and the pointer pasted into the launcher pane → otherwise nudge. `src/pass.ts` runs it before `deliverAnswer`; an answer waits a pass behind a message, and both a pass behind a resume prompt sent through the inbox. `src/session/launcher.ts` writes the cursor at a fresh start and drops a stale `message.md`.
 - `prompts/protocol.md`: the message file paragraph.
 - Tests: batching, cursor, author filter, question split, lagging clock, at most once, parked, PR, dry run, copy mode, fresh start.
 
