@@ -245,6 +245,7 @@ export const RESUME = "If a command is hung (no output and no progress), stop it
 
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
 // One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
+// True when the prompt went through `.tender/run/inbox`.
 async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>, about?: NotifyAbout) {
   const now = Date.now();
   const wt = join(dir, t.id);
@@ -253,7 +254,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   const quiet = (since: number, ms = limit) => now - since >= ms;
   const resumed = join(dir, `${t.id}.resumed`);
   if (!quiet(started, limit / 2)) return;
-  if ((await state(dir, t.id, now, true)) !== "working") return remove(io, resumed);
+  if ((await state(dir, t.id, now, true)) !== "working") return void remove(io, resumed);
   const at = Math.max(started, stamp(wt, recordedAgent(dir, t.id), io.home, started) ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
@@ -262,7 +263,8 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
     if (pane === undefined) return;
     put(io, resumed, String(now));
     io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);
-    return nudge(io, t.id, wt, pane, RESUME);
+    await nudge(io, t.id, wt, pane, RESUME);
+    return pane === null;
   }
   const file = join(dir, `${t.id}.stall`);
   if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
@@ -323,12 +325,13 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const win = wins.get(winName(key, t.id));
         if (win) {
           const about = { title: t.title, url: t.url, ...(pr && { pr }) };
-          if (!parked) await step(io, `stall ${t.id}`, () => checkStall(cfg, s, w, tr, io, dir, win, state, about));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
-          const unit = scopeUnit(cfg, key, t.id);
           let sent = false;
+          if (!parked) await step(io, `stall ${t.id}`, async () => void (sent = (await checkStall(cfg, s, w, tr, io, dir, win, state, about)) === true));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
+          // The inbox holds one line: a message waits a pass behind a resume prompt, an answer behind either.
+          if (sent) return;
+          const unit = scopeUnit(cfg, key, t.id);
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
-          // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
           return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId)));
         }
