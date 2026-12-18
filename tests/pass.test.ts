@@ -1940,6 +1940,31 @@ test("a launch note, from <ID>.exit or a compose error, is redacted before it is
   expect(logs.some((l) => l.includes("FAKE_PRIVATE_VALUE"))).toBe(false);
 });
 
+test("a launch note loses every repo's configured secret values, URL-shaped or plain, in the comment and the log", async () => {
+  const cfg = valueSecrets();
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), `${valuePane}\nexit status 1\n`);
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture());
+  const comment = calls.find((c) => c.startsWith("comment gh-1 "))!;
+  expect(comment).toContain(`${valueNote}\nexit status 1`);
+  for (const v of [URL_SECRET, PLAIN_SECRET, OTHER_SECRET, "FAKE_DB_PASS_1"]) {
+    expect(comment).not.toContain(v);
+    expect(logs.some((l) => l.includes(v))).toBe(false);
+  }
+});
+
+test("a launch note redacts a short URL password once, so the pass does not match inside its own [redacted]", async () => {
+  const cfg = config({ defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web"), secrets: { DB_URL: { file: secretFile("short", "postgres://u:ac@db/app"), url: "https://api.example.com" } } }] });
+  worktree("gh-1");
+  writeFileSync(join(root, "acme/web/gh-1.exit"), "\nconnect postgres://u:ac@db/app: refused\nexit status 1\n");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = fakeIo(noPr);
+  await pass(cfg, io, () => tr, tenderFixture());
+  expect(calls.find((c) => c.startsWith("comment gh-1 "))).toContain("```\nconnect [redacted]: refused\nexit status 1\n```");
+});
+
 test("<ID>.exit is only a fallback: the transcript's last message wins with no launch log line, and a compose error wins over it", async () => {
   for (const n of [1, 2]) {
     worktree(`gh-${n}`);
@@ -2165,6 +2190,27 @@ test("stall: the pane excerpt is redacted before it is cut, so the cut cannot ke
   await d.run();
   expect(d.calls[1]).toContain("TOKEN=[redacted]");
   expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
+});
+
+const URL_SECRET = "postgres://dbuser:FAKE_DB_PASS_1@db.internal:5432/app";
+const PLAIN_SECRET = "FAKE_PLAIN_SECRET_42";
+const OTHER_SECRET = "FAKE_OTHER_REPO_SECRET";
+const valueSecrets = () =>
+  config({
+    defaults: { sandbox: "none" },
+    repos: [
+      { name: "acme/web", path: join(root, "src-web"), secrets: { DATABASE_URL: { file: secretFile("db-url", URL_SECRET), url: "https://api.example.com" }, SERVICE_ID: { file: secretFile("plain", PLAIN_SECRET), url: "https://api.example.com" } } },
+      { name: "acme/api", path: join(root, "src-api"), secrets: { API_ID: { file: secretFile("other", OTHER_SECRET), url: "https://api.example.com" } } },
+    ],
+  });
+const valuePane = `row above\npsql: error: connection to ${URL_SECRET} failed\nDATABASE_URL=${URL_SECRET}\nservice ${PLAIN_SECRET} and ${OTHER_SECRET}\npassword FAKE_DB_PASS_1 rejected\nstuck`;
+const valueNote = "psql: error: connection to [redacted] failed\nDATABASE_URL=[redacted]\nservice [redacted] and [redacted]\npassword [redacted] rejected\nstuck";
+
+test("stall: every repo's configured secret values, URL-shaped or plain, and a URL value's password alone, are redacted from the pane excerpt", async () => {
+  const d = stall({ cfg: valueSecrets(), pane: valuePane });
+  await d.run();
+  expect(d.calls[1]).toContain(valueNote);
+  for (const v of [URL_SECRET, PLAIN_SECRET, OTHER_SECRET, "FAKE_DB_PASS_1"]) expect(d.calls[1]).not.toContain(v);
 });
 
 test("stall: a line wrapped across rows is joined, and the first row, which may be the tail of a line above the window, is dropped", async () => {
