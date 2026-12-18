@@ -289,7 +289,7 @@ test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, ar
     expect(a).toBeDefined();
     produced.add(a!);
   }
-  for (const k of [{ name: "g" }, { name: "g", shift: true }, { name: "tab", shift: true }, { name: "/" }]) {
+  for (const k of [{ name: "g" }, { name: "g", shift: true }, { name: "tab", shift: true }, { name: "/" }, { name: "u", ctrl: true }, { name: "d", ctrl: true }]) {
     const a = action(k);
     expect(a).toBeDefined();
     produced.add(a!);
@@ -358,4 +358,42 @@ test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, ar
   const okIntake = { timer: "ok" as const, rules: [], errors: 0 };
   expect(headerChips(undefined, errIntake, undefined, 0, P).short.map((x) => x.t).join("")).toContain("intake ✕1");
   expect(headerChips(undefined, okIntake, undefined, 0, P).short).toEqual([]);
+});
+
+test("treeScroll steps from auto-centred offset, clamps to range, and resets on ticket change, t toggle or no overflow", () => {
+  expect(action({ name: "pageup" })).toBe("treeUp");
+  expect(action({ name: "pagedown" })).toBe("treeDown");
+  expect(action({ name: "u", ctrl: true })).toBe("treeUp");
+  expect(action({ name: "d", ctrl: true })).toBe("treeDown");
+
+  const max: View = { ...v, max: true, pane: "tail", tree: true };
+  const range = { offset: 20, max: 39, step: 9 };
+
+  expect(reduce(v, "treeDown", 3, 50, 0, undefined, range)).toEqual(v);
+  expect(reduce({ ...max, tree: false }, "treeDown", 3, 50, 0, undefined, range).treeScroll).toBeUndefined();
+  expect(reduce({ ...max, help: true }, "treeDown", 3, 50, 0, undefined, range).treeScroll).toBeUndefined();
+
+  const down = reduce(max, "treeDown", 3, 50, 0, undefined, range);
+  expect(down.treeScroll).toBe(29);
+  const clampedHigh = reduce(reduce(down, "treeDown", 3, 50, 0, undefined, range), "treeDown", 3, 50, 0, undefined, range);
+  expect(clampedHigh.treeScroll).toBe(39);
+
+  const up = reduce(max, "treeUp", 3, 50, 0, undefined, range);
+  expect(up.treeScroll).toBe(11);
+  const clampedLow = reduce(reduce(up, "treeUp", 3, 50, 0, undefined, range), "treeUp", 3, 50, 0, undefined, range);
+  expect(clampedLow.treeScroll).toBe(0);
+
+  expect(reduce(down, "tree", 3).treeScroll).toBeUndefined();
+  expect(reduce(down, "focus", 3).treeScroll).toBeUndefined();
+  expect(reduce(down, "back", 3).treeScroll).toBeUndefined();
+  expect(reduce(down, "tab", 3).treeScroll).toBeUndefined();
+  expect(reduce(down, "left", 3).treeScroll).toBeUndefined();
+  expect(reduce({ ...down, pane: "list" }, "down", 3).treeScroll).toBeUndefined();
+  expect(reduce(down, "treeDown", 3, 50, 0, undefined, { offset: 0, max: 0, step: 9 }).treeScroll).toBeUndefined();
+
+  const rs = [statusRow({ id: "A", repo: "acme/web" }), statusRow({ id: "B", repo: "acme/api" })];
+  expect(refreshed(down, rs, rs).view.treeScroll).toBe(29);
+  expect(refreshed(down, rs, [rs[1]!]).view.treeScroll).toBeUndefined();
+  expect(reselectFilter(down, { ...down, filter: { text: "web", editing: false } }, rs).treeScroll).toBe(29);
+  expect(reselectFilter(down, { ...down, filter: { text: "api", editing: false } }, rs).treeScroll).toBeUndefined();
 });
