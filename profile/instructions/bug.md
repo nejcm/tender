@@ -31,7 +31,7 @@ Do these steps in order:
 5. Review. Get an independent review of the diff from a model of a different family than yours. Give
    the reviewer the ticket and the diff, and ask it to check that every requirement is met and the risky
    cases are tested, and to skip style. Check each finding against the code and fix only the ones you
-   confirm, at most 2 rounds. If no such model is available, skip it and set `reviewed` to `false` in
+   confirm, at most 4 rounds. If no such model is available, skip it and set `reviewed` to `false` in
    the merge file. Record the review as its own phase; if you skip it, mark its phase `done` and retitle it
    `Skipped review: <short reason>`.
 6. Commit with a message that references {{id}}, in the style the repo's `git log` already uses. Commit
