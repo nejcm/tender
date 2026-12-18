@@ -9,7 +9,7 @@ import { propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { ticketInbox } from "../src/node/registry";
-import { agentPane, answerFrame, historyFrame, HUB_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
+import { agentPane, answerFrame, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
 import { config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
@@ -694,7 +694,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const listed = (d: ReturnType<typeof deliver>, list: TicketComment[]) => void (d.tr.comments = async () => list);
 const pasted = (line: string) => [`tmux set-buffer -b tender-gh-1 -- ${line}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"];
 
-test("message: no cursor means no read; with one, nothing until idle, then comments after it batched oldest first, once", async () => {
+test("message: no cursor means no read; with one, read while Codex works (for a `!`) but nothing sent until idle, then batched oldest first, once", async () => {
   const d = deliver();
   listed(d, [c("m2", iso(at + 2000), "Op", "and B"), c("m1", iso(at + 1000), "op", "do A")]);
   await d.run();
@@ -704,13 +704,13 @@ test("message: no cursor means no read; with one, nothing until idle, then comme
   d.setState("working");
   await d.run();
   expect(d.states).toEqual(["gh-1"]);
-  expect(d.reads).toEqual([]);
+  expect([d.reads, d.keys(), existsSync(message()), seen()]).toEqual([[0], [], false, 0]);
   d.setState("idle");
   await d.run();
   expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\ndo A\n</message>\n<message from="Op" ticket="gh-1">\nand B\n</message>\n');
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
   expect(seen()).toBe(Math.max(seqOf(d, "m1"), seqOf(d, "m2")));
-  expect(d.reads).toEqual([0]);
+  expect(d.reads).toEqual([0, 0]);
   await d.run();
   expect(d.keys()).toHaveLength(3);
 });
@@ -780,6 +780,103 @@ test("message: Claude with a live inbox waiter gets the pointer in .tender/run/i
   await d.run();
   expect(readFileSync(inbox(), "utf8")).toBe(`${MESSAGE_POINTER}\n`);
   expect(d.keys()).toEqual([]);
+});
+
+test("message: a busy Claude with a live inbox waiter gets plain comments through .tender/run/inbox; without one it waits for idle", async () => {
+  for (const live of [false, true]) {
+    const d = deliver({ agent: "claude", respond: waiter(live) });
+    steer(0);
+    d.setState("working");
+    listed(d, [c("m1", iso(at + 1000), "op", "also do B")]);
+    await d.run();
+    expect([existsSync(inbox()) && readFileSync(inbox(), "utf8"), existsSync(message()), d.keys()]).toEqual(live ? [`${MESSAGE_POINTER}\n`, true, []] : [false, false, []]);
+    expect(seen()).toBe(live ? seqOf(d, "m1") : 0);
+  }
+});
+
+const escape = "tmux send-keys -t %5 Escape";
+
+test("message: a `!` comment on a busy Codex session sends one Escape after the cursor, then pastes the interrupt pointer; never again for it", async () => {
+  const d = deliver();
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "plain"), c("m2", iso(at + 2000), "op", "  !stop and do C")]);
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toBe('<message from="op" ticket="gh-1">\nplain\n</message>\n<message from="op" ticket="gh-1">\n  !stop and do C\n</message>\n');
+  expect(d.keys()).toEqual([escape, ...pasted(INTERRUPT_POINTER)]);
+  expect(seen()).toBe(seqOf(d, "m2"));
+  await d.run();
+  expect(d.keys()).toHaveLength(4);
+});
+
+test("message: a `!` comment on a busy Claude with a live waiter sends Escape to its launcher pane and the pointer through the inbox", async () => {
+  let atEscape: number | undefined;
+  const d = deliver({ agent: "claude", respond: (a) => (a.at(-1) === "Escape" && (atEscape = seen()), waiter(true)(a) ?? (a[1] === "list-panes" ? { out: `%5 0 ${join(root, "acme/web/gh-1")}.sh\n` } : undefined)) });
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
+  await d.run();
+  expect(d.keys()).toEqual([escape]);
+  expect(readFileSync(inbox(), "utf8")).toBe(`${INTERRUPT_POINTER}\n`);
+  expect(atEscape).toBe(seqOf(d, "m1"));
+});
+
+test("message: a `!` comment on a busy Claude with no waiter yet (its first turn) gets Escape, then the pasted interrupt pointer", async () => {
+  const d = deliver({ agent: "claude", respond: waiter(false) });
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
+  await d.run();
+  expect(d.keys()).toEqual([escape, ...pasted(INTERRUPT_POINTER)]);
+  expect(existsSync(inbox())).toBe(false);
+});
+
+test("message: a failed Escape is logged and loses the delivery: no message.md, no pointer, no second Escape next poll", async () => {
+  const d = deliver({ respond: (a) => (a.at(-1) === "Escape" ? { code: 1 } : undefined) });
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
+  await d.run();
+  await d.run();
+  expect([d.keys(), existsSync(message()), seen()]).toEqual([[escape], false, seqOf(d, "m1")]);
+  expect(d.logs).toContainEqual(expect.stringContaining("message gh-1 not delivered"));
+});
+
+test("message: a `!` comment on an idle session is a plain message, with no Escape", async () => {
+  const d = deliver();
+  steer(0);
+  listed(d, [c("m1", iso(at + 1000), "op", "!now")]);
+  await d.run();
+  expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
+});
+
+test("message: a `!` from an untrusted author, or one not at the start, interrupts nothing", async () => {
+  const d = deliver();
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "mallory", "!stop"), c("m2", iso(at + 2000), "op", "do it now!")]);
+  await d.run();
+  expect([d.keys(), existsSync(message()), seen()]).toEqual([[], false, 0]);
+});
+
+test("message: a `!` waits while the launcher pane is missing or in copy mode, cursor kept, also for Claude with a live waiter", async () => {
+  for (const [agent, out] of [["codex", "%7 0 bash\n"], ["codex", `%5 1 ${join(root, "acme/web/gh-1")}.sh\n`], ["claude", `%5 1 ${join(root, "acme/web/gh-1")}.sh\n`]] as const) {
+    const d = deliver({ agent, respond: (a) => waiter(true)(a) ?? (a[1] === "list-panes" ? { out } : undefined) });
+    steer(0);
+    d.setState("working");
+    listed(d, [c("m1", iso(at + 1000), "op", "!stop")]);
+    await d.run();
+    expect([d.keys(), existsSync(message()), seen()]).toEqual([[], false, 0]);
+  }
+});
+
+test("message: an antigravity session gets no `!` interrupt and its comments are not read while busy", async () => {
+  const d = deliver({ agent: "antigravity" });
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!stop")]);
+  await d.run();
+  expect([d.reads, d.keys(), seen()]).toEqual([[], [], 0]);
 });
 
 test("message: a comment before the question goes first; the answer is sent once as an answer, never as a message, nor in the next round", async () => {

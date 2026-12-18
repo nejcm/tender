@@ -167,6 +167,8 @@ export interface Agent {
   resume(session: string | undefined, prompt: string): string[];
   /** pgrep -f pattern of an in-session waiter that takes nudges through `.tender/run/inbox`. */
   inboxWaiter?: string;
+  /** The tmux key that stops its running turn, sent for an operator comment that starts with `!`. */
+  interrupt?: string;
   /** The person's own config dir, which `open` adopts sessions from and `hook install` writes to. */
   userHome(env: Record<string, string | undefined>, home: string): string;
   /** The node hooks: the config file in `userHome`, what `--print` shows, the session's native messaging address if the CLI has one, and a hook's inbox reply. */
