@@ -34,10 +34,10 @@ Phases file: `.tender/run/phases.json` in this clone (git ignores `.tender/run/`
 ```
 
 - `key`: stable id, `[a-z0-9-]` starting with a letter or digit, max 40 chars, unique. Never rename a key or
-  reuse one for a different step; after a restart, keep the keys already in the phases file. `feedback` and
+  reuse one for a different part; after a restart, keep the keys already in the phases file. `feedback` and
   `review` are kept for a feedback round (below): use other keys before it.
 - `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:
-  group steps if there are more.
+  group parts if there are more.
 - `status`: `todo`, `in-progress` or `done`. Set `in-progress` when you start a phase and
   `done` when it is finished. Status only moves forward; going back is ignored. There is no `skipped` status:
   mark a skipped phase `done` and say why in its title.
