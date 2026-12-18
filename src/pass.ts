@@ -327,7 +327,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
           const unit = scopeUnit(cfg, key, t.id);
           let sent = false;
-          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id))));
+          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
           // The inbox holds one line: an answer waits a pass behind a message.
           if (sent) return;
           return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId)));

@@ -831,14 +831,14 @@ test("message: a `!` comment on a busy Claude with no waiter yet (its first turn
   expect(existsSync(inbox())).toBe(false);
 });
 
-test("message: a failed Escape is logged and loses the delivery: no message.md, no pointer, no second Escape next poll", async () => {
+test("message: a failed Escape is logged and loses the pointer, with message.md written first and no second Escape next poll", async () => {
   const d = deliver({ respond: (a) => (a.at(-1) === "Escape" ? { code: 1 } : undefined) });
   steer(0);
   d.setState("working");
   listed(d, [c("m1", iso(at + 1000), "op", "!halt")]);
   await d.run();
   await d.run();
-  expect([d.keys(), existsSync(message()), seen()]).toEqual([[escape], false, seqOf(d, "m1")]);
+  expect([d.keys(), existsSync(message()), seen()]).toEqual([[escape], true, seqOf(d, "m1")]);
   expect(d.logs).toContainEqual(expect.stringContaining("message gh-1 not delivered"));
 });
 
@@ -848,6 +848,21 @@ test("message: a `!` comment on an idle session is a plain message, with no Esca
   listed(d, [c("m1", iso(at + 1000), "op", "!now")]);
   await d.run();
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
+});
+
+test("message: a comment starting with an image embed, or any `!` on an ended session, interrupts nothing", async () => {
+  const d = deliver();
+  steer(0);
+  d.setState("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "![shot](https://x/y.png)\nthe header overlaps")]);
+  await d.run();
+  expect(d.keys()).toEqual([]);
+  const e = deliver();
+  steer(0);
+  e.setState("ended");
+  listed(e, [c("m2", iso(at + 1000), "op", "!stop")]);
+  await e.run();
+  expect([e.keys(), seen()]).toEqual([[], 0]);
 });
 
 test("message: a `!` from an untrusted author, or one not at the start, interrupts nothing", async () => {
