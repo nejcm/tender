@@ -464,3 +464,24 @@ test("a tracker adapter's own source keys reach its parse untouched, null includ
     off();
   }
 });
+
+test("config: hub.intake.selfReport takes a repo in repos and defaults the rest; each key rejects what it does not take", () => {
+  const self = (o: object) => config({ hub: { intake: { enabled: [], selfReport: { repo: "acme/web", ...o } } } }).intake;
+  expect(self({})).toEqual({ enabled: [], selfReport: { repo: "acme/web", threshold: 3, window: "7d", maxPerRun: 1, public: false } });
+  expect(self({ threshold: 100, window: "30d", maxPerRun: 10, public: true })?.selfReport).toEqual({ repo: "acme/web", threshold: 100, window: "30d", maxPerRun: 10, public: true });
+  expect(self({ threshold: 1, window: "720h" })?.selfReport).toMatchObject({ threshold: 1, window: "720h" });
+  expect(config({ hub: { intake: { enabled: [] } } }).intake).toEqual({ enabled: [] });
+  const cases: [object, string][] = [
+    [{ repo: "acme/api" }, "hub.intake.selfReport.repo: "],
+    [{ repo: undefined }, "hub.intake.selfReport.repo: "],
+    [{ repo: "acme" }, "hub.intake.selfReport.repo: "],
+    ...[0, 101, 2.5, "3", null].map((threshold): [object, string] => [{ threshold }, "hub.intake.selfReport.threshold: integer 1-100"]),
+    ...["31d", "721h", "0d", "7m", "7", 7, null].map((window): [object, string] => [{ window }, "hub.intake.selfReport.window: "]),
+    ...[0, 11, "1", null].map((maxPerRun): [object, string] => [{ maxPerRun }, "hub.intake.selfReport.maxPerRun: integer 1-10"]),
+    [{ public: "yes" }, "hub.intake.selfReport.public: true or false"],
+    [{ public: null }, "hub.intake.selfReport.public: true or false"],
+    [{ author: "tender" }, "hub.intake.selfReport.author: not a hub.intake.selfReport key"],
+  ];
+  for (const [over, said] of cases) expect(() => self(over)).toThrow(said);
+  expect(() => config({ hub: { intake: { enabled: [], selfReport: "acme/web" } } })).toThrow("hub.intake.selfReport: object with");
+});

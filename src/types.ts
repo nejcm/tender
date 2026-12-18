@@ -154,8 +154,8 @@ export interface Config {
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Rules as `owner/name:rule`, which the hub schedules. */
-  intake?: { enabled: string[] };
+  /** Rules as `owner/name:rule`, which the hub schedules; `selfReport` files tender's own warnings over threshold into a GitHub repo. */
+  intake?: { enabled: string[]; selfReport?: SelfReport };
   /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
@@ -247,10 +247,12 @@ export interface Tracker {
   createPhase?(parent: Ticket, title: string, body: string, go?: () => void): Promise<string>;
   /** Creates a standalone ticket in `from`'s repo or team, with `label` when given and the tracker can set it (one it cannot is logged and left off); returns its URL ("" in dry-run); `go` as for createPhase. */
   createTicket?(from: Ticket, title: string, body: string, go?: () => void, label?: string): Promise<string>;
-  /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). */
-  fileTicket?(target: Target, title: string, body: string, labels: string[]): Promise<string>;
+  /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). `go`, when given, runs after the labels are ensured, right before the create is sent. */
+  fileTicket?(target: Target, title: string, body: string, labels: string[], go?: () => void): Promise<string>;
   /** The URL of a ticket in any state whose body contains `marker`, if any. */
   findMarker?(target: Target, marker: string): Promise<string | undefined>;
+  /** Every ticket in any state with `marker` on a line of its body, `own` when tender's tracker user wrote it. */
+  markerTickets?(target: Target, marker: string): Promise<{ url: string; body: string; own: boolean }[]>;
   /** Reopens a closed ticket (to its tracker's todo state) and removes the ready label. */
   reopen?(t: Ticket): Promise<void>;
   /** The ticket's current title, body, labels and whether it is open, read fresh. */
@@ -289,6 +291,9 @@ export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as con
 export type With<K extends keyof Tracker> = Tracker & Required<Pick<Tracker, K>>;
 /** A tracker with the phases and intake groups, `ownComments`, `createTicket`, `blockers` and `removeLabels`, as the built-ins are. */
 export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers" | "removeLabels">;
+
+/** `hub.intake.selfReport`; `window` is `<n>d` or `<n>h`. */
+export type SelfReport = { repo: string; threshold: number; window: string; maxPerRun: number; public: boolean };
 
 /** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
 export type Target = { repo: string; config?: unknown };

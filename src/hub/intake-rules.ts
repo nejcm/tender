@@ -18,6 +18,7 @@ import { HubError } from "./auth";
 import { adapterIdentity } from "./intake";
 import type { Route } from "./outbox";
 import { freeAreas } from "./areas";
+import { SELF_REPORT, selfReport } from "./self-report";
 import { attach } from "./messages";
 import { cancel, endAttempt, findTask, held, type Hold, propose, requeue, type Task, unread } from "./tasks";
 
@@ -41,7 +42,7 @@ function heartbeat(cfg: Config, now: number) {
   utimesSync(f, now / 1000, now / 1000);
 }
 
-/** `tender intake`: for each enabled rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending; with `judge`, files the verdicts runners returned and asks for new ones, then (on a full pass) does the same for held findings (`triage`, which files them as new without a judge) and guardrails. A full pass also cancels the runs of rules no longer enabled, and asks the judge no longer takes. Runs no script and no agent. */
+/** `tender intake`: for each enabled rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending; then, with `selfReport` (`only`: `tender:self-report`), files tender's own warnings over threshold; with `judge`, files the verdicts runners returned and asks for new ones, then (on a full pass) does the same for held findings (`triage`, which files them as new without a judge) and guardrails. A full pass also cancels the runs of rules no longer enabled, and asks the judge no longer takes. Runs no script and no agent. */
 export async function intake(cfg: Config, io: Io, { only, now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)), route = refRouter(cfg, io) }: { only?: string; now?: number; tracker?: (s: Source) => Tracker; route?: Route } = {}) {
   const enabled = cfg.intake?.enabled ?? [];
   const file = hubFile(cfg);
@@ -50,7 +51,8 @@ export async function intake(cfg: Config, io: Io, { only, now = Date.now(), trac
     if (only !== undefined || io.dry || !existsSync(file)) return;
   }
   const ids = enabled.filter((id) => only === undefined || only === id || only === id.slice(id.lastIndexOf(":") + 1));
-  if (only !== undefined && !ids.length) return io.log(`intake: ${only} is not enabled in tender.json`);
+  const self = !!cfg.intake?.selfReport && (only === undefined || only === SELF_REPORT);
+  if (only !== undefined && !ids.length && !self) return io.log(`intake: ${only} is not enabled in tender.json`);
   if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
   if (!io.dry && only === undefined && cfg.intake) heartbeat(cfg, now);
   // A dry run starts from an empty store, so it writes nothing and sees every rule due.
@@ -62,6 +64,7 @@ export async function intake(cfg: Config, io: Io, { only, now = Date.now(), trac
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
     for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    if (self) await selfReport(cfg, io, db, { now, tracker }).catch((e) => io.log(`self-report: failed: ${e.message}`));
     if (only === undefined) await triage(cfg, io, db, budget, route, now).catch((e) => io.log(`triage: failed: ${e.message}`));
     if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
   } finally {

@@ -182,7 +182,13 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 
 | key | type | default | |
 |---|---|---|---|
-| `hub.intake.enabled` | array of `"owner/name:rule"` | required with `hub.intake` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos` |
+| `hub.intake.enabled` | array of `"owner/name:rule"` | required with `hub.intake` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos`; may be `[]` |
+| `hub.intake.selfReport` | object | none | turns on the [self-report](intake.md#self-report), which files tender's own warnings over a threshold as GitHub issues |
+| `hub.intake.selfReport.repo` | `"owner/name"` | required with `selfReport` | the GitHub repo, one in `repos`, the issues are filed in |
+| `hub.intake.selfReport.threshold` | integer 1-100 | `3` | distinct attempts plus distinct unbound identity-hours of one warning code within `window` that file its issue |
+| `hub.intake.selfReport.window` | `"<n>d"` or `"<n>h"`, at most `30d` | `"7d"` | how far back each run counts |
+| `hub.intake.selfReport.maxPerRun` | integer 1-10 | `1` | new issues per `tender intake` run, highest count first |
+| `hub.intake.selfReport.public` | boolean | `false` | allows filing into a `PUBLIC` or `INTERNAL` repo; without it only a `PRIVATE` one is filed into |
 
 ### `judge`
 
@@ -446,7 +452,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   auth claude --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | rule] [--dry-run]
+  intake [owner/repo:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
