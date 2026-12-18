@@ -5,6 +5,7 @@ import { findingLabels } from "../config/profile";
 import type { Io, TaskType, Ticket } from "../types";
 import { withFile } from "../agents/agent";
 import { put, readRun } from "../util";
+import { invalidRunFile } from "../warnings";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
 export interface Phase {
@@ -70,33 +71,39 @@ function readSidecar(file: string): Sidecar | undefined {
   return o;
 }
 
-export function readPhaseTimes(dir: string, id: string): PhaseTimes {
+function parsePhaseTimes(fd: number, size: number): PhaseTimes | undefined {
+  try {
+    if (size > MAX_PHASES_BYTES) return undefined;
+    const o = JSON.parse(readFileSync(fd, "utf8"));
+    if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
+    const out: PhaseTimes = Object.create(null);
+    for (const [k, v] of Object.entries(o)) {
+      if (!PHASE_KEY.test(k) || !v || typeof v !== "object" || Array.isArray(v)) return undefined;
+      const { startedAt, endedAt, ...extra } = v as Record<string, unknown>;
+      if (Object.keys(extra).length) return undefined;
+      const start = startedAt === undefined ? null : startedAt;
+      if (start !== null && (typeof start !== "number" || !Number.isFinite(start))) return undefined;
+      if (endedAt !== undefined && (typeof endedAt !== "number" || !Number.isFinite(endedAt))) return undefined;
+      if (start === null && endedAt === undefined) return undefined;
+      if (start !== null && endedAt !== undefined && endedAt < start) return undefined;
+      out[k] = endedAt === undefined ? { startedAt: start } : { startedAt: start, endedAt };
+    }
+    return out;
+  } catch {}
+}
+
+export function readPhaseTimes(dir: string, id: string, invalid?: () => void): PhaseTimes {
   return (
     withFile(timesFile(dir, id), (fd, st) => {
-      try {
-        if (st.size > MAX_PHASES_BYTES) return undefined;
-        const o = JSON.parse(readFileSync(fd, "utf8"));
-        if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
-        const out: PhaseTimes = Object.create(null);
-        for (const [k, v] of Object.entries(o)) {
-          if (!PHASE_KEY.test(k) || !v || typeof v !== "object" || Array.isArray(v)) return undefined;
-          const { startedAt, endedAt, ...extra } = v as Record<string, unknown>;
-          if (Object.keys(extra).length) return undefined;
-          const start = startedAt === undefined ? null : startedAt;
-          if (start !== null && (typeof start !== "number" || !Number.isFinite(start))) return undefined;
-          if (endedAt !== undefined && (typeof endedAt !== "number" || !Number.isFinite(endedAt))) return undefined;
-          if (start === null && endedAt === undefined) return undefined;
-          if (start !== null && endedAt !== undefined && endedAt < start) return undefined;
-          out[k] = endedAt === undefined ? { startedAt: start } : { startedAt: start, endedAt };
-        }
-        return out;
-      } catch {}
+      const times = parsePhaseTimes(fd, st.size);
+      if (!times) invalid?.();
+      return times;
     }) ?? Object.create(null)
   );
 }
 
 export function recordPhaseTimes(t: { id: string; repo: string }, io: Io, dir: string, phases: Phase[], now = Date.now()) {
-  const times = readPhaseTimes(dir, t.id);
+  const times = readPhaseTimes(dir, t.id, invalidRunFile(io, t.repo, t.id, "phase-times"));
   let nonRound = Object.keys(times).filter((k) => !ROUND_KEYS.includes(k)).length;
   let changed = false;
   const finished: { key: string; startedAt: number; endedAt: number }[] = [];
@@ -118,7 +125,7 @@ export function recordPhaseTimes(t: { id: string; repo: string }, io: Io, dir: s
   }
   if (!changed) return;
   put(io, timesFile(dir, t.id), JSON.stringify(times, null, 2));
-  const type = savedType(dir, t.id)?.name;
+  const type = savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.name;
   for (const f of finished) {
     io.event?.("phase", t.repo, t.id, { key: f.key, startedAt: f.startedAt, endedAt: f.endedAt, durationMs: f.endedAt - f.startedAt, ...(type && { type }) }, `${f.key}:${f.startedAt}`);
   }
@@ -153,15 +160,21 @@ export function saveType(io: Io, file: string, type: TaskType, types: TaskType[]
   put(io, file, JSON.stringify(base));
 }
 
-/** The task type recorded at start in `<dir>/<id>.type`, with the label of each type a finding may be filed as; null if none or invalid. */
-export function savedType(dir: string, id: string) {
-  const t = withFile(join(dir, `${id}.type`), (fd, st) => {
-    try {
-      return st.size <= MAX_TYPE_BYTES ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
-    } catch {}
-  });
-  const labels: Record<string, string> = t?.labels && typeof t.labels === "object" && !Array.isArray(t.labels) && Object.values(t.labels).every((l) => typeof l === "string") ? t.labels : {};
-  return typeof t?.name === "string" && typeof t.instructions === "string" ? { name: t.name, instructions: t.instructions, mirrorPhases: t.mirrorPhases === true, labels } : null;
+/** The task type recorded at start in `<dir>/<id>.type`, with the label of each type a finding may be filed as; null if none or invalid, and `invalid` is called for an invalid file or `labels`. */
+export function savedType(dir: string, id: string, invalid?: () => void) {
+  return (
+    withFile(join(dir, `${id}.type`), (fd, st) => {
+      let t;
+      try {
+        t = st.size <= MAX_TYPE_BYTES ? JSON.parse(readFileSync(fd, "utf8")) : undefined;
+      } catch {}
+      const labels: Record<string, string> | undefined = t?.labels && typeof t.labels === "object" && !Array.isArray(t.labels) && Object.values(t.labels).every((l) => typeof l === "string") ? t.labels : undefined;
+      const named = typeof t?.name === "string" && typeof t.instructions === "string";
+      // `saveType` leaves `labels` out when they are too large, so only a present one that is not a string map is invalid.
+      if (!named || (t.labels !== undefined && !labels)) invalid?.();
+      return named ? { name: t.name as string, instructions: t.instructions as string, mirrorPhases: t.mirrorPhases === true, labels: labels ?? {} } : undefined;
+    }) ?? null
+  );
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
@@ -170,7 +183,7 @@ export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: stri
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;
   recordPhaseTimes(t, io, dir, phases, now);
-  if (!t.hub?.phases || !savedType(dir, t.id)?.mirrorPhases) return;
+  if (!t.hub?.phases || !savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.mirrorPhases) return;
   const sidecar = join(dir, `${t.id}.phases.json`);
   const synced = readSidecar(sidecar) ?? {};
   const want = (p: Phase) => (!final && p.status === "done" ? "in-progress" : p.status);

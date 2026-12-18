@@ -6,6 +6,7 @@ import { refused, savedType } from "./phases";
 import { MAX_ARTIFACT } from "../protocol";
 import type { Io, Ticket } from "../types";
 import { clean, put, readRun, readIn, strip } from "../util";
+import { invalidRunFile } from "../warnings";
 
 export interface Finding {
   title: string;
@@ -59,7 +60,7 @@ export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: st
   if (raw === undefined) return;
   const file = join(dir, `${t.id}.findings`);
   const sent = readSent(dir, t.id);
-  const labels = savedType(dir, t.id)?.labels ?? {};
+  const labels = savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.labels ?? {};
   for (const { type, ...f } of parseFindings(raw)) {
     const h = hashOf(f);
     if (sent.includes(h)) continue;

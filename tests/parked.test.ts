@@ -16,7 +16,7 @@ const sidecar = (ext: string, at: number, body = "") => {
 const reason = () => readParked(dir(), "gh-1")?.reason;
 const listed = (labeled = true) => {
   const { io } = fakeIo();
-  parkPoll().listed(io, dir(), "gh-1", labeled);
+  parkPoll().listed(io, "acme/web", dir(), "gh-1", labeled);
 };
 
 test("the newest park sidecar names the reason", () => {
@@ -79,12 +79,12 @@ test("a ticket cleared this poll is not re-marked by a lagging listing", () => {
   clone();
   const { io } = fakeIo();
   const parks = parkPoll();
-  parks.listed(io, dir(), "gh-1", true);
+  parks.listed(io, "acme/web", dir(), "gh-1", true);
   parks.ended(io, dir(), "gh-1");
   expect(readParked(dir(), "gh-1")).toBeNull();
-  parks.listed(io, dir(), "gh-1", true);
+  parks.listed(io, "acme/web", dir(), "gh-1", true);
   expect(readParked(dir(), "gh-1")).toBeNull();
-  parkPoll().listed(io, dir(), "gh-1", true);
+  parkPoll().listed(io, "acme/web", dir(), "gh-1", true);
   expect(reason()).toBe("label");
 });
 
@@ -113,7 +113,7 @@ test("a ticket a listing reported later in the poll gets no fresh read", async (
   const { tr } = fakeTracker({});
   const parks = parkPoll();
   parks.unlisted(io, tr, "acme/web", dir(), "gh-1");
-  parks.listed(io, dir(), "gh-1", true);
+  parks.listed(io, "acme/web", dir(), "gh-1", true);
   await parks.reread();
   expect(readParked(dir(), "gh-1")).not.toBeNull();
 });

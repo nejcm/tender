@@ -287,12 +287,12 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const key = SAFE_ID.test(t.id) && workRepo(cfg, s, t);
         if (!key) return;
         if ((await worker.check({ ...t, repo: key })) !== "mine") {
-          if (worker.mine(key, t.id) && hasLabel(t.labels, s.needsHumanLabel)) return parks.listed(io, repoDir(cfg, key), t.id, true);
+          if (worker.mine(key, t.id) && hasLabel(t.labels, s.needsHumanLabel)) return parks.listed(io, key, repoDir(cfg, key), t.id, true);
           return clearParked(io, repoDir(cfg, key), t.id);
         }
         const w = { ...t, repo: key };
         const dir = repoDir(cfg, key);
-        parks.listed(io, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
+        parks.listed(io, key, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
         let pr = await forgeOf(key).findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.

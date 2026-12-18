@@ -1,3 +1,5 @@
+import type { Io } from "./types";
+
 /** A tender-side problem code: closed `data` enums only, so no free text reaches the store. */
 export type Warning = { data: Record<string, readonly string[]>; title: string; hint: string; trust: "trusted" };
 
@@ -5,7 +7,7 @@ export const WARNINGS = {
   "run_file.invalid": {
     data: { file: ["parked", "type", "phase-times"] },
     title: "A run file tender wrote did not read back",
-    hint: "The workspace's `<ID>.parked`, `<ID>.type` or `<ID>.phase-times` opened but was oversize, unparseable or the wrong shape, so tender read it as absent.",
+    hint: "The workspace's `<ID>.parked`, `<ID>.type` or `<ID>.phase-times.json` opened but was oversize, unparseable or the wrong shape, so tender read it as absent.",
     trust: "trusted",
   },
 } as const satisfies Record<string, Warning>;
@@ -37,3 +39,17 @@ export function checkWarning(v: unknown): { code: WarningCode; data: Record<stri
   );
   return { code, data };
 }
+
+/** Records a registry-checked `warning` event; never throws, and a failure here only logs, so reporting cannot report itself. */
+export function warn(io: Pick<Io, "event" | "log">, code: WarningCode, repo: string, ticket: string, data: Record<string, string>) {
+  try {
+    const w = checkWarning({ code, data });
+    // The hub route keys bound and unbound rows itself; this hour bucket is for the local store and the hub's own process.
+    io.event?.("warning", repo, ticket, w, `${code}:${JSON.stringify(w.data)}:h${new Date().toISOString().slice(0, 13)}`);
+  } catch (e) {
+    io.log(`warning ${code} ${repo}/${ticket} not recorded: ${(e as Error).message}`);
+  }
+}
+
+/** The `invalid` callback a run-file reader calls when `<ID>.<file>` opened but did not read back. */
+export const invalidRunFile = (io: Pick<Io, "event" | "log">, repo: string, ticket: string, file: (typeof WARNINGS)["run_file.invalid"]["data"]["file"][number]) => () => warn(io, "run_file.invalid", repo, ticket, { file });
