@@ -4,7 +4,7 @@ import type { Worker } from "../node/worker";
 import { findingLabels } from "../config/profile";
 import type { Io, TaskType, Ticket } from "../types";
 import { withFile } from "../agents/agent";
-import { put, readRun } from "../util";
+import { clean, put, readRun } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
@@ -31,7 +31,7 @@ export const MAX_STEPS = 8;
 const validStatus = (v: unknown): v is PhaseStatus => typeof v === "string" && Object.hasOwn(RANK, v);
 const validStep = (x: any) =>
   x && typeof x === "object" && Object.keys(x).every((k) => ["title", "status"].includes(k)) &&
-  typeof x.title === "string" && x.title.trim().length > 0 && x.title.length <= 80 && !/[\x00-\x1f\x7f]/.test(x.title) && validStatus(x.status);
+  typeof x.title === "string" && clean(x.title).length > 0 && x.title.length <= 80 && !/[\x00-\x1f\x7f]/.test(x.title) && validStatus(x.status);
 
 // Steps are display-only, so a bad list is dropped rather than failing the file that pushes and mirrors run on.
 function parseSteps(v: unknown): Step[] | undefined {
@@ -48,7 +48,7 @@ export function parsePhases(raw: string): Phase[] {
     const ok =
       p && typeof p === "object" && Object.keys(p).every((k) => ["key", "title", "body", "status", "steps"].includes(k)) &&
       typeof p.key === "string" && PHASE_KEY.test(p.key) && !keys.has(p.key) &&
-      typeof p.title === "string" && p.title.trim().length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
+      typeof p.title === "string" && clean(p.title).length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
       typeof (p.body ?? "") === "string" && (p.body ?? "").length <= 4000 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(p.body ?? "") &&
       validStatus(p.status);
     if (!ok) throw new Error(`phases[${i}]: invalid`);
