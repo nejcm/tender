@@ -258,6 +258,8 @@ export interface Tracker {
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
   blockers?(t: Ticket): Promise<string[]>;
   addLabels?(t: Ticket, labels: string[]): Promise<void>;
+  /** Open issues and issues closed in the last 30 days in `from`'s repo, minus `from` itself and pull requests; at most 150. */
+  listRecent?(from: Ticket): Promise<{ ref: string; externalId: string; url: string; title: string; body: string; labels: string[]; open: boolean; reason?: "completed" | "not_planned" }[]>;
   /** Removes `labels` and nothing else; the hub calls it to clear tender's state labels off a ticket closed outside its merge. */
   removeLabels?(t: Ticket, labels: string[]): Promise<void>;
   listPhases?(parent: Ticket): Promise<{ ref: string; title: string; body: string }[]>;

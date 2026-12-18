@@ -174,6 +174,14 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     },
     addLabels: (t, labels) => withLabels(t.repo!, labels, () => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--add-label", x])])).then(() => {}),
     removeLabels: (t, labels) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, ...labels.flatMap((x) => ["--remove-label", x])]).then(() => {}),
+    async listRecent(from) {
+      const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      const list = async (query: string) => JSON.parse(await read(io, ["gh", "api", `repos/${from.repo}/issues?${query}&sort=updated&direction=desc`])) as any[];
+      const [open, closed] = [await list("state=open&per_page=100"), await list(`state=closed&since=${since}&per_page=50`)];
+      return [...open, ...closed]
+        .filter((i) => !i.pull_request && String(i.number) !== from.ref)
+        .map((i) => ({ ref: String(i.number), externalId: `${from.repo}#${i.number}`, url: String(i.html_url ?? ""), title: String(i.title ?? ""), body: String(i.body ?? ""), labels: (i.labels ?? []).map((x: any) => String(x.name ?? x)), open: i.state === "open", reason: i.state_reason === "completed" || i.state_reason === "not_planned" ? (i.state_reason as "completed" | "not_planned") : undefined }));
+    },
     listPhases: async (parent) =>
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     setPhase: (parent, ref, status) =>

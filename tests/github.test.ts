@@ -435,3 +435,13 @@ test("github adapter: createPhase and createTicket send one request after go, wi
   expect(await tr.createTicket(t, "T", "B", () => seen.push("go"))).toBe("https://github.com/acme/web/issues/9");
   expect(seen).toEqual(["ids", "go", "mutation", "gh api repos/acme/web --jq .full_name", "go", "gh api -X POST repos/acme/web/issues -f title=T -f body=B --jq .html_url"]);
 });
+
+test("github adapter: listRecent reads open and recently closed issues in two calls, without pull requests or the source ticket", async () => {
+  const issue = (n: number, o: object = {}) => ({ number: n, title: `T${n}`, body: `B${n}`, html_url: `https://github.com/acme/web/issues/${n}`, state: "open", labels: [{ name: "bug" }], ...o });
+  const { io, cmds } = fakeIo((a) => (a[2]!.includes("state=open") ? { out: JSON.stringify([issue(1), issue(2, { pull_request: {} }), issue(3)]) } : { out: JSON.stringify([issue(4, { state: "closed", state_reason: "not_planned" })]) }));
+  const got = await github(gh(), io, ["acme/web"]).listRecent!(ticket(1));
+  expect(got.map((i) => [i.externalId, i.open, i.reason, i.labels])).toEqual([["acme/web#3", true, undefined, ["bug"]], ["acme/web#4", false, "not_planned", ["bug"]]]);
+  expect(cmds).toHaveLength(2);
+  expect(cmds[0]).toStartWith("gh api repos/acme/web/issues?state=open&per_page=100&sort=updated&direction=desc");
+  expect(cmds[1]).toContain("state=closed&since=");
+});
