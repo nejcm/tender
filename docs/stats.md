@@ -33,6 +33,11 @@ Per repo, also from events:
 
 - `judge`: each verdict (not one adopted from a comment) against what happened next. *Worked*: the ticket had a `start` event after the verdict. *Closed*: no start, and intake last saw the ticket `closed` or `done` (a `reopened` or `reopening` ticket is not closed). Agreed: the judge added the ready label and it was worked, or held it in shadow and it was closed. Disagreed: labeled but closed without work, or held but labeled by hand and worked. Neither is *not acted on*, outside the ratio.
 - `recheck`: reopens out of rechecks, from the `recheck` event intake records per ticket: `gone` when the recheck closes it, `still` only once the reopen has landed (or a later sweep finds the ticket open again after a reopen that reported failure), so a failed or dropped reopen is not counted.
+- `warnings`: per [`warning`](hub-api.md#run-log) code, `events` (rows), `attempts` (distinct attempts the rows are bound to) and `unbound` (distinct identity and UTC hour among rows bound to no live attempt). An unbound row counts under `unbound`, never as an attempt, so read the three together. The table prints one `warnings:` line per repo, a skipped one too, with each code's registry title; codes not in the registry are left out. To read volume on the hub host over the whole store:
+
+  ```sql
+  SELECT json_extract(data,'$.code') AS code, count(*) AS events, count(DISTINCT json_extract(data,'$.attempt_id')) AS attempts, count(DISTINCT iif(json_extract(data,'$.attempt_id') IS NULL, coalesce('i' || actor_id, 'h' || host) || ' ' || substr(at,1,13), NULL)) AS unbound FROM events WHERE kind='warning' GROUP BY 1
+  ```
 
 ## By task type
 

@@ -6,7 +6,7 @@ import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
 import { authChip, helpOverlay, type HelpView, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
-import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen } from "./intake";
+import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, type Warnings, warningInfo } from "./intake";
 import { forgeOf } from "../forges";
 import type { AuthState } from "../protocol";
 import { agentLogins, type Row, reviewLimit, snapshot } from "./status";
@@ -518,6 +518,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let msg = "";
   let note: string | undefined;
   let info: IntakeInfo | undefined;
+  let warnings: Warnings | undefined;
   let hub: HubView | undefined;
   let auth: Partial<Record<AgentName, AuthState>> | undefined;
   let crew: TeamView | undefined;
@@ -608,7 +609,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       maxBack = 0;
       area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
     } else if (view.intake) {
-      const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail);
+      const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail, warnings);
       lines = overlay(o.lines, "intake");
       maxBack = o.maxBack;
       area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: o.maxBack };
@@ -640,6 +641,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       at = new Date().toTimeString().slice(0, 8);
       note = reviewLimit(cfg);
       info = await intakeInfo(cfg, io);
+      warnings = warningInfo(cfg);
       if (node) hub = await hubStatus(io, node, inProc);
       const heard = !!hub && !("error" in hub);
       if (hub && !("error" in hub)) hearHub(hub.logins);

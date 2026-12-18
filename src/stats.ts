@@ -10,6 +10,7 @@ import { prMode, trustRule } from "./review/merge";
 import { PHASE_KEY } from "./review/phases";
 import type { AutoMerge, Config, Io, Session } from "./types";
 import { clean, dur } from "./util";
+import { type WarningCode, warningVolume, WARNINGS } from "./warnings";
 
 const DAY = 86_400_000;
 const MAX_PHASE_MS = 30 * DAY;
@@ -65,11 +66,14 @@ export interface RepoStats {
   paths: PathStats[];
   judge: { agreed: number; disagreed: number; ignored: number };
   recheck: { rechecked: number; reopened: number };
+  /** Per warning code: rows, distinct bound attempts, and distinct unbound (identity, hour) occurrences. */
+  warnings: Warnings;
   byType?: TypeStats[];
 }
 
 type Ev = { id: number; repo: string; ticket: string; kind: string; data: string | null };
 type Seen = Map<string, string>;
+type Warnings = Partial<Record<WarningCode, { events: number; attempts: number; unbound: number }>>;
 
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
@@ -119,7 +123,7 @@ async function listSince(io: Io, key: string, since: number) {
   }
 }
 
-async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, since: number, byType: boolean): Promise<RepoStats> {
+async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, warnings: Warnings, since: number, byType: boolean): Promise<RepoStats> {
   const mine = evs.filter((e) => e.repo === key);
   const data = (e: Ev) => JSON.parse(e.data ?? "{}");
   const judge = { agreed: 0, disagreed: 0, ignored: 0 };
@@ -134,7 +138,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     else judge.disagreed++;
   }
   const rechecks = mine.filter((e) => e.kind === "recheck");
-  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, ...(byType && { byType: [] }) };
+  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, warnings, ...(byType && { byType: [] }) };
 
   const forge = forgeOf(key);
   let list: SincePr[];
@@ -252,11 +256,12 @@ export const advice = (repo: string, p: PathStats) =>
   p.recommend && `${repo} ${p.path}: ${p.merged} merged, ${p.reverted} reverts${p.shadow.total ? `, shadow agreed ${p.shadow.agreed}/${p.shadow.total}` : ""} → consider \`${p.recommend}\` (now \`${p.mode}\`): thresholds met, but ${UNSEEN[p.recommend as keyof typeof UNSEEN]}`;
 
 // Read-only: never creates or writes (SQLite may still create the WAL's -wal and -shm sidecars); a missing or still-empty file is no history.
-function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
-  if (!existsSync(file)) return { evs: [], seen: new Map() };
+function history(file: string, since: string, repos: string[]): { evs: Ev[]; seen: Seen; warnings: Map<string, Warnings> } {
+  const none = { evs: [], seen: new Map(), warnings: new Map() };
+  if (!existsSync(file)) return none;
   const db = new Database(file, { readonly: true });
   try {
-    if (!isStore(db, SCHEMA, file)) return { evs: [], seen: new Map() };
+    if (!isStore(db, SCHEMA, file)) return none;
     const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id").all(since);
     const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(
@@ -265,7 +270,8 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
         return t ? [[`${r.rule}\0${t.id}`, r.state] as const] : [];
       }),
     );
-    return { evs, seen };
+    const warnings = new Map(repos.map((repo) => [repo, Object.fromEntries(warningVolume(db, since, repo).map(({ code, events, attempts, unbound }) => [code, { events, attempts, unbound }]))]));
+    return { evs, seen, warnings };
   } finally {
     db.close();
   }
@@ -274,9 +280,9 @@ function history(file: string, since: string): { evs: Ev[]; seen: Seen } {
 /** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
 export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), byType = false } = {}) {
   const since = now - days * DAY;
-  const { evs, seen } = history(hubFile(cfg), new Date(since).toISOString());
+  const { evs, seen, warnings } = history(hubFile(cfg), new Date(since).toISOString(), Object.keys(cfg.repos));
   const repos: RepoStats[] = [];
-  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, since, byType));
+  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, byType));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };
 }
 
@@ -297,6 +303,8 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
     if (repo.configError) lines.push(`  no recommendations: .tender/ unreadable, paths assume no trust rules: ${repo.configError}`);
     const j = repo.judge;
     lines.push(`  judge: ${j.agreed} agreed, ${j.disagreed} disagreed, ${j.ignored} not acted on; recheck: ${repo.recheck.reopened} of ${repo.recheck.rechecked} reopened`);
+    const ws = Object.entries(repo.warnings).map(([code, w]) => `${code} (${WARNINGS[code as WarningCode].title}): ${w.events} events, ${w.attempts} attempts, ${w.unbound} unbound`);
+    lines.push(`  warnings: ${ws.join("; ") || "none"}`);
   }
   if (r.repos.some((x) => x.byType)) {
     const phaseCell = (ps: Record<string, PhaseStats>) => {
