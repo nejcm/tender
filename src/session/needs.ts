@@ -89,11 +89,19 @@ export const composeProject = (cfg: Config, key: string, id: string) => `${scope
 const dockerEnv = (io: Io, ports: number[]) => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, ...Object.fromEntries(ENV.flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))), ...portEnv(ports) });
 
 // cwd `/`: compose looks for a compose file in the cwd and its parents.
+// Far past the note's 1500-char cut, and from a line start, so the cut cannot split a value from its name or shrink into the note once redacted.
+const ERROR_MAX = 65_536;
+const errorTail = (s: string) => {
+  if (s.length <= ERROR_MAX) return s;
+  const nl = s.indexOf("\n", s.length - ERROR_MAX);
+  return nl < 0 ? s.slice(-ERROR_MAX) : s.slice(nl + 1);
+};
+
 async function compose(io: Io, args: string[], secs: number, ports: number[] = []) {
   io.log(`${io.dry ? "dry: " : ""}docker compose ${args.join(" ")}`);
   if (io.dry) return "";
   const r = await io.run(["docker", "compose", ...args], "/", secs, { env: dockerEnv(io, ports) });
-  if (r.code !== 0) throw new Error(`docker compose ${args.find((a) => ["config", "up", "down"].includes(a))}: ${r.err.trim().slice(-2000) || `exit ${r.code}`}`);
+  if (r.code !== 0) throw new Error(`docker compose ${args.find((a) => ["config", "up", "down"].includes(a))}: ${errorTail(r.err.trim()) || `exit ${r.code}`}`);
   return r.out;
 }
 
@@ -151,7 +159,7 @@ export async function composeTeardown(io: Io, dir: string) {
 /** Why a session's services did not start, as the launcher's `up` recorded it. */
 export const composeError = (dir: string) => {
   try {
-    return readFileSync(join(dir, "error"), "utf8").slice(0, 2000) || undefined;
+    return errorTail(readFileSync(join(dir, "error"), "utf8")) || undefined;
   } catch {
     return undefined;
   }

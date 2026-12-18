@@ -151,13 +151,18 @@ const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
 // nono 0.81.0's capability banner, before the agent starts; `--silent` would also hide its failure diagnostics (exit 127's unreadable binary dir).
 const NONO_BANNER_START = /^ {2}nono v\S+ *\n {2}Capabilities: *$/m;
-const NONO_BANNER_END = "\n  Applying sandbox...";
+// A whole line, so no token shape can end on it and carry an opened quote past the banner.
+const NONO_BANNER_END = /\n {2}Applying sandbox\.\.\. *$/gm;
 
+// Before redaction, which a short secret value inside the banner's lines would stop it from finding; kept whole if it holds a key marker, as dropping one would split a block.
 function dropNonoBanner(s: string) {
   const start = s.search(NONO_BANNER_START);
-  const end = start < 0 ? -1 : s.indexOf(NONO_BANNER_END, start);
+  if (start < 0) return s;
+  NONO_BANNER_END.lastIndex = start;
+  const end = NONO_BANNER_END.exec(s)?.index ?? -1;
   if (end < 0) return s;
   const next = s.indexOf("\n", end + 1);
+  if (/-----(?:BEGIN|END) /.test(s.slice(start, next < 0 ? s.length : next))) return s;
   return s.slice(0, start) + (next < 0 ? "" : s.slice(next));
 }
 
@@ -181,11 +186,11 @@ export function paneText(rows: string) {
   return pane.slice(from, to);
 }
 
-/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText`, redacted (with `values`) while blocks are whole, less nono's first banner, then the last 20 non-blank lines and the status. */
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText` less nono's first banner, redacted (with `values`), then the last 20 non-blank lines and the status. */
 export function exitLines(raw: string, values?: string[]) {
   const at = raw.search(/(?:^|\n)exit status \d+\n$/);
   if (at < 0) return "";
-  return [...dropNonoBanner(redactEnv(paneText(raw.slice(0, at)), values)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+  return [...redactEnv(dropNonoBanner(paneText(raw.slice(0, at))), values).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */
