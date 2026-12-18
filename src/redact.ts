@@ -79,8 +79,8 @@ function quotedEnd(s: string, start: number, cover: Int32Array, memo: Map<number
 /** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
-/** `redact`, plus the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
-export function redactEnv(s: string): string {
+/** `redact`, plus each of `values` and the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
+export function redactEnv(s: string, values: string[] = []): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
   const spans: [number, number][] = [];
   const cover = new Int32Array(s.length);
@@ -94,6 +94,8 @@ export function redactEnv(s: string): string {
       for (let i = m.index; i < end; i++) cover[i] = Math.max(cover[i]!, end);
     }
   }
+  // Not in `cover`: a value holds no space, quote or newline for a scan to jump.
+  for (const v of values) if (v) for (let i = s.indexOf(v); i >= 0; i = s.indexOf(v, i + 1)) spans.push([i, i + v.length]);
   ENV_NAME.lastIndex = 0;
   let wsEnd = 0;
   let lineCovered = 0;
@@ -142,8 +144,8 @@ export function redactEnv(s: string): string {
   return parts.join("");
 }
 
-/** A session note as `excerpt` cuts it: stripped, then `redactEnv`, then cut, so neither an escape code nor the cut can split a secret from its name. */
-export const noteExcerpt = (s: string | undefined) => excerpt(redactEnv(excerpt(s, Infinity) ?? ""));
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then cut, so neither an escape code nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined, values?: string[]) => excerpt(redactEnv(excerpt(s, Infinity) ?? "", values));
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
@@ -179,11 +181,11 @@ export function paneText(rows: string) {
   return pane.slice(from, to);
 }
 
-/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText`, redacted while blocks are whole, less nono's first banner, then the last 20 non-blank lines and the status. */
-export function exitLines(raw: string) {
+/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText`, redacted (with `values`) while blocks are whole, less nono's first banner, then the last 20 non-blank lines and the status. */
+export function exitLines(raw: string, values?: string[]) {
   const at = raw.search(/(?:^|\n)exit status \d+\n$/);
   if (at < 0) return "";
-  return [...dropNonoBanner(redactEnv(paneText(raw.slice(0, at)))).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
+  return [...dropNonoBanner(redactEnv(paneText(raw.slice(0, at)), values)).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
 
 /** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */

@@ -6,6 +6,7 @@ import { fileFindings, unmention } from "./review/findings";
 import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
+import { readKey } from "./agents/api-key";
 import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
@@ -186,10 +187,19 @@ function lastMessage(dir: string, id: string) {
   }
 }
 
+// No shape catches a repo secret's own value, which a sandbox "none" session holds in its env and can read from any repo's file, nor a URL value's password printed alone.
+function secretValues(cfg: Config) {
+  return [...new Set(Object.values(cfg.repos).flatMap((r) => Object.values(r.secrets).map((s) => s.file)))].flatMap((file) => {
+    const v = readKey(file);
+    const password = v && /^[a-z][a-z0-9+.-]*:\/\/[^/?#:@]*:([^/?#]+)@/i.exec(v)?.[1];
+    return v ? [v, ...(password ? [password] : [])] : [];
+  });
+}
+
 // The launch script's pane history, agent-written as a stall note is, then its exit status.
-function exitNote(dir: string, id: string) {
+function exitNote(dir: string, id: string, values: string[]) {
   try {
-    return exitLines(readFileSync(join(dir, `${id}.exit`), "utf8")) || undefined;
+    return exitLines(readFileSync(join(dir, `${id}.exit`), "utf8"), values) || undefined;
   } catch {
     return undefined;
   }
@@ -250,7 +260,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  const note = noteExcerpt(paneText(rows));
+  const note = noteExcerpt(paneText(rows), secretValues(cfg));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
@@ -320,8 +330,12 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const dead = failure ? undefined : failureOf(dir, t.id);
         const ending = failure || (dead && stopped(cfg, io, t.id, dead));
         const said = lastMessage(dir, t.id);
-        const launch = said === undefined ? (composeError(join(dir, `${t.id}.compose`)) ?? exitNote(dir, t.id)) : undefined;
-        const note = noteExcerpt(said ?? launch);
+        const values = secretValues(cfg);
+        const composed = said === undefined ? composeError(join(dir, `${t.id}.compose`)) : undefined;
+        const exited = said === undefined && composed === undefined ? exitNote(dir, t.id, values) : undefined;
+        const launch = composed ?? exited;
+        // exitLines took the values out already; a second pass could match inside its `[redacted]`.
+        const note = noteExcerpt(said ?? launch, exited === undefined ? values : []);
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));

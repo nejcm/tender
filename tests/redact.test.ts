@@ -589,3 +589,12 @@ test("a header whose credential starts with a key header, or whose quotes are es
   }
   expect(redactEnv("TOKEN=a keep Authorization: Bearer -----BEGIN PRIVATE KEY-----FAKE")).toBe("TOKEN=[redacted] keep [redacted]");
 });
+
+test("redactEnv: each given value is redacted wherever it occurs, overlapping or inside a token shape or an assignment, and an empty value is ignored", () => {
+  expect(redactEnv("conn postgres://u:FAKEPW@h/db failed; FAKEPW again", ["postgres://u:FAKEPW@h/db", "FAKEPW", ""])).toBe("conn [redacted] failed; [redacted] again");
+  expect(redactEnv("aaaa", ["aaa"])).toBe("[redacted]");
+  expect(redactEnv("DB_TOKEN=xFAKEVALUEx and URL=FAKEVALUE", ["FAKEVALUE"])).toBe("DB_TOKEN=[redacted] and URL=[redacted]");
+  expect(exitLines("top\nuse FAKEVALUE\nexit status 1\n", ["FAKEVALUE"])).toBe("use [redacted]\nexit status 1");
+  expect(noteExcerpt("use FAKE\u001b[1mVALUE", ["FAKEVALUE"])).toBe("use [redacted]");
+  expect(redactEnv('TOKEN="failed with FAKEVALUE\nkeep the diagnostic\nlast', ["FAKEVALUE"])).toBe("TOKEN=[redacted]\nkeep the diagnostic\nlast");
+});

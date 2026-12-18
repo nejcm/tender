@@ -22,23 +22,26 @@ export function storeSecret(io: Io, file: string, value: string) {
   return path;
 }
 
+/** The key in the private file at `path`, as a session's launch reads it, or undefined. */
+export function readKey(path: string) {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const st = fstatSync(fd);
+      // Read into a capped buffer: the file can grow after the stat.
+      const buf = Buffer.alloc(4097);
+      const n = st.isFile() && st.nlink === 1 && (st.mode & 0o7077) === 0 && st.size <= 4096 ? readSync(fd, buf, 0, buf.length, 0) : buf.length;
+      const key = n <= 4096 ? unEol(buf.toString("utf8", 0, n)) : "";
+      if (KEY.test(key)) return key;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {}
+}
+
 // nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script (for a repo secret too) or the judge's wrapper exports the real key and `setup` runs on it.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
-  const read = (io: Pick<Io, "home">) => {
-    try {
-      const fd = openSync(join(io.home, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try {
-        const st = fstatSync(fd);
-        // Read into a capped buffer: the file can grow after the stat.
-        const buf = Buffer.alloc(4097);
-        const n = st.isFile() && st.nlink === 1 && (st.mode & 0o7077) === 0 && st.size <= 4096 ? readSync(fd, buf, 0, buf.length, 0) : buf.length;
-        const key = n <= 4096 ? unEol(buf.toString("utf8", 0, n)) : "";
-        if (KEY.test(key)) return key;
-      } finally {
-        closeSync(fd);
-      }
-    } catch {}
-  };
+  const read = (io: Pick<Io, "home">) => readKey(join(io.home, file));
   const broken = (io: Pick<Io, "home">) => `${join(io.home, file)} must be a private, non-empty API key file (chmod 600)`;
   const health: AuthSource["health"] = (io) => (read(io) ? { status: "ok" } : { status: "broken", reason: broken(io) });
   return {
