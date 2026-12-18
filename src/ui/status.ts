@@ -41,6 +41,8 @@ export interface Row {
   parked: { reason: string; since: number } | null;
   /** Why the runner kept a closed ticket's clone (`<ID>.kept`). */
   kept: string | null;
+  /** How the runner last saw the ticket close (`<ID>.closed`): `merged` is done with its PR merged. */
+  closed: Closed | null;
   reason: string | null;
   /** Provider error the session's newest transcript ends on, from `lastFailure()`. */
   failure: Failure | null;
@@ -48,6 +50,9 @@ export interface Row {
   /** tmux window id (`@3`) while `running`. */
   window: string | null;
 }
+
+const CLOSED = ["merged", "done", "canceled", "deleted"] as const;
+export type Closed = (typeof CLOSED)[number];
 
 export interface PhaseItem {
   key: string;
@@ -80,6 +85,11 @@ const MAX_KEPT_BYTES = 4096;
 
 const keptOf = (dir: string, id: string) => withFile(join(dir, `${id}.kept`), (fd, st) => (st.size <= MAX_KEPT_BYTES ? clean(readFileSync(fd, "utf8"), 80) : undefined)) || null;
 
+function closedOf(dir: string, id: string) {
+  const v = withFile(join(dir, `${id}.closed`), (fd, st) => (st.size <= 16 ? readFileSync(fd, "utf8").trim() : undefined));
+  return CLOSED.find((c) => c === v) ?? null;
+}
+
 function parkedOf(dir: string, id: string) {
   const p = readParked(dir, id);
   return p && { reason: clean(p.reason, 40), since: p.since };
@@ -103,6 +113,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const live = resolved.state === "idle" && !pr && openQuestion(dir, id) ? { ...resolved, state: "question" as const } : resolved;
       const tool = live.state === "working" && live.tool ? { name: clean(live.tool.name, 40) || "tool", since: live.tool.since, ageMs: live.tool.since === null ? null : Math.max(0, now - live.tool.since) } : null;
       const kept = keptOf(dir, id);
+      const closed = closedOf(dir, id);
       const agentName = agent ?? DEFAULT_AGENT;
       const fail = t ? lastFailure(wt, agentName, started ?? 0) : undefined;
       const failure: Failure | null = fail ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }) } : null;
@@ -124,7 +135,8 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         merge: mergeMark(join(dir, `${id}.merge`)),
         parked: parkedOf(dir, id),
         kept,
-        reason: rowReason({ session, kept, pr }),
+        closed,
+        reason: rowReason({ session, kept, closed, pr }),
         failure,
         transcript: t,
         window: session === "running" ? wins.get(winName(r.key, id)) ?? null : null,
@@ -157,13 +169,14 @@ const prNum = (pr: string) => {
   return n ? `#${n}` : null;
 };
 
-export function rowReason(r: Pick<Row, "session" | "kept" | "pr">) {
+export function rowReason(r: Pick<Row, "session" | "kept" | "closed" | "pr">) {
   if (r.session === "running") return null;
-  if (r.kept) return `cleanup blocked: ${r.kept}`;
-  if (r.session === "orphan") {
-    const n = r.pr && prNum(r.pr);
-    return n ? `session gone, PR ${n}` : "process gone";
-  }
+  const n = r.pr && prNum(r.pr);
+  const merged = r.closed === "merged" ? (n ? `merged ${n}` : "merged") : null;
+  if (r.kept) return `${merged ? `${merged}, ` : ""}cleanup blocked: ${r.kept}`;
+  if (merged) return merged;
+  if (r.closed) return "closed";
+  if (r.session === "orphan") return n ? `session gone, PR ${n}` : "process gone";
   return null;
 }
 
@@ -217,7 +230,7 @@ const stateCell = (r: Row) => {
   return l;
 };
 
-const phasesCell = (r: Row) => (r.phases === null ? "-" : r.phases.total === 0 ? "0/0" : `${r.phases.done}/${r.phases.total}`);
+const phasesCell = (r: Row) => (r.phases === null ? (r.session === "running" ? "no plan yet" : "-") : r.phases.total === 0 ? "0/0" : `${r.phases.done}/${r.phases.total}`);
 
 export function table(rs: Row[], { all = false } = {}) {
   if (!rs.length) return "no worktrees";

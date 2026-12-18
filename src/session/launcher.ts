@@ -596,6 +596,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, join(dir, `${id}.source`), source);
     remove(io, join(dir, `${id}.ended`));
     remove(io, join(dir, `${id}.kept`));
+    remove(io, join(dir, `${id}.closed`));
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.unposted`));
     remove(io, join(dir, `${id}.resumed`));

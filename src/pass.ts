@@ -345,6 +345,17 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
   });
 }
 
+// For status, once per kind of close; a failed PR lookup is retried at the next cleanup.
+async function recordClose(io: Io, repo: string, dir: string, id: string, end: "done" | "canceled" | "deleted") {
+  const f = join(dir, `${id}.closed`);
+  const was = existsSync(f) ? readFileSync(f, "utf8") : undefined;
+  if (was === end || (was === "merged" && end === "done")) return;
+  const n = end === "done" && existsSync(join(dir, `${id}.pr`)) && forgeOf(repo).numberOf(readFileSync(join(dir, `${id}.pr`), "utf8").trim());
+  const state = n ? (await forgeOf(repo).prState(io, repo, n).catch(() => undefined))?.state : undefined;
+  if (n && (!state || state === "unknown")) return;
+  put(io, f, state === "merged" ? "merged" : end);
+}
+
 export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
 
 export const IN_REVIEW_FILE = ".in-review";
@@ -406,6 +417,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         }
         if (!end) {
           remove(x.io, join(dir, `${id}.kept`));
+          remove(x.io, join(dir, `${id}.closed`));
           parks.unlisted(x.io, x.tr, r.key, dir, id);
           return;
         }
@@ -416,12 +428,13 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           x.io.event?.("done", r.key, id, pr ? { pr } : undefined, pr);
         }
         const w = wins.get(winName(r.key, id));
-        if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return;
+        if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return recordClose(x.io, r.key, dir, id, end);
         if (end !== "canceled" && !w && (mtime(join(dir, `${id}.kept`)) ?? 0) > Date.now() - 3_600_000) return;
         await stopSession(cfg, x.io, r.key, id, wins);
         // A hub cancel is acked only by the holder's proof of exit.
         if (end === "canceled") await worker.exited(r.key, id);
         await composeTeardown(x.io, join(dir, `${id}.compose`)).catch((e) => Promise.reject(new Kept(`${r.key}/${id}: services not taken down, so everything is kept: ${e.message}`)));
+        await recordClose(x.io, r.key, dir, id, end);
         // The claim row maps the worktree to its task, so it goes only with the worktree.
         if (end === "canceled") {
           if (existsSync(join(dir, `${id}.ended`))) return;

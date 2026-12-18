@@ -1557,6 +1557,33 @@ test("a done clone kept for unpushed commits logs why once and is not stopped or
   expect(logs.filter((l) => l.includes("cleanup acme/web/gh-2"))).toHaveLength(1);
 });
 
+test("cleanup records how the ticket closed in <ID>.closed, merged when its PR merged, retries a failed PR lookup, follows a cancel turned done, records a cancel of an ended session, and drops it once the ticket is open again", async () => {
+  const ids = ["gh-1", "gh-2", "gh-3", "gh-4", "gh-5"];
+  for (const id of ids) {
+    worktree(id);
+    writeFileSync(join(root, `acme/web/${id}.sh`), "");
+  }
+  writeFileSync(join(root, "acme/web/gh-5.ended"), "");
+  for (const [id, n] of [["gh-1", 7], ["gh-2", 8], ["gh-4", 9]] as const) writeFileSync(join(root, `acme/web/${id}.pr`), `https://github.com/acme/web/pull/${n}`);
+  let forgeDown = true;
+  const view = (n: string) => (n === "9" && forgeDown ? { code: 1 } : { out: JSON.stringify({ state: n === "8" ? "OPEN" : "MERGED" }) });
+  const { io, cmds } = fakeIo((a) => (a.includes("rev-list") ? { out: `${"a".repeat(40)}\n` } : a[1] === "list-windows" ? windowsOut([]) : a[1] === "pr" && a[2] === "view" ? view(a[3]!) : noPr(a)));
+  const closed = (id: string) => (existsSync(join(root, `acme/web/${id}.closed`)) ? readFileSync(join(root, `acme/web/${id}.closed`), "utf8") : null);
+  const views = () => cmds.filter((c) => c.startsWith("gh pr view")).length;
+  await pass(config(), io, () => fakeTracker({ done: ["gh-1", "gh-2", "gh-4"], canceled: ["gh-3", "gh-5"] }).tr, tenderFixture());
+  expect(ids.map(closed)).toEqual(["merged", "done", "canceled", null, "canceled"]);
+  expect(views()).toBe(3);
+
+  forgeDown = false;
+  for (const id of ["gh-1", "gh-4"]) utimesSync(join(root, `acme/web/${id}.kept`), new Date(0), new Date(0));
+  await pass(config(), io, () => fakeTracker({ done: ids.slice(0, 4), canceled: ["gh-5"] }).tr, tenderFixture());
+  expect(ids.map(closed)).toEqual(["merged", "done", "done", "merged", "canceled"]);
+  expect(views()).toBe(4);
+
+  await pass(config(), io, () => fakeTracker({}).tr, tenderFixture());
+  expect(ids.map(closed)).toEqual([null, null, null, null, null]);
+});
+
 test("a .kept still stops a canceled session, which writes its .ended and drops the .kept, and goes once the ticket is open again", async () => {
   worktree("gh-2");
   writeFileSync(join(root, "acme/web/gh-2.sh"), "");
