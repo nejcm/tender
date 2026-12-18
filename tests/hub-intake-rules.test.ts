@@ -190,22 +190,23 @@ test("a result's and a verdict's text is stored redacted, the rule's state kept 
   expect(db.query("SELECT pending_state FROM intake_runs").get()).toEqual({ pending_state: AWS });
 });
 
-test("a judge or guardrail reply is checked before redaction: one over a cap stays unusable however much redaction would shorten it", async () => {
+test("a judge, guardrail or triage reply is checked before redaction: one over a cap stays unusable however much redaction would shorten it", async () => {
   const db = memoryDb();
   const agent = agentToken(db, T0);
   const call = api(db);
   const pad = (n: number) => `${"a".repeat(n)} ${FAKE_TOKEN}`;
   const verdict = (reason: string) => ({ worth: 1, fixable: 1, size: "s", duplicateOf: null, reason });
   const proposal = (title: string) => ({ propose: true, kind: "lint", title, body: "b", reason: "r" });
-  const replies = [verdict(pad(250)), verdict(pad(270)), proposal(pad(70)), proposal(pad(90))];
+  const triaged = (reason: string) => ({ decisions: [{ finding: 1, action: "skip", ref: "5", reason }] });
+  const replies = [verdict(pad(250)), verdict(pad(270)), proposal(pad(70)), proposal(pad(90)), triaged(pad(250)), triaged(pad(270))];
   const stored = [];
   for (const [i, reply] of replies.entries()) {
-    const id = propose(db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: i < 2 ? "verdict" : "proposal", agent: "claude", model: "sonnet", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${i}` }).task.id;
+    const id = propose(db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: (["verdict", "proposal", "triage"] as const)[i >> 1], agent: "claude", model: "sonnet", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: `intake:judge:x@${i}` }).task.id;
     const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
     expect((await call(agent, "POST", `/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, verdict: { reply } })).status).toBe(200);
     stored.push(answerOf(db, findTask(db, `T-${id}`)!));
   }
-  expect(stored).toEqual([{ reply: verdict(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }, { reply: proposal(`${"a".repeat(70)} [redacted]`) }, { error: "reply: invalid" }]);
+  expect(stored).toEqual([{ reply: verdict(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }, { reply: proposal(`${"a".repeat(70)} [redacted]`) }, { error: "reply: invalid" }, { reply: triaged(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }]);
   expect(JSON.stringify(db.query("SELECT * FROM artifacts").all())).not.toContain(FAKE_TOKEN);
 });
 

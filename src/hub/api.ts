@@ -7,6 +7,7 @@ import { type Phase, parsePhases } from "../review/phases";
 import { fileableLabel } from "../review/findings";
 import { parseVerdict } from "../judge";
 import { parseProposal } from "../guardrail";
+import { parseTriage } from "../triage";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, strip } from "../util";
@@ -208,9 +209,9 @@ const redactResult = (r: IntakeResult): IntakeResult => {
   return { ...leaves(r, "result"), ...("state" in r && r.state !== undefined && { state: r.state }) };
 };
 const UNUSABLE_MERGE = JSON.stringify({ invalid: true });
-// Checked raw against both reply schemas, so redaction cannot shorten an invalid reply into a valid one; an invalid one holding a token becomes an error, which the judge retries as it would the reply.
+// Checked raw against every reply schema (a triage reply against its own count; settling checks it against the batch), so redaction cannot shorten an invalid reply into a valid one; an invalid one holding a token becomes an error, which the judge retries as it would the reply.
 const checkedVerdict = (v: JudgeResult): JudgeResult => {
-  if (!("reply" in v) || passes(() => parseVerdict(v.reply, [])) || passes(() => parseProposal(v.reply))) return leaves(v, "verdict");
+  if (!("reply" in v) || passes(() => parseVerdict(v.reply, [])) || passes(() => parseProposal(v.reply)) || passes(() => parseTriage(v.reply, (v.reply as { decisions?: unknown[] })?.decisions?.length ?? 0, []))) return leaves(v, "verdict");
   const tokenless = passes(() => redactLeaves(v)) && JSON.stringify(redactLeaves(v)) === JSON.stringify(v);
   return tokenless ? v : { error: "reply: invalid" };
 };

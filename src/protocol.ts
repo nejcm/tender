@@ -3,12 +3,12 @@ export type State = (typeof STATES)[number];
 export const CLOSED: State[] = ["done", "failed", "canceled"];
 /** The kind of a planner task: it ends by proposing child tasks (see `plan`), never a PR. */
 export const PLANNER = "plan";
-/** The kind of the hub's runner-only work: a scheduled intake rule run (an `IntakeRun` body, reporting an `IntakeResult`) or a judge or guardrail call (a `JudgeRun` body, reporting a `JudgeResult`), never a PR. Only a runner that opts in to intake claims it. */
+/** The kind of the hub's runner-only work: a scheduled intake rule run (an `IntakeRun` body, reporting an `IntakeResult`) or a judge, guardrail or triage call (a `JudgeRun` body, reporting a `JudgeResult`), never a PR. Only a runner that opts in to intake claims it. */
 export const INTAKE_KIND = "intake";
 /** An intake task's body: the rule `owner/name:rule`, the keys whose Done tickets the script rechecks, each with its `TENDER_DONE_AT`, and whether it was scheduled as `private`. */
 export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string }[]; private?: true };
-/** A judge or guardrail task's body, also of kind `intake`: the prompt the hub built, the reply it `ask`s for and the agent and model to ask; `candidates` are the hub's own, read back when it files the verdict. */
-export type JudgeRun = { ask: "verdict" | "proposal"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string }[] };
+/** A judge, guardrail or triage task's body, also of kind `intake`: the prompt the hub built, the reply it `ask`s for and the agent and model to ask; `candidates` and a triage's outbox `rows` are the hub's own, read back when it files the verdict. */
+export type JudgeRun = { ask: "verdict" | "proposal" | "triage"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string; externalId?: string; open?: boolean }[]; rows?: number[] };
 /** A judge task's `verdict` artifact: the agent's raw `reply`, which the hub parses, or `error` (`timeout` when the agent ran out of time). */
 export type JudgeResult = { reply: unknown } | { error: string; timeout?: true };
 /** A finding as the rule's script printed it. */
@@ -46,7 +46,7 @@ export type AuthState = { source: string; status: "ok" | "expiry" | "broken" | "
 export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
 /** The state of an agent login the hub holds, as every `POST /v1/renew` answers it. */
 export type HubLoginState = { status: "ok" } | { status: "broken"; reason: string };
-/** The hub's judge: its agent and the repos it asks verdicts for (with an enabled intake rule, or all with guardrails). */
+/** The hub's judge: its agent and the repos it may ask for (every repo, for findings triage). */
 export type HubJudge = { agent: string; repos: string[] };
 /** `GET /v1/status`. */
 export type HubStatus = {

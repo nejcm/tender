@@ -1048,6 +1048,7 @@ const triageHub = (s: ReturnType<typeof setup>, closed: string[] = []) => {
 };
 const held = (db: Database) => db.query<{ id: number; next_try_at: number; payload: string; idempotency_key: string }, []>("SELECT id, next_try_at, payload, idempotency_key FROM outbox WHERE op = 'file' ORDER BY id").all();
 const bare = (calls: string[]) => calls.map((c) => c.split("\n\ntender-hub")[0]);
+const TRIAGED = "out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):";
 
 test("a finding on a judge hub whose tracker lists recent issues is held HOLD_MS, also across a restart, then filed as new; release makes one due at once", async () => {
   const file = path(root, "hub.db");
@@ -1119,4 +1120,43 @@ test("a skip-only batch queues its summary at once; an update to a closed issue 
     "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- already covered by https://x/acme/web/issues/6: A",
     "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- not filed (superseded): B\n- not filed (superseded): C",
   ]);
+});
+
+test("a row settled into one batch is not taken by a second settle, so the first batch still gets its summary", async () => {
+  const s = setup();
+  const t = triageHub(s);
+  expect(await t.post({ title: "A" })).toBe(200);
+  const [a] = held(s.db);
+  tx(s.db, () => settle(s.db, T0, 60, [{ row: a!.id, action: "new" }]));
+  tx(s.db, () => settle(s.db, T0, 61, [{ row: a!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }]));
+  expect(JSON.parse(held(s.db)[0]!.payload).batch).toBe(60);
+  await drain(s.db, () => T0, t.route, () => {});
+  expect(s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox WHERE idempotency_key LIKE 'triage:%'").all().map((r) => r.idempotency_key)).toEqual(["triage:T-60:summary"]);
+});
+
+test("an update whose issue routes nowhere is dropped and logged; a batch's unsupported and unconfirmed finds are named in its summary", async () => {
+  const s = setup();
+  const t = triageHub(s);
+  for (const title of ["A", "B"]) expect(await t.post({ title })).toBe(200);
+  const [a, b] = held(s.db);
+  tx(s.db, () => settle(s.db, T0, 7, [{ row: a!.id, action: "update", externalId: "other/repo#3", url: "https://x/other/repo/issues/3" }, { row: b!.id, action: "new" }]));
+  delete (s.f.tr as Partial<typeof s.f.tr>).createTicket;
+  const logs: string[] = [];
+  await drain(s.db, () => T0, t.route, (m) => logs.push(m));
+  expect(logs).toContain("outbox 3 (T-1 update) dropped: github:other/repo#3 is not an issue of T-1's repo acme/web");
+  expect(bare(s.f.calls)).toEqual([`comment gh-12 ${TRIAGED}\n- not filed (superseded): A\n- not filed (unsupported): B`]);
+
+  const u = setup();
+  const v = triageHub(u);
+  expect(await v.post({ title: "C" })).toBe(200);
+  tx(u.db, () => settle(u.db, T0, 8, [{ row: held(u.db)[0]!.id, action: "new" }]));
+  delete (u.f.tr as Partial<typeof u.f.tr>).findMarker;
+  const create = u.f.tr.createTicket!;
+  u.f.tr.createTicket = async (...x) => {
+    await create(...x);
+    throw new Error("socket hang up");
+  };
+  await drain(u.db, () => T0, v.route, () => {});
+  await drain(u.db, () => nextTry(u)(), v.route, () => {});
+  expect(bare(u.f.calls).at(-1)).toBe(`comment gh-12 ${TRIAGED}\n- maybe filed (unconfirmed, check the tracker): C`);
 });

@@ -30,6 +30,7 @@ import { INTAKE_KIND } from "../src/protocol";
 import { runTask } from "../src/session/intake";
 import { judgeRule } from "../src/judge";
 import { guardrails } from "../src/guardrail";
+import { triage } from "../src/triage";
 import { LOCAL_HUB } from "../src/node/client";
 import type { GithubApp } from "../src/forges/github/app";
 import { forward, openNodeDb } from "../src/node/client";
@@ -752,6 +753,13 @@ export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: 
   await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
   await runAsks(cfg, io, db, clock, call);
   await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
+}
+
+/** One triage round at `now`: the hub asks about its held findings, a runner answers through `call`, and the hub's next pass settles them. */
+export async function triageCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, route: Route, call: Parameters<typeof runTask>[5], now: number) {
+  await triage(cfg, io, db, budget, route, now);
+  await runAsks(cfg, io, db, now, call);
+  await triage(cfg, io, db, { left: 0 }, route, now + 1);
 }
 
 const GATE_PR = "https://github.com/acme/web/pull/7";

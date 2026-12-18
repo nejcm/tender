@@ -89,7 +89,7 @@ test("the forge never imports a tracker", () => {
   expect(files.flatMap((f) => crossings(f, readFileSync(join(ROOT, f), "utf8"), /^src\/trackers(\/|\.ts$|$)/)), REWORD).toEqual([]);
 });
 
-const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail)(\/|\.ts$|$)/;
+const HUB_SIDE = /^src\/(hub|trackers|intake|judge|guardrail|triage)(\/|\.ts$|$)/;
 const ROLES = {
   runner: /^src\/(node\/|session\/|agents\/|handoff\/|(pass|doctor|notify)\.[^/]+$)/,
   dev: /^src\/ui\//,
@@ -170,7 +170,7 @@ test("the role check refuses every spelling of a hub or tracker path but one sta
 const SPAWNS = /^src\/session\/intake\.ts$|^src\/agents\//;
 
 test("hub and shared intake modules never spawn a script or an agent", () => {
-  const files = ["src/intake.ts", "src/intake-protocol.ts", "src/judge.ts", "src/guardrail.ts", ...new Bun.Glob("src/hub/**/*.ts").scanSync(ROOT)];
+  const files = ["src/intake.ts", "src/intake-protocol.ts", "src/judge.ts", "src/guardrail.ts", "src/triage.ts", ...new Bun.Glob("src/hub/**/*.ts").scanSync(ROOT)];
   expect(files.length).toBeGreaterThan(10);
   const hits = files.flatMap((f) => {
     const src = readFileSync(join(ROOT, f), "utf8");

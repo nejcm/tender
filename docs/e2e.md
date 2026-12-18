@@ -111,6 +111,7 @@ Spend cap for agent runs: ____
 | Intake script | Repo intake rule enabled | `tender intake`, a runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | | |
 | Intake rules | Rule with `autoLabel` | Signal that meets it | Ticket filed ready | | |
 | Judge | `hub.judge` set, open intake tickets | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed as ticket comments on the second run ([Judge](intake.md#judge)) | | |
+| Findings triage | `hub.judge` set, a GitHub repo with an open issue the seed ticket's change will notice | A session writes two findings, one repeating that issue; once its PR is reported, `tender intake`, a runner answers the ask, `tender intake` again | The repeat is a comment on the open issue, the other a new issue; the source ticket gets one comment listing both, with no judge reason in it ([Findings triage](intake.md#findings-triage)) | | |
 | Tracker: GitHub | GitHub repo | Phase 1 pickup row | Passes | | |
 | Tracker: Linear | Linear team, `repo:` label | Pickup to PR | States Todo → In Progress → In Review | | |
 | Tracker: Jira | Untested unless a test account exists | Pickup to PR | States To Do → In Progress → In Review | | |

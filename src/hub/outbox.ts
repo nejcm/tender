@@ -268,7 +268,11 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
   return out;
 }
 
-const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0";
+const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL";
+
+/** The findings held for triage at `at` and in no batch yet, oldest first. */
+export const heldFindings = (db: Database, at: number) =>
+  db.query<{ id: number; task_id: number; adapter_id: string; payload: string; repo: string }, [number]>(`SELECT id, task_id, adapter_id, payload, (SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = outbox.task_id) AS repo FROM outbox WHERE ${HELD} AND next_try_at > ? ORDER BY id`).all(at);
 
 /** Makes the held findings `ids` due at `at`, in the caller's transaction, to be filed as new. */
 export const release = (db: Database, at: number, ids: number[]) => {
@@ -299,11 +303,12 @@ function summarize(db: Database, at: number, taskId: number, batch: number) {
   const lines = rows.filter((r) => r.op === "file").map((f) => {
     const p = JSON.parse(f.payload);
     const update = rows.find((u) => u.idempotency_key === `${f.idempotency_key}:update`);
-    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : `not filed (${update?.outcome ?? f.outcome ?? "error"})`;
+    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : unsent(update?.outcome ?? f.outcome);
     return `- ${what}: ${p.title}`;
   });
   if (lines.length) enqueue(db, at, null, taskId, { op: "comment", body: [TRIAGED, ...lines].join("\n") }, `triage:T-${batch}:summary`);
 }
+const unsent = (outcome: string | null) => (outcome === "unconfirmed" ? "maybe filed (unconfirmed, check the tracker)" : `not filed (${outcome ?? "error"})`);
 const batchOf = (r: Row): number | undefined => JSON.parse(r.payload).batch;
 
 function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {
