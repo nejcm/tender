@@ -178,14 +178,18 @@ export function notesFrame(n: { handoff: string }, id: string) {
 }
 
 // answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.
-export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>) {
+export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>, busyOk = true) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
   if (!q || q.askId === undefined || q.answerId !== undefined || !/^@\d+$/.test(win)) return;
   const a = await hub(q.askId);
-  if (!a || (await state()) !== "idle") return;
-  const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${join(dir, t.id)}.sh`, unit);
-  if (pane === undefined) return;
+  if (!a) return;
+  const agent = recordedAgent(dir, t.id);
+  const live = await state();
+  // A busy session takes the answer only through a live inbox waiter, as deliverMessages does.
+  if (live === "ended" || (live !== "idle" && !(busyOk && agent && AGENTS[agent].inboxWaiter))) return;
+  const pane = await deliveryPane(io, agent, win, `${join(dir, t.id)}.sh`, unit);
+  if (pane === undefined || (live !== "idle" && pane !== null)) return;
   put(io, file, JSON.stringify({ ...q, answerId: a.id } satisfies QuestionSidecar));
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);
