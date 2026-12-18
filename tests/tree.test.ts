@@ -314,3 +314,26 @@ test("treeView switches to roomy 7-row cards at exact boundary maxH >= 17 with s
   const clampedLow = treeView(many, 160, 18, P, undefined, -10);
   expect(clampedLow.offset).toBe(0);
 });
+
+const stepped = (steps: { title: string; status: "todo" | "in-progress" | "done" }[] | undefined, status: "todo" | "in-progress" | "done" = "in-progress") =>
+  row({ phases: { done: status === "done" ? 1 : 0, total: 1, items: [{ key: "build", title: "Build", status, startedAt: null, endedAt: null, ...(steps && { steps }) }] } });
+
+test("a phase with steps shows done steps out of all and the current step; a done phase shows them all complete", () => {
+  const steps = [{ title: "Build", status: "done" as const }, { title: "Review", status: "in-progress" as const }, { title: "Fix", status: "todo" as const }];
+  expect(ticketTree(stepped(steps)).children[0]).toMatchObject({ progress: { done: 1, total: 3 }, activity: "Review" });
+  expect(ticketTree(stepped([steps[0]!, steps[2]!])).children[0]).toMatchObject({ progress: { done: 1, total: 2 }, activity: "Fix" });
+  expect(ticketTree(stepped(steps, "done")).children[0]).toMatchObject({ progress: { done: 3, total: 3 }, activity: "Completed" });
+  expect(ticketTree(stepped([{ title: "\u001b[2J\u009b31mFix\u202e", status: "todo" }])).children[0]!.activity).toBe("31mFix");
+  const out = render(stepped(steps), 160, 18, palette({})).map(text).join("\n");
+  expect(out).toContain("1 / 3");
+  expect(out).toContain("Review");
+  expect(render(stepped(steps, "done"), 160, 18, palette({})).map(text).join("\n")).toContain("3 / 3");
+});
+
+test("steps: [] renders like a phase without steps", () => {
+  const P = palette({});
+  for (const status of ["todo", "in-progress", "done"] as const) {
+    expect(ticketTree(stepped([], status)).children).toEqual(ticketTree(stepped(undefined, status)).children);
+    for (const h of [9, 18]) expect(render(stepped([], status), 160, h, P)).toEqual(render(stepped(undefined, status), 160, h, P));
+  }
+});

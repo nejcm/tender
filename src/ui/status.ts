@@ -9,7 +9,7 @@ import { handedOff, running, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
-import { phaseProgress, type PhaseStatus, savedType } from "../review/phases";
+import { phaseProgress, type PhaseStatus, savedType, type Step } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
 import type { Failure } from "../agents/failure";
@@ -60,11 +60,12 @@ export interface PhaseItem {
   status: PhaseStatus;
   startedAt: number | null;
   endedAt: number | null;
+  steps?: Step[];
 }
 
 function progress(dir: string, id: string) {
   const p = phaseProgress(dir, id);
-  return p && { ...p, items: p.items.map((x) => ({ key: clean(x.key, 40), title: clean(x.title, 120), status: x.status, startedAt: x.startedAt, endedAt: x.endedAt })) };
+  return p && { ...p, items: p.items.map((x) => ({ key: clean(x.key, 40), title: clean(x.title, 120), status: x.status, startedAt: x.startedAt, endedAt: x.endedAt, ...(x.steps && { steps: x.steps.map((st) => ({ title: clean(st.title, 80), status: st.status })) }) })) };
 }
 
 const mergeMark = (f: string) => withFile(f, (fd) => (readFileSync(fd, "utf8").split("\n").at(-1)!.startsWith(WOULD) ? "would" : "held")) ?? null;

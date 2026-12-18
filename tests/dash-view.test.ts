@@ -631,3 +631,28 @@ test("phase 8: 80-col header keeps review cap + hub down + clock, 80x24 detail k
     for (const l of ls) expect(W(l)).toBe(w);
   }
 });
+
+test("detail lists a phase's steps under it, all complete once the phase is done, and an 8-step checklist clips in a short pane", () => {
+  const steps = Array.from({ length: 8 }, (_, i) => ({ title: `Step ${i + 1}`, status: (i < 2 ? "done" : i === 2 ? "in-progress" : "todo") as PhaseItem["status"] }));
+  const item = (key: string, status: PhaseItem["status"], over: Partial<PhaseItem> = {}): PhaseItem => ({ key, title: `Do ${key}`, status, startedAt: null, endedAt: null, ...over });
+  const r = row({ phases: { done: 1, total: 2, items: [item("a", "done", { steps: steps.slice(0, 2).map((x) => ({ ...x, status: "todo" })) }), item("b", "in-progress", { steps })] } });
+  const full = detail(r, 80, Infinity, ctx, C).map(text);
+  expect(full.slice(-12)).toEqual(["✓ Do a", "  ✓ Step 1", "  ✓ Step 2", "◐ Do b", "  ✓ Step 1", "  ✓ Step 2", "  ◐ Step 3", "  ○ Step 4", "  ○ Step 5", "  ○ Step 6", "  ○ Step 7", "  ○ Step 8"]);
+  const short = detail(r, 80, 7, ctx, C).map(text);
+  expect(short).toHaveLength(7);
+  expect(short.at(-1)).toMatch(/^\+\d+ more \(\d+ above, \d+ below\)$/);
+  expect(short.slice(-3, -1)).toEqual(["  ✓ Step 2", "  ◐ Step 3"]);
+  const plain = row();
+  expect(detail(row({ phases: { ...plain.phases!, items: plain.phases!.items.map((x) => ({ ...x, steps: [] })) } }), 80, Infinity, ctx, C)).toEqual(detail(plain, 80, Infinity, ctx, C));
+});
+
+test("detail keeps checklist rows for a one-phase ticket with steps where meta would otherwise take the room", () => {
+  const steps = Array.from({ length: 8 }, (_, i) => ({ title: `Step ${i + 1}`, status: (i === 0 ? "in-progress" : "todo") as PhaseItem["status"] }));
+  const r = row({ phases: { done: 0, total: 1, items: [{ key: "a", title: "Do a", status: "in-progress", startedAt: null, endedAt: null, steps }] } });
+  for (let rows = 5; rows <= 14; rows++) {
+    const out = detail(r, 76, rows, ctx, C).map(text);
+    expect(out).toHaveLength(rows);
+    expect(out.some((l) => l.includes("Step 1") || l.includes("Do a"))).toBe(true);
+    expect(out.at(-1)).toMatch(/^\+\d+ more/);
+  }
+});

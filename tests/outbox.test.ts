@@ -599,6 +599,25 @@ test("a session's phases never finalize: only the runner, which knows the PR exi
   expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan", "set sub-1 in-progress"]);
 });
 
+test("a phases attach with steps, from a session or the runner, is stored and queued without them", async () => {
+  const s = setup();
+  const api = hub(s.db, () => T0);
+  const send = (token: string, path: string, body: object) => api.fetch(new Request(`http://hub/v1/tasks/T-1/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+  const { token } = (await (await send(s.agent, "session-token", { attempt_id: s.hold.attemptId, fence: s.hold.fence })).json()) as { token: string };
+  const steps = [{ title: "Build", status: "done" }, { title: "Review", status: "in-progress" }];
+  expect((await send(token, "artifacts", { kind: "phases", body: { phases: [{ key: "build", title: "Build", status: "in-progress", steps }] } })).status).toBe(200);
+  const stored = s.db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'phases'").all().map((r) => r.body);
+  const queued = s.db.query<{ payload: string }, []>("SELECT payload FROM outbox WHERE op LIKE 'phase%'").all().map((r) => r.payload);
+  expect(stored).toHaveLength(1);
+  expect(queued.length).toBeGreaterThan(0);
+  for (const raw of [...stored, ...queued]) expect(raw).not.toContain("steps");
+  expect(JSON.parse(stored[0]!).phases).toEqual([{ key: "build", title: "Build", body: "", status: "in-progress" }]);
+  expect((await artifactPost(s)("phases", { phases: [{ key: "build", title: "Build", status: "done", steps }] }))[0]).toBe(200);
+  const bodies = s.db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'phases'").all().map((r) => r.body);
+  expect(bodies).toHaveLength(2);
+  for (const raw of [...bodies, ...s.db.query<{ payload: string }, []>("SELECT payload FROM outbox").all().map((r) => r.payload)]) expect(raw).not.toContain("steps");
+});
+
 test("a phases artifact is validated and its task gets at most 20 phase keys", async () => {
   const s = setup();
   const post = artifactPost(s);

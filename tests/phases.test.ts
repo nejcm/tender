@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import type { Pr } from "../src/forges/forge";
 import { prFeedback } from "../src/hub/feedback";
-import { MAX_PHASES, parsePhases, type Phase, phaseProgress, type PhaseStatus, readPhaseTimes, recordPhaseTimes, ROUND_KEYS, savedType, saveType, syncPhases } from "../src/review/phases";
+import { MAX_PHASES, MAX_STEPS, parsePhases, type Phase, phaseProgress, type PhaseStatus, readPhaseTimes, recordPhaseTimes, ROUND_KEYS, savedType, saveType, syncPhases } from "../src/review/phases";
 import type { TaskType } from "../src/types";
 import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
 import { nodeSetup, PR, t1 } from "./lifecycle";
@@ -31,6 +31,69 @@ test("phases: validation rejects bad files", () => {
     [null],
   ];
   for (const b of bad) expect(() => parsePhases(typeof b === "string" ? b : JSON.stringify(b))).toThrow();
+});
+
+const step = (title: string, status: unknown, over: object = {}) => ({ title, status, ...over });
+
+test("phases: valid steps are kept; a bad steps list is dropped from its phase, which stands with the rest of the file", () => {
+  const steps = [step(" Build ", "done"), step("Review", "in-progress"), step("Fix", "todo")];
+  expect(parsePhases(JSON.stringify([phase("a", "in-progress", { steps }), phase("b", "todo")]))).toEqual([
+    { key: "a", title: "Do a", body: "b", status: "in-progress", steps: [{ title: "Build", status: "done" }, { title: "Review", status: "in-progress" }, { title: "Fix", status: "todo" }] },
+    { key: "b", title: "Do b", body: "b", status: "todo" },
+  ]);
+  expect(parsePhases(JSON.stringify([phase("a", "todo")]))[0]).not.toHaveProperty("steps");
+  expect(parsePhases(JSON.stringify([phase("a", "todo", { steps: [] })]))[0]!.steps).toEqual([]);
+  expect(parsePhases(JSON.stringify([phase("a", "todo", { steps: Array.from({ length: MAX_STEPS }, (_, i) => step(`S${i}`, "todo")) })]))[0]!.steps).toHaveLength(MAX_STEPS);
+  expect(parsePhases(JSON.stringify([phase("a", "todo", { steps: [step("x".repeat(80), "todo")] })]))[0]!.steps).toHaveLength(1);
+  const bad: unknown[] = [
+    Array.from({ length: MAX_STEPS + 1 }, (_, i) => step(`S${i}`, "todo")),
+    [step("Build", "todo", { key: "build" })],
+    [step("Build", "blocked")],
+    [step("x".repeat(81), "todo")],
+    [step(" ", "todo")],
+    [step("two\nlines", "todo")],
+    [{ title: 7, status: "todo" }],
+    [null],
+    "Build",
+    { title: "Build", status: "todo" },
+  ];
+  for (const steps of bad) expect(parsePhases(JSON.stringify([phase("a", "done", { steps }), phase("b", "todo")]))).toEqual([{ key: "a", title: "Do a", body: "b", status: "done" }, { key: "b", title: "Do b", body: "b", status: "todo" }]);
+});
+
+test("phases: a malformed step leaves progress, mirroring and the WIP push working", async () => {
+  const dir = join(root, "acme/web");
+  writePhases("gh-1", [phase("a", "done", { steps: [step("Build", "nope")] }), phase("b", "in-progress", { steps: [step("Build", "done"), step("Review", "in-progress")] })]);
+  expect(phaseProgress(dir, "gh-1")).toEqual({
+    done: 1,
+    total: 2,
+    items: [
+      { key: "a", title: "Do a", status: "done", startedAt: null, endedAt: null },
+      { key: "b", title: "Do b", status: "in-progress", startedAt: null, endedAt: null, steps: [{ title: "Build", status: "done" }, { title: "Review", status: "in-progress" }] },
+    ],
+  });
+  const { sent, worker } = sink();
+  mirrors("gh-1");
+  await syncPhases(mirrored(), fakeIo().io, dir, false, worker);
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ a: "in-progress", b: "in-progress" });
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const tip = "b".repeat(40);
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${tip}\n` } : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(cmds.filter((x) => x.includes(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1"))).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["a"]);
+});
+
+test("phases: a file with steps reads up to the 64 KiB cap and not past it", () => {
+  const dir = join(root, "acme/web");
+  const file = (bodyLen: number) => JSON.stringify(Array.from({ length: 16 }, (_, i) => phase(`p${i}`, "todo", { body: "x".repeat(bodyLen), steps: Array.from({ length: MAX_STEPS }, (_, j) => step(`Step ${j}`, "todo")) })));
+  let len = 3000;
+  while (Buffer.byteLength(file(len + 1)) <= 64 * 1024) len++;
+  writePhases("gh-1", file(len));
+  expect(Buffer.byteLength(file(len))).toBeLessThanOrEqual(64 * 1024);
+  expect(phaseProgress(dir, "gh-1")?.items.every((p) => p.steps?.length === MAX_STEPS)).toBe(true);
+  writePhases("gh-1", file(len + 1));
+  expect(phaseProgress(dir, "gh-1")).toBeNull();
 });
 
 test("phases: created once, status synced forward only, survives restart", async () => {
@@ -213,8 +276,10 @@ test("phases: a restart in the kept clone keeps the sidecar", async () => {
   const dir = repoDir(a.cfg, "acme/web");
   writeFileSync(join(dir, "gh-1.phases.json"), '{"plan":"done"}');
   writeFileSync(join(dir, "gh-1.phase-times.json"), '{"plan":{"startedAt":1000,"endedAt":2000}}');
+  writeFileSync(join(dir, "gh-1/.tender/run/phases.json"), JSON.stringify([phase("plan", "done", { steps: [{ title: "Draft", status: "done" }] })]));
   await a.run(tr);
   expect(a.starts()).toBe(2);
+  expect(phaseProgress(dir, "gh-1")?.items[0]?.steps).toEqual([{ title: "Draft", status: "done" }]);
   expect(a.logs).toContain(`[tender] reuse ${join(dir, "gh-1")}`);
   expect(readFileSync(join(dir, "gh-1.phases.json"), "utf8")).toBe('{"plan":"done"}');
   expect(readFileSync(join(dir, "gh-1.phase-times.json"), "utf8")).toBe('{"plan":{"startedAt":1000,"endedAt":2000}}');

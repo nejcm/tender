@@ -561,8 +561,12 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
       : x.status === "in-progress"
         ? [s(P, "accent", "◐ "), s(P, "accent", x.title, { b: true })]
         : [s(P, "faint", "○ "), s(P, "dim", x.title)];
+  const checklist = items.flatMap((x) => [check(x), ...(x.steps ?? []).map((st): Line => [{ t: "  " }, ...check(x.status === "done" ? { ...st, status: "done" } : st)])]);
+  const curPhase = items.findIndex((x) => x.status !== "done");
+  const curStep = curPhase < 0 ? -1 : (items[curPhase]!.steps ?? []).findIndex((x) => x.status !== "done");
+  const curLine = items.slice(0, Math.max(0, curPhase)).reduce((at, x) => at + 1 + (x.steps?.length ?? 0), 0) + curStep + 1;
   let room = rows - 2 - strip.length;
-  const showMeta = room >= meta.length + Math.min(items.length, 3);
+  const showMeta = room >= meta.length + Math.min(checklist.length, 3);
   let shownMeta: Line[] = [];
   if (showMeta) {
     shownMeta = meta;
@@ -572,18 +576,17 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
     const urgent = [whyRow, authRow].filter((x): x is Line => !!x).slice(0, budget);
     const compact: Line = [s(P, "dim", "runtime "), s(P, "fg", dur(r.runtimeMs)), s(P, "dim", "  idle "), s(P, "fg", dur(r.idleMs)), ...(r.pr ? [s(P, "dim", "  PR "), ...pr] : [])];
     shownMeta = [...urgent];
-    if (shownMeta.length < budget && (shownMeta.length === 0 || room - shownMeta.length > Math.min(items.length, 2))) shownMeta.push(compact);
+    if (shownMeta.length < budget && ((shownMeta.length === 0 && checklist.length === items.length) || room - shownMeta.length > Math.min(checklist.length, 2))) shownMeta.push(compact);
     room -= shownMeta.length;
   }
   let list: Line[] = [];
   if (items.length && room > 0) {
-    if (items.length <= room) list = items.map(check);
+    if (checklist.length <= room) list = checklist;
     else {
       const vis = room - 1;
-      const cur = Math.max(0, items.findIndex((x) => x.status !== "done"));
-      const start = Math.max(0, Math.min(cur - 1, items.length - vis));
-      const below = items.length - start - vis;
-      list = [...items.slice(start, start + vis).map(check), [s(P, "dim", `+${items.length - vis} more${start ? ` (${start} above${below ? `, ${below} below` : ""})` : ""}`)]];
+      const start = Math.max(0, Math.min(curLine - 1, checklist.length - vis));
+      const below = checklist.length - start - vis;
+      list = [...checklist.slice(start, start + vis), [s(P, "dim", `+${checklist.length - vis} more${start ? ` (${start} above${below ? `, ${below} below` : ""})` : ""}`)]];
     }
   } else if (p && !items.length && room > 0) {
     list = [[s(P, "dim", "no phases listed — agent writes .tender/run/phases.json")]];
