@@ -55,9 +55,11 @@ export function warn(io: Pick<Io, "event" | "log">, code: WarningCode, repo: str
 /** The `invalid` callback a run-file reader calls when `<ID>.<file>` opened but did not read back. */
 export const invalidRunFile = (io: Pick<Io, "event" | "log">, repo: string, ticket: string, file: (typeof WARNINGS)["run_file.invalid"]["data"]["file"][number]) => () => warn(io, "run_file.invalid", repo, ticket, { file });
 
-/** SQL: per code, `warning` rows at or after `?1` in repo `?2` (null: every repo), distinct bound attempts, distinct unbound (identity, UTC hour), the latest. */
-export const WARNING_VOLUME =
-  "SELECT json_extract(data, '$.code') AS code, count(*) AS events, count(DISTINCT json_extract(data, '$.attempt_id')) AS attempts, count(DISTINCT iif(json_extract(data, '$.attempt_id') IS NULL, coalesce('i' || actor_id, 'h' || host) || ' ' || substr(at, 1, 13), NULL)) AS unbound, max(at) AS last FROM events WHERE kind = 'warning' AND at >= ?1 AND (?2 IS NULL OR repo = ?2) GROUP BY 1 ORDER BY 1";
+/** SQL columns over `warning` rows: `attempts`, distinct bound attempts, and `unbound`, distinct unbound (identity, UTC hour). */
+export const WARNING_COUNTS = "count(DISTINCT json_extract(data, '$.attempt_id')) AS attempts, count(DISTINCT iif(json_extract(data, '$.attempt_id') IS NULL, coalesce('i' || actor_id, 'h' || host) || ' ' || substr(at, 1, 13), NULL)) AS unbound";
+
+/** SQL: per code, `warning` rows at or after `?1` in repo `?2` (null: every repo), `WARNING_COUNTS`, the latest. */
+export const WARNING_VOLUME = `SELECT json_extract(data, '$.code') AS code, count(*) AS events, ${WARNING_COUNTS}, max(at) AS last FROM events WHERE kind = 'warning' AND at >= ?1 AND (?2 IS NULL OR repo = ?2) GROUP BY 1 ORDER BY 1`;
 
 export type WarningVolume = { code: WarningCode; events: number; attempts: number; unbound: number; last: string };
 

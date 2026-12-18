@@ -1,0 +1,301 @@
+import type { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { hubFile, memoryDb, openHubDb } from "../src/db";
+import { intake } from "../src/hub/intake-rules";
+import { counts, render, SELF_REPORT, selfReport } from "../src/hub/self-report";
+import { marker } from "../src/intake";
+import type { Config, Tracker } from "../src/types";
+import { type Warning, WARNINGS } from "../src/warnings";
+import { config, fakeIo, fakeTracker, repoFiles, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+const NOW = Date.parse("2026-06-08T12:00:00Z");
+const HOUR = 3_600_000;
+const WEEK = 7 * 24 * HOUR;
+const CODE = "run_file.invalid";
+const M = marker(SELF_REPORT, CODE);
+const URL = "https://github.com/acme/web/issues/77";
+
+type Ev = { at?: number; hoursAgo?: number; attempt?: number; actor?: number | null; host?: string; repo?: string; ticket?: string; code?: string };
+function seed(db: Database, evs: Ev[]) {
+  for (const e of evs) {
+    const data = { code: e.code ?? CODE, data: { file: "parked" }, attempt_id: e.attempt ?? null };
+    db.run("INSERT INTO events (at, host, repo, ticket, kind, data, actor_id) VALUES (?, ?, ?, ?, 'warning', ?, ?)", [new Date(e.at ?? NOW - (e.hoursAgo ?? 1) * HOUR).toISOString(), e.host ?? "secret-host", e.repo ?? "acme/hidden-repo", e.ticket ?? (e.attempt ? "gh-4242" : "-"), JSON.stringify(data), e.actor === undefined ? 1 : e.actor]);
+  }
+}
+const three = (o: Ev = {}): Ev[] => [1, 2, 3].map((attempt) => ({ attempt, ...o }));
+
+const cfgOf = (o: object = {}) => config({ hub: { intake: { enabled: [], selfReport: { repo: "acme/web", ...o } } } });
+const vis = (v: string | Error = "PRIVATE") => fakeIo((a) => (a[1] === "repo" && a[2] === "view" && a.includes("visibility") ? (v instanceof Error ? { code: 1, err: v.message } : { out: `${v}\n` }) : undefined));
+const run = (cfg: Config, io: ReturnType<typeof fakeIo>["io"], db: Database, tr: Tracker, now = NOW) => selfReport(cfg, io, db, { now, tracker: () => tr });
+const seen = (db: Database) => db.query<{ key: string; ticket_url: string | null; state: string; filed_at: string | null }, [string]>("SELECT key, ticket_url, state, filed_at FROM intake_seen WHERE rule = ? ORDER BY key").all(SELF_REPORT);
+const runRow = (db: Database) => db.query<{ ran_at: string; error: string | null }, [string]>("SELECT ran_at, error FROM intake_runs WHERE rule = ?").get(SELF_REPORT);
+const creates = (calls: string[]) => calls.filter((c) => c.startsWith("intake "));
+const found = (o: Partial<{ url: string; body: string; own: boolean }> = {}) => ({ url: URL, body: render(CODE, { score: 9, first: "2026-05-01", last: "2026-05-03" }).body, own: true, ...o });
+
+async function withCode(code: string, f: () => Promise<void>) {
+  const reg = WARNINGS as Record<string, Warning>;
+  reg[code] = { data: {}, title: "Another warning", hint: "Another hint.", trust: "trusted" };
+  try {
+    await f();
+  } finally {
+    delete reg[code];
+  }
+}
+
+test("counts: distinct attempts plus distinct unbound identity-hours at or after the window start, registry codes only", () => {
+  const db = memoryDb();
+  seed(db, [
+    ...Array.from({ length: 5 }, () => ({ attempt: 7 })),
+    { attempt: 8, hoursAgo: 2 },
+    { actor: 1, hoursAgo: 0.1 },
+    { actor: 1, hoursAgo: 0.2 },
+    { actor: null, host: "b", hoursAgo: 0.1 },
+    { actor: 1, hoursAgo: 30 },
+    { attempt: 9, at: NOW - WEEK },
+    { attempt: 10, at: NOW - WEEK - 1 },
+    { attempt: 11, code: "nope.unknown" },
+  ]);
+  expect(counts(db, new Date(NOW - WEEK).toISOString(), [])).toEqual([{ code: CODE, score: 3 + 3, first: new Date(NOW - WEEK).toISOString(), last: new Date(NOW - 0.1 * HOUR).toISOString() }]);
+  expect(counts(db, new Date(NOW - 3 * HOUR).toISOString(), ["acme/hidden-repo gh-4242"])[0]!.score).toBe(2);
+});
+
+test("below threshold files nothing; at it, one issue labelled no-automerge whose text is registry text, counts and days only", async () => {
+  const db = memoryDb();
+  const { io, logs, cmds } = vis();
+  const events: unknown[][] = [];
+  io.event = (...a) => void events.push(a);
+  const f = fakeTracker({});
+  seed(db, [...Array.from({ length: 5 }, () => ({ attempt: 1 })), { attempt: 2, at: NOW - 3 * 24 * HOUR }]);
+  await run(cfgOf(), io, db, f.tr);
+  expect(creates(f.calls)).toEqual([]);
+  expect(seen(db)).toEqual([]);
+  expect(runRow(db)).toEqual({ ran_at: new Date(NOW).toISOString(), error: null });
+  seed(db, [{ actor: 5, hoursAgo: 0.5 }]);
+  await run(cfgOf(), io, db, f.tr);
+  const { title, body } = render(CODE, { score: 3, first: new Date(NOW - 3 * 24 * HOUR).toISOString(), last: new Date(NOW - 0.5 * HOUR).toISOString() });
+  expect(title).toBe(`tender: ${WARNINGS[CODE].title}`);
+  expect(body.split("\n\n").slice(1)).toEqual([WARNINGS[CODE].hint, "Seen in 3 attempts between 2026-06-05 and 2026-06-08.", M]);
+  expect(creates(f.calls)).toEqual([`intake acme/web ${title} [no-automerge] | ${body}`]);
+  for (const leak of ["secret-host", "hidden-repo", "4242", ":00"]) expect(f.calls.join("\n")).not.toContain(leak);
+  expect(seen(db)).toEqual([{ key: CODE, ticket_url: "https://github.com/acme/web/issues/101", state: "open", filed_at: new Date(NOW).toISOString() }]);
+  expect(events).toEqual([["intake-filed", "acme/web", "gh-101", { rule: SELF_REPORT, key: CODE, labels: ["no-automerge"] }]]);
+  expect(logs).toContain("self-report: filed run_file.invalid as https://github.com/acme/web/issues/101");
+  seed(db, three({ hoursAgo: 0.2 }));
+  await run(cfgOf(), io, db, f.tr, NOW + HOUR);
+  expect(creates(f.calls)).toHaveLength(1);
+  expect(cmds.filter((c) => c.includes("visibility"))).toHaveLength(3);
+});
+
+test("maxPerRun caps new issues per run across codes, highest score first", async () => {
+  await withCode("zz.other", async () => {
+    const db = memoryDb();
+    const { io } = vis();
+    const f = fakeTracker({});
+    seed(db, [...three(), ...[1, 2, 3, 4].map((attempt) => ({ attempt: 10 + attempt, code: "zz.other" }))]);
+    await run(cfgOf(), io, db, f.tr);
+    expect(creates(f.calls).map((c) => c.split(" | ")[0])).toEqual(["intake acme/web tender: Another warning [no-automerge]"]);
+    await run(cfgOf(), io, db, f.tr);
+    expect(seen(db).map((r) => [r.key, r.state])).toEqual([[CODE, "open"], ["zz.other", "open"]]);
+    const db2 = memoryDb();
+    const f2 = fakeTracker({});
+    seed(db2, [...three(), ...[1, 2, 3].map((attempt) => ({ attempt: 10 + attempt, code: "zz.other" }))]);
+    await run(cfgOf({ maxPerRun: 2 }), io, db2, f2.tr);
+    expect(creates(f2.calls)).toHaveLength(2);
+  });
+});
+
+test("a create that fails after its intent is written is never sent again: a lagging search logs it unresolved, a later own match adopts it", async () => {
+  const db = memoryDb();
+  const { io, logs } = vis();
+  const f = fakeTracker({});
+  let sent = 0;
+  const lost: Tracker = { ...f.tr, fileTicket: async (_t, _ti, _b, _l, go) => (go?.(), sent++, Promise.reject(new Error("gh: timed out"))) };
+  seed(db, three());
+  await run(cfgOf(), io, db, lost);
+  expect(sent).toBe(1);
+  expect(seen(db)).toEqual([{ key: CODE, ticket_url: null, state: "filing", filed_at: new Date(NOW).toISOString() }]);
+  expect(runRow(db)!.error).toBe("run_file.invalid: gh: timed out");
+  await run(cfgOf(), io, db, lost, NOW + 24 * HOUR);
+  expect(sent).toBe(1);
+  expect(logs).toContain("self-report: run_file.invalid unresolved since 2026-06-08: no issue carries its marker yet, so nothing is filed");
+  const other = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
+  await run(cfgOf(), io, db, { ...other.tr, fileTicket: lost.fileTicket }, NOW + 25 * HOUR);
+  expect(seen(db)[0]!.state).toBe("filing");
+  const own = fakeTracker({ markerTickets: { [M]: [found()] } });
+  await run(cfgOf(), io, db, { ...own.tr, fileTicket: lost.fileTicket }, NOW + 26 * HOUR);
+  expect(sent).toBe(1);
+  expect(seen(db)).toEqual([{ key: CODE, ticket_url: URL, state: "open", filed_at: new Date(NOW).toISOString() }]);
+  expect(runRow(db)!.error).toBeNull();
+});
+
+test("an unresolved filing is searched every run, also once its events left the window, and adopting it guards its ticket at once", async () => {
+  const db = memoryDb();
+  const { io, logs } = vis();
+  const f = fakeTracker({});
+  const lost: Tracker = { ...f.tr, fileTicket: async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("gh: timed out"))) };
+  seed(db, [{ attempt: 1, at: NOW - WEEK + 5 * 60_000 }, { attempt: 2, hoursAgo: 1 }, { attempt: 3, hoursAgo: 0.5 }]);
+  await run(cfgOf(), io, db, lost);
+  expect(seen(db)[0]!.state).toBe("filing");
+  await run(cfgOf(), io, db, lost, NOW + 15 * 60_000);
+  expect(logs.at(-1)).toBe("self-report: run_file.invalid unresolved since 2026-06-08: no issue carries its marker yet, so nothing is filed");
+  const other = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
+  await run(cfgOf(), io, db, { ...other.tr, fileTicket: lost.fileTicket }, NOW + 30 * 60_000);
+  expect(logs.at(-1)).toBe(`self-report: run_file.invalid unresolved since 2026-06-08: ${URL} carries its marker but tender's GitHub user did not file it, so nothing is filed`);
+  await withCode("zz.other", async () => {
+    seed(db, three({ repo: "acme/web", ticket: "gh-77", hoursAgo: 0.1, code: "zz.other" }));
+    const own = fakeTracker({ markerTickets: { [M]: [found()] } });
+    await run(cfgOf(), io, db, own.tr, NOW + HOUR);
+    expect(seen(db)).toEqual([{ key: CODE, ticket_url: URL, state: "open", filed_at: new Date(NOW).toISOString() }]);
+    expect(creates(own.calls)).toEqual([]);
+    expect(runRow(db)!.error).toBeNull();
+  });
+});
+
+test("a create that fails before its intent leaves no row and is retried", async () => {
+  const db = memoryDb();
+  const { io } = vis();
+  const f = fakeTracker({});
+  let tries = 0;
+  const flaky: Tracker = { ...f.tr, fileTicket: (t, ti, b, l, go) => (++tries === 1 ? Promise.reject(new Error("label no-automerge: HTTP 403")) : f.tr.fileTicket(t, ti, b, l, go)) };
+  seed(db, three());
+  await run(cfgOf(), io, db, flaky);
+  expect(seen(db)).toEqual([]);
+  expect(runRow(db)!.error).toContain("HTTP 403");
+  await run(cfgOf(), io, db, flaky);
+  expect(creates(f.calls)).toHaveLength(1);
+  expect(seen(db)[0]!.state).toBe("open");
+});
+
+test("an existing marker issue: tender's own with its exact text is adopted; another author's, edited text or two matches are quarantined", async () => {
+  const cases: [string, ReturnType<typeof found>[], string][] = [
+    ["own", [found({ body: found().body.replace(/\n/g, "\r\n") })], "open"],
+    ["other author", [found({ own: false })], "quarantined"],
+    ["edited hint", [found({ body: found().body.replace("opened but", "opened and") })], "quarantined"],
+    ["edited stats", [found({ body: found().body.replace("Seen in 9 attempts", "Seen in 9 attempts or more") })], "quarantined"],
+    ["two", [found(), found({ url: "https://github.com/acme/web/issues/78" })], "quarantined"],
+  ];
+  for (const [what, list, state] of cases) {
+    const db = memoryDb();
+    const { io, logs } = vis();
+    const f = fakeTracker({ markerTickets: { [M]: list } });
+    seed(db, three());
+    await run(cfgOf(), io, db, f.tr);
+    expect([what, seen(db).map((r) => r.state)]).toEqual([what, [state]]);
+    expect([what, creates(f.calls)]).toEqual([what, []]);
+    if (state === "quarantined") expect(logs.some((l) => l.startsWith("self-report: quarantined run_file.invalid: "))).toBe(true);
+    await run(cfgOf(), io, db, fakeTracker({}).tr, NOW + HOUR);
+    expect(seen(db).map((r) => r.state)).toEqual([state]);
+  }
+});
+
+test("fails closed: no or two GitHub sources, a repo not in repos, PUBLIC or INTERNAL without public, unknown visibility; each says why on the run row", async () => {
+  const two = cfgOf();
+  two.sources = [two.sources[0]!, { ...two.sources[0]!, name: "web2" }];
+  const none = cfgOf();
+  none.sources = [];
+  const away = cfgOf();
+  away.intake!.selfReport!.repo = "acme/api";
+  const owned = cfgOf();
+  owned.sources[0]!.readyLabel = "no-automerge";
+  const unsearchable = cfgOf({ public: true });
+  const cases: [Config, string | Error, string, ((tr: Tracker) => Tracker)?][] = [
+    [owned, "PRIVATE", "nothing filed: no-automerge is one of web's own labels"],
+    [unsearchable, "PRIVATE", "nothing filed: web cannot file self-reports", (tr) => ({ ...tr, markerTickets: undefined })],
+    [unsearchable, "PRIVATE", "nothing filed: web cannot file self-reports", (tr) => ({ ...tr, fileTicket: undefined })],
+    [none, "PRIVATE", "nothing filed: 0 github sources in hub.sources, need exactly one"],
+    [two, "PRIVATE", "nothing filed: 2 github sources in hub.sources, need exactly one"],
+    [away, "PRIVATE", "nothing filed: acme/api is not in repos"],
+    [cfgOf(), "PUBLIC", "nothing filed: acme/web is PUBLIC; hub.intake.selfReport.public must be true to file there"],
+    [cfgOf(), "INTERNAL", "nothing filed: acme/web is INTERNAL; hub.intake.selfReport.public must be true to file there"],
+    [cfgOf({ public: true }), "", "nothing filed: acme/web is of unknown visibility"],
+    [cfgOf({ public: true }), "SECRET", "nothing filed: acme/web is of unknown visibility"],
+    [cfgOf({ public: true }), new Error("HTTP 404"), "nothing filed: acme/web is of unknown visibility: "],
+  ];
+  for (const [cfg, v, why, strip = (tr: Tracker) => tr] of cases) {
+    const db = memoryDb();
+    const { io, logs } = vis(v);
+    const f = fakeTracker({});
+    seed(db, three());
+    await run(cfg, io, db, strip(f.tr));
+    expect(runRow(db)!.error).toStartWith(why);
+    expect(logs.some((l) => l.startsWith(`self-report: ${why}`))).toBe(true);
+    expect(f.calls).toEqual([]);
+    expect(seen(db)).toEqual([]);
+  }
+  for (const v of ["PUBLIC", "INTERNAL"]) {
+    const db = memoryDb();
+    const f = fakeTracker({});
+    seed(db, three());
+    await run(cfgOf({ public: true }), vis(v).io, db, f.tr);
+    expect(creates(f.calls)).toHaveLength(1);
+  }
+});
+
+test("warnings on a self-report's own ticket do not count toward any code", async () => {
+  const db = memoryDb();
+  db.run("INSERT INTO intake_seen (rule, key, ticket_url, state) VALUES (?, 'zz.gone', 'https://github.com/acme/web/issues/55', 'open')", [SELF_REPORT]);
+  db.run("INSERT INTO external_refs (task_id, system, kind, external_id, role, linked_at) VALUES (9, 'github', 'ticket', 'acme/web#55', 'origin', 0)");
+  seed(db, [{ attempt: 1, repo: "acme/web", ticket: "gh-55" }, { attempt: 2, repo: "acme/web", ticket: "gh-55" }, { attempt: 3, repo: "acme/web", ticket: "T-9" }]);
+  const f = fakeTracker({});
+  await run(cfgOf(), vis().io, db, f.tr);
+  expect(creates(f.calls)).toEqual([]);
+  seed(db, three({ repo: "acme/web", ticket: "gh-56" }));
+  await run(cfgOf(), vis().io, db, f.tr);
+  expect(creates(f.calls)).toHaveLength(1);
+});
+
+test("tender intake: without selfReport nothing of it runs; `tender:self-report` runs only it; a named repo rule skips it", async () => {
+  const seedFile = (cfg: Config) => {
+    const db = openHubDb(hubFile(cfg));
+    seed(db, three());
+    db.close();
+  };
+  const off = config({ hub: { intake: { enabled: [] } } });
+  seedFile(off);
+  const a = vis();
+  const fa = fakeTracker({});
+  await intake(off, a.io, { now: NOW, tracker: () => fa.tr });
+  expect(a.logs.filter((l) => l.includes("self-report"))).toEqual([]);
+  expect(a.cmds.filter((c) => c.startsWith("gh "))).toEqual([]);
+  expect(fa.calls).toEqual([]);
+  await intake(off, a.io, { now: NOW, only: SELF_REPORT, tracker: () => fa.tr });
+  expect(a.logs.at(-1)).toBe(`intake: ${SELF_REPORT} is not enabled in tender.json`);
+
+  repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+  const on = config({ hub: { intake: { enabled: ["acme/web:errs"], selfReport: { repo: "acme/web" } } } });
+  const b = vis();
+  const fb = fakeTracker({});
+  await intake(on, b.io, { now: NOW, only: "errs", tracker: () => fb.tr });
+  expect(b.logs.filter((l) => l.includes("self-report"))).toEqual([]);
+  expect(b.logs).toContain("intake acme/web:errs: scheduled T-1");
+  const c = vis();
+  await intake(on, c.io, { now: NOW, only: SELF_REPORT, tracker: () => fb.tr });
+  expect(c.logs.filter((l) => l.startsWith("intake acme/web:errs"))).toEqual([]);
+  expect(creates(fb.calls)).toHaveLength(1);
+});
+
+test("a dry run reads the store file and the tracker, writes and sends nothing; with no store it says so", async () => {
+  const cfg = cfgOf();
+  const dry = fakeIo((a) => (a[1] === "repo" && a[2] === "view" && a.includes("visibility") ? { out: "PRIVATE\n" } : undefined), true);
+  const f = fakeTracker({});
+  await intake(cfg, dry.io, { now: NOW, tracker: () => f.tr });
+  expect(dry.logs).toContain("dry: self-report: no store");
+  const db = openHubDb(hubFile(cfg));
+  seed(db, three());
+  db.close();
+  await intake(cfg, dry.io, { now: NOW, tracker: () => f.tr });
+  expect(dry.logs).toContain("dry: self-report: would file run_file.invalid (3 attempts)");
+  expect(f.calls).toEqual([]);
+  const adopt = fakeTracker({ markerTickets: { [M]: [found()] } });
+  await intake(cfg, dry.io, { now: NOW, only: SELF_REPORT, tracker: () => adopt.tr });
+  expect(dry.logs).toContain(`dry: self-report: would adopt run_file.invalid as ${URL}`);
+  const foreign = fakeTracker({ markerTickets: { [M]: [found({ own: false })] } });
+  await intake(cfg, dry.io, { now: NOW, only: SELF_REPORT, tracker: () => foreign.tr });
+  expect(dry.logs.at(-1)).toStartWith("dry: self-report: would quarantine run_file.invalid: ");
+  const after = openHubDb(hubFile(cfg));
+  expect(seen(after)).toEqual([]);
+  expect(runRow(after)).toBeNull();
+  after.close();
+});

@@ -148,8 +148,23 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       go?.();
       return (await write(io, ["gh", "api", "-X", "POST", `repos/${from.repo}/issues`, "-f", `title=${title}`, "-f", `body=${body}`, ...labels.flatMap((x) => ["-f", `labels[]=${x}`]), "--jq", ".html_url"])).trim();
     },
-    async fileTicket(target, title, body, labels) {
+    async fileTicket(target, title, body, labels, go) {
+      if (go) {
+        for (const x of labels)
+          if (!io.dry && (await io.run(["gh", "api", `repos/${target.repo}/labels/${encodeURIComponent(x)}`])).code !== 0)
+            await write(io, ["gh", "label", "create", "--repo", target.repo, "--", x]).catch((e) => {
+              if (!/already exists/.test(e.message)) throw e;
+            });
+        go();
+      }
       return withLabels(target.repo, labels, async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim());
+    },
+    async markerTickets(target, marker) {
+      const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body,author"]));
+      const exact = found.filter((i) => typeof i.body === "string" && typeof i.url === "string" && hasMarker(i.body, marker));
+      if (!exact.length && found.length >= 100) throw new Error(`gh issue list: 100 issues mention ${marker}, none exactly; cannot rule out a duplicate`);
+      const me = exact.length ? await viewer() : "";
+      return exact.map((i) => ({ url: i.url, body: i.body, own: String(i.author?.login ?? "").toLowerCase() === me }));
     },
     async findMarker(target, marker) {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));

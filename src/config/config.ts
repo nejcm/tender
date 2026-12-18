@@ -373,9 +373,19 @@ export function parseConfig(raw: any, base: string): Config {
     const by = Map.groupBy(sources.filter((s) => s.tracker === system), (s) => adapter(system)!.keyPrefix!(s));
     for (const [key, on] of by) check(on.length === 1, `hub.sources: ${on.map((s) => s.name).join(", ")} all own ${system} key ${key}; hub refs carry no workspace, so give each a project of its own key`);
   }
-  const intake = shaped(hub?.intake, "hub.intake", ["enabled"]);
+  const intake = shaped(hub?.intake, "hub.intake", ["enabled", "selfReport"]);
   if (obj(intake)) {
     check(Array.isArray(intake.enabled) && intake.enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
+  }
+  const rawSelf = shaped(intake?.selfReport, "hub.intake.selfReport", ["repo", "threshold", "window", "maxPerRun", "public"]);
+  const selfReport = rawSelf && { repo: rawSelf.repo, threshold: or(rawSelf.threshold, 3), window: or(rawSelf.window, "7d"), maxPerRun: or(rawSelf.maxPerRun, 1), public: rawSelf.public === true };
+  if (selfReport) {
+    const span = /^([1-9]\d{0,3})([dh])$/.exec(typeof selfReport.window === "string" ? selfReport.window : "");
+    check(typeof selfReport.repo === "string" && keys.includes(selfReport.repo), `hub.intake.selfReport.repo: "owner/name" of a GitHub repo in repos`);
+    check(Number.isInteger(selfReport.threshold) && selfReport.threshold >= 1 && selfReport.threshold <= 100, "hub.intake.selfReport.threshold: integer 1-100");
+    check(span && Number(span[1]) <= (span[2] === "d" ? 30 : 720), `hub.intake.selfReport.window: "<n>d" or "<n>h", at most 30d`);
+    check(Number.isInteger(selfReport.maxPerRun) && selfReport.maxPerRun >= 1 && selfReport.maxPerRun <= 10, "hub.intake.selfReport.maxPerRun: integer 1-10");
+    check(rawSelf!.public === undefined || typeof rawSelf!.public === "boolean", "hub.intake.selfReport.public: true or false");
   }
   const rawJudge = shaped(hub?.judge, "hub.judge", ["agent", "model", "maxPerRun", "guardrails"]);
   const judge = rawJudge === undefined ? undefined : { agent: rawJudge.agent, model: rawJudge.model, maxPerRun: or(rawJudge.maxPerRun, 10), ...(rawJudge.guardrails === true && { guardrails: true as const }) };
@@ -419,7 +429,7 @@ export function parseConfig(raw: any, base: string): Config {
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
-  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
+  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, ...(selfReport && { selfReport }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...(obj(auth) && { agentAuth: auth }),

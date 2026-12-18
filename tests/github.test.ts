@@ -251,6 +251,29 @@ test("github adapter: intake files with labels, finds a marker only in a body th
   await expect(github(gh(), many.io, ["acme/web"]).findMarker({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
 });
 
+test("github adapter: markerTickets lists exact-line matches with authorship by the gh login; fileTicket runs go after the labels exist", async () => {
+  const m = "tender-intake: tender:self-report:run_file.invalid";
+  const found = [{ url: "https://github.com/acme/web/issues/1", body: `quoted ${m} inline`, author: { login: "Tender" } }, { url: "https://github.com/acme/web/issues/2", body: `x\n${m}`, author: { login: "Tender" } }, { url: "https://github.com/acme/web/issues/3", body: `${m}\n`, author: { login: "mallory" } }];
+  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(found) } : a[1] === "api" && a[2] === "user" ? { out: "tender\n" } : undefined));
+  const tr = github(gh(), io, ["acme/web"]);
+  expect(await tr.markerTickets!({ repo: "acme/web" }, m)).toEqual([
+    { url: "https://github.com/acme/web/issues/2", body: `x\n${m}`, own: true },
+    { url: "https://github.com/acme/web/issues/3", body: `${m}\n`, own: false },
+  ]);
+  expect(cmds[0]).toBe(`gh issue list --repo acme/web --state all --limit 100 --search "${m}" in:body --json url,body,author`);
+  const many = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ url: `u${i}`, body: `${m}${i}` }))) } : undefined));
+  await expect(github(gh(), many.io, ["acme/web"]).markerTickets!({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
+  const order: string[] = [];
+  const labels = fakeIo((a) => (order.push(a.slice(0, 3).join(" ")), a[1] === "api" && a[2] === "repos/acme/web/labels/no-automerge" ? { code: 1, err: "HTTP 404" } : a[2] === "create" ? { out: "https://github.com/acme/web/issues/7\n" } : undefined));
+  expect(await github(gh(), labels.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["no-automerge"], () => void order.push("go"))).toBe("https://github.com/acme/web/issues/7");
+  expect(order).toEqual(["gh api repos/acme/web/labels/no-automerge", "gh label create", "go", "gh issue create"]);
+  let went = false;
+  const denied = fakeIo((a) => (a[1] === "api" ? { code: 1, err: "HTTP 404" } : a[1] === "label" ? { code: 1, err: "HTTP 403: Must have admin rights" } : undefined));
+  await expect(github(gh(), denied.io, ["acme/web"]).fileTicket({ repo: "acme/web" }, "T", "B", ["no-automerge"], () => void (went = true))).rejects.toThrow("403");
+  expect(went).toBe(false);
+  expect(denied.cmds.some((c) => c.startsWith("gh issue create"))).toBe(false);
+});
+
 test("findPr skips fork PRs and PRs merged before the run started", async () => {
   const pr = (n: number, state: string, o: object = {}) => ({ url: `https://github.com/acme/web/pull/${n}`, state, ...o });
   const prs = [pr(3, "OPEN", { isCrossRepository: true }), pr(2, "MERGED", { mergedAt: new Date(Date.now() - 86_400_000).toISOString() }), pr(1, "MERGED", { mergedAt: new Date(Date.now() - 86_400_000).toISOString() })];

@@ -237,7 +237,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | rule] [--dry-run]
+  intake [owner/repo:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
