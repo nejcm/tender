@@ -322,7 +322,7 @@ test("stats without --by type: output unchanged, no byType", async () => {
   });
   const plain = await s.go();
   const typed = await s.go(undefined, true);
-  expect(Object.keys(plain.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck"]);
+  expect(Object.keys(plain.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck", "warnings"]);
   const { byType, ...rest } = typed.repos[0]!;
   expect(byType).toHaveLength(2);
   expect(JSON.stringify({ ...typed, repos: [rest] }, null, 2)).toBe(JSON.stringify(plain, null, 2));
@@ -347,7 +347,7 @@ test("stats --json shape, the table and its recommendation line", async () => {
   const s = setup(list);
   const r = await s.go();
   expect(Object.keys(r)).toEqual(["host", "days", "since", "limit", "shadowAssumes", "repos", "recommendations"]);
-  expect(Object.keys(r.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck"]);
+  expect(Object.keys(r.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck", "warnings"]);
   expect(r.recommendations).toEqual([`acme/web docs/**: ${MIN_MERGED} merged, 0 reverts → consider \`all\` (now \`intelligent\`): thresholds met, but the sample cannot show how large changes, edited tests and unassessed medium changes fare, which \`all\` also merges`]);
   expect(statsTable(r)).toEndWith(`Note: ${r.shadowAssumes}.`);
   expect(JSON.parse(JSON.stringify(r))).toMatchObject({ host: "box", days: 90, limit: LIMIT, repos: [{ repo: "acme/web", paths: [{ path: "docs/**", mode: "intelligent", merged: MIN_MERGED, recommend: "all" }] }] });

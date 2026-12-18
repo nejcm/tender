@@ -7,9 +7,11 @@ import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
+import { type WarningVolume, warningVolume, WARNINGS } from "../warnings";
 import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
 
 const TICK = 15 * 60_000;
+const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
 /** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
@@ -144,6 +146,24 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   };
 }
 
+export type Warnings = { rows: WarningVolume[]; problem?: string };
+
+/** The last 7 days' `warning` volume per code from the hub's store, read-only; needs no `intake` in tender.json. */
+export function warningInfo(cfg: Config, now = Date.now()): Warnings {
+  const file = hubFile(cfg);
+  if (!existsSync(file)) return { rows: [] };
+  try {
+    const db = new Database(file, { readonly: true });
+    try {
+      return { rows: isStore(db, SCHEMA, file) ? warningVolume(db, new Date(now - WARNING_DAYS * 86_400_000).toISOString()) : [] };
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    return { rows: [], problem: `${basename(file)} unreadable: ${clean((e as Error).message)}` };
+  }
+}
+
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 const ago = (t: number | undefined, now: number) => (t === undefined ? "never" : `${when(t, now)} (${dur(Math.max(0, now - t))} ago)`);
 
@@ -242,8 +262,18 @@ export const ruleError = (info: IntakeInfo | undefined, sel: number) => {
 /** The selected rule's id while it has an error. */
 export const errorOf = (info: IntakeInfo | undefined, sel: number) => (ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : undefined);
 
-/** The intake view (`i`): globals, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
-export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number): { lines: Line[]; maxBack: number } {
+function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
+  const lines = (tone: Parameters<typeof sp>[1], t: string) => wrap(t, Math.max(1, n - 1)).map((l) => [sp(P, tone, ` ${l}`)]);
+  if (w.problem) return lines("bad", w.problem);
+  if (!w.rows.length) return lines("dim", `warnings: none in the last ${WARNING_DAYS} days`);
+  return w.rows.flatMap((r) => [
+    ...lines("warn", `warning: ${WARNINGS[r.code].title} · ${r.events} events, ${r.attempts} attempts, ${r.unbound} unbound · last ${ago(Date.parse(r.last), now)}`),
+    ...lines("dim", WARNINGS[r.code].hint),
+  ]);
+}
+
+/** The intake view (`i`): globals, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
+export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
   const bg = { bg: P.head };
   const mark: Span = P.mono ? { t: " intake ", b: true, r: true } : { t: " intake ", fg: P.ink, bg: P.accent, b: true };
@@ -258,6 +288,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     body.push(
       [sp(P, "dim", " no intake in tender.json")],
       ...wrap("add hub.intake.enabled in tender.json and run tender service intake (or tender intake); press i/esc to go back", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)]),
+      ...(warnings ? [[], ...warningLines(warnings, now, n, P)] : []),
     );
   else {
     const timer: Line = info.timer === "ok" ? [sp(P, "ok", `timer ok · ${ago(info.beat, now)} `, bg)] : [sp(P, "warn", info.timer === "late" ? `timer late · last ${ago(info.beat, now)} ` : "timer not running ", { ...bg, b: true })];
@@ -269,6 +300,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
       [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
       ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
       ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
+      ...(warnings && !(info.problem && warnings.problem) ? warningLines(warnings, now, n, P) : []),
       [],
     ];
     const cols = columns(info, n, now);
