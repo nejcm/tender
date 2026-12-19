@@ -451,23 +451,15 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
         "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts, done_at = COALESCE(excluded.done_at, intake_seen.done_at)",
         id, f.key, url, iso, iso, state, JSON.stringify(f.facts), doneAt,
       );
-    let hits: Awaited<ReturnType<typeof markerLookup>>;
-    try {
-      hits = await markerLookup(tr, target, m);
-    } catch (e) {
-      io.log(`intake ${id}: ${f.key}: ${(e as Error).message}`);
+    const failLookup = (e: Error): never => {
+      io.log(`intake ${id}: ${f.key}: ${e.message}`);
       throw new Error(`marker lookup failed for ${f.key}`);
-    }
+    };
+    const hits = await markerLookup(tr, target, m).catch(failLookup);
     if (hits.length) {
       const match = markerMatch(hits, target.repo, s);
       if ("hit" in match) {
-        let adopted: Awaited<ReturnType<typeof adoptedState>>;
-        try {
-          adopted = await adoptedState(io, tr, match.ticket, target.repo, rule, iso);
-        } catch (e) {
-          io.log(`intake ${id}: ${f.key}: ${(e as Error).message}`);
-          throw new Error(`marker lookup failed for ${f.key}`);
-        }
+        const adopted = await adoptedState(io, tr, match.ticket, target.repo, rule, iso).catch(failLookup);
         io.log(`intake ${id}: ${f.key} already filed as ${clean(match.hit.url)}`);
         upsert(match.hit.url, adopted.state, adopted.doneAt);
         if (adopted.state === "open") task(match.ticket);
