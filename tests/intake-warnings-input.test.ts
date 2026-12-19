@@ -6,6 +6,7 @@ import { parseRepoConfig } from "../src/config/repo-config";
 import { hubFile, openHubDb } from "../src/db";
 import { intake, ticketId } from "../src/hub/intake-rules";
 import { record } from "../src/hub/runs";
+import { parseCollect } from "../src/intake-protocol";
 import { INTAKE_KIND } from "../src/protocol";
 import { runOperatorRule } from "../src/session/intake";
 import type { Config } from "../src/types";
@@ -221,3 +222,15 @@ for (const sandbox of ["none", "nono"] as const)
     expect("findings" in res, "error" in res ? res.error : "").toBe(true);
     if ("findings" in res) expect(res.findings[0]!.facts).toEqual({ n: 2, code: "run_file.invalid" });
   });
+
+test("the docs/intake.md warnings example emits a collect-valid key for every registry code", () => {
+  const snippet = readFileSync(join(import.meta.dir, "../docs/intake.md"), "utf8").split("## Building on warnings")[1]!.match(/```ts\n([\s\S]*?)```/)![1]!;
+  const codes = { ...Object.fromEntries(Object.entries(WARNINGS).map(([c, w]) => [c, { title: w.title, hint: w.hint }])), "odd code_with spaces!": { title: "t", hint: "h" } };
+  const at = new Date().toISOString();
+  const occurrences = Object.keys(codes).flatMap((code) => [1, 2, 3].map((attempt_id) => ({ code, at, attempt_id })));
+  writeFileSync(join(root, "warnings.json"), JSON.stringify({ since: at, codes, occurrences }));
+  writeFileSync(join(root, "example.ts"), snippet);
+  const out = Bun.spawnSync(["bun", "--no-env-file", join(root, "example.ts")], { env: { ...process.env, TENDER_WARNINGS: join(root, "warnings.json") } });
+  expect(out.exitCode, out.stderr.toString()).toBe(0);
+  expect(parseCollect(out.stdout.toString()).map((f) => f.title)).toEqual(Object.values(codes).map((c) => `tender: ${c.title}`));
+});

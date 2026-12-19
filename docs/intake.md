@@ -343,7 +343,7 @@ const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
 const attempts = new Map<string, Set<number>>();
 for (const o of snap.occurrences) if (o.at >= since && o.attempt_id !== null) attempts.set(o.code, (attempts.get(o.code) ?? new Set()).add(o.attempt_id));
 for (const [code, seen] of attempts)
-  if (seen.size >= 3) console.log(JSON.stringify({ key: code, title: `tender: ${snap.codes[code].title}`, body: `${snap.codes[code].hint}\n\nSeen in ${seen.size} attempts in 7 days.` }));
+  if (seen.size >= 3) console.log(JSON.stringify({ key: code.replace(/[^A-Za-z0-9.:\/-]/g, "-"), title: `tender: ${snap.codes[code].title}`, body: `${snap.codes[code].hint}\n\nSeen in ${seen.size} attempts in 7 days.` }));
 ```
 
 ## Self-report
