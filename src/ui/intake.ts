@@ -280,8 +280,11 @@ export const ruleError = (info: IntakeInfo | undefined, sel: number) => {
   return r && (r.error ?? (r.enabled ? r.problem : undefined));
 };
 
-/** The selected rule's id while it has an error. */
-export const errorOf = (info: IntakeInfo | undefined, sel: number) => (ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : undefined);
+const hasFilings = (info: IntakeInfo | undefined) => !!((info?.selfReport?.filings.length ?? 0) + (info?.filings?.length ?? 0));
+
+/** The selected rule's id while it has an error, else `"filings"` while any unresolved or quarantined filing is open. */
+export const errorOf = (info: IntakeInfo | undefined, sel: number) =>
+  ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : hasFilings(info) ? "filings" : undefined;
 
 function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
   const lines = (tone: Parameters<typeof sp>[1], t: string) => wrap(t, Math.max(1, n - 1)).map((l) => [sp(P, tone, ` ${l}`)]);
@@ -293,22 +296,29 @@ function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
   ]);
 }
 
-function selfReportLines(sr: NonNullable<IntakeInfo["selfReport"]>, now: number, P: Palette): Line[] {
+function selfReportHead(sr: NonNullable<IntakeInfo["selfReport"]>, now: number, P: Palette): Line[] {
   return [
     [sp(P, "dim", " self-report "), sp(P, "fg", `${clean(sr.repo, 120)} · threshold ${sr.threshold}/${sr.window} · last run ${ago(sr.ranAt, now)}`)],
     ...(sr.error ? [[sp(P, "bad", ` self-report: ${clean(sr.error, 300)}`)]] : []),
-    ...sr.filings.map((f) => [sp(P, "warn", f.state === "filing" ? ` unresolved: ${WARNINGS[f.code].title}${f.since ? ` · since ${f.since}` : ""}` : ` quarantined: ${WARNINGS[f.code].title}`)]),
   ];
 }
 
-function filingLines(filings: RuleFiling[], P: Palette): Line[] {
-  return filings.map((f) => {
+function filingTexts(info: IntakeInfo) {
+  const sr = (info.selfReport?.filings ?? []).map((f) => ({ state: f.state, text: f.state === "filing" ? `unresolved: ${WARNINGS[f.code].title}${f.since ? ` · since ${f.since}` : ""}` : `quarantined: ${WARNINGS[f.code].title}` }));
+  const rules = (info.filings ?? []).map((f) => {
     const id = `${clean(f.rule, 120)}:${clean(f.key, 128)}`;
-    return [sp(P, "warn", f.state === "filing" ? ` unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : ` quarantined: ${id}`)];
+    return { state: f.state, text: f.state === "filing" ? `unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : `quarantined: ${id}` };
   });
+  return { sr, rules, all: [...sr, ...rules] };
 }
 
-/** The intake view (`i`): globals, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
+function filingSummary(items: { state: "filing" | "quarantined" }[]) {
+  const unresolved = items.filter((x) => x.state === "filing").length;
+  const quarantined = items.length - unresolved;
+  return `filings: ${[unresolved && `${unresolved} unresolved`, quarantined && `${quarantined} quarantined`].filter(Boolean).join(", ")} (⏎ to view)`;
+}
+
+/** The intake view (`i`): globals, unresolved/quarantined filings, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the full error and filings scrolled by that many lines; every line exactly `n` columns. */
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
   const bg = { bg: P.head };
@@ -331,35 +341,45 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     const width = (l: Line) => Bun.stringWidth(l.map((x) => x.t).join(""));
     top = width([mark, ...timer]) < n ? spread([mark], timer, n, bg) : [mark, ...timer.map((x) => ({ ...x, t: ` ${x.t.split(" · ")[0]!.trim()} ` }))];
     const j = info.judge;
-    const pre: Line[] = [
-      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
-      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
-      ...(info.selfReport ? selfReportLines(info.selfReport, now, P) : []),
-      ...filingLines(info.filings ?? [], P),
+    const fs = filingTexts(info);
+    const summaryText = fs.all.length ? filingSummary(fs.all) : "";
+    const summaryLine: Line = summaryText ? [sp(P, "warn", ` ${summaryText}`)] : [];
+    const preTail: Line[] = [
       ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
       ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
       ...(warnings && !(info.problem && warnings.problem) ? warningLines(warnings, now, n, P) : []),
       [],
     ];
+    const preHead: Line[] = [
+      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
+      ...(info.selfReport ? selfReportHead(info.selfReport, now, P) : []),
+    ];
+    const pre: Line[] = [...preHead, ...fs.all.map((f) => [sp(P, "warn", ` ${f.text}`)]), ...preTail];
+    const preCompact: Line[] = [...preHead, ...(summaryLine.length ? [summaryLine] : []), ...preTail];
     const cols = columns(info, n, now);
     const cells = (texts: string[], st: Omit<Span, "t">, tone: (i: number) => Parameters<typeof sp>[1], lead: Span = sp(P, "fg", " ", st)) => [lead, ...texts.flatMap((t, i) => [...clip([sp(P, tone(i), clean(t, 300), st)], cols[i]!.w, st), sp(P, "fg", " ", st)])];
     sel = Math.max(0, Math.min(sel, info.rules.length - 1));
     const r = info.rules[sel];
     const why = ruleError(info, sel);
     const full = why ? wrap(clean(`${r!.name}: ${why}`, 400), Math.max(1, n - 2)).map((t) => [sp(P, "warn", ` ${t}`)]) : [];
-    if (detail !== undefined && full.length) {
-      maxBack = Math.max(0, full.length - bodyH);
+    const filingDetail = fs.all.flatMap((f) => wrap(f.text, Math.max(1, n - 2)).map((t) => [sp(P, "warn", ` ${t}`)]));
+    const detailLines = [...full, ...(full.length && filingDetail.length ? [[]] : []), ...filingDetail];
+    if (detail !== undefined && detailLines.length) {
+      maxBack = Math.max(0, detailLines.length - bodyH);
       const at = Math.min(detail, maxBack);
-      body = full.slice(at, at + bodyH);
-      hints = [k("j/k", `scroll ${at + 1}-${Math.min(full.length, at + bodyH)}/${full.length}`, 1), k("⏎/esc", "close", 1), k("?", "help", 1), k("q", "quit", 1)];
+      body = detailLines.slice(at, at + bodyH);
+      hints = [k("j/k", `scroll ${at + 1}-${Math.min(detailLines.length, at + bodyH)}/${detailLines.length}`, 1), k("⏎/esc", "close", 1), k("?", "help", 1), k("q", "quit", 1)];
     } else {
-      // The globals give way first, then the rows, to the selected rule's error.
+      // The globals give way first (collapsing filing lines to a count before dropping globals), then the rows, to the selected rule's error.
       const fitsWith = (lead: number) => bodyH - lead - 1 - 1 - 1 >= full.length;
-      const lead = bodyH >= pre.length + 2 && (!full.length || fitsWith(pre.length)) ? pre : [];
-      if (!lead.length && info.problem && !msg) msg = info.problem;
+      const fits = (ls: Line[]) => bodyH >= ls.length + 2 && (!full.length || fitsWith(ls.length));
+      const lead = fits(pre) ? pre : fs.all.length && fits(preCompact) ? preCompact : fs.all.length && fits([summaryLine]) ? [summaryLine] : [];
+      const overflowed = fs.all.length > 0 && lead !== pre;
+      if (!msg) msg = info.problem && lead !== pre && lead !== preCompact ? info.problem : !lead.length ? summaryText : "";
       const room = bodyH - lead.length - 1;
       const shown = full.slice(0, Math.max(0, room - 2));
-      if (full.length) hints = [k("⏎", "full error", 1), k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
+      if (full.length || fs.all.length) hints = [k("⏎", full.length ? (overflowed ? "error/filings" : "full error") : "filings", 1), k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
       const vis = Math.max(1, room - (shown.length ? shown.length + 1 : 0));
       if (r && cols[0]!.cell(r).trimEnd() !== r.id) {
         const coreW = hints.filter((x) => x.prio === 1).reduce((a, x) => a + x.line.reduce((b, s) => b + Bun.stringWidth(s.t), 0), 0);

@@ -874,7 +874,6 @@ test("filing safety: a create that fails after go is never sent again across ret
   expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
   expect(runRow()).toMatchObject({ task_id: 1, error: "gh: timed out", filed: 1 });
 
-  // Restart with a fresh tracker whose search still lags: a is not created again, b takes slot 2, c waits for the next run.
   const lagging = fakeTracker({});
   const failA: typeof lagging.tr.fileTicket = async (t, ti, b, l, go) => (ti.startsWith("Err a ") ? (sentA++, Promise.reject(new Error("must not refile a"))) : lagging.tr.fileTicket(t, ti, b, l, go));
   await intake(s.cfg, s.io, { now: T0 + 15 * 60_000, tracker: () => ({ ...lagging.tr, fileTicket: failA }) });
@@ -887,7 +886,6 @@ test("filing safety: a create that fails after go is never sent again across ret
   ]);
   expect(runRow()).toEqual({ task_id: null, error: null, filed: 0 });
 
-  // Next pass (rule not due yet): a foreign-author match keeps a in filing and files nothing.
   const url = "https://github.com/acme/web/issues/77";
   const m = marker("acme/web:errs", "a");
   const foreign = fakeTracker({ markerTickets: { [m]: [{ url, body: m, own: false }] } });
@@ -896,14 +894,16 @@ test("filing safety: a create that fails after go is never sent again across ret
   expect(seen()[0]).toEqual({ key: "a", state: "filing", ticket_url: null });
   expect(s.logs.at(-1)).toBe(`intake acme/web:errs: a unresolved since 2026-01-01: ${url} carries its marker but tender's tracker user did not file it, so nothing is filed`);
 
-  // Once tender's own issue shows up (still between scheduled slots), it is adopted with its original filed_at.
-  const own = fakeTracker({ markerTickets: { [m]: [{ url, body: m, own: true }] } });
+  const own = fakeTracker({ markerTickets: { [m]: [{ url, body: m, own: true }] }, views: { "gh-77": { title: "Err a @alice", body: `body\n\n${m}` } } });
   await intake(s.cfg, s.io, { now: T0 + 45 * 60_000, tracker: () => ({ ...own.tr, fileTicket: failA }) });
   expect(sentA).toBe(1);
   expect(seen()[0]).toEqual({ key: "a", state: "open", ticket_url: url });
   expect(s.logs).toContain(`intake acme/web:errs: adopted a as ${url}`);
   const db = new Database(join(root, "tender.db"));
   expect(db.query<{ filed_at: string | null }, []>("SELECT filed_at FROM intake_seen WHERE key = 'a'").get()?.filed_at).toBe(new Date(T0).toISOString());
+  const late = findTask(db, "github:acme/web#77");
+  expect(late).toMatchObject({ dedupe_key: "acme/web:errs:a", state: "blocked", title: "Err a @\u200balice" });
+  expect(db.query("SELECT system, external_id, url FROM external_refs WHERE task_id = ?").get(late!.id)).toEqual({ system: "github", external_id: "acme/web#77", url });
   db.close();
 });
 
@@ -957,7 +957,8 @@ test("filing safety: an unexpected URL from fileTicket leaves the row filing, em
   expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
   expect(s.events).toEqual([]);
   expect(s.logs).toContain("intake acme/web:errs: unexpected ticket URL https://github.com/other/repo/issues/9 for a; the marker search finds it next run");
-  expect(runRow()).toMatchObject({ task_id: null, error: "unexpected ticket URL https://github.com/other/repo/issues/9 for a; the marker search finds it next run", filed: 0 });
+  expect(runRow()).toMatchObject({ task_id: null, error: "unexpected ticket URL for a; the marker search finds it next run", filed: 0 });
+  expect(runRow()!.error).not.toContain("other/repo");
 
   await intake(s.cfg, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
   expect(sent).toBe(1);
@@ -970,14 +971,32 @@ test("filing safety: an unexpected URL from fileTicket leaves the row filing, em
   expect(seen()).toEqual([{ key: "a", state: "open", ticket_url: realUrl }]);
 });
 
-test("filing safety: a tracker without markerTickets falls back to findMarker for adoption and unresolved filings", async () => {
-  const m = marker("acme/web:errs", "a");
-  const url = "https://github.com/acme/web/issues/55";
-  const s = setup(() => ({ out: line("a") }), { markers: { [m]: url } });
+test("filing safety: a tracker without markerTickets fails closed on marker hits (fresh quarantined, sent stays unresolved, never creates twice)", async () => {
+  const mA = marker("acme/web:errs", "a");
+  const mB = marker("acme/web:errs", "b");
+  const urlA = "https://github.com/acme/web/issues/55";
+  const urlB = "https://github.com/acme/web/issues/56";
+  const markers: Record<string, string> = { [mA]: urlA };
+  const s = setup(() => ({ out: [line("a"), line("b")].join("\n") }), { markers });
   s.tr.markerTickets = undefined;
+  let sentB = 0;
+  s.tr.fileTicket = async (_t, ti, _b, _l, go) => (ti.startsWith("Err b ") ? (go?.(), sentB++, Promise.reject(new Error("timed out"))) : Promise.reject(new Error("must not create a")));
   await s.go();
-  expect(s.calls.filter((c) => c.startsWith("intake "))).toEqual([]);
-  expect(seen()).toEqual([{ key: "a", state: "open", ticket_url: url }]);
+  expect(sentB).toBe(1);
+  expect(seen()).toEqual([
+    { key: "a", state: "quarantined", ticket_url: null },
+    { key: "b", state: "filing", ticket_url: null },
+  ]);
+  expect(s.logs).toContain(`intake acme/web:errs: quarantined a: ${urlA} carries its marker but its author is unknown; nothing filed`);
+
+  markers[mB] = urlB;
+  await intake(s.cfg, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(sentB).toBe(1);
+  expect(seen()).toEqual([
+    { key: "a", state: "quarantined", ticket_url: null },
+    { key: "b", state: "filing", ticket_url: null },
+  ]);
+  expect(s.logs).toContain(`intake acme/web:errs: b unresolved since 2026-01-01: ${urlB} carries its marker but its author is unknown, so nothing is filed`);
 });
 
 test("private: a result is not filed when the repo turned public after its run was scheduled", async () => {

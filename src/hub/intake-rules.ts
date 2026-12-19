@@ -390,6 +390,13 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
       }
       io.log(`intake ${id}: adopted ${row.key} as ${clean(match.hit.url)}`);
       save("UPDATE intake_seen SET ticket_url = ?, last_seen_at = ?, state = 'open' WHERE rule = ? AND key = ?", match.hit.url, iso, id, row.key);
+      if (!io.dry) {
+        const v = await tr.view(match.ticket).catch(() => undefined);
+        if (v?.open !== false) {
+          const text = sanitized(v?.title?.trim() || `${id}:${row.key}`, v?.body ?? match.hit.body, s.tracker);
+          toTask(io, db, now, s, match.ticket, `${id}:${row.key}`, defang(text.title), defang(text.body).slice(0, MAX_BODY), false);
+        }
+      }
     } catch (e) {
       const m = `${row.key}: ${(e as Error).message}`;
       io.log(`intake ${id}: ${m}`);
@@ -469,9 +476,8 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
     mark();
     const t = ticketAt(url, target.repo, [s]);
     if (!t) {
-      const msg = `unexpected ticket URL ${clean(url)} for ${f.key}; the marker search finds it next run`;
-      io.log(`intake ${id}: ${msg}`);
-      errors.push(msg);
+      io.log(`intake ${id}: unexpected ticket URL ${clean(url)} for ${f.key}; the marker search finds it next run`);
+      errors.push(`unexpected ticket URL for ${f.key}; the marker search finds it next run`);
       continue;
     }
     upsert(url, "open");

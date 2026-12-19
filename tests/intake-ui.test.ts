@@ -7,7 +7,7 @@ import { openDb, SCHEMA } from "../src/db";
 import { propose } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
 import { header, type Line, palette } from "../src/ui/dash-view";
-import { type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
+import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
 import { SELF_REPORT } from "../src/hub/self-report";
 import { WARNINGS } from "../src/warnings";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
@@ -439,4 +439,41 @@ test("intakeInfo and intakeScreen: unresolved and quarantined filings for every 
   expect(screen).not.toContain("unresolved: tender:self-report:");
   expect(screen).not.toMatch(/URL-LEAK|FACT-LEAK|DATE-LEAK|bad key|not a rule|open-key|closed-key|\x1b/);
   for (const w of [40, 80, 120]) for (const l of srText(got, w)) expect(Bun.stringWidth(l)).toBe(w);
+});
+
+test("intakeScreen: a filing backlog shows a visible count when the header overflows and every key is reachable by scrolling detail", () => {
+  const filings = [
+    { rule: "acme/web:errs", key: "u01", state: "filing" as const, since: "2026-01-01" },
+    ...Array.from({ length: 24 }, (_, i) => ({ rule: "acme/web:errs", key: `q${String(i + 1).padStart(2, "0")}`, state: "quarantined" as const })),
+  ];
+  const noErr: IntakeInfo = { ...INFO, errors: 0, rules: INFO.rules.map((r) => ({ ...r, error: undefined })), filings };
+  expect(errorOf(noErr, 0)).toBe("filings");
+  for (const [w, h] of [[80, 24], [40, 7]] as const) {
+    const main = scr(noErr, 0, "", NOW, w, h, C).map(text);
+    for (const l of main) expect(Bun.stringWidth(l)).toBe(w);
+    expect(main.join("\n")).toContain("filings: 1 unresolved, 24 quarantined");
+    expect(main.at(-1)).toContain("⏎ filings");
+    const { maxBack } = intakeScreen(noErr, 0, "", NOW, w, h, C, 0);
+    expect(maxBack).toBeGreaterThan(0);
+    const rows: string[] = [];
+    for (let d = 0; d <= maxBack; d++) {
+      const ls = scr(noErr, 0, "", NOW, w, h, C, d).map(text);
+      for (const l of ls) expect(Bun.stringWidth(l)).toBe(w);
+      ls.slice(1, -1).forEach((l, i) => (rows[d + i] = l));
+    }
+    const all = rows.join(" ").replace(/\s+/g, " ");
+    expect(all).toContain("unresolved: acme/web:errs:u01 · since 2026-01-01");
+    expect(all).toContain("quarantined: acme/web:errs:q24");
+  }
+  const withErr: IntakeInfo = { ...INFO, rules: [{ ...INFO.rules[0]!, error: "unexpected ticket URL for u01; the marker search finds it next run" }], filings };
+  expect(errorOf(withErr, 0)).toBe("acme/web:errs");
+  const errMain = scr(withErr, 0, "", NOW, 80, 24, C).map(text);
+  expect(errMain.join("\n")).toContain("filings: 1 unresolved, 24 quarantined");
+  expect(errMain.join("\n")).toContain("errs: unexpected ticket URL for u01");
+  expect(errMain.join("\n")).not.toContain("https://");
+  expect(errMain.at(-1)).toContain("⏎ error/filings");
+  const { maxBack: errMax } = intakeScreen(withErr, 0, "", NOW, 80, 24, C, 0);
+  const errDetail = Array.from({ length: errMax + 1 }, (_, d) => scr(withErr, 0, "", NOW, 80, 24, C, d).slice(1, -1).map(text).join("\n")).join("\n");
+  expect(errDetail).toContain("errs: unexpected ticket URL for u01");
+  expect(errDetail).toContain("quarantined: acme/web:errs:q24");
 });
