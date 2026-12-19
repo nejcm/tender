@@ -158,7 +158,7 @@ async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolea
     if (!io.dry) budget.left += retire(io, db, now, id, `no rule ${name} in .tender/config.yaml`);
     return io.log(`intake ${id}: no rule ${name} in .tender/config.yaml on ${r.baseBranch}`);
   }
-  if (op) await runOperator(cfg, io, db, id, r, op, force, now, tracker, vis, exec);
+  if (op) await runOperator(cfg, io, db, id, r, op, force, now, tracker, exec);
   else await runs(cfg, io, db, id, r, def, force, now, tracker, vis);
   // Every pass, not only when the rule is due, so tickets the cap or a failed call left over wait 15 minutes, not `every`.
   if (!cfg.judge) return;
@@ -167,14 +167,14 @@ async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolea
 }
 
 // An operator rule's result waits in `pending_state` until filed, as a repo rule's waits on its task, so a failed filing retries it without running the script again.
-async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, exec?: OperatorRunner) {
+// Every visibility check here reads afresh (a new map, never the pass's), since an earlier rule's script or this rule's fetch may outlast that answer.
+async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, exec?: OperatorRunner) {
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
   const run = db.query<{ ran_at: string; pending_state: string | null }, [string]>("SELECT ran_at, pending_state FROM intake_runs WHERE rule = ?").get(id);
   const fail = (e: Error, ...more: string[]) => {
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean([e.message, ...more].join("; "), 300), id);
   };
-  // A fresh map, so each private result, retried or not, asks right before it files: the script or this rule's fetch may outlast an earlier rule's answer.
   const file = async (p: Pending, resolved?: string[]) => {
     const filed = await settle(cfg, io, db, save, id, r, op, { label: "the last run", ...p }, now, tracker, new Map(), resolved);
     save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, pending_state = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
@@ -192,7 +192,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at", id, new Date(now).toISOString());
   let pending: Pending;
   try {
-    const ok = await preflight(cfg, io, r, op, tracker, vis);
+    const ok = await preflight(cfg, io, r, op, tracker, new Map());
     if (!ok) return;
     if (typeof ok === "string") throw new Error(ok);
     const rechecks = (await sweep(io, save, db, ok.tr, ok.s, r.key, id, op, now)).slice(0, MAX_RECHECKS);

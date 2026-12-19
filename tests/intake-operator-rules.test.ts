@@ -603,6 +603,35 @@ test("a pending private operator recheck reads visibility afresh on retry and ne
   expect(s.logs).toContain("intake host:acme/web:c: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
 });
 
+test("a private operator rule's pre-script check reads visibility afresh, so a repo an earlier rule saw turn public gets no script, recheck comment or reopen", async () => {
+  let visibility = "PRIVATE";
+  const asked: string[] = [];
+  const s = setupOp((_argv, env) => {
+    if (env?.TENDER_RULE === "host:acme/web:a") visibility = "PUBLIC";
+    return { out: "" };
+  });
+  const rules = [
+    { name: "a", repo: "acme/web", run: s.hostScript, private: true },
+    { name: "c", repo: "acme/web", run: s.hostScript, private: true, recheck: true, recheckAfter: "1h" },
+  ];
+  const cfg = config({ hub: { intake: { rules } } });
+  const run = s.io.run;
+  s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(visibility), Promise.resolve({ code: 0, out: `${visibility}\n`, err: "" })) : run(argv, ...rest));
+  const db = openHubDb(join(root, "tender.db"));
+  try {
+    db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ["host:acme/web:c", "k1", "https://github.com/acme/web/issues/101", "2025-12-31T00:00:00Z", "2025-12-31T00:00:00Z", "reopening", "{}", "2025-12-31T00:00:00Z"]);
+  } finally {
+    db.close();
+  }
+  s.done.push("gh-101");
+  await s.go(T0, undefined, cfg);
+  expect(asked).toEqual(["PRIVATE", "PUBLIC", "PUBLIC"]);
+  expect(s.runs.map((x) => x.env?.TENDER_RULE)).toEqual(["host:acme/web:a"]);
+  expect(s.calls.filter((c) => c.startsWith("comment ") || c.startsWith("reopen "))).toEqual([]);
+  expect(seenRows()).toEqual([{ rule: "host:acme/web:c", key: "k1", state: "reopening", ticket_url: "https://github.com/acme/web/issues/101" }]);
+  expect(s.logs).toContain("intake host:acme/web:c: failed: private: acme/web is PUBLIC, so this rule files nothing there");
+});
+
 test("a recovery error from the pending result's settlement survives the due run's settlement in the same pass", async () => {
   const s = setupOp(() => ({ out: line("k1") }), { rule: { every: "15m" } });
   s.tr.fileTicket = async (_target, _t, _b, _l, go) => {
