@@ -129,6 +129,11 @@ export interface IntakeRule {
   judge?: { minWorth: number; minFixable: number };
 }
 
+/** An operator-declared intake rule in `tender.json` (`hub.intake.rules`), targeting `repo` with an absolute host `run` path. */
+export interface OperatorIntakeRule extends IntakeRule {
+  repo: string;
+}
+
 /** Host and repo settings combined for one start or merge decision; `baseSha` is the origin/<base> commit `.tender/` was read at. */
 export type Session = Omit<Repo, "baseBranch"> & Omit<RepoConfig, "autoMerge"> & { baseBranch: string; ceiling: AutoMerge; baseSha?: string };
 
@@ -154,8 +159,8 @@ export interface Config {
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Rules as `owner/name:rule`, which the hub schedules; `selfReport` files tender's own warnings over threshold into a GitHub repo. */
-  intake?: { enabled: string[]; selfReport?: SelfReport };
+  /** Repo rules enabled as `owner/name:rule`, host-only operator rules (`host:<name>`), and `selfReport`. */
+  intake?: { enabled: string[]; rules?: OperatorIntakeRule[]; selfReport?: SelfReport };
   /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */

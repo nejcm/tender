@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
-import { HEARTBEAT, KEY, ms, slotOf } from "../intake-protocol";
+import { HEARTBEAT, isOperatorRule, KEY, ms, operatorRuleId, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
@@ -138,13 +138,15 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   }
   const defs = await definitions(cfg, io);
   const enabled = new Set(cfg.intake.enabled);
-  const ids = [...cfg.intake.enabled, ...[...defs].flatMap(([repo, d]) => (d.rules ?? []).map((x) => `${repo}:${x.name}`).filter((id) => !enabled.has(id)))];
+  const opById = new Map((cfg.intake.rules ?? []).map((x) => [operatorRuleId(x.name), x]));
+  const ids = [...cfg.intake.enabled, ...opById.keys(), ...[...defs].flatMap(([repo, d]) => (d.rules ?? []).map((x) => `${repo}:${x.name}`).filter((id) => !enabled.has(id)))];
   const rules = ids.map((id): RuleInfo => {
-    const repo = id.slice(0, id.lastIndexOf(":"));
-    const name = id.slice(id.lastIndexOf(":") + 1);
-    const d = defs.get(repo);
-    const rule = d?.rules?.find((x) => x.name === name);
-    const base: RuleInfo = { id, repo, name, enabled: enabled.has(id) };
+    const op = opById.get(id);
+    const repo = op ? op.repo : id.slice(0, id.lastIndexOf(":"));
+    const name = op ? op.name : id.slice(id.lastIndexOf(":") + 1);
+    const d = op ? undefined : defs.get(repo);
+    const rule = op ?? d?.rules?.find((x) => x.name === name);
+    const base: RuleInfo = { id, repo, name, enabled: !!op || enabled.has(id) };
     if (!rule) return { ...base, problem: d?.problem ?? `no rule ${name} in .tender/config.yaml` };
     const info: RuleInfo = { ...base, every: rule.every, mode: modeOf(rule, cfg) };
     if (!info.enabled) return info;
@@ -211,12 +213,13 @@ function nextText(r: RuleInfo, info: IntakeInfo, now: number, short: boolean) {
 
 const RULE_MIN = 12;
 
-// The repo is cut before the name, but never below the prefix that tells same-named rules apart.
+// The repo/prefix is cut before the name, but never below the prefix that tells same-named rules apart.
 function ruleText(r: RuleInfo, w: number, rules: RuleInfo[]) {
   if (Bun.stringWidth(r.id) <= w) return r.id;
-  const short = (x: RuleInfo) => x.repo.slice(x.repo.indexOf("/") + 1);
-  const base = rules.some((x) => x.repo !== r.repo && short(x) === short(r)) ? r.repo : short(r);
-  const peers = rules.filter((x) => x.name === r.name && x.repo !== r.repo).map((x) => (rules.some((y) => y.repo !== x.repo && short(y) === short(x)) ? x.repo : short(x)));
+  const scope = (x: RuleInfo) => x.id.slice(0, x.id.lastIndexOf(":"));
+  const short = (x: RuleInfo) => (isOperatorRule(x.id) ? scope(x) : scope(x).slice(scope(x).indexOf("/") + 1));
+  const base = rules.some((x) => scope(x) !== scope(r) && short(x) === short(r)) ? scope(r) : short(r);
+  const peers = rules.filter((x) => x.name === r.name && scope(x) !== scope(r)).map((x) => (rules.some((y) => scope(y) !== scope(x) && short(y) === short(x)) ? scope(x) : short(x)));
   let k0 = 1;
   while (k0 < base.length && peers.some((p) => p.slice(0, k0) === base.slice(0, k0))) k0++;
   const room = w - Bun.stringWidth(r.name) - 2;
@@ -334,7 +337,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
   if (!info)
     body.push(
       [sp(P, "dim", " no intake in tender.json")],
-      ...wrap("add hub.intake.enabled in tender.json and run tender service intake (or tender intake); press i/esc to go back", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)]),
+      ...wrap("add hub.intake.enabled or hub.intake.rules in tender.json and run tender service intake (or tender intake); press i/esc to go back", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)]),
       ...(warnings ? [[], ...warningLines(warnings, now, n, P)] : []),
     );
   else {
@@ -397,7 +400,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
         const bar = isSel ? sp(P, "accent", "▌", { ...st, b: true }) : sp(P, "fg", " ", st);
         return cells(cols.map((c) => c.cell(x)), st, (k) => (!x.enabled ? "dim" : cols[k]!.head === "✕" ? "bad" : "fg"), bar);
       });
-      const empty = [[sp(P, "dim", " no rules")], ...wrap("add intake rules in .tender/config.yaml and list them in hub.intake.enabled; press r to refresh", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)])];
+      const empty = [[sp(P, "dim", " no rules")], ...wrap("add intake rules in .tender/config.yaml and list them in hub.intake.enabled, or add hub.intake.rules in tender.json; press r to refresh", Math.max(1, n - 1)).map((l) => [sp(P, "dim", ` ${l}`)])];
       body = [...lead, cells(cols.map((c) => c.head), {}, () => "dim"), ...(rows.length ? rows : empty)];
       if (shown.length) body.push(...Array.from({ length: Math.max(1, bodyH - body.length - shown.length) }, () => []), ...shown);
     }

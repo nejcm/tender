@@ -29,7 +29,7 @@ It runs only when the hub's `tender.json` enables it:
 "hub": { "intake": { "enabled": ["owner/repo:shortcuts"] } }
 ```
 
-Run it by hand on the hub's host with `bun tender.ts intake [owner/repo:rule | rule | tender:self-report] [--dry-run]`; naming a rule schedules it now, whatever its `every`. There, `scripts/run.sh intake-service` installs the `tender-intake` timer (launchd on macOS) through oncue, which runs `tender intake` every 15 minutes, on the quarter hour. `tender intake` runs no script and no agent: it files each rule's finished run (see [Runs](#runs)) and schedules the rules that are due. `--dry-run` reads the tracker and logs which rules it would schedule, and does not open the hub's store at all (only the [self-report](#self-report) reads it, read-only), so it writes nothing; without the history every rule is due.
+Run it by hand on the hub's host with `bun tender.ts intake [owner/repo:rule | host:rule | rule | tender:self-report] [--dry-run]`; naming a rule schedules it now, whatever its `every`. There, `scripts/run.sh intake-service` installs the `tender-intake` timer (launchd on macOS) through oncue, which runs `tender intake` every 15 minutes, on the quarter hour. `tender intake` runs no script and no agent: it files each rule's finished run (see [Runs](#runs)) and schedules the rules that are due. `--dry-run` reads the tracker and logs which rules it would schedule, and does not open the hub's store at all (only the [self-report](#self-report) reads it, read-only), so it writes nothing; without the history every rule is due.
 
 Each rule's last scheduling is in `intake_runs` in the hub's store (`hub.db`, else `tender.db`), with its open run's task and the failure message of its last run (set by a failed run or a check that stops scheduling, cleared when a run's findings file); a full run (not a dry run or a named rule) also touches `.intake.beat`, the timer's heartbeat. The dashboard's `i` view (see [Watching sessions](watching.md)) reads both, and the repos' `.tender/config.yaml` from local git, never the network (`GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`, so a partial clone missing the file shows an error instead of fetching, on old git too).
 
@@ -279,6 +279,37 @@ The script runs from `baseBranch`, so an auto-merged agent PR could change it. `
 - **Seen again while open:** `last_seen_at` is updated, and at most once a day a comment lists the new facts if they changed noticeably (a fact added, dropped, a string changed or a number moved by half). Never refiled.
 - **Recheck:** once tender sees the ticket Done, the first run scheduled `recheckAfter` later asks its runner for `--recheck <key>`, and the hub acts on the answer when it files that run, if the ticket is still Done. `still` posts one comment and reopens it (GitHub) or moves it to Todo (Linear), removing the ready label first; if that removal fails the ticket stays closed. A ticket is rechecked and reopened at most once. A reopen that reports failure is checked at once: a ticket found open counts as reopened. Two cases can still reopen it twice: that check also failing, or tender crashing between the reopen and recording it, each followed by a human closing the ticket before the next run. The comment ends with a `tender-intake-recheck: <rule>:<key>` line and is posted before the reopen, which only follows once it lands. Tender looks for that line before any recheck, so a lost `tender.db` cannot cause a second reopen. A failed comment or reopen is retried next run, unless recheck was turned off or the ticket canceled meanwhile; if `tender.db` is lost between the comment and a failed reopen, the reopen is dropped rather than risk a second one. A marker search that returns over 100 near misses for a key fails the run instead of filing a possible duplicate. `recheckAfter` counts from the merge of `agent/<ID>`, or, for a ticket tender did not merge, from when it first saw it Done. Turning `recheck` off, or a human reopening, canceling or deleting the ticket, drops a pending recheck. Each recheck appends one `recheck` event to `tender.db`, `gone` when it closes the ticket and `still` once the reopen has landed (or the check after a reopen that reported failure, or else the next run, finds the ticket open), which [`tender stats`](stats.md#columns) counts.
 - **History:** each filing records an `intake-filed` event in `tender.db`.
+
+## Operator rules
+
+For a script that lives on the hub host outside any repo (such as a personal check for a repo that does not commit `.tender/config.yaml`), declare it in the hub's `tender.json` under `hub.intake.rules` ([keys](config.md#intake)):
+
+```json
+"hub": {
+  "intake": {
+    "enabled": [],
+    "rules": [
+      {
+        "name": "nightly-audit",
+        "repo": "owner/repo",
+        "run": "/path/to/audit.ts",
+        "every": "1d",
+        "maxPerRun": 3,
+        "labels": ["audit"],
+        "autoLabel": [],
+        "recheck": true,
+        "recheckAfter": "24h"
+      }
+    ]
+  }
+}
+```
+
+- **Keys and validation:** every key a repo rule takes, validated by the same rules, plus `repo` (must be in `repos`) and `run` as an absolute path to an existing regular file on the host. `tender check --config tender.json` validates them and rejects relative `run` paths, unknown repos, missing script files, duplicate names and unknown keys.
+- **Rule id and enablement:** the rule id is `host:<name>`. Listing an entry in `hub.intake.rules` enables it (no `hub.intake.enabled` entry, and `hub.intake.enabled` may be omitted); removing it cancels any pending run and judge asks on the next full `tender intake`. `tender intake host:<name>` (or bare `<name>`, and `--dry-run`) schedules it like any rule, and the dashboard's `i` view lists it under `host:<name>`.
+- **Host-only execution:** `tender intake` schedules the same `intake` hub task with `host` set to the hub's `host`. Only a non-pool runner whose identity name matches that `host` may claim it (a [local hub](config.md#local-hub)'s runner always matches; on a served hub, join the hub host's own runner with `tender agent new <host>`). Remote runners and pool instances skip it.
+- **Sandbox and protocol:** the runner looks up the rule in its `tender.json` (never trusting the task body for the path or settings) and runs it under `repo`'s `sandbox` setting on a fresh `--shared` clone of `repo`, using the exact same [script protocol](#script-protocol) (JSON lines, `--recheck`, `TENDER_STATE`, `TENDER_RULE`, `TENDER_DONE_AT`, `args`, `secrets`, `network`, `loopback`). Before the sandbox starts, the runner copies the script into a private `<run-dir>/script/<basename>` directory with write bits stripped and grants `--read <run-dir>/script` under nono (instead of `--read-file` on the host path, because Bun's module resolver reads the script's parent directory and fails `EACCES` on a single-file grant); the script stays read-only and sibling files in its host directory stay invisible to the sandbox.
+- **Filing:** files into `repo`'s configured tracker (respecting `.tender/config.yaml`'s `tracker` block when present) with all of [Filing](#filing) unchanged — marker dedupe, intent-before-send, author-checked adoption, quarantine, `private: true` visibility check, `autoLabel`, `recheck` and the [judge](#judge).
 
 ## Self-report
 

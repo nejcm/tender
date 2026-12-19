@@ -237,7 +237,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | rule | tender:self-report] [--dry-run]
+  intake [owner/repo:rule | host:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
@@ -881,7 +881,7 @@ async function main(argv: string[]) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
       process.exit(1);
     }
-    for (const key of new Set(cfg.intake?.enabled.map((e) => e.slice(0, e.lastIndexOf(":")))))
+    for (const key of new Set([...(cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))), ...(cfg.intake?.rules ?? []).map((r) => r.repo)]))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
     return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id });
   }

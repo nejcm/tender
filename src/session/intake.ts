@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AGENTS, authName, authSource, type AgentName, MODEL } from "../agents";
 import { authCommand, type AuthResolution, writeAuthFiles } from "../agents/agent";
 import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
-import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
+import { isOperatorRule, jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, OPERATOR_PREFIX, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Repo, Session } from "../types";
 import { clean, findExe, GIT, read, strip } from "../util";
@@ -22,13 +22,26 @@ class Timeout extends Error {}
 const ranOut = (res: { code: number; err: string }) => (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err);
 
 // A fresh --shared clone of the commit its rule was read at (`baseSha`) in `dir`, the run's own; under nono, unless the repo runs with no sandbox, the script can write only it, its temp dir and a scratch copy of the hub's state.
-async function sandbox(io: Io, dir: string, r: Session, id: string, rule: IntakeRule, tenderDir: string, secrets: Record<string, string>, prior: string) {
+async function sandbox(io: Io, dir: string, r: Session, id: string, rule: IntakeRule, tenderDir: string, secrets: Record<string, string>, prior: string, operator = false) {
   const clone = join(dir, "clone");
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
   const state = join(dir, "state");
   writeFileSync(state, Buffer.from(prior, "base64"));
   await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
+  let exe = join(clone, rule.run);
+  const extraGrants: [string, string][] = [];
+  if (operator) {
+    const st = statSync(rule.run, { throwIfNoEntry: false });
+    if (!st?.isFile()) throw new Error(`${rule.run}: script file missing or not a regular file`);
+    // Bun's module loader reads the script's parent dir, so `--read-file` alone fails EACCES; a private read-only dir keeps sibling host files invisible.
+    const scriptDir = join(dir, "script");
+    mkdirSync(scriptDir, { mode: 0o700 });
+    exe = join(scriptDir, basename(rule.run));
+    copyFileSync(rule.run, exe);
+    chmodSync(exe, st.mode & 0o555);
+    extraGrants.push(["--read", scriptDir]);
+  }
   let box: string[] = [];
   if (r.sandbox !== "none") {
     const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-intake.json"), "utf8"));
@@ -37,11 +50,11 @@ async function sandbox(io: Io, dir: string, r: Session, id: string, rule: Intake
     if (rule.loopback) profile.linux.isolate = { network: true, loopback: true };
     mkdirSync(join(dir, "nono"));
     writeFileSync(join(dir, "nono", "tender-intake.json"), JSON.stringify(profile));
-    box = nonoRun("tender-intake", dir, [["--allow", clone], ["--allow", tmp], ["--allow-file", state], ["--read", join(r.path, ".git", "objects")]]);
+    box = nonoRun("tender-intake", dir, [["--allow", clone], ["--allow", tmp], ["--allow-file", state], ["--read", join(r.path, ".git", "objects")], ...extraGrants]);
   }
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...secrets };
   const script: Script = async (args, extra) => {
-    const res = await io.run([...box, join(clone, rule.run), ...rule.args, ...args], clone, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
+    const res = await io.run([...box, exe, ...rule.args, ...args], clone, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
     const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(res.err, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
@@ -59,18 +72,33 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
   // A dry run gets its own clones, so it cannot disturb a live run.
   const work = io.dry ? mkdtempSync(join(tmpdir(), "tender-intake-dry-")) : root;
   try {
-    const repo = cfg.repos[allowedRepo(cfg, run.rule.slice(0, run.rule.lastIndexOf(":"))) ?? ""];
-    if (!repo) throw new Error(`${run.rule}: not a repo of this runner`);
-    const name = run.rule.slice(run.rule.lastIndexOf(":") + 1);
-    const r = await loadSession(io, repo, LIMITS.secs);
-    const rule = r?.intake.find((x) => x.name === name);
-    if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
+    const operator = isOperatorRule(run.rule);
+    let r: Session | undefined;
+    let rule: IntakeRule | undefined;
+    if (operator) {
+      const name = run.rule.slice(OPERATOR_PREFIX.length);
+      const op = cfg.intake?.rules?.find((x) => x.name === name);
+      if (!op) throw new Error(`no operator rule ${name} in tender.json`);
+      if (run.host !== cfg.host) throw new Error(`${run.rule}: scheduled for host ${run.host ?? "?"}, not ${cfg.host}`);
+      const repo = cfg.repos[allowedRepo(cfg, op.repo) ?? ""];
+      if (!repo) throw new Error(`${run.rule}: not a repo of this runner`);
+      r = await loadSession(io, repo, LIMITS.secs);
+      if (!r) throw new Error(`${repo.key}: .tender/ is invalid`);
+      rule = op;
+    } else {
+      const repo = cfg.repos[allowedRepo(cfg, run.rule.slice(0, run.rule.lastIndexOf(":"))) ?? ""];
+      if (!repo) throw new Error(`${run.rule}: not a repo of this runner`);
+      const name = run.rule.slice(run.rule.lastIndexOf(":") + 1);
+      r = await loadSession(io, repo, LIMITS.secs);
+      rule = r?.intake.find((x) => x.name === name);
+      if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
+    }
     const missing = rule.secrets.filter((k) => !process.env[k]);
     if (missing.length) throw new Error(`secrets not set in the runner's environment (.env): ${missing.join(", ")}`);
     mkdirSync(work, { recursive: true });
     const dir = mkdtempSync(join(work, `${rule.name}-`));
     try {
-      const box = await sandbox(io, dir, r, run.rule, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])), state);
+      const box = await sandbox(io, dir, r, run.rule, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])), state, operator);
       for (const { key, done_at } of run.rechecks)
         try {
           rechecks.push({ key, ...parseRecheck(await box.script(["--recheck", key], { TENDER_DONE_AT: done_at })) });
@@ -204,7 +232,14 @@ export async function runTask(cfg: Config, io: Io, tenderDir: string, task: { id
   if ("ask" in body) return { verdict: key ? await runJudge(cfg, io, tenderDir, body as JudgeRun, call, root, cfg.repos[key]!.sandbox) : { error: unknown } };
   if (!key) return { result: { error: unknown, rechecks: [] } };
   const rule = String((body as IntakeRun).rule);
-  const ruleKey = allowedRepo(cfg, rule.slice(0, rule.lastIndexOf(":")));
-  if (ruleKey && ruleKey !== key) return { result: { error: clean(`${task.id}: its rule is not one of ${task.repo}'s`, 500), rechecks: [] } };
+  if (isOperatorRule(rule)) {
+    const name = rule.slice(OPERATOR_PREFIX.length);
+    const op = cfg.intake?.rules?.find((x) => x.name === name);
+    if (!op) return { result: { error: clean(`no operator rule ${name} in tender.json`, 500), rechecks: [] } };
+    if (allowedRepo(cfg, op.repo) !== key) return { result: { error: clean(`${task.id}: its rule is not one of ${task.repo}'s`, 500), rechecks: [] } };
+  } else {
+    const ruleKey = allowedRepo(cfg, rule.slice(0, rule.lastIndexOf(":")));
+    if (ruleKey && ruleKey !== key) return { result: { error: clean(`${task.id}: its rule is not one of ${task.repo}'s`, 500), rechecks: [] } };
+  }
   return { result: await runIntake(cfg, io, tenderDir, body as IntakeRun, state, root) };
 }

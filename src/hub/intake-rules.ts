@@ -5,7 +5,7 @@ import { forgeOf } from "../forges";
 import { append, hubFile, memoryDb, openHubDb, tx } from "../db";
 import { loadSession } from "../config/repo-config";
 import { autoLabels, canFile, changed, fixesMarker, intakeSource, intakeTarget, marker, markerLookup, markerMatch, ownLabels, recheckMarker, ticketAt, type Facts } from "../intake";
-import { DAY, HEARTBEAT, MAX_RECHECKS, ms, slotOf } from "../intake-protocol";
+import { DAY, HEARTBEAT, isOperatorRule, MAX_RECHECKS, ms, operatorRuleId, slotOf } from "../intake-protocol";
 import { ASKS, judgeRule } from "../judge";
 import { guardrails } from "../guardrail";
 import { triage } from "../triage";
@@ -43,15 +43,17 @@ function heartbeat(cfg: Config, now: number) {
   utimesSync(f, now / 1000, now / 1000);
 }
 
-/** `tender intake`: for each enabled rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending; then, with `selfReport` (`only`: `tender:self-report`), files tender's own warnings over threshold; with `judge`, files the verdicts runners returned and asks for new ones, then (on a full pass) does the same for held findings (`triage`, which files them as new without a judge) and guardrails. A full pass also cancels the runs of rules no longer enabled, and asks the judge no longer takes. Runs no script and no agent. */
+const activeIds = (cfg: Config) => [...(cfg.intake?.enabled ?? []), ...(cfg.intake?.rules ?? []).map((r) => operatorRuleId(r.name))];
+
+/** `tender intake`: for each enabled repo rule and operator rule (`only`: that rule now, by `owner/name:rule`, `host:rule` or rule name), files the result of its last run, then schedules one task of kind `intake` when its `every` slot is new and no run of it is pending; then, with `selfReport` (`only`: `tender:self-report`), files tender's own warnings over threshold; with `judge`, files the verdicts runners returned and asks for new ones, then (on a full pass) does the same for held findings (`triage`, which files them as new without a judge) and guardrails. A full pass also cancels the runs of rules no longer enabled, and asks the judge no longer takes. Runs no script and no agent. */
 export async function intake(cfg: Config, io: Io, { only, now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)), route = refRouter(cfg, io) }: { only?: string; now?: number; tracker?: (s: Source) => Tracker; route?: Route } = {}) {
-  const enabled = cfg.intake?.enabled ?? [];
+  const active = activeIds(cfg);
   const file = hubFile(cfg);
   if (!cfg.intake) {
     io.log("intake: no intake in tender.json");
     if (only !== undefined || io.dry || !existsSync(file)) return;
   }
-  const ids = enabled.filter((id) => only === undefined || only === id || only === id.slice(id.lastIndexOf(":") + 1));
+  const ids = active.filter((id) => only === undefined || only === id || only === id.slice(id.lastIndexOf(":") + 1));
   const self = !!cfg.intake?.selfReport && (only === undefined || only === SELF_REPORT);
   if (only !== undefined && !ids.length && !self) return io.log(`intake: ${only} is not enabled in tender.json`);
   if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
@@ -60,7 +62,7 @@ export async function intake(cfg: Config, io: Io, { only, now = Date.now(), trac
   const db = io.dry ? memoryDb() : openHubDb(file);
   try {
     if (only === undefined && !io.dry)
-      for (const { rule } of db.query<{ rule: string }, []>("SELECT rule FROM intake_runs WHERE task_id IS NOT NULL").all()) if (!enabled.includes(rule)) retire(io, db, now, rule, "not enabled in tender.json");
+      for (const { rule } of db.query<{ rule: string }, []>("SELECT rule FROM intake_runs WHERE task_id IS NOT NULL").all()) if (!active.includes(rule)) retire(io, db, now, rule, "not enabled in tender.json");
     // Asks still in flight spend this pass's budget, so slow runners never stack up more than maxPerRun agent calls.
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
@@ -78,7 +80,7 @@ const openAsks = (db: Database, prefixes: readonly string[]) =>
 
 // The open judge, guardrail and triage asks; with `retire`, those the judge no longer takes (judge or guardrails off, a rule not enabled, a repo not served, another agent) are canceled instead.
 function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) {
-  const enabled = cfg.intake?.enabled ?? [];
+  const active = activeIds(cfg);
   const why = ({ dedupe_key: key, body, repo }: { dedupe_key: string; body: string; repo: string }) => {
     if (!cfg.judge) return "the judge is off in tender.json";
     if (key.startsWith(ASKS[1])) {
@@ -86,7 +88,7 @@ function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) 
       if (!Object.hasOwn(cfg.repos, key.slice(ASKS[1].length, key.lastIndexOf("#")))) return "its repo is not in tender.json";
     } else if (key.startsWith(ASKS[2])) {
       if (!Object.hasOwn(cfg.repos, repo)) return "its repo is not in tender.json";
-    } else if (!enabled.some((id) => key.startsWith(`${ASKS[0]}${id}:`))) return "its rule is not enabled in tender.json";
+    } else if (!active.some((id) => key.startsWith(`${ASKS[0]}${id}:`))) return "its rule is not enabled in tender.json";
     const { agent } = JSON.parse(body) as JudgeRun;
     return agent === cfg.judge.agent ? undefined : `it asks ${agent}, not hub.judge.agent ${cfg.judge.agent}`;
   };
@@ -125,19 +127,21 @@ function retire(io: Io, db: Database, at: number, id: string, why: string) {
 }
 
 async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }) {
-  const r = await loadSession(io, cfg.repos[id.slice(0, id.lastIndexOf(":"))]!, SLOW_SECS);
-  if (!r) return;
   const name = id.slice(id.lastIndexOf(":") + 1);
-  const rule = r.intake.find((x) => x.name === name);
-  if (!rule) {
+  const op = isOperatorRule(id) ? cfg.intake?.rules?.find((x) => x.name === name) : undefined;
+  if (isOperatorRule(id) && !op) return;
+  const r = await loadSession(io, cfg.repos[op ? op.repo : id.slice(0, id.lastIndexOf(":"))]!, SLOW_SECS);
+  if (!r) return;
+  const def = op ?? r.intake.find((x) => x.name === name);
+  if (!def) {
     if (!io.dry) budget.left += retire(io, db, now, id, `no rule ${name} in .tender/config.yaml`);
     return io.log(`intake ${id}: no rule ${name} in .tender/config.yaml on ${r.baseBranch}`);
   }
-  await runs(cfg, io, db, id, r, rule, force, now, tracker, vis);
+  await runs(cfg, io, db, id, r, def, force, now, tracker, vis);
   // Every pass, not only when the rule is due, so tickets the cap or a failed call left over wait 15 minutes, not `every`.
   if (!cfg.judge) return;
   const s = intakeSource(cfg, r);
-  await judgeRule(cfg, io, db, id, r, rule, s, tracker(s), budget, now);
+  await judgeRule(cfg, io, db, id, r, def, s, tracker(s), budget, now);
 }
 
 async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
@@ -196,7 +200,7 @@ async function schedule(cfg: Config, io: Io, db: Database, save: Save, id: strin
   const ok = await preflight(cfg, io, r, rule, tracker, vis);
   if (!ok) return;
   if (typeof ok === "string") throw new Error(ok);
-  const body: IntakeRun = { rule: id, rechecks: (await sweep(io, save, db, ok.tr, ok.s, r.key, id, rule, now)).slice(0, MAX_RECHECKS), ...(rule.private && { private: true as const }) };
+  const body: IntakeRun = { rule: id, rechecks: (await sweep(io, save, db, ok.tr, ok.s, r.key, id, rule, now)).slice(0, MAX_RECHECKS), ...(rule.private && { private: true as const }), ...(isOperatorRule(id) && { host: cfg.host }) };
   if (io.dry) return io.log(`dry: intake ${id}: would schedule a run${body.rechecks.length ? ` rechecking ${body.rechecks.map((x) => x.key).join(", ")}` : ""}`);
   const slot = force ? `${new Date(now).toISOString()} (forced)` : new Date(slotOf(now, rule.every)).toISOString();
   const by = adapterIdentity(db, now, "intake");

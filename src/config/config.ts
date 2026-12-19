@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Config, Io, McpServer, Profile, Repo, Share, Source } from "../types";
-import { reserved, SECRET } from "./repo-config";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type { Config, Io, McpServer, OperatorIntakeRule, Profile, Repo, Share, Source } from "../types";
+import { parseIntake, reserved, SECRET } from "./repo-config";
 import { defaultProfile, loadProfile } from "./profile";
 import { AGENT_CLIS, AGENT_NAMES, AGENTS, authName, authSource, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
@@ -45,7 +45,7 @@ export const feedbackWarnings = (cfg: Config) =>
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
 /** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: guardrails and findings triage (a source whose tracker lists recent issues) ask it for any repo, judge tasks only for a repo with an enabled rule. */
 export const judgeOf = (cfg: Config): HubJudge | undefined =>
-  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : [...new Set((cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))))] };
+  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : [...new Set([...(cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))), ...(cfg.intake?.rules ?? []).map((r) => r.repo)])] };
 // A tracker that cannot be made here counts as listing, so the warnings err on the side of showing.
 const listsRecent = (cfg: Config, s: Source) => {
   try {
@@ -373,10 +373,27 @@ export function parseConfig(raw: any, base: string): Config {
     const by = Map.groupBy(sources.filter((s) => s.tracker === system), (s) => adapter(system)!.keyPrefix!(s));
     for (const [key, on] of by) check(on.length === 1, `hub.sources: ${on.map((s) => s.name).join(", ")} all own ${system} key ${key}; hub refs carry no workspace, so give each a project of its own key`);
   }
-  const intake = shaped(hub?.intake, "hub.intake", ["enabled", "selfReport"]);
+  const intake = shaped(hub?.intake, "hub.intake", ["enabled", "rules", "selfReport"]);
+  const enabled = or(intake?.enabled, []);
   if (obj(intake)) {
-    check(Array.isArray(intake.enabled) && intake.enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
+    check(Array.isArray(enabled) && enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
   }
+  const rules: OperatorIntakeRule[] | undefined =
+    intake?.rules === undefined
+      ? undefined
+      : parseIntake(intake.rules, check, {
+          at: "hub.intake.rules",
+          extraKeys: ["repo"],
+          checkRun: (run, at) => {
+            const abs = typeof run === "string" && run.length > 0 && isAbsolute(run) && !/[\0\p{Cc}]/u.test(run);
+            check(abs, `${at}: required, an absolute path on the host`);
+            if (abs) check(statSync(run, { throwIfNoEntry: false })?.isFile(), `${at}: ${run} does not exist or is not a regular file`);
+          },
+          checkExtra: (o, at) => {
+            check(typeof o.repo === "string" && keys.includes(o.repo), `${at}.repo: "owner/name" of a repo in repos`);
+          },
+        }).map((r, i) => ({ ...r, repo: (intake.rules as Record<string, any>[])[i]?.repo }));
+  if (rules?.length) check(AGENT_NAME.test(raw.host), "host: with hub.intake.rules it names the hub host's runner agent: 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit");
   const rawSelf = shaped(intake?.selfReport, "hub.intake.selfReport", ["repo", "threshold", "window", "maxPerRun", "public"]);
   const selfReport = rawSelf && { repo: rawSelf.repo, threshold: or(rawSelf.threshold, 3), window: or(rawSelf.window, "7d"), maxPerRun: or(rawSelf.maxPerRun, 1), public: rawSelf.public === true };
   if (selfReport) {
@@ -429,7 +446,7 @@ export function parseConfig(raw: any, base: string): Config {
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
-  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled: intake.enabled, ...(selfReport && { selfReport }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
+  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }), ...(selfReport && { selfReport }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...(obj(auth) && { agentAuth: auth }),

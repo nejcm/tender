@@ -182,7 +182,8 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 
 | key | type | default | |
 |---|---|---|---|
-| `hub.intake.enabled` | array of `"owner/name:rule"` | required with `hub.intake` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos`; may be `[]` |
+| `hub.intake.enabled` | array of `"owner/name:rule"` | `[]` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos`; may be omitted when `hub.intake.rules` or `selfReport` is set |
+| `hub.intake.rules` | array of operator rules, ≤ 20 | none | [operator rules](intake.md#operator-rules) declared on the hub host (rule id `host:<name>`, enabled by listing, claimable only by the hub host's own runner); each entry takes the [intake rule](#intake-rules) keys plus `repo` (an `"owner/name"` in `repos`) and `run` (an absolute path to an existing file on the host). When non-empty, `host` must also be a valid agent name |
 | `hub.intake.selfReport` | object | none | turns on the [self-report](intake.md#self-report), which files tender's own warnings over a threshold as GitHub issues |
 | `hub.intake.selfReport.repo` | `"owner/name"` | required with `selfReport` | the GitHub repo, one in `repos`, the issues are filed in |
 | `hub.intake.selfReport.threshold` | integer 1-100 | `3` | distinct attempts plus distinct unbound identity-hours of one warning code within `window` that file its issue |
@@ -452,7 +453,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   auth claude --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | rule | tender:self-report] [--dry-run]
+  intake [owner/repo:rule | host:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]

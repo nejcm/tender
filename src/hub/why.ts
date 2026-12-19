@@ -8,6 +8,7 @@ import { printable } from "./intake";
 import { listed } from "./pools";
 import { shown } from "./status";
 import { claimable, HOLDING, inScopes, inSet, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
+import { hostOnly } from "../intake-protocol";
 import { type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
@@ -20,15 +21,17 @@ const INFO = ["given_back", "feedback", "outbox", "intake_runner"];
 const said = (e: HubError): Reason => ({ code: e.code, text: redact(e.message) });
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const LIVE_TOKENS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, ?3 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id
+const LIVE_TOKENS = `SELECT i.id, i.name, i.pool_id, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, ?3 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id
   WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1
   AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.repos') WHERE value IN ('*', ?2)) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
 
 // What `claim` and `claimNext` refuse this one token for `t`, in `claim`'s order; claim-next's planner skip comes last.
-function tokenReasons(t: Task, s: Scopes, owner: number): Reason[] {
+function tokenReasons(t: Task, s: Scopes, owner: number, name: string, poolId: number | null): Reason[] {
   const reservedOnly = s.claim === "reserved";
   if (!inScopes(t, s)) return [{ code: "scope_denied", text: `this token does not cover T-${t.id}'s kind or labels` }];
   if (t.kind === INTAKE_KIND && reservedOnly) return [{ code: "intake_runner", text: `T-${t.id} is an intake run; an interactive token never claims one` }];
+  const host = t.kind === INTAKE_KIND ? hostOnly(t.body) : undefined;
+  if (host !== undefined && (host === null || poolId !== null || name !== host)) return [{ code: "intake_runner", text: host ? `T-${t.id} is a host intake rule; only runner ${host} on the hub host may claim it` : `T-${t.id} is a host intake rule with no hub host` }];
   if (t.reserved_for === null && reservedOnly) return [{ code: "not_reserved", text: `T-${t.id} is not reserved; this token's claim-next takes only tasks reserved for its owner, while \`tender task claim\` reserves and takes it` }];
   if (t.reserved_for !== null && (owner !== t.reserved_for || !reservedOnly)) return [{ code: "reserved", text: `T-${t.id} is reserved for ${owner === t.reserved_for ? "its owner's interactive sessions" : "another owner"}` }];
   if (t.kind === PLANNER && !reservedOnly) return [{ code: "planner", text: `T-${t.id} is a planner; a runner's claim-next passes over it` }];
@@ -36,10 +39,10 @@ function tokenReasons(t: Task, s: Scopes, owner: number): Reason[] {
 }
 
 function runners(db: Database, at: number, t: Task, repo: string, viewer: number): WhyRunner[] {
-  const rows = db.query<{ id: number; name: string; owner: string | null; owner_id: number; auth: string | null; mine: number; scopes: string; last_used_at: number }, [number, string, number]>(LIVE_TOKENS).all(at, repo, viewer);
+  const rows = db.query<{ id: number; name: string; pool_id: number | null; owner: string | null; owner_id: number; auth: string | null; mine: number; scopes: string; last_used_at: number }, [number, string, number]>(LIVE_TOKENS).all(at, repo, viewer);
   const by = new Map<number, WhyRunner>();
   for (const r of rows) {
-    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id);
+    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, r.name, r.pool_id);
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_used_at);
@@ -58,7 +61,10 @@ function queued(db: Database, at: number, t: Task, deps: WhyDeps) {
   const out: Reason[] = [];
   const needs = db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id);
   if (needs.length) out.push({ code: "needs_open", text: `T-${t.id} needs ${needs.map((n) => `T-${n.id} (${n.state})`).join(", ")} to be done, failed or canceled first` });
-  if (t.kind === INTAKE_KIND) out.push({ code: "intake_runner", text: `T-${t.id} is an intake run; only a runner that asks claim-next for intake claims it` });
+  if (t.kind === INTAKE_KIND) {
+    const host = hostOnly(t.body);
+    out.push({ code: "intake_runner", text: host !== undefined ? (host ? `T-${t.id} is a host intake rule; only runner ${host} on the hub host may claim it` : `T-${t.id} is a host intake rule with no hub host`) : `T-${t.id} is an intake run; only a runner that asks claim-next for intake claims it` });
+  }
   if (t.reserved_for === null) {
     try {
       paced(db, at, t, deps.pace);
