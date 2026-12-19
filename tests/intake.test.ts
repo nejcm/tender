@@ -583,6 +583,8 @@ test("a disabled rule does not run", async () => {
   const off = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: [] } } });
   await off.go();
   expect(off.runs).toEqual([]);
+  await intake(off.cfg, off.io, { now: T0, only: "errs", tracker: () => off.tr });
+  expect(off.logs.at(-1)).toBe("intake: errs is not enabled in tender.json");
 });
 
 test("sandbox: nono with the rule's network allowlist, only declared secrets, no tracker key, a scratch state file", async () => {
