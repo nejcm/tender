@@ -155,7 +155,7 @@ test("config: hub.intake.rules validates shared repo-rule keys plus repo and abs
     [[{ ...base, repo: "acme/unknown" }], 'hub.intake.rules[0] (audit).repo: "owner/name" of a repo in repos'],
     [[{ name: "audit", run: file }], 'hub.intake.rules[0] (audit).repo: "owner/name" of a repo in repos'],
     [[base, { ...base }], "hub.intake.rules: rule names must be unique"],
-    [[{ ...base, inputs: ["warnings"] }], "hub.intake.rules[0] (audit).inputs: unknown key"],
+    [[{ ...base, inputs: ["nope"] }], "hub.intake.rules[0] (audit).inputs: list of warnings"],
     [[{ ...base, nope: 1 }], "hub.intake.rules[0] (audit).nope: unknown key"],
     [[{ ...base, name: "Bad_Name" }], "hub.intake.rules[0] (Bad_Name).name: required, [a-z0-9-]"],
     [[{ ...base, every: "0m" }], "hub.intake.rules[0] (audit).every: duration"],
@@ -213,7 +213,7 @@ test("tender check --config accepts valid operator rules and rejects relative ru
     [[{ name: "audit", repo: "acme/other", run: script }], '"owner/name" of a repo in repos'],
     [[{ name: "audit", repo: "acme/web", run: join(root, "nope.ts") }], "does not exist or is not a regular file"],
     [[{ name: "audit", repo: "acme/web", run: script }, { name: "audit", repo: "acme/web", run: script }], "rule names must be unique"],
-    [[{ name: "audit", repo: "acme/web", run: script, inputs: ["warnings"] }], ".inputs: unknown key"],
+    [[{ name: "audit", repo: "acme/web", run: script, inputs: ["nope"] }], ".inputs: list of warnings"],
   ] as [unknown[], string][]) {
     writeCfg(rules);
     const bad = await spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), "check", repoDir, "--config", cfgFile, "--no-plugins"], root, 15);

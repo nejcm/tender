@@ -15,6 +15,7 @@ import { plugins } from "../trackers/plugins";
 import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult, type JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Session, Source, Target, Ticket, Tracker, With } from "../types";
 import { agentBranch, clean, defang, hasLabel, hasMarker, SLOW_SECS } from "../util";
+import { warningsSnapshot } from "../warnings";
 import { HubError } from "./auth";
 import { adapterIdentity } from "./intake";
 import type { Route } from "./outbox";
@@ -43,7 +44,7 @@ function heartbeat(cfg: Config, now: number) {
   utimesSync(f, now / 1000, now / 1000);
 }
 
-export type OperatorRunner = (rule: OperatorIntakeRule, id: string, rechecks: IntakeRun["rechecks"], state: string) => Promise<IntakeResult>;
+export type OperatorRunner = (rule: OperatorIntakeRule, id: string, rechecks: IntakeRun["rechecks"], state: string, warnings?: string) => Promise<IntakeResult>;
 
 const activeIds = (cfg: Config) => [...(cfg.intake?.enabled ?? []), ...(cfg.intake?.rules ?? []).map((r) => operatorRuleId(r.repo, r.name))];
 
@@ -199,7 +200,8 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     if (io.dry) return io.log(`dry: intake ${id}: would run${rechecks.length ? ` rechecking ${rechecks.map((x) => x.key).join(", ")}` : ""}`);
     if (!exec) throw new Error("operator rule execution is not configured");
     const state = db.query<{ state: string | null }, [string]>("SELECT state FROM intake_runs WHERE rule = ?").get(id)?.state ?? "";
-    pending = { result: await exec(op, id, rechecks, state), ...(op.private && { private: true as const }) };
+    const warnings = op.inputs?.includes("warnings") ? JSON.stringify(warningsSnapshot(db, now)) : undefined;
+    pending = { result: await exec(op, id, rechecks, state, warnings), ...(op.private && { private: true as const }) };
     save("UPDATE intake_runs SET pending_state = ?, filed = 0 WHERE rule = ?", JSON.stringify(pending), id);
   } catch (e) {
     return fail(e as Error, ...(resolved ?? []));

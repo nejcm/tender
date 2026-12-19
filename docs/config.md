@@ -362,6 +362,7 @@ Each entry of `intake` is one rule. A rule runs only when `tender.json` lists it
 | `recheck` | boolean | `true` | after the ticket is Done, ask the script whether the problem is gone; reopen once if not |
 | `recheckAfter` | duration | `24h` | how long after Done the recheck runs |
 | `judge` | `{ minWorth, minFixable }`, both numbers 0–1 | none | lets the [judge](intake.md#judge) add the ready label when both scores reach these floors, size is not `l` and there is no `SECURITY` fact; without it the judge only scores and comments |
+| `inputs` | list of `warnings` | none | [operator rules](intake.md#operator-rules) only: `warnings` passes the script `TENDER_WARNINGS`, a snapshot of tender's own warnings, see [Building on warnings](intake.md#building-on-warnings); a repo rule with `inputs` is invalid |
 
 The script's flags (e.g. the Sentry script's `--org`, `--min-events`, `--no-fixes`, the Postgres scripts' `--min-mean-ms`) are listed with each [example script](intake.md#example-scripts). The output protocol is in [Script protocol](intake.md#script-protocol).
 

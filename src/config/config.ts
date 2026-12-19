@@ -387,6 +387,7 @@ export function parseConfig(raw: any, base: string): Config {
           at: "hub.intake.rules",
           extraKeys: ["repo"],
           strictNull: true,
+          inputs: true,
           checkRun: (run, at) => {
             const abs = typeof run === "string" && run.length > 0 && isAbsolute(run) && !/[\0\p{Cc}]/u.test(run);
             check(abs, `${at}: required, an absolute path on the host`);

@@ -127,6 +127,8 @@ export interface IntakeRule {
   loopback: boolean;
   /** Unset: the judge only scores and comments; set: a verdict meeting both floors adds the ready label. */
   judge?: { minWorth: number; minFixable: number };
+  /** Operator rules only: `warnings` hands the script `TENDER_WARNINGS`, a snapshot of the store's warnings. */
+  inputs?: "warnings"[];
 }
 
 /** An operator-declared intake rule in `tender.json` (`hub.intake.rules`), targeting `repo` with an absolute host `run` path. */

@@ -888,7 +888,7 @@ async function main(argv: string[]) {
     }
     for (const key of intakeRepos(cfg))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state) });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");

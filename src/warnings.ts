@@ -66,3 +66,37 @@ export type WarningVolume = { code: WarningCode; events: number; attempts: numbe
 /** The `WARNING_VOLUME` rows whose code is in the registry, so no stored text reaches a view. */
 export const warningVolume = (db: Database, since: string, repo: string | null = null) =>
   db.query<WarningVolume, [string, string | null]>(WARNING_VOLUME).all(since, repo).filter((r) => typeof r.code === "string" && Object.hasOwn(WARNINGS, r.code));
+
+export const SNAPSHOT_DAYS = 90;
+export const SNAPSHOT_MAX = 10_000;
+
+const SNAPSHOT_ROWS = `SELECT e.at, e.host, e.repo, e.ticket, e.data, iif(e.subject_type = 'run', (SELECT system || ':' || external_id FROM external_refs WHERE task_id = e.subject_id AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1)) AS ref
+  FROM events e WHERE e.kind = 'warning' AND e.at >= ?1 AND json_extract(e.data, '$.code') IN (SELECT value FROM json_each(?2)) ORDER BY e.at DESC, e.id DESC`;
+
+type SnapshotRow = { at: string; host: string; repo: string; ticket: string; data: string; ref: string | null };
+
+export type Occurrence = { code: WarningCode; data: Record<string, string>; at: string; repo: string; ticket: string; attempt_id: number | null; host: string; ref?: string };
+
+/** An operator rule's `inputs: [warnings]`: the last `SNAPSHOT_DAYS` of registry-checked `warning` rows, newest first, at most `SNAPSHOT_MAX`, with no stored text. */
+export function warningsSnapshot(db: Database, now: number) {
+  const since = new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString();
+  const occurrences: Occurrence[] = [];
+  let truncated = false;
+  for (const r of db.query<SnapshotRow, [string, string]>(SNAPSHOT_ROWS).iterate(since, JSON.stringify(Object.keys(WARNINGS)))) {
+    const d = JSON.parse(r.data) as Record<string, unknown>;
+    let w: ReturnType<typeof checkWarning>;
+    try {
+      w = checkWarning({ code: d.code, data: d.data });
+    } catch {
+      continue;
+    }
+    if (occurrences.length === SNAPSHOT_MAX) {
+      truncated = true;
+      break;
+    }
+    const attempt = d.attempt_id;
+    occurrences.push({ ...w, at: r.at, repo: r.repo, ticket: /^T-\d+$/.test(r.ticket) ? r.ticket : "-", attempt_id: Number.isInteger(attempt) ? (attempt as number) : null, host: r.host, ...(r.ref !== null && { ref: r.ref }) });
+  }
+  const codes = Object.fromEntries(Object.entries(WARNINGS).map(([code, { title, hint }]) => [code, { title, hint }]));
+  return { since, codes, occurrences, ...(truncated && { truncated: true as const }) };
+}

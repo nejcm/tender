@@ -33,7 +33,7 @@ async function runBoxed(
   rechecksAsked: IntakeRun["rechecks"],
   prior: string,
   extraGrants: [string, string][],
-  secrets: Record<string, string>,
+  vars: Record<string, string>,
   rechecks: IntakeResult["rechecks"],
 ): Promise<IntakeResult> {
   const tmp = join(dir, "tmp");
@@ -43,14 +43,14 @@ async function runBoxed(
   let box: string[] = [];
   if (sandbox !== "none") {
     const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-intake.json"), "utf8"));
-    profile.environment.allow_vars.push(...Object.keys(secrets));
+    profile.environment.allow_vars.push(...Object.keys(vars));
     profile.network = rule.network.length ? { allow_domain: rule.network } : { block: true };
     if (rule.loopback) profile.linux.isolate = { network: true, loopback: true };
     mkdirSync(join(dir, "nono"));
     writeFileSync(join(dir, "nono", "tender-intake.json"), JSON.stringify(profile));
     box = nonoRun("tender-intake", dir, [["--allow", cwd], ["--allow", tmp], ["--allow-file", state], ...extraGrants]);
   }
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...secrets };
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...vars };
   const script: Script = async (args, extra) => {
     const res = await io.run([...box, exe, ...rule.args, ...args], cwd, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
     const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(res.err, 300)}`;
@@ -107,8 +107,8 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
   }
 }
 
-/** Runs an operator intake rule on the hub host in a scratch working directory (no repo clone) with the script copied read-only, under the target repo's sandbox setting. Never throws. */
-export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, rule: OperatorIntakeRule, id: string, rechecksAsked: IntakeRun["rechecks"], state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
+/** Runs an operator intake rule on the hub host in a scratch working directory (no repo clone) with the script copied read-only, under the target repo's sandbox setting; `warnings`, the snapshot's JSON, becomes the file `TENDER_WARNINGS` names. Never throws. */
+export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, rule: OperatorIntakeRule, id: string, rechecksAsked: IntakeRun["rechecks"], state = "", warnings?: string, root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
   const rechecks: IntakeResult["rechecks"] = [];
   try {
     const repo = cfg.repos[rule.repo];
@@ -127,7 +127,15 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
       const exe = join(scriptDir, basename(rule.run));
       copyFileSync(rule.run, exe);
       chmodSync(exe, st.mode & 0o555);
-      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, [["--read", scriptDir]], secrets, rechecks);
+      const grants: [string, string][] = [["--read", scriptDir]];
+      const vars = { ...secrets };
+      if (warnings !== undefined) {
+        const file = join(dir, "warnings.json");
+        writeFileSync(file, warnings, { mode: 0o600 });
+        grants.push(["--read-file", file]);
+        vars.TENDER_WARNINGS = file;
+      }
+      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, grants, vars, rechecks);
     } finally {
       scrap(io, dir);
     }
