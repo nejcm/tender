@@ -532,6 +532,77 @@ test("a pending private operator result reads visibility afresh, though another 
   expect(s.logs).toContain("intake host:acme/web:c: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
 });
 
+function retryAfterRead(scriptFn: (argv: string[], env?: Record<string, string>) => { out?: string }, c: object = {}) {
+  let visibility = "PRIVATE";
+  let aRan = false;
+  let failRead = false;
+  const asked: string[] = [];
+  const s = setupOp((argv, env) => {
+    if (env?.TENDER_RULE === "host:acme/web:a") aRan = true;
+    return scriptFn(argv, env);
+  });
+  const rules = [
+    { name: "a", repo: "acme/web", run: s.hostScript, private: true },
+    { name: "c", repo: "acme/web", run: s.hostScript, private: true, every: "1d", ...c },
+  ];
+  const cfg = config({ hub: { intake: { rules } } });
+  const run = s.io.run;
+  s.io.run = (argv, ...rest) => {
+    if (argv.includes("fetch") && aRan) visibility = "PUBLIC";
+    if (!argv.includes("visibility")) return run(argv, ...rest);
+    asked.push(visibility);
+    return Promise.resolve(failRead ? { code: 1, out: "", err: "gh unavailable" } : { code: 0, out: `${visibility}\n`, err: "" });
+  };
+  return { s, cfg, asked, failNextRead: (on: boolean) => void (failRead = on) };
+}
+
+test("a pending private operator result reads visibility afresh on retry, though an earlier rule read it after its script, and files nothing once the repo turned public", async () => {
+  const { s, cfg, asked } = retryAfterRead((_argv, env) => ({ out: env?.TENDER_RULE === "host:acme/web:c" ? line("sensitive") : "" }));
+  const fileTicket = s.tr.fileTicket;
+  let down = true;
+  s.tr.fileTicket = async (...a) => {
+    if (down) throw new Error("label setup failed");
+    return fileTicket(...a);
+  };
+  await s.go(T0, "host:acme/web:c", cfg);
+  down = false;
+  asked.length = 0;
+  await s.go(T0 + 15 * 60_000, undefined, cfg);
+  expect(s.runs.map((x) => x.env?.TENDER_RULE)).toEqual(["host:acme/web:c", "host:acme/web:a"]);
+  expect(asked).toEqual(["PRIVATE", "PRIVATE", "PUBLIC"]);
+  expect(s.calls.filter((c) => c.startsWith("intake "))).toEqual([]);
+  expect(seenRows()).toEqual([]);
+  expect(s.logs).toContain("intake host:acme/web:c: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
+});
+
+test("a pending private operator recheck reads visibility afresh on retry and neither comments on nor reopens a ticket once the repo turned public", async () => {
+  const { s, cfg, asked, failNextRead } = retryAfterRead((argv) => ({ out: argv.includes("--recheck") ? JSON.stringify({ state: "still", detail: "seen again" }) : "" }), { recheck: true, recheckAfter: "1h" });
+  const db = openHubDb(join(root, "tender.db"));
+  try {
+    db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ["host:acme/web:c", "k1", "https://github.com/acme/web/issues/101", "2025-12-31T00:00:00Z", "2025-12-31T00:00:00Z", "done", "{}", new Date(T0 - 2 * HOUR).toISOString()]);
+  } finally {
+    db.close();
+  }
+  s.done.push("gh-101");
+  const run = s.io.run;
+  let first = true;
+  s.io.run = (argv, ...rest) => {
+    if (first && argv.some((x) => x.includes("/script/")) && !argv.includes("--recheck")) failNextRead(true);
+    return run(argv, ...rest);
+  };
+  await s.go(T0, "host:acme/web:c", cfg);
+  first = false;
+  failNextRead(false);
+  expect(s.runs.map((x) => x.argv.includes("--recheck"))).toEqual([true, false]);
+  expect(s.logs).toContain("intake host:acme/web:c: failed: gh repo view: gh unavailable");
+  asked.length = 0;
+  await s.go(T0 + 15 * 60_000, undefined, cfg);
+  expect(asked).toEqual(["PRIVATE", "PRIVATE", "PUBLIC"]);
+  expect(s.calls.filter((c) => c.startsWith("comment ") || c.startsWith("reopen "))).toEqual([]);
+  expect(seenRows()).toEqual([{ rule: "host:acme/web:c", key: "k1", state: "done", ticket_url: "https://github.com/acme/web/issues/101" }]);
+  expect(s.logs).toContain("intake host:acme/web:c: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
+});
+
 test("a recovery error from the pending result's settlement survives the due run's settlement in the same pass", async () => {
   const s = setupOp(() => ({ out: line("k1") }), { rule: { every: "15m" } });
   s.tr.fileTicket = async (_target, _t, _b, _l, go) => {

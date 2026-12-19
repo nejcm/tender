@@ -174,8 +174,9 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean([e.message, ...more].join("; "), 300), id);
   };
+  // A fresh map, so each private result, retried or not, asks right before it files: the script or this rule's fetch may outlast an earlier rule's answer.
   const file = async (p: Pending, resolved?: string[]) => {
-    const filed = await settle(cfg, io, db, save, id, r, op, { label: "the last run", ...p }, now, tracker, vis, resolved);
+    const filed = await settle(cfg, io, db, save, id, r, op, { label: "the last run", ...p }, now, tracker, new Map(), resolved);
     save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, pending_state = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
     return filed;
   };
@@ -199,8 +200,6 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     if (!exec) throw new Error("operator rule execution is not configured");
     const state = db.query<{ state: string | null }, [string]>("SELECT state FROM intake_runs WHERE rule = ?").get(id)?.state ?? "";
     pending = { result: await exec(op, id, rechecks, state), ...(op.private && { private: true as const }) };
-    // Any repo may have gone public while the script ran, so no later filing this pass trusts an earlier visibility answer.
-    vis.clear();
     save("UPDATE intake_runs SET pending_state = ?, filed = 0 WHERE rule = ?", JSON.stringify(pending), id);
   } catch (e) {
     return fail(e as Error, ...(resolved ?? []));
