@@ -477,3 +477,30 @@ test("intakeScreen: a filing backlog shows a visible count when the header overf
   expect(errDetail).toContain("errs: unexpected ticket URL for u01");
   expect(errDetail).toContain("quarantined: acme/web:errs:q24");
 });
+
+test("intakeScreen: long rule IDs over 120 chars keep their full distinguishing suffix in detail", () => {
+  const repo = `org/${"a".repeat(95)}`;
+  const r1 = `${repo}:abcdefghijklmnopqrstuvw`;
+  const r2 = `${repo}:abcdefghijklmnopqrstxyz`;
+  const info: IntakeInfo = {
+    ...INFO,
+    errors: 0,
+    rules: INFO.rules.map((r) => ({ ...r, error: undefined })),
+    filings: [
+      { rule: r1, key: "x", state: "quarantined" },
+      { rule: r2, key: "x", state: "quarantined" },
+    ],
+  };
+  for (const w of [160, 80]) {
+    const { maxBack } = intakeScreen(info, 0, "", NOW, w, 24, C, 0);
+    const rows: string[] = [];
+    for (let d = 0; d <= maxBack; d++) {
+      const ls = scr(info, 0, "", NOW, w, 24, C, d).map(text);
+      for (const l of ls) expect(Bun.stringWidth(l)).toBe(w);
+      ls.slice(1, -1).forEach((l, i) => (rows[d + i] = l));
+    }
+    const detailText = rows.map((l) => l.trim()).join("");
+    expect(detailText).toContain(`quarantined: ${r1}:x`);
+    expect(detailText).toContain(`quarantined: ${r2}:x`);
+  }
+});

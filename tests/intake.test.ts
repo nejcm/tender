@@ -999,6 +999,71 @@ test("filing safety: a tracker without markerTickets fails closed on marker hits
   expect(s.logs).toContain(`intake acme/web:errs: b unresolved since 2026-01-01: ${urlB} carries its marker but its author is unknown, so nothing is filed`);
 });
 
+test("filing safety: tracker lookup exceptions stay in the log and never copy URLs into intake_runs.error (fresh, settlement and between slots)", async () => {
+  const err = new Error("gh issue list: Get https://other.invalid/private: timeout");
+  const s = setup(() => ({ out: line("a") }));
+  let failLookup = true;
+  const origLookup = s.tr.markerTickets!;
+  s.tr.markerTickets = async (...a) => (failLookup ? Promise.reject(err) : origLookup(...a));
+  await s.go();
+  expect(s.logs).toContain(`intake acme/web:errs: a: ${err.message}`);
+  expect(runRow()).toMatchObject({ task_id: 1, error: "marker lookup failed for a", filed: 0 });
+  expect(runRow()!.error).not.toContain("other.invalid");
+
+  failLookup = false;
+  s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("timed out")));
+  await intake(s.cfg, s.io, { now: T0 + 5 * 60_000, tracker: () => s.tr });
+  expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
+
+  failLookup = true;
+  await intake(s.cfg, s.io, { now: T0 + 10 * 60_000, tracker: () => s.tr });
+  expect(runRow()).toMatchObject({ task_id: null, error: "unresolved filing lookup failed for a", filed: 0 });
+  expect(runRow()!.error).not.toContain("other.invalid");
+  expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
+
+  const db = new Database(join(root, "tender.db"));
+  db.run("UPDATE intake_runs SET error = NULL");
+  db.close();
+  await intake(s.cfg, s.io, { now: T0 + 20 * 60_000, tracker: () => s.tr });
+  expect(runRow()).toMatchObject({ task_id: null, error: "unresolved filing lookup failed for a", filed: 0 });
+  expect(runRow()!.error).not.toContain("other.invalid");
+  expect(s.logs.filter((l) => l.includes("other.invalid")).length).toBeGreaterThanOrEqual(3);
+});
+
+test("filing safety: recovering a closed ticket preserves Done vs canceled, proposes no hub task on replay or between slots, and keeps Done recheckable", async () => {
+  const url = "https://github.com/acme/web/issues/77";
+  const m = marker("acme/web:errs", "a");
+  const s = setup(STILL, { done: ["gh-77"], views: { "gh-77": { open: false } } });
+  s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("timed out")));
+  await s.go();
+  expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
+
+  const doneHit = fakeTracker({ done: ["gh-77"], markerTickets: { [m]: [{ url, body: m, own: true }] }, views: { "gh-77": { open: false } } });
+  await intake(s.cfg, s.io, { now: T0 + 15 * 60_000, tracker: () => ({ ...doneHit.tr, fileTicket: s.tr.fileTicket }) });
+  expect(seen()).toEqual([{ key: "a", state: "done", ticket_url: url }]);
+  let db = new Database(join(root, "tender.db"));
+  expect(findTask(db, "github:acme/web#77")).toBeUndefined();
+  expect(db.query<{ done_at: string | null }, []>("SELECT done_at FROM intake_seen WHERE key = 'a'").get()?.done_at).toBe(new Date(T0 + 15 * 60_000).toISOString());
+  db.close();
+
+  await cycle(s.cfg, s.io, { now: T0 + 26 * HOUR, tracker: () => doneHit.tr });
+  expect(doneHit.calls).toContain("reopen gh-77");
+  expect(seen()).toEqual([{ key: "a", state: "reopened", ticket_url: url }]);
+
+  dropDb();
+  const s2 = setup(() => ({ out: line("a") }), { canceled: ["gh-78"] });
+  s2.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("timed out")));
+  await s2.go();
+  await intake(s2.cfg, s2.io, { now: T0 + 10 * 60_000, tracker: () => s2.tr });
+  const canceledUrl = "https://github.com/acme/web/issues/78";
+  const canceledHit = fakeTracker({ canceled: ["gh-78"], markerTickets: { [m]: [{ url: canceledUrl, body: m, own: true }] }, views: { "gh-78": { open: false } } });
+  await intake(s2.cfg, s2.io, { now: T0 + 20 * 60_000, tracker: () => canceledHit.tr });
+  expect(seen()).toEqual([{ key: "a", state: "closed", ticket_url: canceledUrl }]);
+  db = new Database(join(root, "tender.db"));
+  expect(findTask(db, "github:acme/web#78")).toBeUndefined();
+  db.close();
+});
+
 test("private: a result is not filed when the repo turned public after its run was scheduled", async () => {
   const s = setup(() => ({ out: line("a") }), {}, {}, RULE + "    private: true\n");
   const vis = ["PRIVATE", "PUBLIC"];

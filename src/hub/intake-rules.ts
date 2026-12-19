@@ -149,7 +149,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(e.message, 300), id);
   };
   if (last && !CLOSED.includes(last.state)) {
-    if (hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, now, tracker).catch(fail);
+    if (hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, rule, now, tracker).catch(fail);
     return io.log(`intake ${id}: T-${last.id} is ${last.state}; the rule waits for a runner to finish it`);
   }
   let collected = false;
@@ -165,7 +165,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     // The run's state becomes the rule's only with a result that filed.
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(pending_state, state) ELSE state END, pending_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
-  if (!collected && hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, now, tracker).catch(fail);
+  if (!collected && hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, rule, now, tracker).catch(fail);
   if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(cfg, io, db, save, id, r, rule, force, now, tracker, vis).catch(fail);
 }
 
@@ -369,16 +369,23 @@ async function mergedAt(io: Io, repo: string, id: string) {
 const factLine = (f: Facts, to: string) => unmention(Object.entries(f).map(([k, v]) => `${k}=${v}`).join(", "), to);
 const hasFiling = (db: Database, id: string) => db.query("SELECT 1 FROM intake_seen WHERE rule = ? AND state = 'filing' LIMIT 1").get(id) !== null;
 
-async function resolveRuleFiling(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, now: number, tracker: (s: Source) => Tracker) {
+async function resolveRuleFiling(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, rule: Pick<IntakeRule, "recheck">, now: number, tracker: (s: Source) => Tracker) {
   const s = intakeSource(cfg, r);
   const tr = tracker(s);
   if (!canFile(io, tr, s, "intake")) return;
-  const errors = await resolveFiling(io, db, save, tr, s, intakeTarget(r, s), id, now);
+  const errors = await resolveFiling(io, db, save, tr, s, intakeTarget(r, s), id, rule, now);
   if (errors.length) save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(errors.join("; "), 300), id);
 }
 
+async function adoptedState(io: Io, tr: Tracker, t: Ticket, repo: string, rule: Pick<IntakeRule, "recheck">, iso: string) {
+  const st = await tr.closed(t.id, repo);
+  if (!st) return { state: "open" as const, doneAt: null };
+  if (st === "done" && rule.recheck) return { state: "done" as const, doneAt: (await mergedAt(io, repo, t.id)) ?? iso };
+  return { state: "closed" as const, doneAt: null };
+}
+
 // Whatever the script outputs now: a create that may have landed is only ever searched by marker, never sent twice.
-async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMarker">, s: Source, target: Target, id: string, now: number) {
+async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMarker">, s: Source, target: Target, id: string, rule: Pick<IntakeRule, "recheck">, now: number) {
   const iso = new Date(now).toISOString();
   const errors: string[] = [];
   for (const row of db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND state = 'filing' ORDER BY key").all(id)) {
@@ -388,9 +395,10 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
         io.log(`intake ${id}: ${row.key} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${match.why}, so nothing is filed`);
         continue;
       }
+      const { state, doneAt } = await adoptedState(io, tr, match.ticket, target.repo, rule, iso);
       io.log(`intake ${id}: adopted ${row.key} as ${clean(match.hit.url)}`);
-      save("UPDATE intake_seen SET ticket_url = ?, last_seen_at = ?, state = 'open' WHERE rule = ? AND key = ?", match.hit.url, iso, id, row.key);
-      if (!io.dry) {
+      save("UPDATE intake_seen SET ticket_url = ?, last_seen_at = ?, state = ?, done_at = COALESCE(?, done_at) WHERE rule = ? AND key = ?", match.hit.url, iso, state, doneAt, id, row.key);
+      if (state === "open" && !io.dry) {
         const v = await tr.view(match.ticket).catch(() => undefined);
         if (v?.open !== false) {
           const text = sanitized(v?.title?.trim() || `${id}:${row.key}`, v?.body ?? match.hit.body, s.tracker);
@@ -398,16 +406,15 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
         }
       }
     } catch (e) {
-      const m = `${row.key}: ${(e as Error).message}`;
-      io.log(`intake ${id}: ${m}`);
-      errors.push(m);
+      io.log(`intake ${id}: ${row.key}: ${(e as Error).message}`);
+      errors.push(`unresolved filing lookup failed for ${row.key}`);
     }
   }
   return errors;
 }
 
 async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" | "fileTicket">, s: Source, target: Target, id: string, rule: IntakeRule, found: Finding[], now: number) {
-  const errors = await resolveFiling(io, db, save, tr, s, target, id, now);
+  const errors = await resolveFiling(io, db, save, tr, s, target, id, rule, now);
   const iso = new Date(now).toISOString();
   // Counted across retries of the same result, so a replay never files past maxPerRun.
   let filed = db.query<{ filed: number }, [string]>("SELECT filed FROM intake_runs WHERE rule = ?").get(id)?.filed ?? 0;
@@ -439,18 +446,31 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       io.log(`intake ${id}: maxPerRun ${rule.maxPerRun} reached, ${f.key} waits for the next run`);
       continue;
     }
-    const upsert = (url: string | null, state: string) =>
+    const upsert = (url: string | null, state: string, doneAt: string | null = null) =>
       save(
-        "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts",
-        id, f.key, url, iso, iso, state, JSON.stringify(f.facts),
+        "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts, done_at = COALESCE(excluded.done_at, intake_seen.done_at)",
+        id, f.key, url, iso, iso, state, JSON.stringify(f.facts), doneAt,
       );
-    const hits = await markerLookup(tr, target, m);
+    let hits: Awaited<ReturnType<typeof markerLookup>>;
+    try {
+      hits = await markerLookup(tr, target, m);
+    } catch (e) {
+      io.log(`intake ${id}: ${f.key}: ${(e as Error).message}`);
+      throw new Error(`marker lookup failed for ${f.key}`);
+    }
     if (hits.length) {
       const match = markerMatch(hits, target.repo, s);
       if ("hit" in match) {
+        let adopted: Awaited<ReturnType<typeof adoptedState>>;
+        try {
+          adopted = await adoptedState(io, tr, match.ticket, target.repo, rule, iso);
+        } catch (e) {
+          io.log(`intake ${id}: ${f.key}: ${(e as Error).message}`);
+          throw new Error(`marker lookup failed for ${f.key}`);
+        }
         io.log(`intake ${id}: ${f.key} already filed as ${clean(match.hit.url)}`);
-        upsert(match.hit.url, "open");
-        task(match.ticket);
+        upsert(match.hit.url, adopted.state, adopted.doneAt);
+        if (adopted.state === "open") task(match.ticket);
       } else {
         io.log(`intake ${id}: quarantined ${f.key}: ${match.why}; nothing filed`);
         upsert(null, "quarantined");
