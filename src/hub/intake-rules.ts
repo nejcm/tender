@@ -4,13 +4,14 @@ import { dirname, join } from "node:path";
 import { forgeOf } from "../forges";
 import { append, hubFile, memoryDb, openHubDb, tx } from "../db";
 import { loadSession } from "../config/repo-config";
-import { autoLabels, canFile, changed, fixesMarker, intakeSource, intakeTarget, marker, ownLabels, recheckMarker, ticketAt, type Facts } from "../intake";
+import { autoLabels, canFile, changed, fixesMarker, intakeSource, intakeTarget, marker, markerLookup, markerMatch, ownLabels, recheckMarker, ticketAt, type Facts } from "../intake";
 import { DAY, HEARTBEAT, MAX_RECHECKS, ms, slotOf } from "../intake-protocol";
 import { ASKS, judgeRule } from "../judge";
 import { guardrails } from "../guardrail";
 import { triage } from "../triage";
 import { sanitized, unmention } from "../review/findings";
 import { makeTracker, refRouter } from "../trackers";
+import { plugins } from "../trackers/plugins";
 import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult, type JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker, With } from "../types";
 import { agentBranch, clean, defang, hasLabel, hasMarker, SLOW_SECS } from "../util";
@@ -143,15 +144,20 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
   const run = db.query<{ ran_at: string; task_id: number | null }, [string]>("SELECT ran_at, task_id FROM intake_runs WHERE rule = ?").get(id);
   const last = run?.task_id ? findTask(db, `T-${run.task_id}`) : undefined;
-  if (last && !CLOSED.includes(last.state)) return io.log(`intake ${id}: T-${last.id} is ${last.state}; the rule waits for a runner to finish it`);
   const fail = (e: Error) => {
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(e.message, 300), id);
   };
+  if (last && !CLOSED.includes(last.state)) {
+    if (hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, now, tracker).catch(fail);
+    return io.log(`intake ${id}: T-${last.id} is ${last.state}; the rule waits for a runner to finish it`);
+  }
+  let collected = false;
   if (last) {
     // Pending until filed: a result that fails to file is filed again on the next pass, and the rule waits for it.
     const filed = last.state === "done" && (await settle(cfg, io, db, save, id, r, rule, last, now, tracker, vis).catch((e: Error) => (fail(e), undefined)));
     if (filed === undefined) return;
+    collected = filed;
     if (last.state !== "done") {
       const why = db.query<{ end_reason: string | null }, [number | null]>("SELECT end_reason FROM attempts WHERE id = ?").get(last.attempt_id)?.end_reason;
       fail(new Error(`T-${last.id} ${last.state}${why && why !== last.state ? ` (${why})` : ""}`));
@@ -159,6 +165,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     // The run's state becomes the rule's only with a result that filed.
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(pending_state, state) ELSE state END, pending_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
+  if (!collected && hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, now, tracker).catch(fail);
   if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(cfg, io, db, save, id, r, rule, force, now, tracker, vis).catch(fail);
 }
 
@@ -259,8 +266,8 @@ async function settle(cfg: Config, io: Io, db: Database, save: Save, id: string,
     io.log(`intake ${id}: failed: ${result.timeout ? "timed out: " : ""}${result.error}`);
     return (note(`${result.timeout ? "timed out: " : ""}${result.error}`), false);
   }
-  await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now);
-  note(null);
+  const errors = await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now);
+  note(errors.length ? errors.join("; ") : null);
   return true;
 }
 
@@ -360,8 +367,40 @@ async function mergedAt(io: Io, repo: string, id: string) {
 }
 
 const factLine = (f: Facts, to: string) => unmention(Object.entries(f).map(([k, v]) => `${k}=${v}`).join(", "), to);
+const hasFiling = (db: Database, id: string) => db.query("SELECT 1 FROM intake_seen WHERE rule = ? AND state = 'filing' LIMIT 1").get(id) !== null;
+
+async function resolveRuleFiling(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, now: number, tracker: (s: Source) => Tracker) {
+  const s = intakeSource(cfg, r);
+  const tr = tracker(s);
+  if (!canFile(io, tr, s, "intake")) return;
+  const errors = await resolveFiling(io, db, save, tr, s, intakeTarget(r, s), id, now);
+  if (errors.length) save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(errors.join("; "), 300), id);
+}
+
+// Whatever the script outputs now: a create that may have landed is only ever searched by marker, never sent twice.
+async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMarker">, s: Source, target: Target, id: string, now: number) {
+  const iso = new Date(now).toISOString();
+  const errors: string[] = [];
+  for (const row of db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND state = 'filing' ORDER BY key").all(id)) {
+    try {
+      const match = markerMatch(await markerLookup(tr, target, marker(id, row.key)), target.repo, s);
+      if ("why" in match) {
+        io.log(`intake ${id}: ${row.key} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${match.why}, so nothing is filed`);
+        continue;
+      }
+      io.log(`intake ${id}: adopted ${row.key} as ${clean(match.hit.url)}`);
+      save("UPDATE intake_seen SET ticket_url = ?, last_seen_at = ?, state = 'open' WHERE rule = ? AND key = ?", match.hit.url, iso, id, row.key);
+    } catch (e) {
+      const m = `${row.key}: ${(e as Error).message}`;
+      io.log(`intake ${id}: ${m}`);
+      errors.push(m);
+    }
+  }
+  return errors;
+}
 
 async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" | "fileTicket">, s: Source, target: Target, id: string, rule: IntakeRule, found: Finding[], now: number) {
+  const errors = await resolveFiling(io, db, save, tr, s, target, id, now);
   const iso = new Date(now).toISOString();
   // Counted across retries of the same result, so a replay never files past maxPerRun.
   let filed = db.query<{ filed: number }, [string]>("SELECT filed FROM intake_runs WHERE rule = ?").get(id)?.filed ?? 0;
@@ -385,42 +424,61 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       if (open) task(t);
       continue;
     }
-    const upsert = (url: string | null, state: string) =>
-      save(
-        "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, filed_at = excluded.filed_at, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts",
-        id, f.key, url, url ? iso : null, iso, state, JSON.stringify(f.facts),
-      );
-    // A row left `filing` by a failed try of this result was counted then.
-    const retry = row?.state === "filing";
-    if (filed >= rule.maxPerRun && !retry) {
+    if (row) {
+      if (row.state === "quarantined") save("UPDATE intake_seen SET last_seen_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
+      continue;
+    }
+    if (filed >= rule.maxPerRun) {
       io.log(`intake ${id}: maxPerRun ${rule.maxPerRun} reached, ${f.key} waits for the next run`);
       continue;
     }
-    const existing = await tr.findMarker(target, m);
-    if (existing) {
-      io.log(`intake ${id}: ${f.key} already filed as ${clean(existing)}`);
-      const t = ticketAt(existing, target.repo, [s]);
-      upsert(t ? existing : null, "open");
-      task(t);
+    const upsert = (url: string | null, state: string) =>
+      save(
+        "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts",
+        id, f.key, url, iso, iso, state, JSON.stringify(f.facts),
+      );
+    const hits = await markerLookup(tr, target, m);
+    if (hits.length) {
+      const match = markerMatch(hits, target.repo, s);
+      if ("hit" in match) {
+        io.log(`intake ${id}: ${f.key} already filed as ${clean(match.hit.url)}`);
+        upsert(match.hit.url, "open");
+        task(match.ticket);
+      } else {
+        io.log(`intake ${id}: quarantined ${f.key}: ${match.why}; nothing filed`);
+        upsert(null, "quarantined");
+      }
       continue;
     }
     const ready = autoLabels(rule.autoLabel, f.facts);
     const labels = [...rule.labels, ...(ready ? [s.readyLabel] : [])];
-    tx(db, () => {
-      if (!retry) save("UPDATE intake_runs SET filed = ? WHERE rule = ?", ++filed, id);
-      upsert(null, "filing");
-    });
-    const url = await tr.fileTicket(target, title, body, labels);
+    let marked = false;
+    const mark = () => {
+      if (marked) return;
+      tx(db, () => {
+        save("UPDATE intake_runs SET filed = ? WHERE rule = ?", filed + 1, id);
+        upsert(null, "filing");
+      });
+      filed++;
+      marked = true;
+    };
+    // A plugin may never call `go`, so its create counts as maybe sent from the call on.
+    if (plugins().some((p) => p.system === s.tracker)) mark();
+    const url = await tr.fileTicket(target, title, body, labels, mark);
     if (io.dry) continue;
+    mark();
     const t = ticketAt(url, target.repo, [s]);
     if (!t) {
-      io.log(`intake ${id}: unexpected ticket URL ${clean(url)} for ${f.key}; the marker search finds it next run`);
+      const msg = `unexpected ticket URL ${clean(url)} for ${f.key}; the marker search finds it next run`;
+      io.log(`intake ${id}: ${msg}`);
+      errors.push(msg);
       continue;
     }
     upsert(url, "open");
     io.event?.("intake-filed", target.repo, t.id, { rule: id, key: f.key, labels });
     task(t, ready);
   }
+  return errors;
 }
 
 // The ticket stays the record, so a hub that refuses only costs the task, which the next run proposes again.

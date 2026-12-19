@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
-import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
+import { HEARTBEAT, KEY, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
@@ -14,6 +14,7 @@ const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
 const SELF_REPORT = "tender:self-report";
+const RULE_ID = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+|[a-z0-9-]+):[a-z0-9-]+$/;
 /** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
 /** SQL: when the latest event of kind `?1` happened. */
@@ -42,6 +43,7 @@ export interface RuleInfo {
   still?: number;
 }
 export type Filing = { code: WarningCode; state: "filing" | "quarantined"; since?: string };
+export type RuleFiling = { rule: string; key: string; state: "filing" | "quarantined"; since?: string };
 export interface IntakeInfo {
   timer: "ok" | "late" | "none";
   beat?: number;
@@ -49,6 +51,8 @@ export interface IntakeInfo {
   guardrails?: { last?: number };
   /** `hub.intake.selfReport` with its last run and its unresolved and quarantined filings. */
   selfReport?: { repo: string; threshold: number; window: string; ranAt?: number; error?: string; filings: Filing[] };
+  /** Unresolved and quarantined filings across intake rules other than `selfReport`. */
+  filings?: RuleFiling[];
   rules: RuleInfo[];
   errors: number;
   /** Set when tender.db could not be read. */
@@ -92,10 +96,11 @@ function history(file: string) {
   const counts: Counts = new Map();
   const last: Record<string, number | undefined> = {};
   const filings: Filing[] = [];
-  if (!existsSync(file)) return { runs, counts, last, filings };
+  const ruleFilings: RuleFiling[] = [];
+  if (!existsSync(file)) return { runs, counts, last, filings, ruleFilings };
   const db = new Database(file, { readonly: true });
   try {
-    if (!isStore(db, SCHEMA, file)) return { runs, counts, last, filings };
+    if (!isStore(db, SCHEMA, file)) return { runs, counts, last, filings, ruleFilings };
     const count = (rule: string) => counts.get(rule) ?? counts.set(rule, {}).get(rule)!;
     for (const r of db.query<{ rule: string; ran_at: string; error: string | null; task: number | null; state: string | null }, []>("SELECT r.rule, r.ran_at, r.error, t.id AS task, t.state FROM intake_runs r LEFT JOIN tasks t ON t.id = r.task_id").all())
       runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }), ...(r.task !== null && { pending: { task: `T-${r.task}`, state: r.state === "blocked" ? "blocked" : r.state === "done" ? "filing" : "waiting" } }) });
@@ -107,9 +112,13 @@ function history(file: string) {
       const at = db.query<{ at: string | null }, [string]>(LAST_OF_KIND).get(k)?.at;
       last[k] = at ? Date.parse(at) : undefined;
     }
-    for (const r of db.query<{ key: string; state: Filing["state"]; filed_at: string | null }, [string]>("SELECT key, state, filed_at FROM intake_seen WHERE rule = ? AND state IN ('filing', 'quarantined') ORDER BY state, key").all(SELF_REPORT))
-      if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") && { since: r.filed_at!.slice(0, 10) }) });
-    return { runs, counts, last, filings };
+    for (const r of db.query<{ rule: string; key: string; state: Filing["state"]; filed_at: string | null }, []>("SELECT rule, key, state, filed_at FROM intake_seen WHERE state IN ('filing', 'quarantined') ORDER BY state, rule, key").all()) {
+      const since = r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") ? r.filed_at!.slice(0, 10) : undefined;
+      if (r.rule === SELF_REPORT) {
+        if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(since && { since }) });
+      } else if (RULE_ID.test(r.rule) && KEY.test(r.key)) ruleFilings.push({ rule: r.rule, key: r.key, state: r.state, ...(since && { since }) });
+    }
+    return { runs, counts, last, filings, ruleFilings };
   } finally {
     db.close();
   }
@@ -120,7 +129,7 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   if (!cfg.intake) return;
   const beat = mtime(join(cfg.workspaceRoot, HEARTBEAT));
   const timer = beat === undefined ? "none" : now - beat > STALE ? "late" : "ok";
-  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {}, filings: [] };
+  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {}, filings: [], ruleFilings: [] };
   let problem: string | undefined;
   try {
     h = history(hubFile(cfg));
@@ -151,6 +160,7 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
     beat,
     ...(cfg.judge && { judge: { agent: cfg.judge.agent, model: cfg.judge.model, maxPerRun: cfg.judge.maxPerRun, last: h.last.judge }, ...(cfg.judge.guardrails && { guardrails: { last: h.last.guardrail } }) }),
     ...(selfReport && { selfReport }),
+    ...(h.ruleFilings.length && { filings: h.ruleFilings }),
     rules,
     errors: rules.filter((r) => r.error || (r.enabled && r.problem)).length + (selfReport?.error ? 1 : 0),
     ...(problem && { problem }),
@@ -291,6 +301,13 @@ function selfReportLines(sr: NonNullable<IntakeInfo["selfReport"]>, now: number,
   ];
 }
 
+function filingLines(filings: RuleFiling[], P: Palette): Line[] {
+  return filings.map((f) => {
+    const id = `${clean(f.rule, 120)}:${clean(f.key, 128)}`;
+    return [sp(P, "warn", f.state === "filing" ? ` unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : ` quarantined: ${id}`)];
+  });
+}
+
 /** The intake view (`i`): globals, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
@@ -318,6 +335,7 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
       [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
       [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
       ...(info.selfReport ? selfReportLines(info.selfReport, now, P) : []),
+      ...filingLines(info.filings ?? [], P),
       ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
       ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
       ...(warnings && !(info.problem && warnings.problem) ? warningLines(warnings, now, n, P) : []),

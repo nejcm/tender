@@ -244,8 +244,9 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       go?.();
       return (await create(String(i.list?.id), content(title, description))).url;
     },
-    async fileTicket(_target, title, description, labels) {
+    async fileTicket(_target, title, description, labels, go) {
       if (!l.lists) throw new Error(`clickup space ${l.space}: filing a ticket needs lists set; it goes to the first`);
+      go?.();
       return (await create(l.lists[0]!, { ...content(title, description), ...(labels.length && { tags: labels }) })).url;
     },
     // ClickUp has no description search, so it reads the space's tasks, closed ones included.

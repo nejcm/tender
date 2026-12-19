@@ -406,3 +406,37 @@ test("intakeInfo: self-report without a store has no run and no filings; a long 
   for (const l of clipped) expect(Bun.stringWidth(l)).toBe(60);
   expect(clipped.some((l) => /^ self-report: x+…$/.test(l))).toBe(true);
 });
+
+test("intakeInfo and intakeScreen: unresolved and quarantined filings for every rule show rule:key only, never stored URLs or bad rows", async () => {
+  const { cfg, io } = setup({ hub: { intake: { enabled: ["acme/web:errs", "acme/web:deps"], selfReport: SR } } });
+  db((d) => {
+    const row = (rule: string, key: string, state: string, filedAt: string | null = "2025-12-30T08:00:00Z", url: string | null = "https://evil.example/URL-LEAK", facts = '{"secret":"FACT-LEAK"}') =>
+      d.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts) VALUES (?, ?, ?, ?, ?, ?, ?)", [rule, key, url, filedAt, at(NOW), state, facts]);
+    row("acme/web:errs", "sentry:123", "filing");
+    row("acme/web:errs", "bad-date", "filing", "\x1b[31mDATE-LEAK\n");
+    row("acme/web:deps", "pkg/foo", "quarantined");
+    row("host:custom", "k.1", "quarantined");
+    row("acme/web:errs", "bad key \x1b[31m", "filing");
+    row("not a rule", "ok-key", "filing");
+    row("acme/web:errs", "open-key", "open");
+    row("acme/web:errs", "closed-key", "closed");
+    row(SELF_REPORT, "run_file.invalid", "filing");
+  });
+  const got = (await intakeInfo(cfg, io, NOW))!;
+  expect(got.filings).toEqual([
+    { rule: "acme/web:errs", key: "bad-date", state: "filing" },
+    { rule: "acme/web:errs", key: "sentry:123", state: "filing", since: "2025-12-30" },
+    { rule: "acme/web:deps", key: "pkg/foo", state: "quarantined" },
+    { rule: "host:custom", key: "k.1", state: "quarantined" },
+  ]);
+  expect(got.selfReport!.filings).toEqual([{ code: "run_file.invalid", state: "filing", since: "2025-12-30" }]);
+  const screen = srText(got, 100).join("\n");
+  expect(screen).toContain(`unresolved: ${WARNINGS["run_file.invalid"].title} · since 2025-12-30`);
+  expect(screen).toContain("unresolved: acme/web:errs:sentry:123 · since 2025-12-30");
+  expect(screen).toContain("unresolved: acme/web:errs:bad-date");
+  expect(screen).toContain("quarantined: acme/web:deps:pkg/foo");
+  expect(screen).toContain("quarantined: host:custom:k.1");
+  expect(screen).not.toContain("unresolved: tender:self-report:");
+  expect(screen).not.toMatch(/URL-LEAK|FACT-LEAK|DATE-LEAK|bad key|not a rule|open-key|closed-key|\x1b/);
+  for (const w of [40, 80, 120]) for (const l of srText(got, w)) expect(Bun.stringWidth(l)).toBe(w);
+});

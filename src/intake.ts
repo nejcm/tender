@@ -2,7 +2,7 @@ import { adapter, adapters } from "./trackers";
 import { securityFact } from "./config/repo-config";
 import type { Finding } from "./protocol";
 import { INTAKE, type Config, type Io, type Session, type Source, type Target, type Ticket, type Tracker, type With } from "./types";
-import { can, lacks } from "./util";
+import { can, clean, lacks } from "./util";
 
 export type Facts = Finding["facts"];
 
@@ -65,3 +65,24 @@ export const intakeTarget = (r: Session, s: Source): Target => ({ repo: r.key, c
 
 export const fixesMarker = (shortId: string) => `tender-intake-fixes: ${shortId}`;
 export const recheckMarker = (rule: string, key: string) => `tender-intake-recheck: ${rule}:${key}`;
+
+export type MarkerTicket = { url: string; body: string; own: boolean };
+
+/** Every ticket in any state carrying `m`: author-checked when the tracker has `markerTickets`, else one URL from `findMarker`. */
+export async function markerLookup(tr: With<"findMarker">, target: Target, m: string): Promise<MarkerTicket[]> {
+  if (tr.markerTickets) return tr.markerTickets(target, m);
+  const url = await tr.findMarker(target, m);
+  return url ? [{ url, body: "", own: true }] : [];
+}
+
+/** The single own ticket for `repo` in `found` (and passing `fits`, when given), else why it cannot be adopted. */
+export function markerMatch(found: MarkerTicket[], repo: string, s: Source, { fits, who = "tender's tracker user" }: { fits?: (body: string) => boolean; who?: string } = {}): { hit: MarkerTicket; ticket: Ticket } | { why: string } {
+  if (!found.length) return { why: "no issue carries its marker yet" };
+  if (found.length > 1) return { why: `${found.length} issues carry its marker` };
+  const hit = found[0]!;
+  if (!hit.own) return { why: `${clean(hit.url)} carries its marker but ${who} did not file it` };
+  if (fits && !fits(hit.body)) return { why: `${clean(hit.url)} carries its marker with edited text` };
+  const ticket = ticketAt(hit.url, repo, [s]);
+  if (!ticket) return { why: `unexpected ticket URL ${clean(hit.url)}` };
+  return { hit, ticket };
+}
