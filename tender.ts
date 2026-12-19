@@ -362,7 +362,7 @@ export function check(dir: string, print = console.log, fail = console.error, { 
   return !problems.length;
 }
 
-// Plugins load, and operator intake rules run, only for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries that into generated commands.
+// Plugins load, and operator intake rules run, only for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries the plugin rule into generated commands, whose --config selects the config for intake.
 const configPath = (vals: Map<string, string>) => {
   const found = !vals.has("--config") && existsSync("tender.json");
   return { path: resolve(vals.get("--config") ?? (found ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config"), found, plugins: !found && !vals.has("--no-plugins") };

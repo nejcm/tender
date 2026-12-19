@@ -495,6 +495,43 @@ test("a private operator result reads the target's visibility again after the sc
   expect(s.logs).toContain("intake host:acme/web:audit: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
 });
 
+test("a pending private operator result reads visibility afresh, though another rule cached it earlier in the pass, and files nothing once the repo turned public", async () => {
+  let visibility = "PRIVATE";
+  const asked: string[] = [];
+  const s = setupOp(
+    (_argv, env) => {
+      if (env?.TENDER_RULE === "host:acme/api:b") visibility = "PUBLIC";
+      return { out: env?.TENDER_RULE === "host:acme/web:c" ? line("sensitive") : "" };
+    },
+    { over: { repos: ["acme/web", "acme/api"] } },
+  );
+  const rules = [
+    { name: "a", repo: "acme/web", run: s.hostScript, private: true },
+    { name: "b", repo: "acme/api", run: s.hostScript },
+    { name: "c", repo: "acme/web", run: s.hostScript, private: true, every: "1d" },
+  ];
+  const cfg = config({ repos: ["acme/web", "acme/api"], hub: { intake: { rules } } });
+  const run = s.io.run;
+  s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(visibility), Promise.resolve({ code: 0, out: `${visibility}\n`, err: "" })) : run(argv, ...rest));
+  const fileTicket = s.tr.fileTicket;
+  let down = true;
+  s.tr.fileTicket = async (...a) => {
+    if (down) throw new Error("label setup failed");
+    return fileTicket(...a);
+  };
+
+  await s.go(T0, "host:acme/web:c", cfg);
+  expect(seenRows()).toEqual([]);
+  down = false;
+  asked.length = 0;
+  await s.go(T0 + 15 * 60_000, undefined, cfg);
+  expect(s.runs.map((x) => x.env?.TENDER_RULE)).toEqual(["host:acme/web:c", "host:acme/web:a", "host:acme/api:b"]);
+  expect(asked.at(-1)).toBe("PUBLIC");
+  expect(s.calls.filter((c) => c.startsWith("intake ") || c.startsWith("comment "))).toEqual([]);
+  expect(seenRows()).toEqual([]);
+  expect(s.logs).toContain("intake host:acme/web:c: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
+});
+
 test("a recovery error from the pending result's settlement survives the due run's settlement in the same pass", async () => {
   const s = setupOp(() => ({ out: line("k1") }), { rule: { every: "15m" } });
   s.tr.fileTicket = async (_target, _t, _b, _l, go) => {

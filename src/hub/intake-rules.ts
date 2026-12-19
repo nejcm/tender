@@ -199,12 +199,12 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     if (!exec) throw new Error("operator rule execution is not configured");
     const state = db.query<{ state: string | null }, [string]>("SELECT state FROM intake_runs WHERE rule = ?").get(id)?.state ?? "";
     pending = { result: await exec(op, id, rechecks, state), ...(op.private && { private: true as const }) };
+    // Any repo may have gone public while the script ran, so no later filing this pass trusts an earlier visibility answer.
+    vis.clear();
     save("UPDATE intake_runs SET pending_state = ?, filed = 0 WHERE rule = ?", JSON.stringify(pending), id);
   } catch (e) {
     return fail(e as Error, ...(resolved ?? []));
   }
-  // The script ran after the first visibility read, so a private result reads it again before filing.
-  vis.delete(r.key);
   await file(pending, resolved ?? []).catch((e: Error) => fail(e, ...(resolved ?? [])));
 }
 
