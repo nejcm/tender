@@ -27,7 +27,7 @@ import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/
 import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
 import { parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { INTAKE_KIND } from "../src/protocol";
-import { runTask } from "../src/session/intake";
+import { runOperatorRule, runTask } from "../src/session/intake";
 import { judgeRule } from "../src/judge";
 import { guardrails } from "../src/guardrail";
 import { triage } from "../src/triage";
@@ -724,7 +724,7 @@ export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
 
 /** Runs every claimable intake-kind task in `db` as a runner would and reports it; `call` stands in for the judge agent. */
 export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
-  const node = db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'node' AND name = ?").get(cfg.host)?.id ?? createIdentity(db, at, "node", cfg.host);
+  const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
   for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(c.task.repo_id)!.slug;
     const out = await runTask(cfg, io, TENDER_DIR, { id: `T-${c.task.id}`, body: c.task.body, repo }, intakeState(db, c.task.id), call);
@@ -735,9 +735,10 @@ export async function runAsks(cfg: Config, io: Io, db: Database, at: number, cal
 
 /** One intake round at `o.now`: the hub schedules, a runner runs the due tasks, then the hub's next pass files their results. */
 export async function intakeCycle(cfg: Config, io: Io, o: Parameters<typeof intake>[2] & { now: number }) {
-  await intake(cfg, io, o);
+  const runOperator = o.runOperator ?? ((op, id, rechecks, state) => runOperatorRule(cfg, io, TENDER_DIR, op, id, rechecks, state));
+  await intake(cfg, io, { ...o, runOperator });
   await runIntakeTasks(cfg, io, o.now);
-  await intake(cfg, io, { ...o, only: undefined });
+  await intake(cfg, io, { ...o, only: undefined, runOperator });
 }
 
 /** One judge round at `now`: the hub asks, a runner answers through `call`, and the hub's next pass files the verdicts. */

@@ -111,13 +111,13 @@ const LABEL = /^(?=.{1,50}$)[\w./:-]+( [\w./:-]+)*$/;
 export function parseIntake(
   raw: unknown,
   check: Check,
-  opts: { at?: string; extraKeys?: readonly string[]; checkRun?: (run: unknown, at: string) => void; checkExtra?: (o: Record<string, any>, at: string) => void } = {},
+  opts: { at?: string; extraKeys?: readonly string[]; strictNull?: boolean; checkRun?: (run: unknown, at: string) => void; checkExtra?: (o: Record<string, any>, at: string) => void } = {},
 ): IntakeRule[] {
   if (raw === undefined) return [];
   const root = opts.at ?? "intake";
   const allowed = opts.extraKeys ? [...INTAKE_KEYS, ...opts.extraKeys] : INTAKE_KEYS;
   const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
-  const or = <T>(v: any, d: T): T => (v === undefined ? d : v);
+  const or = <T>(v: any, d: T): T => (opts.strictNull ? (v === undefined ? d : v) : (v ?? d));
   const list = (v: unknown, ok: (x: unknown) => boolean, max = 20) => Array.isArray(v) && v.length <= max && v.every(ok);
   check(Array.isArray(raw) && raw.length <= 20, `${root}: list of at most 20 rules`);
   if (!Array.isArray(raw)) return [];

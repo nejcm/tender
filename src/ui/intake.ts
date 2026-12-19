@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
-import { HEARTBEAT, isOperatorRule, KEY, ms, operatorRuleId, slotOf } from "../intake-protocol";
+import { HEARTBEAT, isOperatorRule, KEY, ms, OPERATOR_PREFIX, operatorRuleId, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
@@ -14,7 +14,7 @@ const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
 const SELF_REPORT = "tender:self-report";
-const RULE_ID = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+|[a-z0-9-]+):[a-z0-9-]+$/;
+const RULE_ID = /^(?:(?:host:)?[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+|[a-z0-9-]+):[a-z0-9-]+$/;
 /** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
 /** SQL: when the latest event of kind `?1` happened. */
@@ -138,17 +138,17 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   }
   const defs = await definitions(cfg, io);
   const enabled = new Set(cfg.intake.enabled);
-  const opById = new Map((cfg.intake.rules ?? []).map((x) => [operatorRuleId(x.name), x]));
+  const opById = new Map((cfg.intake.rules ?? []).map((x) => [operatorRuleId(x.repo, x.name), x]));
   const ids = [...cfg.intake.enabled, ...opById.keys(), ...[...defs].flatMap(([repo, d]) => (d.rules ?? []).map((x) => `${repo}:${x.name}`).filter((id) => !enabled.has(id)))];
   const rules = ids.map((id): RuleInfo => {
     const op = opById.get(id);
     const repo = op ? op.repo : id.slice(0, id.lastIndexOf(":"));
     const name = op ? op.name : id.slice(id.lastIndexOf(":") + 1);
-    const d = op ? undefined : defs.get(repo);
+    const d = defs.get(repo);
     const rule = op ?? d?.rules?.find((x) => x.name === name);
     const base: RuleInfo = { id, repo, name, enabled: !!op || enabled.has(id) };
     if (!rule) return { ...base, problem: d?.problem ?? `no rule ${name} in .tender/config.yaml` };
-    const info: RuleInfo = { ...base, every: rule.every, mode: modeOf(rule, cfg) };
+    const info: RuleInfo = { ...base, every: rule.every, mode: modeOf(rule, cfg), ...(op && d?.problem && { problem: d.problem }) };
     if (!info.enabled) return info;
     const run = h.runs.get(id);
     const { at: next, due } = nextRun(run?.ranAt, rule.every, now);
@@ -217,7 +217,7 @@ const RULE_MIN = 12;
 function ruleText(r: RuleInfo, w: number, rules: RuleInfo[]) {
   if (Bun.stringWidth(r.id) <= w) return r.id;
   const scope = (x: RuleInfo) => x.id.slice(0, x.id.lastIndexOf(":"));
-  const short = (x: RuleInfo) => (isOperatorRule(x.id) ? scope(x) : scope(x).slice(scope(x).indexOf("/") + 1));
+  const short = (x: RuleInfo) => (isOperatorRule(x.id) ? `${OPERATOR_PREFIX}${x.repo.slice(x.repo.indexOf("/") + 1)}` : scope(x).slice(scope(x).indexOf("/") + 1));
   const base = rules.some((x) => scope(x) !== scope(r) && short(x) === short(r)) ? scope(r) : short(r);
   const peers = rules.filter((x) => x.name === r.name && scope(x) !== scope(r)).map((x) => (rules.some((y) => scope(y) !== scope(x) && short(y) === short(x)) ? scope(x) : short(x)));
   let k0 = 1;

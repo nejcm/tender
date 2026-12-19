@@ -17,19 +17,8 @@ export const DAY = 86_400_000;
 export const HEARTBEAT = ".intake.beat";
 export const KEY = /^[A-Za-z0-9.:\/-]{1,128}$/;
 export const OPERATOR_PREFIX = "host:";
-export const operatorRuleId = (name: string) => `${OPERATOR_PREFIX}${name}`;
+export const operatorRuleId = (repo: string, name: string) => `${OPERATOR_PREFIX}${repo}:${name}`;
 export const isOperatorRule = (id: string) => id.startsWith(OPERATOR_PREFIX);
-
-/** For a host-only operator intake task body, the hub host that may claim it, `null` when missing (fail closed), or `undefined` for any other task. */
-export function hostOnly(body: string): string | null | undefined {
-  try {
-    const b = JSON.parse(body) as { rule?: unknown; host?: unknown };
-    if (typeof b.rule !== "string" || !isOperatorRule(b.rule)) return undefined;
-    return typeof b.host === "string" && b.host ? b.host : null;
-  } catch {
-    return undefined;
-  }
-}
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 const SHORT_ID = /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;

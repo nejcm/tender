@@ -46,6 +46,7 @@ import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from
 import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
+import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
 import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
@@ -237,7 +238,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | host:rule | rule | tender:self-report] [--dry-run]
+  intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
@@ -883,7 +884,7 @@ async function main(argv: string[]) {
     }
     for (const key of new Set([...(cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))), ...(cfg.intake?.rules ?? []).map((r) => r.repo)]))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state) });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");

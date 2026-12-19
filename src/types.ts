@@ -159,7 +159,7 @@ export interface Config {
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Repo rules enabled as `owner/name:rule`, host-only operator rules (`host:<name>`), and `selfReport`. */
+  /** Repo rules enabled as `owner/name:rule`, operator rules (`host:owner/name:rule`), and `selfReport`. */
   intake?: { enabled: string[]; rules?: OperatorIntakeRule[]; selfReport?: SelfReport };
   /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };

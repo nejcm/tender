@@ -3,7 +3,6 @@ import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
 import { HubError } from "./auth";
-import { hostOnly } from "../intake-protocol";
 import { type AuthState, CLOSED, COMMENTS_PAGE, type FailureCause, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
@@ -340,11 +339,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const seen = must(db, taskId);
   const [early] = refusals(seen);
   if (early) throw early;
-  const who = db.query<{ kind: string; owner: number; name: string; pool_id: number | null }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner, name, pool_id FROM identities WHERE id = ?").get(actor);
+  const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
   if (seen.kind === INTAKE_KIND && (!intake || who?.kind === "human" || reservedOnly || session || reserve || area)) throw new HubError("intake_runner", 409, `T-${taskId} is an intake run; only a runner that asks claim-next for intake claims it, with no area`);
-  const host = seen.kind === INTAKE_KIND ? hostOnly(seen.body) : undefined;
-  if (host !== undefined && (host === null || !who || who.pool_id !== null || who.name !== host))
-    throw new HubError("intake_runner", 409, host ? `T-${taskId} is a host intake rule; only runner ${host} on the hub host may claim it` : `T-${taskId} is a host intake rule with no hub host`);
   const reserving = (reserve || (session && reservedOnly)) && seen.reserved_for === null;
   if (reserving && (!who || (who.kind !== "human" && !reservedOnly))) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
   const reservedFor = reserving ? who!.owner : seen.reserved_for;

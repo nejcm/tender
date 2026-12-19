@@ -384,6 +384,7 @@ export function parseConfig(raw: any, base: string): Config {
       : parseIntake(intake.rules, check, {
           at: "hub.intake.rules",
           extraKeys: ["repo"],
+          strictNull: true,
           checkRun: (run, at) => {
             const abs = typeof run === "string" && run.length > 0 && isAbsolute(run) && !/[\0\p{Cc}]/u.test(run);
             check(abs, `${at}: required, an absolute path on the host`);
@@ -393,7 +394,6 @@ export function parseConfig(raw: any, base: string): Config {
             check(typeof o.repo === "string" && keys.includes(o.repo), `${at}.repo: "owner/name" of a repo in repos`);
           },
         }).map((r, i) => ({ ...r, repo: (intake.rules as Record<string, any>[])[i]?.repo }));
-  if (rules?.length) check(AGENT_NAME.test(raw.host), "host: with hub.intake.rules it names the hub host's runner agent: 1-64 letters, digits, '_', '.' or '-', starting with a letter or digit");
   const rawSelf = shaped(intake?.selfReport, "hub.intake.selfReport", ["repo", "threshold", "window", "maxPerRun", "public"]);
   const selfReport = rawSelf && { repo: rawSelf.repo, threshold: or(rawSelf.threshold, 3), window: or(rawSelf.window, "7d"), maxPerRun: or(rawSelf.maxPerRun, 1), public: rawSelf.public === true };
   if (selfReport) {
