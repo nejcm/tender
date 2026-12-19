@@ -481,21 +481,58 @@ test("a due operator run whose ticket status read fails still searches an unreso
   expect(s.logs).toContain("intake host:acme/web:audit: failed: status read failed");
 });
 
-test("tender intake refuses operator rules from a tender.json found in the working directory, and a service installed from one; --config with --no-plugins runs them", async () => {
+test("a private operator result reads the target's visibility again after the script ran, and files nothing once the repo turned public", async () => {
+  let visibility = "PRIVATE";
+  const asked: string[] = [];
+  const s = setupOp(() => ((visibility = "PUBLIC"), { out: line("sensitive") }), { rule: { private: true } });
+  const run = s.io.run;
+  s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(visibility), Promise.resolve({ code: 0, out: `${visibility}\n`, err: "" })) : run(argv, ...rest));
+  await s.go(T0);
+  expect(s.runs).toHaveLength(1);
+  expect(asked).toEqual(["PRIVATE", "PUBLIC"]);
+  expect(s.calls.filter((c) => c.startsWith("intake "))).toEqual([]);
+  expect(seenRows()).toEqual([]);
+  expect(s.logs).toContain("intake host:acme/web:audit: the last run's result is not filed: private: acme/web is PUBLIC, so this rule files nothing there");
+});
+
+test("a recovery error from the pending result's settlement survives the due run's settlement in the same pass", async () => {
+  const s = setupOp(() => ({ out: line("k1") }), { rule: { every: "15m" } });
+  s.tr.fileTicket = async (_target, _t, _b, _l, go) => {
+    go?.();
+    throw new Error("lost response");
+  };
+  await s.go(T0);
+  expect(seenRows()).toEqual([{ rule: "host:acme/web:audit", key: "k1", state: "filing", ticket_url: null }]);
+  s.tr.markerTickets = async () => {
+    throw new Error("unavailable");
+  };
+  await s.go(T0 + 15 * 60_000);
+  expect(s.runs).toHaveLength(2);
+  const db = openHubDb(join(root, "tender.db"));
+  try {
+    expect(db.query("SELECT error, pending_state FROM intake_runs").get()).toEqual({ error: "unresolved filing lookup failed for k1", pending_state: null });
+  } finally {
+    db.close();
+  }
+});
+
+test("tender intake refuses operator rules from a tender.json found in the working directory; a timer generated there selects it with --config", async () => {
   const cwd = join(root, "checkout");
   mkdirSync(join(cwd, "repo"), { recursive: true });
   const cfgFile = join(cwd, "tender.json");
   writeFileSync(cfgFile, JSON.stringify({ host: "box", workspaceRoot: join(root, "ws"), reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(cwd, "repo") }], hub: { sources: [{ name: "gh", tracker: "github" }], intake: { rules: [{ name: "audit", repo: "acme/web", run: makeScript() }] } } }));
   const tender = (...argv: string[]) => spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), ...argv], cwd, 15);
 
-  for (const argv of [["intake"], ["intake", "--dry-run"], ["service", "intake", "--print"]]) {
+  for (const argv of [["intake"], ["intake", "--dry-run"]]) {
     const r = await tender(...argv);
     expect(r.code).toBe(1);
     expect(r.err).toContain(`${cfgFile}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${cfgFile}`);
   }
-  const explicit = await tender("service", "intake", "--print", "--config", cfgFile, "--no-plugins");
-  expect(explicit.code, explicit.err).toBe(0);
-  expect(explicit.out).toContain(`"intake" "--config" "${cfgFile}" "--no-plugins"`);
+  for (const argv of [["service", "intake", "--print"], ["service", "intake", "--print", "--config", cfgFile, "--no-plugins"]]) {
+    const unit = await tender(...argv);
+    expect(unit.code, unit.err).toBe(0);
+    for (const arg of ["intake", "--config", cfgFile, "--no-plugins"]) expect(unit.out).toContain(arg);
+  }
 });
 
 test("sandbox: operator script runs in an empty scratch dir (no repo clone), copied read-only into private dir granted --read under nono, and runs unboxed under sandbox none", async () => {

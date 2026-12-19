@@ -183,7 +183,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
   if (run?.pending_state) {
     const filed = await file(JSON.parse(run.pending_state) as Pending).catch((e: Error) => (fail(e), undefined));
     if (filed === undefined) return;
-    if (filed) resolved = [];
+    if (filed) resolved = filed;
   }
   // Before the sweep, whose status reads may fail, so a create that may have landed is searched every pass.
   if (!resolved && hasFiling(db, id)) resolved = await resolveRuleFiling(cfg, io, db, save, id, r, op, now, tracker).catch((e: Error) => (fail(e), [e.message]));
@@ -203,7 +203,9 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
   } catch (e) {
     return fail(e as Error, ...(resolved ?? []));
   }
-  await file(pending, resolved ?? []).catch((e: Error) => fail(e));
+  // The script ran after the first visibility read, so a private result reads it again before filing.
+  vis.delete(r.key);
+  await file(pending, resolved ?? []).catch((e: Error) => fail(e, ...(resolved ?? [])));
 }
 
 async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
@@ -223,7 +225,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     // Pending until filed: a result that fails to file is filed again on the next pass, and the rule waits for it.
     const filed = last.state === "done" && (await settle(cfg, io, db, save, id, r, rule, taskRun(db, last), now, tracker, vis).catch((e: Error) => (fail(e), undefined)));
     if (filed === undefined) return;
-    collected = filed;
+    collected = !!filed;
     if (last.state !== "done") {
       const why = db.query<{ end_reason: string | null }, [number | null]>("SELECT end_reason FROM attempts WHERE id = ?").get(last.attempt_id)?.end_reason;
       fail(new Error(`T-${last.id} ${last.state}${why && why !== last.state ? ` (${why})` : ""}`));
@@ -319,28 +321,29 @@ const taskRun = (db: Database, t: Task) => {
   return { label: `T-${t.id}`, result: stored ? (JSON.parse(stored.body) as IntakeResult) : undefined, private: (JSON.parse(t.body) as IntakeRun).private };
 };
 
-// Files a done run's result: true once filed, false when set aside for good; throws to be retried. `resolved`: why this pass's unresolved-filing lookups failed, when they already ran.
+// Files a done run's result: its filing errors once filed, false when set aside for good; throws to be retried. `resolved`: why this pass's unresolved-filing lookups failed, when they already ran.
 async function settle(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, rule: IntakeRule, run: Partial<Pending> & { label: string }, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, resolved?: string[]) {
   const note = (...errors: string[]) => {
-    const all = [...errors, ...(resolved ?? [])].join("; ");
+    const all = errors.join("; ");
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", all ? clean(all, 300) : null, id);
   };
   const { label, result } = run;
-  if (!result) return (note(`${label} ended with no result`), false);
+  if (!result) return (note(`${label} ended with no result`, ...(resolved ?? [])), false);
   // Today's policy and the scheduled run's, whichever is stricter.
   const ok = await preflight(cfg, io, r, { ...rule, private: rule.private || !!run.private }, tracker, vis);
   if (!ok || typeof ok === "string") {
     const why = ok ?? `${intakeSource(cfg, r).name} cannot file intake tickets`;
     io.log(`intake ${id}: ${label}'s result is not filed: ${why}`);
-    return (note(`result of ${label} not filed: ${why}`), false);
+    return (note(`result of ${label} not filed: ${why}`, ...(resolved ?? [])), false);
   }
   if (rule.recheck) await recheck(io, save, db, ok.tr, ok.s, r.key, id, result.rechecks);
   if ("error" in result) {
     io.log(`intake ${id}: failed: ${result.timeout ? "timed out: " : ""}${result.error}`);
-    return (note(`${result.timeout ? "timed out: " : ""}${result.error}`), false);
+    return (note(`${result.timeout ? "timed out: " : ""}${result.error}`, ...(resolved ?? [])), false);
   }
-  note(...(await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now, !!resolved)));
-  return true;
+  const errors = [...(await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now, !!resolved)), ...(resolved ?? [])];
+  note(...errors);
+  return errors;
 }
 
 const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL").all(id);

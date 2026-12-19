@@ -509,7 +509,7 @@ async function main(argv: string[]) {
     console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
     process.exit(1);
   }
-  if (found && job === "intake" && cfg.intake?.rules?.length) {
+  if (found && cmd === "intake" && cfg.intake?.rules?.length) {
     console.error(`${path}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${path}`);
     process.exit(1);
   }
