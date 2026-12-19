@@ -45,7 +45,9 @@ export const feedbackWarnings = (cfg: Config) =>
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
 /** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: guardrails and findings triage (a source whose tracker lists recent issues) ask it for any repo, judge tasks only for a repo with an enabled rule. */
 export const judgeOf = (cfg: Config): HubJudge | undefined =>
-  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : [...new Set([...(cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))), ...(cfg.intake?.rules ?? []).map((r) => r.repo)])] };
+  cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : intakeRepos(cfg) };
+/** The repos an enabled repo or operator intake rule files into. */
+export const intakeRepos = (cfg: Config) => [...new Set([...(cfg.intake?.enabled ?? []).map((e) => e.slice(0, e.lastIndexOf(":"))), ...(cfg.intake?.rules ?? []).map((r) => r.repo)])];
 // A tracker that cannot be made here counts as listing, so the warnings err on the side of showing.
 const listsRecent = (cfg: Config, s: Source) => {
   try {

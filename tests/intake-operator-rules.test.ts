@@ -6,12 +6,13 @@ import { basename, join } from "node:path";
 import { judgeOf } from "../src/config/config";
 import { configCache, parseRepoConfig } from "../src/config/repo-config";
 import { openHubDb } from "../src/db";
-import { intake } from "../src/hub/intake-rules";
+import { intake, type OperatorRunner } from "../src/hub/intake-rules";
 import { findTask } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
 import { runOperatorRule } from "../src/session/intake";
 import { intakeInfo, intakeScreen } from "../src/ui/intake";
 import type { Line } from "../src/ui/dash-view";
+import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
 import { config, fakeIo, fakeTracker, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
@@ -82,10 +83,9 @@ function setupOp(
   const opRule = { name: "audit", repo: "acme/web", run: hostScript, ...rule };
   const overHub = (over as { hub?: Record<string, unknown> }).hub;
   const cfg = config({ ...over, hub: { ...overHub, intake: { rules: [opRule], ...((overHub?.intake as object) ?? {}) } } });
-  const runOperator = (op: Parameters<typeof runOperatorRule>[3], id: string, rechecks: Parameters<typeof runOperatorRule>[5], state: string) =>
-    runOperatorRule(cfg, io, TENDER_DIR, op, id, rechecks, state);
-  const go = (now = T0, only?: string, nextCfg = cfg) =>
-    intake(nextCfg, io, { now, only, tracker: () => tr, runOperator: (op, id, rechecks, state) => runOperatorRule(nextCfg, io, TENDER_DIR, op, id, rechecks, state) });
+  const runner = (c: Config): OperatorRunner => (op, id, rechecks, state) => runOperatorRule(c, io, TENDER_DIR, op, id, rechecks, state);
+  const runOperator = runner(cfg);
+  const go = (now = T0, only?: string, nextCfg = cfg) => intake(nextCfg, io, { now, only, tracker: () => tr, runOperator: runner(nextCfg) });
   return { io, logs, calls, runs, allArgvs, events, done, cfg, tr, go, runOperator, hostScript };
 }
 
@@ -356,10 +356,11 @@ test("operator rule gets Phase B filing safety (no double-create after go, betwe
 test("retargeting an operator rule's repo isolates intake_runs state, intake_seen, unresolved filings and cancels old judge asks", async () => {
   const searchedByRepo: { repo: string; marker: string }[] = [];
   let failKey = "k2";
+  let keys = ["k1"];
   const s = setupOp(
     (_argv, env) => {
       if (env?.TENDER_STATE) writeFileSync(env.TENDER_STATE, `state-for-${env.TENDER_RULE}`);
-      return { out: env?.TENDER_RULE === "host:acme/web:audit" ? [line("k1"), line("k2")].join("\n") : line("k1") };
+      return { out: env?.TENDER_RULE === "host:acme/web:audit" ? keys.map((k) => line(k)).join("\n") : line("k1") };
     },
     { over: { repos: ["acme/web", "acme/api"], hub: { judge: { agent: "claude", model: "sonnet" } } } },
   );
@@ -372,6 +373,10 @@ test("retargeting an operator rule's repo isolates intake_runs state, intake_see
   };
 
   await s.go(T0);
+  expect(s.runs[0]!.stateIn).toBe("");
+  keys = ["k1", "k2"];
+  await s.go(T0 + HOUR);
+  expect(s.runs[1]!.stateIn).toBe("state-for-host:acme/web:audit");
   expect(seenRows()).toEqual([
     { rule: "host:acme/web:audit", key: "k1", state: "open", ticket_url: "https://github.com/acme/web/issues/101" },
     { rule: "host:acme/web:audit", key: "k2", state: "filing", ticket_url: null },
@@ -394,6 +399,7 @@ test("retargeting an operator rule's repo isolates intake_runs state, intake_see
     hub: { intake: { rules: [{ name: "audit", repo: "acme/api", run: s.hostScript }] }, judge: { agent: "claude", model: "sonnet" } },
   });
   await s.go(T0 + 2 * HOUR, undefined, retargeted);
+  expect(s.logs).toContain("intake host:acme/web:audit: not enabled in tender.json: its last result not filed");
 
   const apiRun = s.runs.at(-1)!;
   expect(apiRun.env?.TENDER_RULE).toBe("host:acme/api:audit");
@@ -408,9 +414,88 @@ test("retargeting an operator rule's repo isolates intake_runs state, intake_see
   const db2 = openHubDb(join(root, "tender.db"));
   try {
     expect(findTask(db2, `T-${oldJudgeTaskId}`)?.state).toBe("canceled");
+    expect(db2.query("SELECT pending_state, filed FROM intake_runs WHERE rule = ?").get("host:acme/web:audit")).toEqual({ pending_state: null, filed: 0 });
   } finally {
     db2.close();
   }
+});
+
+test("an operator result that fails before its create is sent stays on the run row and files on the next pass in the slot, without running the script again", async () => {
+  let execs = 0;
+  const s = setupOp((_argv, env) => {
+    if (env?.TENDER_STATE) writeFileSync(env.TENDER_STATE, "after");
+    return { out: execs++ ? "" : line("once") };
+  }, { rule: { every: "1d" } });
+  const fileTicket = s.tr.fileTicket;
+  let down = true;
+  s.tr.fileTicket = async (...a) => {
+    if (down) throw new Error("label setup failed");
+    return fileTicket(...a);
+  };
+  const runRow = () => {
+    const db = openHubDb(join(root, "tender.db"));
+    try {
+      return db.query<{ state: string | null; pending_state: string | null; filed: number; error: string | null }, []>("SELECT state, pending_state, filed, error FROM intake_runs").get()!;
+    } finally {
+      db.close();
+    }
+  };
+
+  await s.go(T0);
+  expect(s.runs).toHaveLength(1);
+  expect(seenRows()).toEqual([]);
+  expect(runRow()).toMatchObject({ state: null, filed: 0, error: "label setup failed" });
+  expect(JSON.parse(runRow().pending_state!).result.findings.map((f: { key: string }) => f.key)).toEqual(["once"]);
+
+  down = false;
+  await s.go(T0 + 15 * 60_000);
+  expect(s.runs).toHaveLength(1);
+  expect(seenRows()).toEqual([{ rule: "host:acme/web:audit", key: "once", state: "open", ticket_url: "https://github.com/acme/web/issues/101" }]);
+  expect(runRow()).toEqual({ state: Buffer.from("after").toString("base64"), pending_state: null, filed: 0, error: null });
+
+  await s.go(T0 + 30 * 60_000);
+  expect(s.runs).toHaveLength(1);
+  expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
+});
+
+test("a due operator run whose ticket status read fails still searches an unresolved filing's marker first", async () => {
+  const s = setupOp(() => ({ out: [line("k1"), line("k2")].join("\n") }), { rule: { every: "15m" } });
+  const { fileTicket, closed } = s.tr;
+  s.tr.fileTicket = async (target, title, body, labels, go) => (body.includes(":k2") ? (go?.(), "https://elsewhere.example/x") : fileTicket(target, title, body, labels, go));
+  await s.go(T0);
+  expect(seenRows()).toEqual([
+    { rule: "host:acme/web:audit", key: "k1", state: "open", ticket_url: "https://github.com/acme/web/issues/101" },
+    { rule: "host:acme/web:audit", key: "k2", state: "filing", ticket_url: null },
+  ]);
+
+  const searched: string[] = [];
+  s.tr.markerTickets = async (_target, m) => (searched.push(m), m.endsWith(":k2") ? [{ url: "https://github.com/acme/web/issues/7", body: m, own: true }] : []);
+  s.tr.closed = async (id, repo) => {
+    if (id === "gh-101") throw new Error("status read failed");
+    return closed(id, repo);
+  };
+  await s.go(T0 + 15 * 60_000);
+  expect(s.runs).toHaveLength(1);
+  expect(searched).toEqual(["tender-intake: host:acme/web:audit:k2"]);
+  expect(seenRows()[1]).toEqual({ rule: "host:acme/web:audit", key: "k2", state: "open", ticket_url: "https://github.com/acme/web/issues/7" });
+  expect(s.logs).toContain("intake host:acme/web:audit: failed: status read failed");
+});
+
+test("tender intake refuses operator rules from a tender.json found in the working directory, and a service installed from one; --config with --no-plugins runs them", async () => {
+  const cwd = join(root, "checkout");
+  mkdirSync(join(cwd, "repo"), { recursive: true });
+  const cfgFile = join(cwd, "tender.json");
+  writeFileSync(cfgFile, JSON.stringify({ host: "box", workspaceRoot: join(root, "ws"), reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(cwd, "repo") }], hub: { sources: [{ name: "gh", tracker: "github" }], intake: { rules: [{ name: "audit", repo: "acme/web", run: makeScript() }] } } }));
+  const tender = (...argv: string[]) => spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), ...argv], cwd, 15);
+
+  for (const argv of [["intake"], ["intake", "--dry-run"], ["service", "intake", "--print"]]) {
+    const r = await tender(...argv);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`${cfgFile}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${cfgFile}`);
+  }
+  const explicit = await tender("service", "intake", "--print", "--config", cfgFile, "--no-plugins");
+  expect(explicit.code, explicit.err).toBe(0);
+  expect(explicit.out).toContain(`"intake" "--config" "${cfgFile}" "--no-plugins"`);
 });
 
 test("sandbox: operator script runs in an empty scratch dir (no repo clone), copied read-only into private dir granted --read under nono, and runs unboxed under sandbox none", async () => {

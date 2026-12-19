@@ -33,11 +33,9 @@ async function runBoxed(
   rechecksAsked: IntakeRun["rechecks"],
   prior: string,
   extraGrants: [string, string][],
+  secrets: Record<string, string>,
   rechecks: IntakeResult["rechecks"],
 ): Promise<IntakeResult> {
-  const missing = rule.secrets.filter((k) => !process.env[k]);
-  if (missing.length) throw new Error(`secrets not set in the runner's environment (.env): ${missing.join(", ")}`);
-  const secrets = Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!]));
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
   const state = join(dir, "state");
@@ -74,6 +72,12 @@ async function runBoxed(
   return result;
 }
 
+const secretsOf = (rule: IntakeRule, whose: string) => {
+  const missing = rule.secrets.filter((k) => !process.env[k]);
+  if (missing.length) throw new Error(`secrets not set in ${whose} environment (.env): ${missing.join(", ")}`);
+  return Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!]));
+};
+
 /** Runs an intake task's rule in its sandbox on the rule's `state` (base64) from its claim: each asked recheck, then collect. Never throws; a failure, or a result over `MAX_RESULT`, is the result's `error`. */
 export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: IntakeRun, state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
   const rechecks: IntakeResult["rechecks"] = [];
@@ -86,12 +90,13 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
     const r = await loadSession(io, repo, LIMITS.secs);
     const rule = r?.intake.find((x) => x.name === name);
     if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
+    const secrets = secretsOf(rule, "the runner's");
     mkdirSync(work, { recursive: true });
     const dir = mkdtempSync(join(work, `${rule.name}-`));
     try {
       const clone = join(dir, "clone");
       await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
-      return await runBoxed(io, dir, clone, join(clone, rule.run), r.sandbox, run.rule, rule, tenderDir, run.rechecks, state, [["--read", join(r.path, ".git", "objects")]], rechecks);
+      return await runBoxed(io, dir, clone, join(clone, rule.run), r.sandbox, run.rule, rule, tenderDir, run.rechecks, state, [["--read", join(r.path, ".git", "objects")]], secrets, rechecks);
     } finally {
       scrap(io, dir);
     }
@@ -110,6 +115,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
     if (!repo) throw new Error(`${id}: repo ${rule.repo} is not in repos`);
     const st = statSync(rule.run, { throwIfNoEntry: false });
     if (!st?.isFile()) throw new Error(`${rule.run}: script file missing or not a regular file`);
+    const secrets = secretsOf(rule, "tender intake's");
     mkdirSync(root, { recursive: true });
     const dir = mkdtempSync(join(root, `op-${rule.name}-`));
     try {
@@ -121,7 +127,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
       const exe = join(scriptDir, basename(rule.run));
       copyFileSync(rule.run, exe);
       chmodSync(exe, st.mode & 0o555);
-      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, [["--read", scriptDir]], rechecks);
+      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, [["--read", scriptDir]], secrets, rechecks);
     } finally {
       scrap(io, dir);
     }
