@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { hubFile, openHubDb } from "../src/db";
-import { intake } from "../src/hub/intake-rules";
+import { intake, ticketId } from "../src/hub/intake-rules";
 import { record } from "../src/hub/runs";
 import { INTAKE_KIND } from "../src/protocol";
 import { runOperatorRule } from "../src/session/intake";
@@ -22,6 +22,15 @@ const DAY = 24 * HOUR;
 const T0 = Date.parse("2026-06-01T00:00:00Z");
 const parked = { code: "run_file.invalid", data: { file: "parked" } };
 const iso = (t: number) => new Date(t).toISOString();
+
+function snapshotOf(cfg: Config, now: number) {
+  const db = openHubDb(hubFile(cfg));
+  try {
+    return warningsSnapshot(db, now, ticketId);
+  } finally {
+    db.close();
+  }
+}
 
 function seed(cfg: Config, rows: { at: number; repo?: string; ticket?: string; data?: object; taskId?: number; host?: string }[]) {
   const db = openHubDb(hubFile(cfg));
@@ -67,7 +76,7 @@ function setup(rule: object = {}, scriptFn: (argv: string[]) => string = () => "
 test("snapshot: 90 days of registry-checked warnings, newest first, only the registry and Q3 fields", () => {
   const cfg = config();
   const db = openHubDb(hubFile(cfg));
-  db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (7, 'github', 'pr', 'acme/web#9', NULL, 'link', 0), (7, 'github', 'ticket', 'acme/web#3', 'https://x', 'origin', 0)");
+  db.run("INSERT INTO external_refs (task_id, system, kind, external_id, url, role, linked_at) VALUES (7, 'github', 'pr', 'acme/web#9', NULL, 'link', 0), (7, 'github', 'ticket', 'acme/web#3', 'https://x', 'origin', 0), (8, 'github', 'ticket', 'private note here', NULL, 'origin', 0), (9, 'linear', 'ticket', 'ENG-12', NULL, 'origin', 0), (10, 'github', 'ticket', 'no such repo/x#4', NULL, 'origin', 0)");
   db.close();
   seed(cfg, [
     { at: T0 - 91 * DAY },
@@ -77,8 +86,13 @@ test("snapshot: 90 days of registry-checked warnings, newest first, only the reg
     { at: T0 - 3 * HOUR, data: { code: "run_file.invalid", data: { file: "free text" }, attempt_id: null } },
     { at: T0 - 3 * HOUR, data: { code: "run_file.invalid", data: { file: "type", note: "free text" }, attempt_id: null } },
     { at: T0 - 4 * HOUR, data: { code: "run_file.invalid", data: { file: "type" }, attempt_id: "x", note: "free text" } },
+    { at: T0 - 5 * HOUR, ticket: "T-8", taskId: 8, data: { ...parked, attempt_id: 42 } },
+    { at: T0 - 6 * HOUR, ticket: "T-9", taskId: 9, data: { ...parked, attempt_id: 43 } },
+    { at: T0 - 7 * HOUR, ticket: "T-10", taskId: 10, data: { ...parked, attempt_id: 44 } },
+    { at: T0 - 8 * HOUR, repo: "private note here" },
+    { at: T0 - 8 * HOUR, repo: "acme/../web" },
   ]);
-  const snap = warningsSnapshot(openHubDb(hubFile(cfg)), T0);
+  const snap = snapshotOf(cfg, T0);
   expect(snap).toEqual({
     since: iso(T0 - 90 * DAY),
     codes: Object.fromEntries(Object.entries(WARNINGS).map(([c, w]) => [c, { title: w.title, hint: w.hint }])),
@@ -86,6 +100,9 @@ test("snapshot: 90 days of registry-checked warnings, newest first, only the reg
       { code: "run_file.invalid", data: { file: "parked" }, at: iso(T0 - HOUR), repo: "acme/api", ticket: "-", attempt_id: null, host: "box" },
       { code: "run_file.invalid", data: { file: "parked" }, at: iso(T0 - 2 * HOUR), repo: "acme/web", ticket: "T-7", attempt_id: 41, host: "worker", ref: "github:acme/web#3" },
       { code: "run_file.invalid", data: { file: "type" }, at: iso(T0 - 4 * HOUR), repo: "acme/web", ticket: "-", attempt_id: null, host: "box" },
+      { code: "run_file.invalid", data: { file: "parked" }, at: iso(T0 - 5 * HOUR), repo: "acme/web", ticket: "T-8", attempt_id: 42, host: "box" },
+      { code: "run_file.invalid", data: { file: "parked" }, at: iso(T0 - 6 * HOUR), repo: "acme/web", ticket: "T-9", attempt_id: 43, host: "box", ref: "linear:ENG-12" },
+      { code: "run_file.invalid", data: { file: "parked" }, at: iso(T0 - 7 * HOUR), repo: "acme/web", ticket: "T-10", attempt_id: 44, host: "box" },
     ],
   });
   for (const o of snap.occurrences) expect(Object.keys(o).filter((k) => !["code", "data", "at", "repo", "ticket", "attempt_id", "host", "ref"].includes(k))).toEqual([]);
@@ -93,13 +110,13 @@ test("snapshot: 90 days of registry-checked warnings, newest first, only the reg
 
 test("snapshot: capped at SNAPSHOT_MAX newest rows with truncated, absent when everything fits", () => {
   const cfg = config();
-  seed(cfg, Array.from({ length: SNAPSHOT_MAX }, (_, i) => ({ at: T0 - (i + 1) * 1000 })));
+  seed(cfg, [...Array.from({ length: 3 }, () => ({ at: T0 - 10, repo: "not a repo" })), ...Array.from({ length: SNAPSHOT_MAX }, (_, i) => ({ at: T0 - (i + 1) * 1000 }))]);
   const db = openHubDb(hubFile(cfg));
-  const full = warningsSnapshot(db, T0);
+  const full = warningsSnapshot(db, T0, ticketId);
   expect(full.occurrences).toHaveLength(SNAPSHOT_MAX);
   expect("truncated" in full).toBe(false);
   record(db, T0 - 1, "box", null, { kind: "warning", repo: "acme/web", ticket: "-", data: { ...parked, attempt_id: null }, once: "newest" });
-  const cut = warningsSnapshot(db, T0);
+  const cut = warningsSnapshot(db, T0, ticketId);
   db.close();
   expect(cut.truncated).toBe(true);
   expect(cut.occurrences).toHaveLength(SNAPSHOT_MAX);
@@ -159,7 +176,7 @@ test("inputs: [warnings] hands collect and --recheck TENDER_WARNINGS, a file in 
   expect(first.env.TENDER_WARNINGS).toMatch(/\/op-audit-[^/]+\/warnings\.json$/);
   expect(first.allow).toContain("TENDER_WARNINGS");
   expect(first.argv[first.argv.indexOf(first.env.TENDER_WARNINGS!) - 1]).toBe("--read-file");
-  expect(JSON.parse(first.snapshot!)).toEqual(warningsSnapshot(openHubDb(hubFile(s.cfg)), T0));
+  expect(JSON.parse(first.snapshot!)).toEqual(snapshotOf(s.cfg, T0));
   expect(existsSync(first.env.TENDER_WARNINGS!)).toBe(false);
 
   s.done.push("gh-101");
@@ -199,9 +216,7 @@ for (const sandbox of ["none", "nono"] as const)
   test.skipIf(sandbox === "nono" && (process.platform !== "linux" || !Bun.which("nono")))(`a real script reads $TENDER_WARNINGS (sandbox ${sandbox})`, async () => {
     const cfg = config({ defaults: { sandbox }, hub: { intake: { rules: [{ name: "live", repo: "acme/web", run: makeScript("reader.ts", reader), inputs: ["warnings"] }] } } });
     seed(cfg, [{ at: T0 - HOUR }, { at: T0 - 2 * HOUR }]);
-    const db = openHubDb(hubFile(cfg));
-    const snap = JSON.stringify(warningsSnapshot(db, T0));
-    db.close();
+    const snap = JSON.stringify(snapshotOf(cfg, T0));
     const res = await runOperatorRule(cfg, realIo(), TENDER_DIR, cfg.intake!.rules![0]!, "host:acme/web:live", [], "", snap);
     expect("findings" in res, "error" in res ? res.error : "").toBe(true);
     if ("findings" in res) expect(res.findings[0]!.facts).toEqual({ n: 2, code: "run_file.invalid" });

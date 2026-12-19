@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { validRepo } from "./config/config";
+import { redact } from "./redact";
 import type { Io } from "./types";
 
 /** A tender-side problem code: closed `data` enums only, so no free text reaches the store. */
@@ -70,15 +72,15 @@ export const warningVolume = (db: Database, since: string, repo: string | null =
 export const SNAPSHOT_DAYS = 90;
 export const SNAPSHOT_MAX = 10_000;
 
-const SNAPSHOT_ROWS = `SELECT e.at, e.host, e.repo, e.ticket, e.data, iif(e.subject_type = 'run', (SELECT system || ':' || external_id FROM external_refs WHERE task_id = e.subject_id AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1)) AS ref
+const SNAPSHOT_ROWS = `SELECT e.at, e.host, e.repo, e.ticket, e.data, iif(e.subject_type = 'run', (SELECT json_array(system, external_id) FROM external_refs WHERE task_id = e.subject_id AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1)) AS ref
   FROM events e WHERE e.kind = 'warning' AND e.at >= ?1 AND json_extract(e.data, '$.code') IN (SELECT value FROM json_each(?2)) ORDER BY e.at DESC, e.id DESC`;
 
 type SnapshotRow = { at: string; host: string; repo: string; ticket: string; data: string; ref: string | null };
 
 export type Occurrence = { code: WarningCode; data: Record<string, string>; at: string; repo: string; ticket: string; attempt_id: number | null; host: string; ref?: string };
 
-/** An operator rule's `inputs: [warnings]`: the last `SNAPSHOT_DAYS` of registry-checked `warning` rows, newest first, at most `SNAPSHOT_MAX`, with no stored text. */
-export function warningsSnapshot(db: Database, now: number) {
+/** An operator rule's `inputs: [warnings]`: the last `SNAPSHOT_DAYS` of registry-checked `warning` rows in valid repos, newest first, at most `SNAPSHOT_MAX`, with no stored text; a task's ticket ref only when `ticketId` takes it. */
+export function warningsSnapshot(db: Database, now: number, ticketId: (system: string, id: string) => boolean) {
   const since = new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString();
   const occurrences: Occurrence[] = [];
   let truncated = false;
@@ -90,12 +92,16 @@ export function warningsSnapshot(db: Database, now: number) {
     } catch {
       continue;
     }
+    if (!validRepo(r.repo)) continue;
     if (occurrences.length === SNAPSHOT_MAX) {
       truncated = true;
       break;
     }
     const attempt = d.attempt_id;
-    occurrences.push({ ...w, at: r.at, repo: r.repo, ticket: /^T-\d+$/.test(r.ticket) ? r.ticket : "-", attempt_id: Number.isInteger(attempt) ? (attempt as number) : null, host: r.host, ...(r.ref !== null && { ref: r.ref }) });
+    const [system, id] = r.ref === null ? [] : (JSON.parse(r.ref) as [string, string]);
+    // A task's linker or proposer sets its refs and repo, so only identifier-shaped values leave the store.
+    const ref = system !== undefined && id !== undefined && redact(id) === id && ticketId(system, id) ? `${system}:${id}` : undefined;
+    occurrences.push({ ...w, at: r.at, repo: r.repo, ticket: /^T-\d+$/.test(r.ticket) ? r.ticket : "-", attempt_id: Number.isInteger(attempt) ? (attempt as number) : null, host: r.host, ...(ref && { ref }) });
   }
   const codes = Object.fromEntries(Object.entries(WARNINGS).map(([code, { title, hint }]) => [code, { title, hint }]));
   return { since, codes, occurrences, ...(truncated && { truncated: true as const }) };

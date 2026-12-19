@@ -316,7 +316,7 @@ For a script that lives on the hub host outside any repo (such as a personal che
 
 ## Building on warnings
 
-tender records its own problems as `warning` events (codes from the registry in `src/warnings.ts`, closed `data`, no free text; see [run log](hub-api.md#run-log)). An operator rule that sets `"inputs": ["warnings"]` gets them as a snapshot: right before each script run (collect and every `--recheck`), `tender intake` reads the hub's store and writes `<run-dir>/warnings.json`, readable inside the sandbox (`--read-file`) and removed with the run dir, and passes its path as `TENDER_WARNINGS`. A dry run builds none, and a rule without `inputs` gets neither the file nor the variable. Only an operator rule may ask for it: a repo rule in `.tender/config.yaml` with `inputs` makes that config invalid, so `tender check` reports it and `tender intake` logs the error and runs none of that repo's rules (nor starts its tickets) until it is fixed.
+tender records its own problems as `warning` events (codes from the registry in `src/warnings.ts`, closed `data`, no free text; see [run log](hub-api.md#run-log)). An operator rule that sets `"inputs": ["warnings"]` gets them as a snapshot: once per rule run, right before its scripts start, `tender intake` reads the hub's store and writes `<run-dir>/warnings.json`, shared by that run's every `--recheck` and its collect (a warning recorded meanwhile waits for the next run), readable inside the sandbox (`--read-file`) and removed with the run dir, and passes its path as `TENDER_WARNINGS`. A dry run builds none, and a rule without `inputs` gets neither the file nor the variable. Only an operator rule may ask for it: a repo rule in `.tender/config.yaml` with `inputs` makes that config invalid, so `tender check` reports it and `tender intake` logs the error and runs none of that repo's rules (nor starts its tickets) until it is fixed.
 
 ```json
 {
@@ -328,11 +328,11 @@ tender records its own problems as `warning` events (codes from the registry in 
 }
 ```
 
-- **Window and order:** every `warning` row at or after `since` (90 days back), newest first, at most 10 000; when there were more, the snapshot also has `"truncated": true`.
-- **Fields:** `codes` is the whole registry with each code's `title` and `hint`. Each occurrence has exactly `code` and `data` (checked against the registry; any other stored row is left out), the exact `at`, `repo`, `ticket` (`T-<n>` when bound to a task, else `-`), `attempt_id` (or `null` when unbound), the recording `host`, and `ref`, the task's tracker ticket as `<system>:<id>`, only when it has one.
+- **Window and order:** every `warning` row at or after `since` (90 days back) whose `repo` is a valid `owner/name`, newest first, at most 10 000; when there were more, the snapshot also has `"truncated": true`.
+- **Fields:** `codes` is the whole registry with each code's `title` and `hint`. Each occurrence has exactly `code` and `data` (checked against the registry; any other stored row is left out), the exact `at`, `repo`, `ticket` (`T-<n>` when bound to a task, else `-`), `attempt_id` (or `null` when unbound), the recording `host`, and `ref`, the task's tracker ticket as `<system>:<id>`, only when it has one whose id has its tracker's shape (`<owner/name>#<n>` on GitHub, a key such as `ENG-12` elsewhere) and holds no token; another ref is left out, the occurrence kept.
 - **Where it goes:** the snapshot names repos, tasks and hosts. What the script prints becomes ticket text in `repo`'s tracker, so print only what that tracker's readers may see, and set `private: true` on a rule that prints detail.
 
-A minimal script that files one ticket per code seen in at least 3 attempts in the last 7 days:
+A minimal collect-only script that files one ticket per code seen in at least 3 attempts in the last 7 days. It answers no `--recheck`, so its rule sets `"recheck": false` next to `"inputs": ["warnings"]`; with the default `recheck: true`, each Done ticket's recheck would fail and stay due:
 
 ```ts
 #!/usr/bin/env -S bun --no-env-file
