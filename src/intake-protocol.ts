@@ -19,6 +19,8 @@ export const KEY = /^[A-Za-z0-9.:\/-]{1,128}$/;
 export const OPERATOR_PREFIX = "host:";
 export const operatorRuleId = (repo: string, name: string) => `${OPERATOR_PREFIX}${repo}:${name}`;
 export const isOperatorRule = (id: string) => id.startsWith(OPERATOR_PREFIX);
+/** The `owner/name` a rule id targets, operator or repo rule. */
+export const ruleRepo = (id: string) => id.slice(isOperatorRule(id) ? OPERATOR_PREFIX.length : 0, id.lastIndexOf(":"));
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 const SHORT_ID = /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;

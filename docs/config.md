@@ -338,12 +338,12 @@ intake:
 
 ### Intake rules
 
-Each entry of `intake` is one rule. A rule runs only when `tender.json` lists it in `hub.intake.enabled`. Durations are `<n>m`, `<n>h` or `<n>d`, with `n` from 1 to 9999.
+Each entry of `intake` is one repo rule, which runs only when `tender.json` lists it in `hub.intake.enabled`. An [operator rule](intake.md#operator-rules) in `hub.intake.rules` takes the same keys, with `run` an absolute host path, and is enabled by listing. Durations are `<n>m`, `<n>h` or `<n>d`, with `n` from 1 to 9999.
 
 | key | type | default | |
 |---|---|---|---|
-| `name` | string `[a-z0-9-]`, ≤ 32, unique in the repo | required | enabled as `owner/name:<name>` |
-| `run` | path inside the repo | required | the executable script, e.g. `.tender/intake/sentry.ts` |
+| `name` | string `[a-z0-9-]`, ≤ 32, unique in the repo | required | a repo rule is enabled as `owner/name:<name>` |
+| `run` | path inside the repo (an operator rule's: absolute, on the host) | required | the executable script, e.g. `.tender/intake/sentry.ts` |
 | `args` | list of strings, ≤ 20, each ≤ 200 chars, no control characters | `[]` | passed to `run` as argv on collect and `--recheck`, never through a shell |
 | `every` | duration | `1h` | minimum time between collects, rounded to the 15-minute timer |
 | `maxPerRun` | integer 1–20 | `3` | new tickets filed per collect |

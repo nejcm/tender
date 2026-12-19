@@ -304,6 +304,17 @@ test("operator rule runs directly in tender intake (no hub task), uses host:<rep
   }
 });
 
+test("a named operator rule runs again in its slot without a second create; an unnamed pass in that slot does not", async () => {
+  const s = setupOp(() => ({ out: line("k1") }));
+  const creates = () => s.calls.filter((c) => c.startsWith("intake ")).length;
+  await s.go(T0, "audit");
+  expect([s.runs.length, creates()]).toEqual([1, 1]);
+  await s.go(T0 + 60_000, "audit");
+  expect([s.runs.length, creates()]).toEqual([2, 1]);
+  await s.go(T0 + 120_000);
+  expect([s.runs.length, creates()]).toEqual([2, 1]);
+});
+
 test("operator rule files into repo's non-GitHub tracker block", async () => {
   await withOdd(async () => {
     const s = setupOp(() => ({ out: line("a") }), {

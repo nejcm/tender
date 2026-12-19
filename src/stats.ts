@@ -5,6 +5,7 @@ import { hubFile, isStore, SCHEMA } from "./db";
 import { baseBranch, forgeOf } from "./forges";
 import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
+import { ruleRepo } from "./intake-protocol";
 import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
 import { PHASE_KEY } from "./review/phases";
@@ -266,7 +267,7 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
     const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(
       rows.flatMap((r) => {
-        const t = ticketAt(r.ticket_url, r.rule.slice(0, r.rule.lastIndexOf(":")));
+        const t = ticketAt(r.ticket_url, ruleRepo(r.rule));
         return t ? [[`${r.rule}\0${t.id}`, r.state] as const] : [];
       }),
     );
