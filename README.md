@@ -26,6 +26,9 @@ Details in [docs/setup.md](docs/setup.md).
 > [!WARNING]
 > This runs a [local hub](docs/config.md#local-hub), which coordinates only this machine. Before a second machine works the same tracker, run `tender hub serve` on one host and point every other at it with `runner.hub`, as [Install](docs/deploying.md#install) sets up a worker; two local hubs on one tracker each start the same ticket.
 
+> [!IMPORTANT]
+> **Subscription sign-ins are subject to your provider's terms.** tender runs the official Claude Code, Codex or Antigravity CLI with the login you provide; your provider's terms for that plan still apply and can change. A subscription login is for one person: do not point a shared runner, pool, or multi-human hub at it, and do not copy one Claude `setup-token` across hosts or cloud pods. For shared or ephemeral runners use [API keys](docs/auth.md#api-keys), and see [Terms of service](docs/auth.md#terms-of-service) before choosing a source.
+
 ## Features
 
 - **[Picking up work](docs/lifecycle.md):** a runner works only its hub's tasks: GitHub issues, Linear, Jira, Plane or ClickUp tickets the hub takes in from its `sources`, and tasks with no ticket such as `tender task new`'s, side by side; on a runner with no `runner.hub`, a [local hub](docs/config.md#local-hub) inside `tender runner run` does the intake, so a solo host works ticketed tasks too. A tracker ticket is ready with the source's `readyLabel` (default `agent`; Jira, Plane and ClickUp also take one assigned to the tracker user); a task waits on its ticket's open blockers; routes to an allowlisted repo; most urgent first; `maxConcurrent` and `maxInReview` limits.
