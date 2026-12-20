@@ -256,7 +256,7 @@ test("doctor: a source's hosts probe plain hostnames once each, up to five, and 
 test("doctor: a restricted repo's secrets route, MCP server and agentClis hosts get a profile of their own and a reach probe per source; under open, or with none, the output is unchanged", async () => {
   const key = join(root, "fc-key");
   writeFileSync(key, "k", { mode: 0o600 });
-  const mcpServers = { docs: { url: "https://mcp.docs.dev/mcp", domains: ["cdn.docs.dev", "*.docs.dev", "blocked.dev"] } };
+  const mcpServers = { wild: { command: "x", domains: ["*.wild.dev"] }, docs: { url: "https://mcp.docs.dev/mcp", domains: ["cdn.docs.dev", "*.docs.dev", "blocked.dev"] } };
   const extra = { secrets: { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } }, mcp: ["docs"], agentClis: ["cursor-agent"] };
   const profiles: any[] = [];
   const probed: string[] = [];
@@ -277,7 +277,8 @@ test("doctor: a restricted repo's secrets route, MCP server and agentClis hosts 
   expect(got.lines).toContain("tender-claude (network closed, hosts of acme/web):");
   const allow = profiles[0].network.allow_domain.map((d: string | { domain: string }) => (typeof d === "string" ? d : d.domain));
   for (const h of ["api.firecrawl.dev", "mcp.docs.dev", "cdn.docs.dev", "cursor.com"]) expect(allow).toContain(h);
-  expect(profiles[0].network.custom_credentials.firecrawl_api_key).toMatchObject({ upstream: "https://api.firecrawl.dev", credential_key: `file://${key}` });
+  expect(profiles[0].network.custom_credentials?.firecrawl_api_key).toBeUndefined();
+  expect(JSON.stringify(profiles[0])).not.toContain(key);
   expect(got.lines).toContain("  PASS  secrets route hosts reach");
   expect(got.lines).toContain("  PASS  agentClis hosts reach\n        SKIP *.cursor.com: a wildcard, not checked\n        SKIP *.cursor.sh: a wildcard, not checked");
   expect(got.lines).toContain("  FAIL  mcp server docs hosts reach\n        blocked.dev: curl: (7) CONNECT tunnel failed, response 403 000\n        SKIP *.docs.dev: a wildcard, not checked");
@@ -285,6 +286,13 @@ test("doctor: a restricted repo's secrets route, MCP server and agentClis hosts 
   expect((await run({ network: "closed", ...extra }, [{ name: "acme/api", network: "closed", ...extra }])).lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network closed, hosts of acme/web, acme/api):"]);
   const plain = await run({ network: "open" });
   expect((await run({ network: "open", ...extra })).lines).toEqual(plain.lines);
+  expect(JSON.stringify(profiles[0])).not.toContain("api.firecrawl.dev");
+  const other = { network: "closed", secrets: { FIRECRAWL_API_KEY: { file: key, url: "https://api.other.dev" } }, mcp: ["docs"], agentClis: ["cursor-agent"] };
+  expect((await run({ network: "closed", ...extra }, [{ name: "acme/api", ...other }])).lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network closed, hosts of acme/web):", "tender-claude (network closed, hosts of acme/api):"]);
+  const list = await run({ network: ["docs.dev"], mcp: ["docs"] });
+  expect(list.lines).toContain("tender-claude (network [docs.dev], hosts of acme/web):");
+  const wild = await run({ network: "closed", mcp: ["wild"] });
+  expect(wild.lines).toContain("  SKIP  mcp server wild hosts reach\n        SKIP *.wild.dev: a wildcard, not checked");
   expect((await run({ network: "closed", mcp: ["docs"], secrets: {} })).lines.some((l) => l.includes("hosts of acme/web):"))).toBe(true);
   const none = await run({ network: "closed" });
   expect(none.lines).toContain("tender-claude (network closed):");

@@ -125,7 +125,7 @@ export const repoSecrets = (io: Io, r: Pick<Repo, "secrets">, wt: string, nono: 
 
 /** The hosts a repo's sessions reach with any method beyond the profile's, by source: each MCP server's `domains` and `url` host, then its `agentClis`'. */
 export const repoHosts = (mcpServers: Config["mcpServers"], r: Pick<Repo, "mcp" | "agentClis">): [source: string, hosts: string[]][] => [
-  ...r.mcp.map((n): [string, string[]] => {
+  ...[...new Set(r.mcp)].map((n): [string, string[]] => {
     const s = mcpServers[n]!;
     return [`mcp server ${n}`, [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]];
   }),

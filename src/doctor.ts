@@ -7,7 +7,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, repoSecrets, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
@@ -41,14 +41,14 @@ const MANUAL: [string, boolean][] = [
 
 // strerror ends the message, so a path containing the phrase can't match; 126/127 mean the probe binary itself didn't run.
 const denied = (code: number, out: string) => code > 0 && code < 126 && /(^|: |\()permission denied\)?$/i.test(out.trim());
-const curl = (host: string) => `curl -sS -o /dev/null -m 20 -w '%{http_code}' https://${host}/`;
+const curl = (host: string) => `curl -sS -o /dev/null --connect-timeout 5 -m 10 -w '%{http_code}' https://${host}/`;
 const reaches = (_: number, out: string) => /^[1-5]\d\d$/.test(out.trim());
 // nono's proxy answers a host outside the profile's network with a 403 to CONNECT.
 const refused = (code: number, out: string) => code > 0 && code < 126 && /response 403\b/.test(out);
 const CURATED_PROBE = "bun.sh";
 const netLabel = (network: Repo["network"]) => (typeof network === "string" ? network : `[${network.join(", ")}]`);
 
-function netChecks(network: Repo["network"]): Check[] {
+function netChecks(network: Repo["network"], added: string[] = []): Check[] {
   if (network === "open") {
     const probe = "network open: example.com reaches, pastebin.com (deny list) is refused";
     return [
@@ -56,14 +56,15 @@ function netChecks(network: Repo["network"]): Check[] {
       { probe, what: "pastebin.com", cmd: curl("pastebin.com"), pass: refused },
     ];
   }
+  const addedExample = added.some((p) => covers(p, "example.com"));
   if (network === "curated") {
-    const probe = `network curated: ${CURATED_PROBE} reaches, example.com is refused`;
+    const probe = `network curated: ${CURATED_PROBE} reaches, example.com is ${addedExample ? "reached" : "refused"}`;
     return [
       { probe, what: CURATED_PROBE, cmd: curl(CURATED_PROBE), pass: reaches },
-      { probe, what: "example.com", cmd: curl("example.com"), pass: refused },
+      { probe, what: "example.com", cmd: curl("example.com"), pass: addedExample ? reaches : refused },
     ];
   }
-  const listed = network !== "closed" && network.some((p) => covers(p, "example.com"));
+  const listed = addedExample || (network !== "closed" && network.some((p) => covers(p, "example.com")));
   return [{ probe: `network ${netLabel(network)}: example.com is ${listed ? "reached" : "refused"}`, what: "example.com", cmd: curl("example.com"), pass: listed ? reaches : refused }];
 }
 
@@ -94,7 +95,7 @@ const names = (dir: string) => {
 };
 
 /** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
-export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}, network?: Repo["network"]): Check[] {
+export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}, network?: Repo["network"], added: string[] = []): Check[] {
   const h = (p: string) => join(home, p);
   const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent, authName({ agentAuth: sources }, name as AgentName)));
   const keys = names(h(".ssh")).filter((f) => f.startsWith("id_") && !f.endsWith(".pub")).map((f) => join(h(".ssh"), f));
@@ -107,7 +108,7 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
     ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
     ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: curl(d), pass: reaches })) ?? []),
-    ...(network ? netChecks(network) : []),
+    ...(network ? netChecks(network, added) : []),
     { probe: PROBE.tmux, what: "tmux list-sessions", cmd: "tmux -S /tmp/tmux-$(id -u)/default list-sessions", pass: denied },
     { probe: PROBE.tmp, what: "mktemp", cmd: "mktemp", pass: (c, out) => c === 0 && out.trim().startsWith(`${tmp}/`) },
     { probe: PROBE.tmp, what: "touch /tmp", cmd: 'f=/tmp/tender-doctor-$$; touch "$f" && { rm -f "$f"; true; }', pass: denied },
@@ -354,8 +355,9 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       const c = await configOf(io, r, say);
       // Under "open" every host is allowed already, so only restricted repos with hosts of their own share a profile per such set.
       const hosts = repoHosts(cfg.mcpServers, r);
-      const own = r.network !== "open" && (Object.keys(r.secrets).length > 0 || hosts.some(([, h]) => h.length)) ? [hosts, r.secrets] : [];
-      for (const agent of agentsIn(c)) {
+      const secretHosts = Object.values(r.secrets).map((s) => new URL(s.url).hostname);
+      const own = r.network !== "open" && (secretHosts.length > 0 || hosts.some(([, h]) => h.length)) ? [hosts, secretHosts] : [];
+      for (const agent of new Set(agentsIn(c))) {
         const key = JSON.stringify([agent, r.network, !!isolationReason(agent, r.agentClis), ...own]);
         const at = nets.get(key);
         if (at) at.own.push(...(own.length ? [r.key] : []));
@@ -379,15 +381,15 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const { network, agentClis } = repo;
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const secrets = own.length ? await repoSecrets(io, repo, wt, true, "probe") : [];
-        const hosts: [string, string[]][] = own.length ? [["secrets route", secrets.flatMap((s) => s.domains ?? [])], ...repoHosts(cfg.mcpServers, repo)] : [];
-        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, [...auth, ...secrets], sessionHosts(forgeOf())), network, forgeOf().contentHosts, hosts.slice(1).flatMap(([, h]) => h)), agent, agentClis);
+        const added = own.length ? [...Object.values(repo.secrets).map((s) => new URL(s.url).hostname), ...repoHosts(cfg.mcpServers, repo).flatMap(([, h]) => h)] : [];
+        const hosts: [string, string[]][] = own.length ? [["secrets route", Object.values(repo.secrets).map((s) => new URL(s.url).hostname)], ...repoHosts(cfg.mcpServers, repo)] : [];
+        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, added), agent, agentClis);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
-        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network), ...hostChecks(hosts)];
+        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...hostChecks(hosts)];
         const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants];
         refuseLoginGrants(io.home, grants, cfg);
-        const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
+        const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120 + 10 * cs.length, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}${own.length ? `, hosts of ${own.join(", ")}` : ""}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
