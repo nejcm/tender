@@ -150,20 +150,49 @@ export const noteExcerpt = (s: string | undefined, values?: string[]) => excerpt
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
 // nono 0.81.0's capability banner, before the agent starts; `--silent` would also hide its failure diagnostics (exit 127's unreadable binary dir).
-const NONO_BANNER_START = /^ {2}nono v\S+ *\n {2}Capabilities: *$/m;
-// A whole line, so no token shape can end on it and carry an opened quote past the banner.
-const NONO_BANNER_END = /\n {2}Applying sandbox\.\.\. *$/gm;
+const NONO_VERSION = /^ {2}nono v\S+ *$/gm;
+const NONO_WARN = /^(?:(?:\d{4}-\d{2}-\d{2}[T ]\S+ +)? *\[?WARN\]?(?:[: ]|$)| {2}warning:)/;
+const NONO_CAPS = /^ {2}Capabilities: *$/;
+// A whole line, so no token shape can end on it and carry an opened quote past the banner, and `Applying sandbox... failed` stays.
+const NONO_BANNER_END = /\n {2}Applying sandbox\.\.\.([^\n]*)/gm;
+
+function findNonoBannerStart(s: string) {
+  NONO_VERSION.lastIndex = 0;
+  for (let m; (m = NONO_VERSION.exec(s)); ) {
+    let pos = m.index + m[0].length;
+    if (s[pos] !== "\n") return undefined;
+    pos++;
+    let cont = false;
+    let broke = false;
+    while (pos < s.length) {
+      const nl = s.indexOf("\n", pos);
+      const line = s.slice(pos, nl < 0 ? s.length : nl);
+      if (NONO_CAPS.test(line)) return { start: m.index, capsEnd: nl < 0 ? s.length : nl };
+      if (NONO_WARN.test(line)) cont = line.startsWith("  warning:");
+      else if (/^ *$/.test(line)) cont = false;
+      else if (!(cont && /^ {4,}\S/.test(line))) {
+        NONO_VERSION.lastIndex = pos;
+        broke = true;
+        break;
+      }
+      if (nl < 0) return undefined;
+      pos = nl + 1;
+    }
+    if (!broke) return undefined;
+  }
+  return undefined;
+}
 
 // Before redaction, which a short secret value inside the banner's lines would stop it from finding; kept whole if it holds a key marker, as dropping one would split a block.
 function dropNonoBanner(s: string) {
-  const start = s.search(NONO_BANNER_START);
-  if (start < 0) return s;
-  NONO_BANNER_END.lastIndex = start;
-  const end = NONO_BANNER_END.exec(s)?.index ?? -1;
-  if (end < 0) return s;
-  const next = s.indexOf("\n", end + 1);
-  if (/-----(?:BEGIN|END) /.test(s.slice(start, next < 0 ? s.length : next))) return s;
-  return s.slice(0, start) + (next < 0 ? "" : s.slice(next));
+  const head = findNonoBannerStart(s);
+  if (!head) return s;
+  NONO_BANNER_END.lastIndex = head.capsEnd;
+  const end = NONO_BANNER_END.exec(s);
+  if (!end || /\S/.test(end[1]!)) return s;
+  const next = s.indexOf("\n", end.index + 1);
+  if (/-----(?:BEGIN|END) /.test(s.slice(head.start, next < 0 ? s.length : next))) return s;
+  return s.slice(0, head.start) + (next < 0 ? "" : s.slice(next));
 }
 
 /** Captured pane rows, stripped, less the first row, which may have begun above the capture, cut from its name, and less a key body cut from its BEGIN or END. */
