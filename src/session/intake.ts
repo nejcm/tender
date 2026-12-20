@@ -1,13 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AGENTS, authName, authSource, type AgentName, MODEL } from "../agents";
 import { authCommand, type AuthResolution, writeAuthFiles } from "../agents/agent";
 import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
-import type { Config, IntakeRule, Io, Repo, Session } from "../types";
+import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
 import { clean, findExe, GIT, read, strip } from "../util";
 import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./launcher";
 
@@ -21,37 +21,62 @@ class Timeout extends Error {}
 // The command's wall-clock kill, as `spawnRun` reports it, not a script or agent that exits 124 by itself.
 const ranOut = (res: { code: number; err: string }) => (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err);
 
-// A fresh --shared clone of the commit its rule was read at (`baseSha`) in `dir`, the run's own; under nono, unless the repo runs with no sandbox, the script can write only it, its temp dir and a scratch copy of the hub's state.
-async function sandbox(io: Io, dir: string, r: Session, id: string, rule: IntakeRule, tenderDir: string, secrets: Record<string, string>, prior: string) {
-  const clone = join(dir, "clone");
+async function runBoxed(
+  io: Io,
+  dir: string,
+  cwd: string,
+  exe: string,
+  sandbox: Repo["sandbox"],
+  id: string,
+  rule: IntakeRule,
+  tenderDir: string,
+  rechecksAsked: IntakeRun["rechecks"],
+  prior: string,
+  extraGrants: [string, string][],
+  secrets: Record<string, string>,
+  rechecks: IntakeResult["rechecks"],
+): Promise<IntakeResult> {
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
   const state = join(dir, "state");
   writeFileSync(state, Buffer.from(prior, "base64"));
-  await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
   let box: string[] = [];
-  if (r.sandbox !== "none") {
+  if (sandbox !== "none") {
     const profile = JSON.parse(readFileSync(join(tenderDir, "nono", "tender-intake.json"), "utf8"));
     profile.environment.allow_vars.push(...Object.keys(secrets));
     profile.network = rule.network.length ? { allow_domain: rule.network } : { block: true };
     if (rule.loopback) profile.linux.isolate = { network: true, loopback: true };
     mkdirSync(join(dir, "nono"));
     writeFileSync(join(dir, "nono", "tender-intake.json"), JSON.stringify(profile));
-    box = nonoRun("tender-intake", dir, [["--allow", clone], ["--allow", tmp], ["--allow-file", state], ["--read", join(r.path, ".git", "objects")]]);
+    box = nonoRun("tender-intake", dir, [["--allow", cwd], ["--allow", tmp], ["--allow-file", state], ...extraGrants]);
   }
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...secrets };
   const script: Script = async (args, extra) => {
-    const res = await io.run([...box, join(clone, rule.run), ...rule.args, ...args], clone, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
+    const res = await io.run([...box, exe, ...rule.args, ...args], cwd, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
     const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(res.err, 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   };
-  return { script, state: () => {
-      const n = statSync(state).size;
-      if (n > MAX_STATE) throw new Error(`state: ${n} bytes, at most ${MAX_STATE}`);
-      return readFileSync(state);
-    } };
+  for (const { key, done_at } of rechecksAsked)
+    try {
+      rechecks.push({ key, ...parseRecheck(await script(["--recheck", key], { TENDER_DONE_AT: done_at })) });
+    } catch (e) {
+      if (e instanceof Timeout) throw e;
+      rechecks.push({ key, error: clean((e as Error).message, 500) });
+    }
+  const findings = parseCollect(await script([]));
+  const n = statSync(state).size;
+  if (n > MAX_STATE) throw new Error(`state: ${n} bytes, at most ${MAX_STATE}`);
+  const result = { findings, state: readFileSync(state).toString("base64"), rechecks };
+  if (jsonBytes(result) > MAX_RESULT) throw new Error(`result: ${jsonBytes(result)} bytes of JSON, at most ${MAX_RESULT}`);
+  return result;
 }
+
+const secretsOf = (rule: IntakeRule, whose: string) => {
+  const missing = rule.secrets.filter((k) => !process.env[k]);
+  if (missing.length) throw new Error(`secrets not set in ${whose} environment (.env): ${missing.join(", ")}`);
+  return Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!]));
+};
 
 /** Runs an intake task's rule in its sandbox on the rule's `state` (base64) from its claim: each asked recheck, then collect. Never throws; a failure, or a result over `MAX_RESULT`, is the result's `error`. */
 export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: IntakeRun, state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
@@ -65,24 +90,13 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
     const r = await loadSession(io, repo, LIMITS.secs);
     const rule = r?.intake.find((x) => x.name === name);
     if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
-    const missing = rule.secrets.filter((k) => !process.env[k]);
-    if (missing.length) throw new Error(`secrets not set in the runner's environment (.env): ${missing.join(", ")}`);
+    const secrets = secretsOf(rule, "the runner's");
     mkdirSync(work, { recursive: true });
     const dir = mkdtempSync(join(work, `${rule.name}-`));
     try {
-      const box = await sandbox(io, dir, r, run.rule, rule, tenderDir, Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!])), state);
-      for (const { key, done_at } of run.rechecks)
-        try {
-          rechecks.push({ key, ...parseRecheck(await box.script(["--recheck", key], { TENDER_DONE_AT: done_at })) });
-        } catch (e) {
-          if (e instanceof Timeout) throw e;
-          rechecks.push({ key, error: clean((e as Error).message, 500) });
-        }
-      const findings = parseCollect(await box.script([]));
-      const next = box.state();
-      const result = { findings, state: next.toString("base64"), rechecks };
-      if (jsonBytes(result) > MAX_RESULT) throw new Error(`result: ${jsonBytes(result)} bytes of JSON, at most ${MAX_RESULT}`);
-      return result;
+      const clone = join(dir, "clone");
+      await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
+      return await runBoxed(io, dir, clone, join(clone, rule.run), r.sandbox, run.rule, rule, tenderDir, run.rechecks, state, [["--read", join(r.path, ".git", "objects")]], secrets, rechecks);
     } finally {
       scrap(io, dir);
     }
@@ -90,6 +104,35 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
     return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   } finally {
     if (io.dry) scrap(io, work);
+  }
+}
+
+/** Runs an operator intake rule on the hub host in a scratch working directory (no repo clone) with the script copied read-only, under the target repo's sandbox setting. Never throws. */
+export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, rule: OperatorIntakeRule, id: string, rechecksAsked: IntakeRun["rechecks"], state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
+  const rechecks: IntakeResult["rechecks"] = [];
+  try {
+    const repo = cfg.repos[rule.repo];
+    if (!repo) throw new Error(`${id}: repo ${rule.repo} is not in repos`);
+    const st = statSync(rule.run, { throwIfNoEntry: false });
+    if (!st?.isFile()) throw new Error(`${rule.run}: script file missing or not a regular file`);
+    const secrets = secretsOf(rule, "tender intake's");
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, `op-${rule.name}-`));
+    try {
+      const cwd = join(dir, "work");
+      mkdirSync(cwd);
+      // Bun's module loader reads the script's parent dir, so `--read-file` alone fails EACCES; a private read-only dir keeps sibling host files invisible outside profile grants.
+      const scriptDir = join(dir, "script");
+      mkdirSync(scriptDir, { mode: 0o700 });
+      const exe = join(scriptDir, basename(rule.run));
+      copyFileSync(rule.run, exe);
+      chmodSync(exe, st.mode & 0o555);
+      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, [["--read", scriptDir]], secrets, rechecks);
+    } finally {
+      scrap(io, dir);
+    }
+  } catch (e) {
+    return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   }
 }
 

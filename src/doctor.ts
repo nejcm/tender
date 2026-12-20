@@ -252,10 +252,10 @@ export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: st
 }
 
 // The warning is for private remotes only; no forge visibility is cached, and doctor adds no API call for it.
-function openWarningSkipped(r: Repo, c: RepoConfig | undefined) {
+function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false) {
   const owner = r.key.split("/")[0]!.toLowerCase();
   const external = r.feedbackAuthors.filter((a) => a.toLowerCase() !== owner);
-  const inputs = [...(c?.intake.length ? ["intake rules"] : []), ...(external.length ? [`feedbackAuthors ${external.join(", ")}`] : [])];
+  const inputs = [...(c?.intake.length || opIntake ? ["intake rules"] : []), ...(external.length ? [`feedbackAuthors ${external.join(", ")}`] : [])];
   if (r.network !== "open" || !inputs.length) return undefined;
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
@@ -338,7 +338,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     for (const r of nono) {
       const c = await configOf(io, r, say);
       for (const agent of agentsIn(c)) nets.set(JSON.stringify([agent, r.network, !!isolationReason(agent, r.agentClis)]), { agent, repo: r });
-      const skipped = openWarningSkipped(r, c);
+      const skipped = openWarningSkipped(r, c, !!cfg.intake?.rules?.some((x) => x.repo === r.key));
       if (skipped) say(skipped);
     }
     mkdirSync(cfg.workspaceRoot, { recursive: true });

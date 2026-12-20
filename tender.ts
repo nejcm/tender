@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { attributionOf, checkTarget, feedbackWarnings, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb } from "./src/db";
@@ -46,6 +46,7 @@ import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from
 import { pluginLines, said } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
+import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
 import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
@@ -237,7 +238,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   auth ${EXPIRES.join(" | ")} --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | rule | tender:self-report] [--dry-run]
+  intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule | tender:self-report] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
@@ -361,10 +362,10 @@ export function check(dir: string, print = console.log, fail = console.error, { 
   return !problems.length;
 }
 
-// Plugins load for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries that into generated commands.
+// Plugins load, and operator intake rules run, only for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries the plugin rule into generated commands, whose --config selects the config for intake.
 const configPath = (vals: Map<string, string>) => {
   const found = !vals.has("--config") && existsSync("tender.json");
-  return { path: resolve(vals.get("--config") ?? (found ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config"), plugins: !found && !vals.has("--no-plugins") };
+  return { path: resolve(vals.get("--config") ?? (found ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config"), found, plugins: !found && !vals.has("--no-plugins") };
 };
 
 /** Command, ticket target and option values, or the reason the arguments are invalid. */
@@ -466,7 +467,7 @@ async function main(argv: string[]) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, plugins } = args;
+  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins } = args;
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
   // Off argv, where any process on the host could read it.
@@ -506,6 +507,10 @@ async function main(argv: string[]) {
   }
   if (!cfg.hub && ["hub", "agent", "pool", "backup", "intake"].includes(job)) {
     console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
+    process.exit(1);
+  }
+  if (found && cmd === "intake" && cfg.intake?.rules?.length) {
+    console.error(`${path}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${path}`);
     process.exit(1);
   }
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
@@ -881,9 +886,9 @@ async function main(argv: string[]) {
       console.error(`hub restore is replacing ${hubDb}; run this again after it`);
       process.exit(1);
     }
-    for (const key of new Set(cfg.intake?.enabled.map((e) => e.slice(0, e.lastIndexOf(":")))))
+    for (const key of intakeRepos(cfg))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state) });
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");

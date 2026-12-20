@@ -108,20 +108,29 @@ const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 // No comma: gh --label splits on it.
 const LABEL = /^(?=.{1,50}$)[\w./:-]+( [\w./:-]+)*$/;
 
-function parseIntake(raw: unknown, check: Check): IntakeRule[] {
+export function parseIntake(
+  raw: unknown,
+  check: Check,
+  opts: { at?: string; extraKeys?: readonly string[]; strictNull?: boolean; checkRun?: (run: unknown, at: string) => void; checkExtra?: (o: Record<string, any>, at: string) => void } = {},
+): IntakeRule[] {
   if (raw === undefined) return [];
+  const root = opts.at ?? "intake";
+  const allowed = opts.extraKeys ? [...INTAKE_KEYS, ...opts.extraKeys] : INTAKE_KEYS;
   const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
+  const or = <T>(v: any, d: T): T => (opts.strictNull ? (v === undefined ? d : v) : (v ?? d));
   const list = (v: unknown, ok: (x: unknown) => boolean, max = 20) => Array.isArray(v) && v.length <= max && v.every(ok);
-  check(Array.isArray(raw) && raw.length <= 20, "intake: list of at most 20 rules");
+  check(Array.isArray(raw) && raw.length <= 20, `${root}: list of at most 20 rules`);
   if (!Array.isArray(raw)) return [];
   const rules = raw.map((r, i): IntakeRule => {
-    const at = `intake[${i}]${obj(r) && typeof r.name === "string" ? ` (${r.name})` : ""}`;
+    const at = `${root}[${i}]${obj(r) && typeof r.name === "string" ? ` (${r.name})` : ""}`;
     check(obj(r), `${at}: mapping`);
     const o: Record<string, any> = obj(r) ? r : {};
-    for (const k of Object.keys(o)) check(INTAKE_KEYS.includes(k), `${at}.${k}: unknown key`);
-    const rule: IntakeRule = { name: o.name, run: o.run, args: o.args ?? [], every: o.every ?? "1h", maxPerRun: o.maxPerRun ?? 3, secrets: o.secrets ?? [], network: o.network ?? [], autoLabel: o.autoLabel ?? [], labels: o.labels ?? [], recheck: o.recheck ?? true, recheckAfter: o.recheckAfter ?? "24h", private: o.private ?? false, loopback: o.loopback ?? false };
+    for (const k of Object.keys(o)) check(allowed.includes(k), `${at}.${k}: unknown key`);
+    const rule: IntakeRule = { name: o.name, run: o.run, args: or(o.args, []), every: or(o.every, "1h"), maxPerRun: or(o.maxPerRun, 3), secrets: or(o.secrets, []), network: or(o.network, []), autoLabel: or(o.autoLabel, []), labels: or(o.labels, []), recheck: or(o.recheck, true), recheckAfter: or(o.recheckAfter, "24h"), private: or(o.private, false), loopback: or(o.loopback, false) };
     check(typeof rule.name === "string" && INTAKE_NAME.test(rule.name), `${at}.name: required, [a-z0-9-]`);
-    check(repoPath(rule.run), `${at}.run: required, a path inside the repo`);
+    if (opts.checkRun) opts.checkRun(rule.run, `${at}.run`);
+    else check(repoPath(rule.run), `${at}.run: required, a path inside the repo`);
+    opts.checkExtra?.(o, at);
     check(list(rule.args, (x) => typeof x === "string" && x.length <= 200 && !/\p{Cc}/u.test(x)), `${at}.args: at most 20 strings of at most 200 chars, no control characters`);
     for (const k of ["every", "recheckAfter"] as const) check(typeof rule[k] === "string" && DURATION.test(rule[k]), `${at}.${k}: duration like 15m, 1h or 1d`);
     check(Number.isInteger(rule.maxPerRun) && rule.maxPerRun > 0 && rule.maxPerRun <= 20, `${at}.maxPerRun: integer 1-20`);
@@ -138,7 +147,7 @@ function parseIntake(raw: unknown, check: Check): IntakeRule[] {
     check(!Array.isArray(rule.autoLabel) || !rule.autoLabel.some((x) => obj(x) && securityFact(x.categories)), `${at}.autoLabel: a SECURITY finding never gets the ready label; a human decides access policies`);
     return rule;
   });
-  check(new Set(rules.map((r) => r.name)).size === rules.length, "intake: rule names must be unique");
+  check(new Set(rules.map((r) => r.name)).size === rules.length, `${root}: rule names must be unique`);
   return rules;
 }
 
