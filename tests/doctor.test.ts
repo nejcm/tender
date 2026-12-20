@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { type Check, checks, cliVersions, doctor, preflight, script, startsCheck, verdicts } from "../src/doctor";
+import { type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
@@ -194,7 +194,7 @@ test("doctor: the same network mode with and without an inherited agy helper nee
   const lines: string[] = [];
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
   expect(profiles).toEqual([true, false]);
-  expect(lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network curated, isolated):", "tender-claude (network curated):"]);
+  expect(lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network curated, isolated, hosts of acme/web):", "tender-claude (network curated):"]);
 });
 
 test("doctor: probes each network mode the agent's repos use, labelled with it, curated by default; an open repo with intake rules or outside feedback authors notes the skipped private-repo warning", async () => {
@@ -237,6 +237,58 @@ test("doctor: probes each network mode the agent's repos use, labelled with it, 
   lines.length = 0;
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
   expect(lines.join("\n")).toContain("  FAIL  network open: example.com reaches, pastebin.com (deny list) is refused\n        example.com (a 403 means a DENY entry in src/config/network.ts covers it): curl: (7) CONNECT tunnel failed, response 403 000");
+});
+
+test("doctor: a source's hosts probe plain hostnames once each, up to five, and skip wildcards, IP literals and the rest with why", () => {
+  const cs = hostChecks([["agentClis", ["a.dev", "*.a.dev", "10.0.0.1", "a.dev", "b.dev", "c.dev", "d.dev", "e.dev", "f.dev"]], ["mcp server none", []]]);
+  expect(cs.map((c) => [c.probe, c.what, c.skip])).toEqual([
+    ["agentClis hosts reach", "a.dev", undefined],
+    ["agentClis hosts reach", "*.a.dev", "a wildcard"],
+    ["agentClis hosts reach", "10.0.0.1", "an IP literal"],
+    ...["b.dev", "c.dev", "d.dev", "e.dev"].map((h) => ["agentClis hosts reach", h, undefined]),
+    ["agentClis hosts reach", "f.dev", "over the 5-host cap"],
+  ]);
+  const [v] = verdicts(cs, output(cs));
+  expect(v).toMatchObject({ probe: "agentClis hosts reach", status: "PASS" });
+  expect(v!.skipped).toContain("SKIP *.a.dev: a wildcard, not checked");
+});
+
+test("doctor: a restricted repo's secrets route, MCP server and agentClis hosts get a profile of their own and a reach probe per source; under open, or with none, the output is unchanged", async () => {
+  const key = join(root, "fc-key");
+  writeFileSync(key, "k", { mode: 0o600 });
+  const mcpServers = { docs: { url: "https://mcp.docs.dev/mcp", domains: ["cdn.docs.dev", "*.docs.dev", "blocked.dev"] } };
+  const extra = { secrets: { FIRECRAWL_API_KEY: { file: key, url: "https://api.firecrawl.dev" } }, mcp: ["docs"], agentClis: ["cursor-agent"] };
+  const profiles: any[] = [];
+  const probed: string[] = [];
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    profiles.push(JSON.parse(readFileSync(a[4]!, "utf8")));
+    const curl = (cmd: string): [number, string] => (/blocked\.dev|example\.com|pastebin\.com/.test(cmd) ? [7, "curl: (7) CONNECT tunnel failed, response 403 000"] : [0, "200"]);
+    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => (probed.push(cmd!), [i, ...(cmd!.startsWith("curl") ? curl(cmd!) : sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir")))].join("\t"))).join("\n") };
+  });
+  const run = async (repo: object, more: object[] = []) => {
+    const lines: string[] = [];
+    profiles.length = probed.length = 0;
+    const ok = await doctor(config({ mcpServers, repos: [{ name: "acme/web", ...repo }, ...more] }), io, TENDER_DIR, (m) => lines.push(m), "linux");
+    return { ok, lines };
+  };
+  const got = await run({ network: "closed", ...extra });
+  expect(got.ok).toBe(false);
+  expect(got.lines).toContain("tender-claude (network closed, hosts of acme/web):");
+  const allow = profiles[0].network.allow_domain.map((d: string | { domain: string }) => (typeof d === "string" ? d : d.domain));
+  for (const h of ["api.firecrawl.dev", "mcp.docs.dev", "cdn.docs.dev", "cursor.com"]) expect(allow).toContain(h);
+  expect(profiles[0].network.custom_credentials.firecrawl_api_key).toMatchObject({ upstream: "https://api.firecrawl.dev", credential_key: `file://${key}` });
+  expect(got.lines).toContain("  PASS  secrets route hosts reach");
+  expect(got.lines).toContain("  PASS  agentClis hosts reach\n        SKIP *.cursor.com: a wildcard, not checked\n        SKIP *.cursor.sh: a wildcard, not checked");
+  expect(got.lines).toContain("  FAIL  mcp server docs hosts reach\n        blocked.dev: curl: (7) CONNECT tunnel failed, response 403 000\n        SKIP *.docs.dev: a wildcard, not checked");
+  expect(probed.filter((c) => c.startsWith("curl")).map((c) => c.match(/https:\/\/([^/]+)\//)![1])).toEqual(["example.com", "api.firecrawl.dev", "cdn.docs.dev", "blocked.dev", "mcp.docs.dev", "cursor.com"]);
+  expect((await run({ network: "closed", ...extra }, [{ name: "acme/api", network: "closed", ...extra }])).lines.filter((l) => l.startsWith("tender-"))).toEqual(["tender-claude (network closed, hosts of acme/web, acme/api):"]);
+  const plain = await run({ network: "open" });
+  expect((await run({ network: "open", ...extra })).lines).toEqual(plain.lines);
+  expect((await run({ network: "closed", mcp: ["docs"], secrets: {} })).lines.some((l) => l.includes("hosts of acme/web):"))).toBe(true);
+  const none = await run({ network: "closed" });
+  expect(none.lines).toContain("tender-claude (network closed):");
+  expect(none.lines.filter((l) => l.includes("hosts reach"))).toEqual([]);
 });
 
 test("doctor: a network refusal passes only on nono's CONNECT 403; a reached or timed-out denied host fails", () => {

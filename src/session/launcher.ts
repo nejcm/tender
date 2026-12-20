@@ -119,6 +119,19 @@ export function dropLogins(io: Io, wt: string) {
 /** What every session profile allows before its auth, network and MCP hosts: the forge's and each agent CLI's. */
 export const sessionHosts = (forge: Pick<Forge, "sessionHosts">): AllowDomain[] => [...forge.sessionHosts, ...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? [])];
 
+/** Each repo secret's credential route; apiKey reads its file under home, and a relative path reaches any absolute one. */
+export const repoSecrets = (io: Io, r: Pick<Repo, "secrets">, wt: string, nono: boolean, purpose: "primary" | "probe") =>
+  Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose })));
+
+/** The hosts a repo's sessions reach with any method beyond the profile's, by source: each MCP server's `domains` and `url` host, then its `agentClis`'. */
+export const repoHosts = (mcpServers: Config["mcpServers"], r: Pick<Repo, "mcp" | "agentClis">): [source: string, hosts: string[]][] => [
+  ...r.mcp.map((n): [string, string[]] => {
+    const s = mcpServers[n]!;
+    return [`mcp server ${n}`, [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]];
+  }),
+  ["agentClis", r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)],
+];
+
 export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").update(cfg.workspaceRoot).digest("hex").slice(0, 8)}`;
 
 /** The session's systemd user scope, prefixed per workspace; ':' is in no repo key or ticket id, so names never collide. */
@@ -509,8 +522,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     auth[n] = await source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed });
     if (nono && listed && source.helperEnv) helpers.set(binary, source.helperEnv(dir));
   }
-  // apiKey reads its file under home; a relative path reaches any absolute one.
-  const secrets = await Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose: "primary" })));
+  const secrets = await repoSecrets(io, r, wt, nono, "primary");
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -646,7 +658,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   if (servers.length) put(io, mcpFile, JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(mcp).map(([n, s]) => [n, { ...(s.url && { type: "http" }), ...pick(s, ["command", "args", "env", "url", "headers"]) }])) }), 0o600);
   else remove(io, mcpFile);
   if (profile) {
-    const writeHosts = [...servers.flatMap((s) => [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]), ...r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)];
+    const writeHosts = repoHosts(cfg.mcpServers, r).flatMap(([, hosts]) => hosts);
     const p = isolated(netProfile(nonoAuthProfile(tenderDir, `tender-${r.agent}`, sources, sessionHosts(forgeOf(r.key))), r.network, forgeOf(r.key).contentHosts, writeHosts), r.agent, r.agentClis);
     // nono refuses to start when a grant covers a denied file, so a key under a readable dir fails closed.
     p.filesystem.deny = [...new Set([...(p.filesystem.deny ?? []), ...Object.values(cfg.repos).flatMap((x) => Object.values(x.secrets).map((s) => s.file))])];

@@ -7,7 +7,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
-import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, repoSecrets, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
@@ -19,8 +19,8 @@ export interface Check {
   what: string;
   cmd: string;
   pass: (code: number, out: string) => boolean;
-  /** Its target is missing on the host, so it is not run. */
-  skip?: boolean;
+  /** It is not run: true when its target is missing on the host, else why. */
+  skip?: boolean | string;
 }
 
 const PROBE = {
@@ -65,6 +65,21 @@ function netChecks(network: Repo["network"]): Check[] {
   }
   const listed = network !== "closed" && network.some((p) => covers(p, "example.com"));
   return [{ probe: `network ${netLabel(network)}: example.com is ${listed ? "reached" : "refused"}`, what: "example.com", cmd: curl("example.com"), pass: listed ? reaches : refused }];
+}
+
+const HOSTS_PER_SOURCE = 5;
+const unprobed = (h: string) => (h.includes("*") ? "a wildcard" : /^[\d.]+$/.test(h) ? "an IP literal" : undefined);
+
+/** A reach probe per source of the hosts a session gets beyond its network mode, the first `HOSTS_PER_SOURCE` plain hostnames each. */
+export function hostChecks(sources: [source: string, hosts: string[]][]): Check[] {
+  return sources.flatMap(([source, hosts]) => {
+    const probe = `${source} hosts reach`;
+    let left = HOSTS_PER_SOURCE;
+    return [...new Set(hosts)].map((h) => {
+      const skip = unprobed(h) ?? (left-- > 0 ? undefined : `over the ${HOSTS_PER_SOURCE}-host cap`);
+      return { probe, what: h, cmd: curl(h), pass: reaches, ...(skip && { skip }) };
+    });
+  });
 }
 
 const ENV_REAL = '{ for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
@@ -119,7 +134,7 @@ export function verdicts(cs: Check[], out: string) {
   return [...new Set(cs.map((c) => c.probe))].map((probe) => {
     const mine = cs.map((c, i) => ({ c, g: got.get(String(i)) })).filter(({ c }) => c.probe === probe);
     const failed = mine.flatMap(({ c, g }) => (c.skip || (g && c.pass(g.code, g.out)) ? [] : [`${c.what}: ${!g ? "no result" : g.out.trim() || `exit ${g.code}`}`]));
-    const skipped = mine.filter(({ c }) => c.skip).map(({ c }) => `SKIP ${c.what}: not present, not checked`);
+    const skipped = mine.filter(({ c }) => c.skip).map(({ c }) => `SKIP ${c.what}: ${c.skip === true ? "not present" : c.skip}, not checked`);
     return { probe, status: failed.length ? "FAIL" : skipped.length === mine.length ? "SKIP" : "PASS", failed, skipped };
   });
 }
@@ -295,7 +310,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -334,10 +349,18 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     if (nono.length) say(`nono repos cannot run on macOS: tender's nono profiles are Linux-only (Landlock), use sandbox "none" (${nono.map((r) => r.key).join(", ")})`);
     ok &&= !nono.length;
   } else {
-    const nets = new Map<string, { agent: AgentName; repo: Repo }>();
+    const nets = new Map<string, { agent: AgentName; repo: Repo; own: string[] }>();
     for (const r of nono) {
       const c = await configOf(io, r, say);
-      for (const agent of agentsIn(c)) nets.set(JSON.stringify([agent, r.network, !!isolationReason(agent, r.agentClis)]), { agent, repo: r });
+      // Under "open" every host is allowed already, so only restricted repos with hosts of their own share a profile per such set.
+      const hosts = repoHosts(cfg.mcpServers, r);
+      const own = r.network !== "open" && (Object.keys(r.secrets).length > 0 || hosts.some(([, h]) => h.length)) ? [hosts, r.secrets] : [];
+      for (const agent of agentsIn(c)) {
+        const key = JSON.stringify([agent, r.network, !!isolationReason(agent, r.agentClis), ...own]);
+        const at = nets.get(key);
+        if (at) at.own.push(...(own.length ? [r.key] : []));
+        else nets.set(key, { agent, repo: r, own: own.length ? [r.key] : [] });
+      }
       const skipped = openWarningSkipped(r, c, !!cfg.intake?.rules?.some((x) => x.repo === r.key));
       if (skipped) say(skipped);
     }
@@ -352,18 +375,21 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
       const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
-      for (const { agent, repo: { network, agentClis } } of nets.values()) {
+      for (const { agent, repo, own } of nets.values()) {
+        const { network, agentClis } = repo;
         const profile = `tender-${agent}`;
         const path = join(dir, `${profile}.json`);
-        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, []), agent, agentClis);
+        const secrets = own.length ? await repoSecrets(io, repo, wt, true, "probe") : [];
+        const hosts: [string, string[]][] = own.length ? [["secrets route", secrets.flatMap((s) => s.domains ?? [])], ...repoHosts(cfg.mcpServers, repo)] : [];
+        const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, [...auth, ...secrets], sessionHosts(forgeOf())), network, forgeOf().contentHosts, hosts.slice(1).flatMap(([, h]) => h)), agent, agentClis);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
-        const cs = checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network);
+        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network), ...hostChecks(hosts)];
         const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants];
         refuseLoginGrants(io.home, grants, cfg);
         const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120, { env });
         const vs = verdicts(cs, res.out);
-        say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}):`);
+        say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}${own.length ? `, hosts of ${own.join(", ")}` : ""}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
         // Each probe captures its own stderr, so this is nono's error or startsCheck's line (stand-in env, the profile's allowlist).
         const err = res.err.trim().split("\n");
