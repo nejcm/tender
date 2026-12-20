@@ -24,6 +24,8 @@ test("argv per tool: a resume of the tool's own session, else a fresh session to
   expect(argv("claude", { bin })).toEqual(["/b/claude", "p"]);
   expect(argv("codex", { session: SID, bin })).toEqual(["/b/codex", "resume", SID]);
   expect(argv("codex", { bin })).toEqual(["/b/codex", "p"]);
+  expect(argv("antigravity", { bin })[0]).toBe("/b/agy");
+  expect(() => check("antigravity", { bin: (n) => { throw new Error(`${n} is not on PATH`); } })).toThrow("agy is not on PATH");
   expect(argv("t3", { session: SID, editor: "vim", bin })).toEqual(["/b/sh", "-c", expect.any(String), "sh", "/b/t3", "acme/web/gh-1", "p"]);
   expect(argv("editor", { editor: "code -w", bin })).toEqual(["/b/sh", "-c", 'code -w "$@"', "sh", "."]);
   for (const e of [undefined, "", "  "]) expect(() => check("editor", { editor: e, bin: () => { throw new Error("sh is not on PATH"); } })).toThrow("set $VISUAL or $EDITOR");
