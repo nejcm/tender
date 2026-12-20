@@ -75,13 +75,12 @@ export async function markerLookup(tr: With<"findMarker">, target: Target, m: st
   return url ? [{ url, body: "", own: undefined }] : [];
 }
 
-/** The single own ticket for `repo` in `found` (and passing `fits`, when given), else why it cannot be adopted. */
-export function markerMatch(found: MarkerTicket[], repo: string, s: Source, { fits, who = "tender's tracker user" }: { fits?: (body: string) => boolean; who?: string } = {}): { hit: MarkerTicket; ticket: Ticket } | { why: string } {
+/** The single own ticket for `repo` in `found`, else why it cannot be adopted. */
+export function markerMatch(found: MarkerTicket[], repo: string, s: Source): { hit: MarkerTicket; ticket: Ticket } | { why: string } {
   if (!found.length) return { why: "no issue carries its marker yet" };
   if (found.length > 1) return { why: `${found.length} issues carry its marker` };
   const hit = found[0]!;
-  if (hit.own !== true) return { why: hit.own === false ? `${clean(hit.url)} carries its marker but ${who} did not file it` : `${clean(hit.url)} carries its marker but its author is unknown` };
-  if (fits && !fits(hit.body)) return { why: `${clean(hit.url)} carries its marker with edited text` };
+  if (hit.own !== true) return { why: hit.own === false ? `${clean(hit.url)} carries its marker but tender's tracker user did not file it` : `${clean(hit.url)} carries its marker but its author is unknown` };
   const ticket = ticketAt(hit.url, repo, [s]);
   if (!ticket) return { why: `unexpected ticket URL ${clean(hit.url)}` };
   return { hit, ticket };

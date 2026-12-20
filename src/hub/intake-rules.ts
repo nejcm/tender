@@ -21,7 +21,6 @@ import { HubError } from "./auth";
 import { adapterIdentity } from "./intake";
 import type { Route } from "./outbox";
 import { freeAreas } from "./areas";
-import { SELF_REPORT, selfReport } from "./self-report";
 import { attach } from "./messages";
 import { cancel, endAttempt, findTask, held, type Hold, propose, requeue, type Task, unread } from "./tasks";
 
@@ -36,7 +35,7 @@ interface Seen {
   commented_at: string | null;
   done_at: string | null;
 }
-export type Save = (sql: string, ...params: (string | number | null)[]) => void;
+type Save = (sql: string, ...params: (string | number | null)[]) => void;
 
 // Its own file, touched only by a full pass: the dashboard reads its mtime.
 function heartbeat(cfg: Config, now: number) {
@@ -55,7 +54,7 @@ const matchesOnly = (id: string, only: string) => {
   return only === name || (isOperatorRule(id) && only === `${OPERATOR_PREFIX}${name}`);
 };
 
-/** `tender intake`: for each enabled repo rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run and schedules one hub task of kind `intake` when due; for each operator rule (`host:owner/name:rule`, `host:rule` or rule name), runs its script directly via `runOperator` under the target repo's sandbox setting and files the result in-process; then, with `selfReport` (`only`: `tender:self-report`), files tender's own warnings over threshold; with `judge`, files verdicts and asks for new ones, then (on a full pass) runs `triage` and `guardrails`. A full pass also cancels runs of rules no longer enabled, and judge asks no longer active. */
+/** `tender intake`: for each enabled repo rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run and schedules one hub task of kind `intake` when due; for each operator rule (`host:owner/name:rule`, `host:rule` or rule name), runs its script directly via `runOperator` under the target repo's sandbox setting and files the result in-process; with `judge`, files verdicts and asks for new ones, then (on a full pass) runs `triage` and `guardrails`. A full pass also cancels runs of rules no longer enabled, and judge asks no longer active. */
 export async function intake(
   cfg: Config,
   io: Io,
@@ -74,8 +73,7 @@ export async function intake(
     if (only !== undefined || io.dry || !existsSync(file)) return;
   }
   const ids = active.filter((id) => only === undefined || matchesOnly(id, only));
-  const self = !!cfg.intake?.selfReport && (only === undefined || only === SELF_REPORT);
-  if (only !== undefined && !ids.length && !self) return io.log(`intake: ${only} is not enabled in tender.json`);
+  if (only !== undefined && !ids.length) return io.log(`intake: ${only} is not enabled in tender.json`);
   if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
   if (!io.dry && only === undefined && cfg.intake) heartbeat(cfg, now);
   // A dry run starts from an empty store, so it writes nothing and sees every rule due.
@@ -87,7 +85,6 @@ export async function intake(
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
     for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget, runOperator).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
-    if (self) await selfReport(cfg, io, db, { now, tracker }).catch((e) => io.log(`self-report: failed: ${e.message}`));
     if (only === undefined) await triage(cfg, io, db, budget, route, now).catch((e) => io.log(`triage: failed: ${e.message}`));
     if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
   } finally {
@@ -362,7 +359,7 @@ const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FR
 const recorded = (io: Io, repo: string, t: Ticket, id: string, key: string, state: "gone" | "still") => io.event?.("recheck", repo, t.id, { rule: id, key, state }, `${id}:${key}`);
 
 // Done tickets wait `recheckAfter` from their merge; a `still` reopens one once, ever: the recheck comment's marker is the tracker-side record. Returns the keys due a script recheck.
-export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter">, now: number) {
+async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter">, now: number) {
   const iso = new Date(now).toISOString();
   const set = (key: string, state: string, doneAt?: string) => save(`UPDATE intake_seen SET state = ?${doneAt ? ", done_at = ?" : ""} WHERE rule = ? AND key = ?`, state, ...(doneAt ? [doneAt] : []), id, key);
   const due: IntakeRun["rechecks"] = [];
@@ -403,7 +400,7 @@ export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">
 }
 
 // The runner's answers for keys still Done; one failing row must not starve the others or collect, and its state says where the next run resumes.
-export async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, answers: IntakeResult["rechecks"]) {
+async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, answers: IntakeResult["rechecks"]) {
   const set = (key: string, state: string) => save("UPDATE intake_seen SET state = ? WHERE rule = ? AND key = ?", state, id, key);
   for (const a of answers) {
     const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, a.key);

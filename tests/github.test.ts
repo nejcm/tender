@@ -252,7 +252,7 @@ test("github adapter: intake files with labels, finds a marker only in a body th
 });
 
 test("github adapter: markerTickets lists exact-line matches with authorship by the gh login; fileTicket runs go after the labels exist", async () => {
-  const m = "tender-intake: tender:self-report:run_file.invalid";
+  const m = "tender-intake: acme/web:errs:sentry-1";
   const found = [{ url: "https://github.com/acme/web/issues/1", body: `quoted ${m} inline`, author: { login: "Tender" } }, { url: "https://github.com/acme/web/issues/2", body: `x\n${m}`, author: { login: "Tender" } }, { url: "https://github.com/acme/web/issues/3", body: `${m}\n`, author: { login: "mallory" } }];
   const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(found) } : a[1] === "api" && a[2] === "user" ? { out: "tender\n" } : undefined));
   const tr = github(gh(), io, ["acme/web"]);

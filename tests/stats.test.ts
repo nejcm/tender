@@ -123,7 +123,7 @@ test("stats: shadow agrees when would-merge was merged at that head, or not-merg
   expect((await s.go()).repos[0]!.paths[0]!.shadow).toEqual({ agreed: 2, total: 5 });
 });
 
-test("stats: judge verdicts against what happened next, and recheck reopens", async () => {
+test("stats: judge verdicts against what happened next, for repo and operator rules, and recheck reopens", async () => {
   const s = setup([], (ev, db) => {
     const rule = "acme/web:errs";
     for (const [n, state] of [[1, "open"], [2, "closed"], [3, "done"], [4, "open"], [5, "closed"], [7, "reopened"], [8, "reopening"]] as const)
@@ -139,12 +139,17 @@ test("stats: judge verdicts against what happened next, and recheck reopens", as
     ev("judge", "gh-6", { rule, labels: [] }, ago(2));
     ev("judge", "gh-7", { rule, labels: [] }, ago(2));
     ev("judge", "gh-8", { rule, labels: ["agent"] }, ago(2));
+    const op = "host:acme/web:ops";
+    for (const [n, state] of [[10, "closed"], [11, "done"]] as const)
+      db.run("INSERT INTO intake_seen (rule, key, ticket_url, state) VALUES (?, ?, ?, ?)", [op, `k${n}`, `https://github.com/acme/web/issues/${n}`, state]);
+    ev("judge", "gh-10", { rule: op, labels: [] }, ago(2));
+    ev("judge", "gh-11", { rule: op, labels: ["agent"] }, ago(2));
     ev("recheck", "gh-2", { rule, key: "k2", state: "gone" });
     ev("recheck", "gh-3", { rule, key: "k3", state: "still" });
     ev("recheck", "gh-9", { rule, key: "k9", state: "still" }, ago(1), "acme/api");
   });
   const r = (await s.go()).repos[0]!;
-  expect(r.judge).toEqual({ agreed: 2, disagreed: 2, ignored: 3 });
+  expect(r.judge).toEqual({ agreed: 3, disagreed: 3, ignored: 3 });
   expect(r.recheck).toEqual({ rechecked: 2, reopened: 1 });
 });
 

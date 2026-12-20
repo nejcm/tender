@@ -182,14 +182,8 @@ A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejec
 
 | key | type | default | |
 |---|---|---|---|
-| `hub.intake.enabled` | array of `"owner/name:rule"` | `[]` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos`; may be omitted when `hub.intake.rules` or `selfReport` is set |
+| `hub.intake.enabled` | array of `"owner/name:rule"` | `[]` | only these repo rules are [scheduled](intake.md#runs); the repo must be in `repos`; may be omitted when `hub.intake.rules` is set |
 | `hub.intake.rules` | array of operator rules, ≤ 20 | none | [operator rules](intake.md#operator-rules) declared on the hub host (rule id `host:<owner>/<repo>:<name>`, enabled by listing, run directly in `tender intake` under `repo`'s sandbox with no repo clone, never as a hub task, and only from a config named with `--config`, as the generated `tender-intake` timer names the one it was generated from, or the user config); each entry takes the [intake rule](#intake-rules) keys plus `repo` (an `"owner/name"` in `repos`) and `run` (an absolute path to an existing file on the host) |
-| `hub.intake.selfReport` | object | none | turns on the [self-report](intake.md#self-report), which files tender's own warnings over a threshold as GitHub issues |
-| `hub.intake.selfReport.repo` | `"owner/name"` | required with `selfReport` | the GitHub repo, one in `repos`, the issues are filed in |
-| `hub.intake.selfReport.threshold` | integer 1-100 | `3` | distinct attempts plus distinct unbound identity-hours of one warning code within `window` that file its issue |
-| `hub.intake.selfReport.window` | `"<n>d"` or `"<n>h"`, at most `30d` | `"7d"` | how far back each run counts |
-| `hub.intake.selfReport.maxPerRun` | integer 1-10 | `1` | new issues per `tender intake` run, highest count first |
-| `hub.intake.selfReport.public` | boolean | `false` | allows filing into a `PUBLIC` or `INTERNAL` repo; without it only a `PRIVATE` one is filed into |
 
 ### `judge`
 
@@ -344,12 +338,12 @@ intake:
 
 ### Intake rules
 
-Each entry of `intake` is one rule. A rule runs only when `tender.json` lists it in `hub.intake.enabled`. Durations are `<n>m`, `<n>h` or `<n>d`, with `n` from 1 to 9999.
+Each entry of `intake` is one repo rule, which runs only when `tender.json` lists it in `hub.intake.enabled`. An [operator rule](intake.md#operator-rules) in `hub.intake.rules` takes the same keys, with `run` an absolute host path, and is enabled by listing. Durations are `<n>m`, `<n>h` or `<n>d`, with `n` from 1 to 9999.
 
 | key | type | default | |
 |---|---|---|---|
-| `name` | string `[a-z0-9-]`, ≤ 32, unique in the repo | required | enabled as `owner/name:<name>` |
-| `run` | path inside the repo | required | the executable script, e.g. `.tender/intake/sentry.ts` |
+| `name` | string `[a-z0-9-]`, ≤ 32, unique in the repo | required | a repo rule is enabled as `owner/name:<name>` |
+| `run` | path inside the repo (an operator rule's: absolute, on the host) | required | the executable script, e.g. `.tender/intake/sentry.ts` |
 | `args` | list of strings, ≤ 20, each ≤ 200 chars, no control characters | `[]` | passed to `run` as argv on collect and `--recheck`, never through a shell |
 | `every` | duration | `1h` | minimum time between collects, rounded to the 15-minute timer |
 | `maxPerRun` | integer 1–20 | `3` | new tickets filed per collect |
@@ -454,7 +448,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   auth claude --expires <YYYY-MM-DD>
   status [--all] [--json]
   watch [--interval 2] [--plain]
-  intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule | tender:self-report] [--dry-run]
+  intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]

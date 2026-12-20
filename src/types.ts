@@ -161,8 +161,8 @@ export interface Config {
   profile: Profile;
   repos: Record<string, Repo>;
   sources: Source[];
-  /** Repo rules enabled as `owner/name:rule`, operator rules (`host:owner/name:rule`), and `selfReport`. */
-  intake?: { enabled: string[]; rules?: OperatorIntakeRule[]; selfReport?: SelfReport };
+  /** Repo rules enabled as `owner/name:rule`, operator rules (`host:owner/name:rule`). */
+  intake?: { enabled: string[]; rules?: OperatorIntakeRule[] };
   /** Scores shadow intake tickets; off when unset. `guardrails` also proposes guardrail tickets from merged PRs' feedback. */
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
@@ -298,9 +298,6 @@ export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as con
 export type With<K extends keyof Tracker> = Tracker & Required<Pick<Tracker, K>>;
 /** A tracker with the phases and intake groups, `ownComments`, `createTicket`, `blockers` and `removeLabels`, as the built-ins are. */
 export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers" | "removeLabels">;
-
-/** `hub.intake.selfReport`; `window` is `<n>d` or `<n>h`. */
-export type SelfReport = { repo: string; threshold: number; window: string; maxPerRun: number; public: boolean };
 
 /** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
 export type Target = { repo: string; config?: unknown };
