@@ -155,6 +155,7 @@ export function hook(db: Database, now: number, cli: Cli, input: any, proc = ses
   const busy = event === "UserPromptSubmit" ? 1 : event === "Stop" || event === "SessionStart" ? 0 : undefined;
   if (busy !== undefined) db.run("UPDATE sessions SET busy = ? WHERE cli = ? AND id = ?", [busy, cli, id]);
   if (event !== "Stop" && event !== "UserPromptSubmit") return "";
+  if (AGENTS[cli].hooks.pull?.(event, input) === false) return "";
   const text = pull(db, cli, id).join("\n\n");
   if (!text) return "";
   return JSON.stringify(AGENTS[cli].hooks.reply(event, text));

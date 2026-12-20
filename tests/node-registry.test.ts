@@ -339,6 +339,26 @@ test("an Antigravity session registers on SessionStart from agy's camelCase payl
   expect(sessions(d)[0]!.dead_at).toBe(NOW + 3);
 });
 
+test("an Antigravity Stop past agy's 10-continuation cap leaves the inbox for the next turn; other CLIs pull regardless", () => {
+  const d = db();
+  const stop = (executionNum: number) => hook(d, NOW, "antigravity", agyPayload("Stop", { executionNum }), self, {}, repoOf);
+  enqueue(d, "antigravity", SID, "ninth");
+  expect(JSON.parse(stop(9))).toEqual({ decision: "continue", reason: "ninth" });
+  enqueue(d, "antigravity", SID, "kept");
+  d.run("UPDATE sessions SET busy = 1");
+  expect(stop(10)).toBe("");
+  expect(sessions(d)[0]!.busy).toBe(0);
+  expect(stop(11)).toBe("");
+  expect(JSON.parse(stop(0))).toEqual({ decision: "continue", reason: "kept" });
+  const bare = (o: object) => hook(d, NOW, "antigravity", agyPayload("Stop", o), self, {}, repoOf);
+  enqueue(d, "antigravity", SID, "no count");
+  expect(JSON.parse(bare({}))).toEqual({ decision: "continue", reason: "no count" });
+  enqueue(d, "antigravity", SID, "text count");
+  expect(JSON.parse(bare({ executionNum: "10" }))).toEqual({ decision: "continue", reason: "text count" });
+  enqueue(d, "claude", SID, "for claude");
+  expect(JSON.parse(hook(d, NOW, "claude", event("Stop", { executionNum: 10 }), self, {}, repoOf))).toEqual({ hookSpecificOutput: { hookEventName: "Stop", additionalContext: "for claude" } });
+});
+
 test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_HOME or ~/.gemini/config, and is idempotent", () => {
   const file = join(root, "claude", "settings.json");
   expect(installHooks(file, "c")).toBe(true);
