@@ -179,6 +179,8 @@ export interface Agent {
     print(command: string): string;
     address?(env: Record<string, string | undefined>, id: string): string | null;
     reply(event: string, text: string): object;
+    /** False when the CLI would discard this event's reply, so the inbox stays for a later pull. */
+    pull?(event: string, input: any): boolean;
   };
   /** How the node hands a message to a live session of this CLI; without one its messages wait for the session's hook pull. */
   deliverer?(io: Pick<Io, "run">): Deliverer;
