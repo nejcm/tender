@@ -93,7 +93,8 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   return c;
 }
 
-export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge"];
+export const INTAKE_KEYS = ["name", "run", "args", "every", "maxPerRun", "secrets", "network", "autoLabel", "labels", "recheck", "recheckAfter", "private", "loopback", "judge", "inputs"];
+export const INTAKE_INPUTS = ["warnings"] as const;
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 export const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -111,7 +112,7 @@ const LABEL = /^(?=.{1,50}$)[\w./:-]+( [\w./:-]+)*$/;
 export function parseIntake(
   raw: unknown,
   check: Check,
-  opts: { at?: string; extraKeys?: readonly string[]; strictNull?: boolean; checkRun?: (run: unknown, at: string) => void; checkExtra?: (o: Record<string, any>, at: string) => void } = {},
+  opts: { at?: string; extraKeys?: readonly string[]; strictNull?: boolean; inputs?: boolean; checkRun?: (run: unknown, at: string) => void; checkExtra?: (o: Record<string, any>, at: string) => void } = {},
 ): IntakeRule[] {
   if (raw === undefined) return [];
   const root = opts.at ?? "intake";
@@ -144,6 +145,11 @@ export function parseIntake(
     const unit = (v: unknown) => typeof v === "number" && v >= 0 && v <= 1;
     check(j === undefined || (obj(j) && Object.keys(j).every((k) => ["minWorth", "minFixable"].includes(k)) && unit(j.minWorth) && unit(j.minFixable)), `${at}.judge: { minWorth, minFixable }, both numbers 0-1`);
     if (obj(j)) rule.judge = { minWorth: j.minWorth, minFixable: j.minFixable };
+    if (o.inputs !== undefined) {
+      check(!!opts.inputs, `${at}.inputs: only an operator rule (hub.intake.rules in tender.json) takes inputs`);
+      check(!opts.inputs || (list(o.inputs, (x) => INTAKE_INPUTS.includes(x as never), INTAKE_INPUTS.length) && new Set(o.inputs).size === o.inputs.length), `${at}.inputs: list of ${INTAKE_INPUTS.join(", ")}, each at most once`);
+      rule.inputs = o.inputs;
+    }
     check(!Array.isArray(rule.autoLabel) || !rule.autoLabel.some((x) => obj(x) && securityFact(x.categories)), `${at}.autoLabel: a SECURITY finding never gets the ready label; a human decides access policies`);
     return rule;
   });

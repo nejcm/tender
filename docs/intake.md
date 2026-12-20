@@ -258,7 +258,7 @@ Fixes land in `.tender/**`, a critical path, so tender never auto-merges them; k
 - **Collect:** `run` with the rule's `args` prints at most 100 JSON lines `{ "key", "title", "body", "facts"?, "fixes"? }` and exits 0. `key` is `[A-Za-z0-9.:/-]`, at most 128 chars, unique in the output. `facts` is a flat map of at most 20 numbers and strings, used by `autoLabel`; a `categories` fact that lists `SECURITY` (comma-separated, any case) means the finding never gets the ready label. `fixes` is an error tracker short ID (`^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$`, e.g. `WEB-1A2`); tender puts it on its own line `tender-intake-fixes: <ID>` right after the ticket's header, before the body, so truncation never drops it, and since script text is defanged no script or error text can write that line. The default prompt uses only that line for a `Fixes <ID>` and ignores any other request for one; a human editing the ticket on the tracker could still add one. Order by importance: `maxPerRun` takes the first new keys.
 - **Recheck:** `run <args> --recheck <key>` prints one line `{ "state": "gone" | "still", "detail"? }`. A failed recheck (non-zero exit or malformed line) is logged and retried next run; it does not stop the rule's other rechecks or its collect. A recheck that runs out of time times the whole run out, as a collect would. `TENDER_DONE_AT` holds the ISO time the clock counts from: the merge of `agent/<ID>`, or when tender first saw the ticket Done.
 - **Limits:** 5 minutes and 1 MiB of output, 256 KiB of state. A timeout (reported with `timeout: true`), a non-zero exit, too much output or any malformed line fails that run, which is logged and files nothing.
-- **Environment:** `TENDER_STATE` (a scratch file in the run's dir holding the rule's state as the hub last accepted it, at most 256 KiB; what the script leaves there goes back in the result and becomes the rule's state only once the hub files that result, so any runner can take the next run), `TENDER_RULE`, `TMPDIR`, `PATH`, `HOME`, `LANG` and the declared `secrets`. Nothing else.
+- **Environment:** `TENDER_STATE` (a scratch file in the run's dir holding the rule's state as the hub last accepted it, at most 256 KiB; what the script leaves there goes back in the result and becomes the rule's state only once the hub files that result, so any runner can take the next run), `TENDER_RULE`, `TMPDIR`, `PATH`, `HOME`, `LANG` and the declared `secrets`; an [operator rule](#operator-rules) with `inputs: [warnings]` also gets `TENDER_WARNINGS` ([Building on warnings](#building-on-warnings)). Nothing else.
 
 ## Sandbox
 
@@ -305,13 +305,46 @@ For a script that lives on the hub host outside any repo (such as a personal che
 }
 ```
 
-- **Keys and validation:** every key a repo rule takes, validated by the same rules, plus `repo` (must be in `repos`) and `run` as an absolute path to an existing regular file on the host. `tender check --config tender.json` validates them and rejects relative `run` paths, unknown repos, missing script files, duplicate names and unknown keys.
+- **Keys and validation:** every key a repo rule takes, validated by the same rules, plus `repo` (must be in `repos`), `run` as an absolute path to an existing regular file on the host, and `inputs` (operator rules only, see [Building on warnings](#building-on-warnings)). `tender check --config tender.json` validates them and rejects relative `run` paths, unknown repos, missing script files, duplicate names, unknown keys and unknown input names.
+- **Executable:** tender runs `run` itself, not through an interpreter, so the script needs a shebang line (e.g. `#!/usr/bin/env -S bun --no-env-file`) and the exec bit (`chmod +x`); the read-only copy keeps the file's exec bits.
 - **Rule id and enablement:** the rule id is `host:<owner>/<repo>:<name>`, bound to its target `repo` so retargeting `repo` starts fresh under the new id without carrying `intake_runs` state, `intake_seen` rows, unresolved filings or judge asks across repos. Listing an entry in `hub.intake.rules` enables it (no `hub.intake.enabled` entry, and `hub.intake.enabled` may be omitted); removing it or retargeting its `repo` cancels any open judge asks for the old id on the next full `tender intake`. `tender intake host:<owner>/<repo>:<name>` (or `host:<name>`, or bare `<name>`, and `--dry-run`) runs it like any rule, and the dashboard's `i` view lists it under `host:<owner>/<repo>:<name>`.
 - **Direct execution on the hub host:** an operator rule never becomes a hub task. Each `tender intake` pass reads `tender.json` fresh and runs due operator scripts directly on the hub host (both `--recheck` and collect), so edits to `run`, `args`, `secrets` or `network` take effect on the next pass without restarting any runner. Declared `secrets` come from `tender intake`'s own process environment on the hub host: run from the tender checkout by hand or by the timer `scripts/run.sh intake-service` (`bun scripts/service.ts intake`) installs, Bun loads that checkout's `.env`; the unit `tender service intake` writes sets only `PATH` (and, from `tender.ts`, runs bun with `--no-env-file`), so with it set them in that unit's environment instead.
 - **Which config runs them:** only a `tender.json` named with `--config` or the user config `~/.config/tender/tender.json`. A manual `tender intake` with one found in the working directory (which may come from a checkout) refuses it with an error that says to pass `--config` (`--no-plugins` may be added). Generating the timer counts as selecting a config: `tender service intake` and `bun scripts/service.ts intake` write the found file's path as `--config`, so the operator rules in that file run on every tick; review it like a crontab, and generate the timer again after moving it.
 - **Pending result:** a run's result waits as JSON in its `intake_runs` row's `pending_state` (with whether it ran as `private`) until it files, like a repo rule's run waits on its task: the next pass files it before anything else and runs no script meanwhile, a retry skips keys already filed and counts against the same `maxPerRun`, and the rule's state advances only once it files. Each pass first searches the markers of unresolved filings, before the ticket status reads of a due run, so a failing read never holds a sent create back. A full `tender intake` drops the pending result of a rule no longer in `hub.intake.rules`.
 - **Sandbox and protocol:** `tender intake` runs the script under `repo`'s `sandbox` setting in an empty scratch working directory (no repo clone), using the exact same [script protocol](#script-protocol) (JSON lines, `--recheck`, `TENDER_STATE`, `TENDER_RULE`, `TENDER_DONE_AT`, `args`, `secrets`, `network`, `loopback`). Before starting nono, it copies the script into a private `<run-dir>/script/<basename>` directory with write bits stripped and passes `--read <run-dir>/script` (instead of `--read-file` on the host path, because Bun's module resolver reads the script's parent directory and fails `EACCES` on a single-file grant). The script stays read-only, and sibling files in its host directory stay invisible to the sandbox when that directory is outside nono's existing profile grants (paths already granted by `nono/tender-intake.json`, such as `/usr/bin`, remain readable under the profile).
 - **Filing:** files into `repo`'s configured tracker (respecting `.tender/config.yaml`'s `tracker` block when present) on the exact same [Filing](#filing) code path as repo rules — marker dedupe, intent-before-send, author-checked adoption, quarantine, `private: true` visibility check (asked afresh at every check), `autoLabel`, `recheck` and the [judge](#judge).
+
+## Building on warnings
+
+tender records its own problems as `warning` events (codes from the registry in `src/warnings.ts`, closed `data`, no free text; see [run log](hub-api.md#run-log)). An operator rule that sets `"inputs": ["warnings"]` gets them as a snapshot: once per rule run, right before its scripts start, `tender intake` reads the hub's store and writes `<run-dir>/warnings.json`, shared by that run's every `--recheck` and its collect (a warning recorded meanwhile waits for the next run), readable inside the sandbox (`--read-file`) and removed with the run dir, and passes its path as `TENDER_WARNINGS`. A dry run builds none, and a rule without `inputs` gets neither the file nor the variable. Only an operator rule may ask for it: a repo rule in `.tender/config.yaml` with `inputs` makes that config invalid, so `tender check` reports it and `tender intake` logs the error and runs none of that repo's rules (nor starts its tickets) until it is fixed.
+
+```json
+{
+  "since": "2026-09-20T12:00:00.000Z",
+  "codes": { "run_file.invalid": { "title": "…", "hint": "…" } },
+  "occurrences": [
+    { "code": "run_file.invalid", "data": { "file": "parked" }, "at": "2026-12-19T11:58:02.114Z", "repo": "owner/repo", "ticket": "T-12", "attempt_id": 40, "host": "box", "ref": "github:owner/repo#7" }
+  ]
+}
+```
+
+- **Window and order:** every `warning` row at or after `since` (90 days back) whose `repo` is a valid `owner/name`, newest first, at most 10 000; when there were more, the snapshot also has `"truncated": true`.
+- **Fields:** `codes` is the whole registry with each code's `title` and `hint`. Each occurrence has exactly `code` and `data` (checked against the registry; any other stored row is left out), the exact `at`, `repo`, `ticket` (`T-<n>` when bound to a task, else `-`), `attempt_id` (or `null` when unbound), the recording `host`, and `ref`, the task's tracker ticket as `<system>:<id>`, only when it has one whose id has its tracker's shape (`<owner/name>#<n>` on GitHub, a key such as `ENG-12` elsewhere) and holds no token; another ref is left out, the occurrence kept.
+- **Where it goes:** the snapshot names repos, tasks and hosts. What the script prints becomes ticket text in `repo`'s tracker, so print only what that tracker's readers may see, and set `private: true` on a rule that prints detail.
+
+A minimal collect-only script that files one ticket per code seen in at least 3 attempts in the last 7 days. It answers no `--recheck`, so its rule sets `"recheck": false` next to `"inputs": ["warnings"]`; with the default `recheck: true`, each Done ticket's recheck would fail and stay due:
+
+```ts
+#!/usr/bin/env -S bun --no-env-file
+import { readFileSync } from "node:fs";
+
+const snap = JSON.parse(readFileSync(process.env.TENDER_WARNINGS!, "utf8"));
+const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+const attempts = new Map<string, Set<number>>();
+for (const o of snap.occurrences) if (o.at >= since && o.attempt_id !== null) attempts.set(o.code, (attempts.get(o.code) ?? new Set()).add(o.attempt_id));
+for (const [code, seen] of attempts)
+  if (seen.size >= 3) console.log(JSON.stringify({ key: code.replace(/[^A-Za-z0-9.:\/-]/g, "-"), title: `tender: ${snap.codes[code].title}`, body: `${snap.codes[code].hint}\n\nSeen in ${seen.size} attempts in 7 days.` }));
+```
 
 ## Self-report
 
