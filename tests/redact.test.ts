@@ -263,11 +263,40 @@ test("exitLines: a banner holding a paired key marker is kept for redaction, and
   expect(exitLines('\n  nono v0.81.0\n  Capabilities:\n  Applying sandbox... KEY="ghp_123456789012345678901234567890123456\nSECRET_NEXT_LINE"\nexit status 1\n')).toBe("  nono v0.81.0\n  Capabilities:\n  Applying sandbox... KEY=[redacted]\nexit status 1");
 });
 
+test("exitLines: the banner filter tolerates WARN and warning lines between nono v... and Capabilities:, and never swallows Applying sandbox... failed", () => {
+  const withTracingWarn = [
+    "",
+    "  nono v0.81.0",
+    "2026-12-20T06:10:47.123949Z  WARN '/missing' does not exist and will be ignored.",
+    "  warning: some requested sandbox grants were skipped because the path does not exist:",
+    "           --read /missing",
+    "",
+    "  Capabilities:",
+    "    r   /usr/bin (dir)",
+    "  Applying sandbox...",
+    "fakeagent: failed",
+    "exit status 1",
+    "",
+  ].join("\n");
+  expect(exitLines(withTracingWarn)).toBe("fakeagent: failed\nexit status 1");
+  expect(exitLines("\n  nono v0.81.0\n  WARN skipped optional grant\nWARN another warning\n  Capabilities:\n   net  proxy\n  Applying sandbox...\nfailed\nexit status 1\n")).toBe("failed\nexit status 1");
+  expect(exitLines("\n  nono v0.81.0\nreal cause: disk full\n  Capabilities:\n   net  proxy\n  Applying sandbox...\nfailed\nexit status 1\n")).toBe("  nono v0.81.0\nreal cause: disk full\n  Capabilities:\n   net  proxy\n  Applying sandbox...\nfailed\nexit status 1");
+  const applyFailed = "\n  nono v0.81.0\n2026-12-20T06:10:47.123949Z  WARN '/missing' does not exist\n  Capabilities:\n    r   /usr/bin (dir)\n  Applying sandbox... failed: landlock unsupported\nexit status 1\n";
+  expect(exitLines(applyFailed)).toContain("  Applying sandbox... failed: landlock unsupported");
+  expect(exitLines(`${applyFailed.replace("exit status 1\n", "")}  Applying sandbox...\nexit status 1\n`)).toContain("  Applying sandbox... failed: landlock unsupported");
+  const keyInWarn = `\n  nono v0.81.0\n2026-12-20T06:10:47.123949Z  WARN ${KEY[0]}\n  Capabilities:\n  Applying sandbox...\n${KEY.slice(1).join("\n")}\nafter\nexit status 1\n`;
+  expect(exitLines(keyInWarn)).toBe("  nono v0.81.0\n2026-12-20T06:10:47.123949Z  WARN [redacted]\nafter\nexit status 1");
+});
+
 test("exitLines: the banner filter stays linear in the pane's size when its end line is missing", () => {
-  const raw = `\n${"  nono v0.81.0\n  Capabilities:\n".repeat(20_000)}exit status 1\n`;
+  const cases = [
+    `\n${"  nono v0.81.0\n  Capabilities:\n".repeat(20_000)}exit status 1\n`,
+    `\n${"  nono v0.81.0\n2026-12-20T06:10:47.123949Z  WARN missing\n".repeat(20_000)}exit status 1\n`,
+    `\n  nono v0.81.0\n${"  warning: skipped\n    --read /missing\n".repeat(20_000)}exit status 1\n`,
+  ];
   const t = performance.now();
-  exitLines(raw);
-  expect(performance.now() - t).toBeLessThan(500);
+  for (const raw of cases) exitLines(raw);
+  expect(performance.now() - t).toBeLessThan(1000);
 });
 
 test("exitLines: a key with no END is dropped through the end of the pane, header lines and short last row too", () => {

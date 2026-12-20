@@ -59,13 +59,13 @@ test("each task subcommand round-trips against an in-process hub", async () => {
   expect(await run("ls", [], { "--state": "canceled" })).toBe("T-2\tcanceled\tacme/api\tOther");
 });
 
-test("task ls strips terminal control bytes from a hub's title and repo", async () => {
+test("task ls strips terminal control bytes from a hub's id, state, repo and title", async () => {
   const { node } = setup();
-  const tasks = [{ id: "T-1", state: "open", repo: "acme/\x1b[2Jweb", title: "ok\x1b]0;pwned\x07\x1b[2J\x9b" }];
+  const tasks = [{ id: "T-1\x1b[31m\n\t", state: "open\x1b]0;pwned\x07\x9b", repo: "acme/\x1b[2Jweb", title: "ok\x1b]0;pwned\x07\x1b[2J\x9b" }];
   const io = { fetch: (async () => Response.json({ tasks })) as unknown as typeof fetch };
   const out = await task(io, node, "ls", [], {});
-  expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
-  expect(out).toStartWith("T-1\topen\tacme/");
+  expect(out).not.toMatch(/[\x00-\x08\x0a-\x1f\x7f-\x9f]/);
+  expect(out.split("\t")).toEqual(["T-1", "open", "acme/web", "ok"]);
 });
 
 test("task ls --open lists only open tasks nobody holds, reserves or paused", async () => {
@@ -620,6 +620,30 @@ test("why on a ticket with no task prints the ref, and flattens and cuts each re
   expect([head, rest]).toEqual(["github:acme/web#12: no task", []]);
   expect(reason).toStartWith("  ticket_unread: line x");
   expect(reason!.length).toBeLessThanOrEqual("  ticket_unread: ".length + 1000);
+});
+
+test("why strips terminal control bytes from reason codes and header fields", async () => {
+  const answer = {
+    task: "T-1\x1b[2J",
+    repo: "acme/\x1b[31mweb",
+    state: "open\x1b]0;pwned\x07",
+    reasons: [{ code: "bad\x1b[2J\n  forged", text: "ok" }],
+    runners: [{ name: "box", owner: "nejc", last_seen_at: 1000, reasons: [{ code: "scope\x1b]0;x\x07\x9b", text: "no" }] }],
+  };
+  const io = { fetch: (async () => Response.json(answer)) as unknown as typeof fetch };
+  const out = await why(io, { hub: "http://h", tokenFile: "", token: "t" }, "T-1", false, () => [{ code: "host\x1b[31m", text: "full" }], 1000);
+  expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  expect(out.split("\n")).toEqual([
+    "T-1 acme/web open",
+    "  bad forged: ok",
+    "runner box (nejc), seen 0 min ago",
+    "  scope: no",
+    "this host:",
+    "  host: full",
+  ]);
+  const untasked = { ref: "github:acme/web#12\x1b[2J", repo: "acme/\x1b[31mweb", reasons: [{ code: "no_task\x1b[31m", text: "none" }], runners: [] };
+  const io2 = { fetch: (async () => Response.json(untasked)) as unknown as typeof fetch };
+  expect((await why(io2, { hub: "http://h", tokenFile: "", token: "t" }, "github:acme/web#12", false)).split("\n")).toEqual(["github:acme/web#12 acme/web: no task", "  no_task: none"]);
 });
 
 test("hostWhy names a repo this host does not serve, its sessions against maxConcurrent and its last pass's in-review count against maxInReview", () => {
