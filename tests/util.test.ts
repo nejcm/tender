@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defang, dur, readRun, removeRun, writeRun } from "../src/util";
+import { defang, dur, localGit, readRun, removeRun, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -55,6 +55,11 @@ test("defang breaks each of tender's marker prefixes in any case, and nothing el
 
 test("dur", () => {
   expect([null, 5_000, 125_000, 3_725_000, 90_000_000].map(dur)).toEqual(["-", "5s", "2m", "1h02m", "1d1h"]);
+});
+
+test("localGit strips LC_* and forces LC_ALL=C alongside offline git settings", () => {
+  const out = localGit({ PATH: "/usr/bin", LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "de_DE.UTF-8", LC_CTYPE: "fr_FR.UTF-8", UNSET: undefined });
+  expect(out).toEqual({ PATH: "/usr/bin", LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
 });
 
 test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {

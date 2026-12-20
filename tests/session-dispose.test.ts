@@ -43,15 +43,18 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
   return { origin, base, r, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
 }
 
-test("every git read of the session's clone runs with lazy fetch and transports off and no tracker, agent or repo secrets", async () => {
+test("every git read of the session's clone runs in the C locale with lazy fetch and transports off and no tracker, agent or repo secrets", async () => {
   const envs: (Record<string, string> | undefined)[] = [];
-  await withEnv(SESSION_SECRETS, async () => {
+  await withEnv({ ...SESSION_SECRETS, LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "de_DE.UTF-8" }, async () => {
     const { r, outcomes } = await fixture([1], (x, env) => x.some((a) => a.startsWith("--git-dir=")) && envs.push(env));
     r.secrets = repoSecret;
     expect(await outcomes()).toEqual(["removed"]);
   });
   expect(envs.length).toBeGreaterThan(3);
-  for (const e of envs) noSessionSecrets(e);
+  for (const e of envs) {
+    noSessionSecrets(e);
+    expect(Object.entries(e!).filter(([k]) => k.startsWith("LC_"))).toEqual([["LC_ALL", "C"]]);
+  }
 });
 
 const kept = (wt: string, reason: string) => `${wt}: keeping clone, ${reason}`;

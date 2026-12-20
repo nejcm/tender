@@ -55,8 +55,13 @@ export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFile
 export const diskRepos = (cfg: Config) => subdirs(cfg.workspaceRoot).filter((o) => !o.startsWith(".")).flatMap((o) => subdirs(join(cfg.workspaceRoot, o)).map((n) => `${o}/${n}`));
 
 // Second layer for tender's own git calls: hook files, fsmonitor, auto-gc and risky transports only, not every config that runs code.
-/** `env` with git kept off the network for reads: no lazy fetch in a partial clone (an empty GIT_ALLOW_PROTOCOL also stops it on git < 2.45). */
-export const localGit = (env: Record<string, string | undefined>) => ({ ...(env as Record<string, string>), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
+/** `env` with git kept off the network and in the C locale for reads: no lazy fetch in a partial clone (an empty GIT_ALLOW_PROTOCOL also stops it on git < 2.45), and `LC_ALL=C` with no other `LC_*`. */
+export const localGit = (env: Record<string, string | undefined>): Record<string, string> => ({
+  ...Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !e[0].startsWith("LC_"))),
+  LC_ALL: "C",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "",
+});
 
 export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "maintenance.auto=false", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never"].flatMap((c) => ["-c", c])];
 
