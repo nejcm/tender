@@ -359,6 +359,15 @@ test("an Antigravity Stop past agy's 10-continuation cap leaves the inbox for th
   expect(JSON.parse(hook(d, NOW, "claude", event("Stop", { executionNum: 10 }), self, {}, repoOf))).toEqual({ hookSpecificOutput: { hookEventName: "Stop", additionalContext: "for claude" } });
 });
 
+test("an Antigravity Stop that ended in ERROR leaves the inbox for a turn that finished", () => {
+  const d = db();
+  const stop = (o: object) => hook(d, NOW, "antigravity", agyPayload("Stop", { executionNum: 0, ...o }), self, {}, repoOf);
+  enqueue(d, "antigravity", SID, "waits");
+  expect(stop({ terminationReason: "ERROR", error: "Error 400" })).toBe("");
+  expect(stop({ executionNum: 1, terminationReason: "ERROR" })).toBe("");
+  expect(JSON.parse(stop({ terminationReason: "NO_TOOL_CALL" }))).toEqual({ decision: "continue", reason: "waits" });
+});
+
 test("hook install writes the CLI's own config, under CLAUDE_CONFIG_DIR, CODEX_HOME or ~/.gemini/config, and is idempotent", () => {
   const file = join(root, "claude", "settings.json");
   expect(installHooks(file, "c")).toBe(true);

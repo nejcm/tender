@@ -255,8 +255,8 @@ export const antigravity: Agent = {
     print: (command) => JSON.stringify({ [NODE_HOOK]: nodeHook(command) }, null, 2),
     // agy parses hook output strictly: only Stop's decision and reason, which it injects as a system message, carry text.
     reply: (_event, text) => ({ decision: "continue", reason: text }),
-    // agy caps consecutive Stop continuations at 10 and discards the reply of the 11th (executionNum 10).
-    pull: (event, input) => !(event === "Stop" && typeof input?.executionNum === "number" && input.executionNum >= 10),
+    // agy caps consecutive Stop continuations at 10 and discards the reply of the 11th (executionNum 10); a continue after an ERROR turn only triggers another failing request.
+    pull: (event, input) => !(event === "Stop" && ((typeof input?.executionNum === "number" && input.executionNum >= 10) || input?.terminationReason === "ERROR")),
   },
   judge: {
     // HOME in argv, not env, for the same reason as launch; agy's --json-schema, system-prompt and tool switches are unverified, so none is used.
