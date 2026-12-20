@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
-import { clean, quote, save } from "../util";
+import { clean, quote, retryAfter, save } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller.
@@ -16,13 +16,19 @@ export type Wire = Record<string, any>;
 export const FEED_WAIT = 25;
 export const RETRY_MS = 1000;
 export const MAX_RETRY_MS = 60_000;
+const CALL_MAX_TRIES = 3;
+const CALL_MAX_WAIT_MS = 30_000;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
+export type CallOpts = { retry?: boolean; wait?: Sleep };
 
 export const sleep: Sleep = (ms, signal) =>
-  new Promise((done) => {
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
-  });
+  signal?.aborted
+    ? Promise.resolve()
+    : new Promise((done) => {
+        const onAbort = () => (clearTimeout(timer), done());
+        const timer = setTimeout(() => (signal?.removeEventListener("abort", onAbort), done()), ms);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
 
 /** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
 export const fatal = (e: unknown) => {
@@ -42,19 +48,38 @@ export function token(node: Node) {
   }
 }
 
-/** One hub call; a refusal throws an error that carries the HTTP `status` and the hub's error `code`. */
-export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal, key: string = crypto.randomUUID()): Promise<Wire> {
+/** One hub call; a refusal throws an error carrying the HTTP `status`, hub `code` and optional `retryAfter` seconds. */
+export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal, key: string = crypto.randomUUID(), opts?: CallOpts): Promise<Wire> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   if (method === "POST") headers["idempotency-key"] = key;
-  const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body), signal }));
-  // A body cut off by the deadline is a failed call, not an empty answer.
-  const json = (await res.json().catch((e) => (signal?.aborted ? Promise.reject(e) : {}))) as Wire;
-  if (!res.ok) {
-    const message = json.message ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
-    throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${message}`), { status: res.status, code: json.error });
+  const payload = body && JSON.stringify(body);
+  const wait = opts?.wait ?? sleep;
+  let waited = 0;
+  for (let attempt = 1; ; attempt++) {
+    const res = await io.fetch(new Request(node.hub + path, { method, headers, body: payload, signal }));
+    const ms = retryAfter(res);
+    if (opts?.retry && (res.status === 429 || res.status === 503) && ms !== undefined && attempt < CALL_MAX_TRIES && waited + ms <= CALL_MAX_WAIT_MS && !signal?.aborted) {
+      await res.body?.cancel();
+      waited += ms;
+      await wait(ms, signal);
+      signal?.throwIfAborted();
+      continue;
+    }
+    // A body cut off by the deadline is a failed call, not an empty answer.
+    const json = (await res.json().catch((e) => (signal?.aborted ? Promise.reject(e) : {}))) as Wire;
+    if (!res.ok) {
+      const secs = ms === undefined ? undefined : Math.ceil(ms / 1000);
+      const message = json.message ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
+      const suffix = (res.status === 429 || res.status === 503) && secs !== undefined ? `, retry in ${secs}s` : "";
+      throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${message}${suffix}`), {
+        status: res.status,
+        code: json.error,
+        ...(secs !== undefined && { retryAfter: secs }),
+      });
+    }
+    return json;
   }
-  return json;
 }
 
 /** A hold's entry in a `POST /v1/renew` answer; one the hub refused, or left out, throws as `call` throws a refused write. */
@@ -132,32 +157,33 @@ const bodyOf = (opts: Opts) => {
 };
 
 /** Runs `tender task <sub> <args>` against the hub and returns what to print; a granted claim's task id and hold go to `claimed`. */
-export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown) {
+export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown, wait: Sleep = sleep) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
   const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
+  const retry: CallOpts = { retry: true, wait };
   if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }));
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }, undefined, undefined, undefined, retry));
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
-    const r = await call(io, node, "GET", `/v1/tasks?${q}`);
+    const r = await call(io, node, "GET", `/v1/tasks?${q}`, undefined, undefined, undefined, undefined, retry);
     return (r.tasks as Wire[]).map((t) => `${clean(t.id)}\t${clean(t.state)}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
   }
-  if (sub === "show") return show(await call(io, node, "GET", at(id)));
+  if (sub === "show") return show(await call(io, node, "GET", at(id), undefined, undefined, undefined, undefined, retry));
   if (sub === "claim") {
-    const r = await call(io, node, "POST", `${at(id)}/claim`, { ...area, session: true });
+    const r = await call(io, node, "POST", `${at(id)}/claim`, { ...area, session: true }, undefined, undefined, undefined, retry);
     await claimed?.(r.task.id, { attempt_id: r.attempt_id, fence: r.fence });
     return show(r);
   }
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
-      await call(io, node, "POST", `${at(id)}/${sub}`).catch((e: Error & { code?: string }) => {
+      await call(io, node, "POST", `${at(id)}/${sub}`, undefined, undefined, undefined, undefined, retry).catch((e: Error & { code?: string }) => {
         if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
         throw e;
       }),
     );
-  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] })).leases?.[0]));
-  if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }));
+  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] }, undefined, undefined, undefined, retry)).leases?.[0]));
+  if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }, undefined, undefined, undefined, retry));
   throw new Error(`unknown task command ${sub}`);
 }
 
@@ -183,33 +209,35 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
 }
 
 /** Posts a `kind` message with `body` on task `id` (`tender msg`, and `tender task status` for a status). */
-export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}) =>
-  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }));
+export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep) =>
+  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, undefined, undefined, undefined, { retry: true, wait }));
 
 /** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>)[ re <reply id>]: <body as a JSON string>` each (`tender msg ls`). */
-export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log) =>
+export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log, wait: Sleep = sleep) =>
   feed(io, node, 0, false, (line) => {
     const e = JSON.parse(line);
     const m = e.payload;
     if (e.kind === "task.message") print(`[${m.message_id}] ${m.kind} from ${m.from} (${m.trust})${m.reply_to === null ? "" : ` re ${m.reply_to}`}: ${JSON.stringify(m.body)}`);
-  }, id);
+  }, id, wait);
 
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
-export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[]) {
-  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open")).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
-  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}));
+export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[], wait: Sleep = sleep) {
+  const retry: CallOpts = { retry: true, wait };
+  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, undefined, undefined, undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
+  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, undefined, undefined, undefined, retry));
 }
 
 /** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. Following without `of`, a failed poll other than a `fatal` refusal is retried from the same cursor with `node`'s backoff. */
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {
   const bearer = token(node);
-  const only = of && Number((await call(io, node, "GET", at(of), undefined, bearer)).task.id.slice(2));
+  const callOpts: CallOpts = { retry: true, wait };
+  const only = of && Number((await call(io, node, "GET", at(of), undefined, bearer, undefined, undefined, callOpts)).task.id.slice(2));
   const retries = follow && !of;
   for (let cursor = after, retry = RETRY_MS; ; ) {
     const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
     let page: Wire;
     try {
-      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer);
+      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer, undefined, undefined, callOpts);
       if (!Array.isArray(page.events) || typeof page.next !== "number") throw new Error("hub: the feed page was cut off");
     } catch (e) {
       if (!retries || fatal(e)) throw e;

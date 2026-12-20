@@ -1,4 +1,5 @@
 import type { Io } from "../types";
+import { retryAfter } from "../util";
 
 const REPO_LINE = /^repo:[ \t]*([^\r\n]*?)[ \t\r]*$/im;
 
@@ -13,15 +14,6 @@ function repoLine(t?: string | null) {
 export const ticketRepo = (labels: string[], description?: string | null) => repoLabel(labels) ?? repoLine(description);
 
 const MAX_WAIT_MS = 60_000;
-
-function retryAfter(r: Response, now: number) {
-  const secs = r.headers.get("retry-after");
-  if (secs !== null && /^\d+$/.test(secs.trim())) return Number(secs) * 1000;
-  const raw = r.headers.get("x-ratelimit-reset")?.trim() ?? "";
-  // A number is a Unix time, in seconds or milliseconds; anything else an HTTP date.
-  const reset = /^\d+$/.test(raw) ? Number(raw) * (raw.length > 11 ? 1 : 1000) : Date.parse(raw);
-  return Number.isNaN(reset) ? undefined : Math.max(0, reset - now);
-}
 
 /** A JSON REST call of `base` + `path`, named `name` in logs and errors. A mutation is logged, and skipped in dry runs; a read's 429 waits as told (at most a minute) and is retried once; a write's is not, so it never outlives its caller's guard. */
 export async function restJson(io: Io, name: string, base: string, path: string, init: { method: string; headers: Record<string, string>; body?: object }, mutate = init.method !== "GET", wait = (ms: number) => Bun.sleep(ms)): Promise<any> {

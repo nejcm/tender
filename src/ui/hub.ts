@@ -1,5 +1,5 @@
 import type { HubStatus } from "../protocol";
-import { call, token, type Wire } from "../node/cli";
+import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
 import { clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
@@ -145,8 +145,8 @@ const itemLine = (i: Wire) => {
 };
 
 /** `tender inbox`: one page from offset `after` of what waits on the token's human, a line each, then how to get the next page. */
-export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, after = 0) {
-  const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`)).inbox as Inbox;
+export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, after = 0, wait: Sleep = sleep) {
+  const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`, undefined, undefined, undefined, undefined, { retry: true, wait })).inbox as Inbox;
   return [...page.items.map(itemLine), ...(page.next === null ? [] : [`more: tender inbox --after ${page.next}`])].join("\n");
 }
 

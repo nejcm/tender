@@ -54,6 +54,6 @@ A refused command exits non-zero and prints `hub: <code>: <message>`. Never retr
   - In a tender-run session: the claim's token ended. Keep working through the `.tender/run` files and do not ask anyone to join.
 - `scope_conflict`: another task holds those files (rule 2). `reserved`, `not_reserved`, `not_claimable`, `paused`, `needs_open`, `backpressure`, `staggered`: the task is not yours to claim now; pick other work or ask the user.
 - `fence_stale`, `forbidden`, `not_found` on a bound task: this session no longer holds it. Stop editing and tell the user.
-- `rate_limited`, `busy`: wait a minute, then run the same command once more.
+- `rate_limited`, `busy`: the CLI already retried short waits; if it still fails, wait the `retry in` time and run the same command once more.
 - `hop_limit`: the reply chain is full; stop replying, do not start a new message to get around it, and ask the user.
 - Anything else: show the user the line; `docs/hub-api.md` in the tender clone defines every code.

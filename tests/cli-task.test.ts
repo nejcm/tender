@@ -7,7 +7,10 @@ import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revok
 import { serve } from "../src/hub/serve";
 import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
-import { call, feed, joinHub, task, tokenLock, why } from "../src/node/cli";
+import { asks, call, feed, joinHub, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
+import { sessionCommand } from "../src/node/session";
+import { worker } from "../src/node/worker";
+import { hubStatus, inbox, team } from "../src/ui/hub";
 import { REQUEST_TOO_LARGE } from "../src/protocol";
 import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
@@ -661,4 +664,194 @@ test("hostWhy names a repo this host does not serve, its sessions against maxCon
   ]);
   expect(hostWhy(cfg, wins([], false), "acme/web")[0]!.text).toContain("could not be listed");
   expect(hostWhy(cfg, Object.assign(wins([], false), { absent: true }), "acme/web")[0]).toEqual({ code: "sessions", text: "this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (cap 1)" });
+});
+
+test("call retries 429 and 503 with the same idempotency key up to 3 tries and 30s total wait, and formats retryAfter on errors", async () => {
+  const node = { hub: "http://hub.test", tokenFile: "", token: "t" };
+  const lim = (status: number, header?: string) =>
+    Response.json({ error: status === 429 ? "rate_limited" : "busy", message: status === 429 ? "slow down" : "busy" }, { status, headers: header === undefined ? {} : { "retry-after": header } });
+
+  const keys: (string | null)[] = [];
+  const waits: number[] = [];
+  const wait: Sleep = async (ms) => void waits.push(ms);
+  let replies: Response[] = [lim(429, "2"), Response.json({ ok: true })];
+  const io = {
+    fetch: (async (r: Request) => {
+      keys.push(r.headers.get("idempotency-key"));
+      return replies.shift()!;
+    }) as typeof fetch,
+  };
+  expect(await call(io, node, "POST", "/v1/tasks/propose", { title: "x" }, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: true });
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(waits).toEqual([2000]);
+
+  waits.length = 0;
+  replies = [lim(503, "1"), Response.json({ ok: 1 })];
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 1 });
+  expect(waits).toEqual([1000]);
+
+  waits.length = 0;
+  let calls = 0;
+  const zero = { fetch: (async (_r: Request) => (calls++, lim(429, "0"))) as typeof fetch };
+  const err0 = (await call(zero, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  expect(calls).toBe(3);
+  expect(waits).toEqual([0, 0]);
+  expect(err0.message).toEndWith(", retry in 0s");
+  expect(err0.retryAfter).toBe(0);
+
+  for (const secs of [40, 3600]) {
+    waits.length = 0;
+    calls = 0;
+    const big = { fetch: (async (_r: Request) => (calls++, lim(429, String(secs)))) as typeof fetch };
+    const err = (await call(big, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(err.message).toEndWith(`, retry in ${secs}s`);
+    expect(err.retryAfter).toBe(secs);
+  }
+
+  waits.length = 0;
+  replies = [lim(429, "15"), lim(429, "15"), Response.json({ ok: 2 })];
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 2 });
+  expect(waits).toEqual([15_000, 15_000]);
+
+  waits.length = 0;
+  replies = [lim(429, "20"), lim(429, "15")];
+  const overBudget = (await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  expect(waits).toEqual([20_000]);
+  expect(overBudget.message).toEndWith(", retry in 15s");
+  expect(overBudget.retryAfter).toBe(15);
+
+  for (const bad of [undefined, "not-a-number", "-5"]) {
+    waits.length = 0;
+    calls = 0;
+    const noHdr = { fetch: (async (_r: Request) => (calls++, lim(429, bad))) as typeof fetch };
+    const err = (await call(noHdr, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(err.message).not.toContain("retry in");
+    expect(err.retryAfter).toBeUndefined();
+  }
+
+  waits.length = 0;
+  calls = 0;
+  const noRetry = { fetch: (async (_r: Request) => (calls++, lim(429, "2"))) as typeof fetch };
+  const errNoRetry = (await call(noRetry, node, "GET", "/v1/tasks").catch((e) => e)) as Error & { retryAfter?: number };
+  expect(calls).toBe(1);
+  expect(errNoRetry.message).toEndWith(", retry in 2s");
+  expect(errNoRetry.retryAfter).toBe(2);
+
+  const ac = new AbortController();
+  calls = 0;
+  const aborted = { fetch: (async (_r: Request) => (calls++, lim(429, "5"))) as typeof fetch };
+  const cancelWait: Sleep = async (_ms, signal) => {
+    ac.abort(new Error("stopped"));
+    expect(signal).toBe(ac.signal);
+  };
+  await expect(call(aborted, node, "GET", "/v1/tasks", undefined, undefined, ac.signal, undefined, { retry: true, wait: cancelWait })).rejects.toThrow("stopped");
+  expect(calls).toBe(1);
+});
+
+test("sleep resolves at once on an already-aborted signal and removes its abort listener when the timer fires", async () => {
+  const already = new AbortController();
+  already.abort();
+  await sleep(60_000, already.signal);
+  const doneAc = new AbortController();
+  let removed = 0;
+  const origRemove = doneAc.signal.removeEventListener.bind(doneAc.signal);
+  doneAc.signal.removeEventListener = ((...args: Parameters<AbortSignal["removeEventListener"]>) => {
+    removed++;
+    return origRemove(...args);
+  }) as AbortSignal["removeEventListener"];
+  await sleep(1, doneAc.signal);
+  expect(removed).toBe(1);
+});
+
+test("interactive and session commands retry 429/503 while joinHub, why, status and team do not", async () => {
+  const { db, io, node } = setup();
+  const waited: number[] = [];
+  const wait: Sleep = async (ms) => void waited.push(ms);
+  const once429 = (next: typeof fetch) => {
+    let hit = false;
+    let count = 0;
+    const keys: (string | null)[] = [];
+    const wrapped = {
+      fetch: (async (r: Request) => {
+        count++;
+        keys.push(r.headers.get("idempotency-key"));
+        if (!hit) {
+          hit = true;
+          return Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "2" } });
+        }
+        return next(r);
+      }) as typeof fetch,
+    };
+    return { io: wrapped, count: () => count, keys };
+  };
+
+  const t = once429(io.fetch);
+  expect(JSON.parse(await task(t.io, node, "new", ["acme/web", "Retry task"], {}, undefined, wait))).toMatchObject({ result: "created", task: { id: "T-1" } });
+  expect(t.count()).toBe(2);
+  expect(t.keys[0]).toBe(t.keys[1]);
+
+  const m = once429(io.fetch);
+  expect(JSON.parse(await say(m.io, node, "T-1", "status", "ok", {}, wait))).toMatchObject({ message_id: 1 });
+  expect(m.count()).toBe(2);
+
+  const a = once429(io.fetch);
+  expect(await asks(a.io, node, undefined, [], wait)).toBe("");
+  expect(a.count()).toBe(2);
+
+  const th = once429(io.fetch);
+  const lines: string[] = [];
+  await thread(th.io, node, "T-1", (l) => lines.push(l), wait);
+  expect(lines).toHaveLength(1);
+  expect(th.count()).toBeGreaterThanOrEqual(3);
+
+  const f = once429(io.fetch);
+  await feed(f.io, node, 0, false, () => {}, undefined, wait);
+  expect(f.count()).toBeGreaterThanOrEqual(2);
+
+  const ib = once429(io.fetch);
+  await inbox(ib.io, node, 0, wait);
+  expect(ib.count()).toBe(2);
+
+  const artFile = join(root, "s.hubtoken");
+  writeFileSync(artFile, JSON.stringify({ hub: node.hub, task: "T-1", token: readFileSync(node.tokenFile, "utf8").trim() }));
+  const art = once429((async (_r: Request) => Response.json({ artifact_id: 1 })) as typeof fetch);
+  expect(JSON.parse((await sessionCommand(art.io, artFile, ["artifact", "notes", '{"handoff":"x"}'], () => {}, wait))!)).toEqual({ artifact_id: 1 });
+  expect(art.count()).toBe(2);
+  expect(art.keys[0]).toBe(art.keys[1]);
+
+  const j = once429(io.fetch);
+  const code = newAgent(db, Date.now(), "no-retry");
+  await expect(joinHub(j.io, { ...node, tokenFile: join(root, "j.token") }, code)).rejects.toThrow("retry in 2s");
+  expect(j.count()).toBe(1);
+
+  const w = once429(io.fetch);
+  await expect(why(w.io, node, "T-1", false)).rejects.toThrow("retry in 2s");
+  expect(w.count()).toBe(1);
+
+  const st = once429(io.fetch);
+  expect(await hubStatus(st.io, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s" });
+  expect(st.count()).toBe(1);
+
+  const tmPaths: string[] = [];
+  const tmIo = { fetch: (async (r: Request) => (tmPaths.push(new URL(r.url).pathname), Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "2" } }))) as typeof fetch };
+  expect(await team(tmIo, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s" });
+  expect(tmPaths.filter((p) => p === "/v1/presence")).toHaveLength(1);
+
+  const wk = once429(io.fetch);
+  const ndb = nodeStore(join(root, "worker-retry.db"));
+  const wkLogs: string[] = [];
+  try {
+    const wkr = worker({ ...config({}), node }, { run: async () => ({ code: 0, out: "", err: "" }), dry: false, log: (m) => wkLogs.push(m), home: root, fetch: wk.io.fetch }, ndb);
+    expect(await wkr.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+    expect(wk.count()).toBe(1);
+    expect(wkLogs.join("\n")).toContain("retry in 2s");
+  } finally {
+    ndb.close();
+  }
 });
