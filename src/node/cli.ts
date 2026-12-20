@@ -138,7 +138,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
     const r = await call(io, node, "GET", `/v1/tasks?${q}`);
-    return (r.tasks as Wire[]).map((t) => `${t.id}\t${t.state}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
+    return (r.tasks as Wire[]).map((t) => `${clean(t.id)}\t${clean(t.state)}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
   }
   if (sub === "show") return show(await call(io, node, "GET", at(id)));
   if (sub === "claim") {
@@ -170,9 +170,9 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
   const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref })}`);
   const here = host && r.repo ? host(r.repo) : undefined;
   if (json) return show({ ...r, ...(here && { host: here }) });
-  const line = (x: Reason) => `  ${x.code}: ${clean(x.text, 1000)}`;
+  const line = (x: Reason) => `  ${clean(x.code)}: ${clean(x.text, 1000)}`;
   return [
-    r.task ? `${r.task} ${r.repo} ${r.state}` : `${r.ref}${r.repo ? ` ${r.repo}` : ""}: no task`,
+    r.task ? `${clean(r.task)} ${clean(r.repo)} ${clean(r.state)}` : `${clean(r.ref)}${r.repo ? ` ${clean(r.repo)}` : ""}: no task`,
     ...(r.reasons as Reason[]).map(line),
     ...(r.runners as Wire[]).flatMap((x) => [`runner ${clean(x.name)}${x.owner ? ` (${clean(x.owner)})` : ""}, seen ${ago(now, x.last_seen_at)}${authLine(x.auth) ? `: ${authLine(x.auth)}` : ""}`, ...(x.reasons as Reason[]).map(line)]),
     ...(here ? ["this host:", ...here.map(line)] : []),
