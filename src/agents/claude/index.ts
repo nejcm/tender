@@ -143,7 +143,7 @@ export const claude: Agent = {
     return [];
   },
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
-  failure: (o, since) => (o?.isApiErrorMessage === true && Date.parse(o.timestamp) >= since ? apiError(o.error, textOf(o.message?.content).slice(0, 2000), Date.parse(o.timestamp)) : undefined),
+  failure: (o, since) => (o?.isApiErrorMessage === true && Date.parse(o.timestamp) >= since ? apiError(o.error, o.apiError, textOf(o.message?.content).slice(0, 2000), Date.parse(o.timestamp)) : undefined),
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
   inboxWaiter: INBOX_WAITER,
@@ -172,8 +172,9 @@ export const claude: Agent = {
   manual: [["your CLAUDE.md, AGENTS.md and skills load in a sandboxed session", true]],
 };
 
-// Claude records an API error as an assistant message and waits at the prompt; its `error` names the class, its text tells a usage limit from a rate limit.
-function apiError(error: unknown, text: string, at: number): Failure | undefined {
+// Claude records an API error as an assistant message and waits at the prompt; its `error` names the class (`apiError` names a refused connection), its text tells a usage limit from a rate limit. A dropped connection is retried silently first, in `system` records that are no failure.
+function apiError(error: unknown, kind: unknown, text: string, at: number): Failure | undefined {
+  if (error === "server_error" && kind === "connection_failed") return { cause: "network" };
   if (error === "authentication_failed") return { cause: "auth" };
   if (error === "model_not_found") return { cause: "model" };
   if (error === "rate_limit") return USAGE_LIMIT.test(text) ? { cause: "quota", until: resetAt(text, at) } : { cause: "rate_limit" };
