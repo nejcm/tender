@@ -7,10 +7,14 @@ const SINCE = Date.parse("2026-12-15T06:00:00Z");
 const claude = (o: object, since = SINCE) => AGENTS.claude.failure!(o, since, () => []);
 const codex = (o: object, earlier: object[] = [], since = SINCE) => AGENTS.codex.failure!(o, since, () => earlier);
 
-test("the owner's live captures classify: Codex connect failure and unknown model, Claude unknown model", () => {
+test("the owner's live captures classify: Codex connect failure and unknown model, Claude unknown model and connection refused", () => {
   expect(codex(E.live.codexNetwork)).toEqual({ cause: "network" });
   expect(codex(E.live.codexModel)).toEqual({ cause: "model" });
   expect(claude(E.live.claudeModel)).toEqual({ cause: "model" });
+  expect(claude(E.live.claudeNetwork)).toEqual({ cause: "network" });
+  expect(claude(E.live.claudeRetry)).toBeUndefined();
+  expect(claude({ ...E.live.claudeNetwork, apiError: "other" })).toBeUndefined();
+  expect(claude(E.claudeUnknown)).toBeUndefined();
 });
 
 test("Claude keys on the error field first and its text second", () => {
