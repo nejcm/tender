@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { AuthState } from "../protocol";
+import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
 import { clean, quote, save } from "../util";
@@ -50,7 +50,10 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   const res = await io.fetch(new Request(node.hub + path, { method, headers, body: body && JSON.stringify(body), signal }));
   // A body cut off by the deadline is a failed call, not an empty answer.
   const json = (await res.json().catch((e) => (signal?.aborted ? Promise.reject(e) : {}))) as Wire;
-  if (!res.ok) throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${json.message ?? res.statusText}`), { status: res.status, code: json.error });
+  if (!res.ok) {
+    const message = json.message ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
+    throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${message}`), { status: res.status, code: json.error });
+  }
   return json;
 }
 

@@ -8,6 +8,7 @@ import { serve } from "../src/hub/serve";
 import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
 import { call, feed, joinHub, task, tokenLock, why } from "../src/node/cli";
+import { REQUEST_TOO_LARGE } from "../src/protocol";
 import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
@@ -298,6 +299,8 @@ test("hub serve answers over a real socket and refuses an oversized body", async
     expect(JSON.parse(await task({ fetch }, node, "new", ["acme/web", "Over HTTP"], {})).task.id).toBe("T-1");
     expect(await task({ fetch }, node, "ls", [], {})).toBe("T-1\topen\tacme/web\tOver HTTP");
     expect((await fetch(`${s.url.origin}/v1/tasks/propose`, { method: "POST", body: "x".repeat(2 << 20) })).status).toBe(413);
+    const bare413 = { fetch: (async () => new Response(null, { status: 413 })) as unknown as typeof fetch };
+    await expect(call(bare413, node, "POST", "/v1/tasks/propose", {})).rejects.toThrow(`hub: 413: ${REQUEST_TOO_LARGE}`);
   } finally {
     await s.stop();
   }

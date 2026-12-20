@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { MAX_QUESTION_CHARS } from "../session/question";
 import type { Io } from "../types";
 import { asks, call, say, task, thread, TOKEN_EXIT } from "./cli";
 
@@ -47,7 +48,9 @@ export async function sessionCommand(io: Pick<Io, "fetch">, file: string, argv: 
   if (cmd === "asks" && sub === undefined && takes()) return asks(io, node, undefined, []);
   // The runner asks it on the hub and writes the answer to .tender/run/answer.md, as for the file itself.
   if (cmd === "ask" && sub !== undefined && !rest.length && takes()) {
-    if (!sub.trim()) throw new Error("ask needs a question");
+    const text = sub.trim();
+    if (!text) throw new Error("ask needs a question");
+    if (text.length > MAX_QUESTION_CHARS) throw new Error(`question is over ${MAX_QUESTION_CHARS} chars (${text.length}); shorten it`);
     const run = join(file.slice(0, -".hubtoken".length), ".tender", "run");
     const tmp = join(run, `.question.md.${randomUUID()}`);
     writeFileSync(tmp, `${sub}\n`, { flag: "wx" });

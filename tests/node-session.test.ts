@@ -6,6 +6,7 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
 import { sessionCommand } from "../src/node/session";
+import { MAX_QUESTION_CHARS } from "../src/session/question";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -64,6 +65,7 @@ test("a session's tender asks through the run files and posts its own task's art
   expect(JSON.parse((await h.run("artifact", "contract", "--body-file", join(root, "c.json")))!).artifact_id).toBeNumber();
   await expect(h.run("ask", "a", "b")).rejects.toThrow("in this session tender runs only");
   await expect(h.run("ask", "   ")).rejects.toThrow("ask needs a question");
+  await expect(h.run("ask", "q".repeat(MAX_QUESTION_CHARS + 1))).rejects.toThrow(`question is over ${MAX_QUESTION_CHARS} chars (${MAX_QUESTION_CHARS + 1}); shorten it`);
   await expect(h.run("task", "show", "--body-file", "missing.json")).rejects.toThrow("in this session tender runs only");
   await expect(h.run("msg", "status", "x", "--body", "y")).rejects.toThrow("in this session tender runs only");
   await expect(h.run("artifact", "plan", "{}", "--mention", "holder")).rejects.toThrow("in this session tender runs only");

@@ -42,6 +42,11 @@ A session tender started for a remote hub's task has its own `tender`, holding a
 
 ## When the hub says no
 
+Format payloads under these limits ahead of time:
+
+- Message body ≤ 8,000 characters; declared area (globs from `--areas` plus `--paths`) ≤ 100 globs.
+- In a tender-run session: `ask` ≤ 8,000 characters; an artifact ≤ 16,000 characters of JSON.
+
 A refused command exits non-zero and prints `hub: <code>: <message>`. Never retry a refusal by another route.
 
 - `token_invalid`, `token_revoked`, `token_replaced`, or `no hub token`:

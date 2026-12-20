@@ -9,7 +9,7 @@ import { apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
-import { COMMENTS_PAGE, INTAKE_KIND, START_LEASE } from "../src/protocol";
+import { COMMENTS_PAGE, INTAKE_KIND, MAX_AREA_PATHS, MAX_REQUEST, START_LEASE } from "../src/protocol";
 import { FAKE_TOKEN, fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
@@ -167,6 +167,7 @@ test("over the write or open-claim limit the answer is 429 with Retry-After, and
   for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, `a${i}`)).status).toBe(200);
   const over = await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 });
   expect([over.status, over.body.error, over.retryAfter]).toEqual([429, "rate_limited", "45"]);
+  expect(over.body.message).toBe(`more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token); wait a minute and retry`);
   expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, "a0")).status).toBe(200);
   expect((await h.call(h.owner, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
   h.step(45_000);
@@ -209,6 +210,10 @@ test("join, health, foreign-id paths and malformed requests", async () => {
   expect(await bad("POST", "/v1/tasks/T-1/report", { attempt_id: 1, fence: 1, outcome: "done" })).toBe("400 bad_outcome");
   const raw = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": "x" }, body: "{" }));
   expect(raw.status).toBe(400);
+  const tooManyPaths = await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Wide", paths: Array.from({ length: MAX_AREA_PATHS + 1 }, (_, i) => `src/f${i}.ts`) });
+  expect([tooManyPaths.status, tooManyPaths.body]).toEqual([400, { error: "bad_request", message: `an area is at most ${MAX_AREA_PATHS} globs; combine paths into broader globs like dir/**` }]);
+  const big = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": "big" }, body: "x".repeat(MAX_REQUEST + 1) }));
+  expect([big.status, await big.json()]).toEqual([413, { error: "payload_too_large", message: `request body is over ${MAX_REQUEST} bytes; shorten the payload` }]);
 });
 
 test("propose never returns a task outside the caller's repos, and auth comes before the body", async () => {

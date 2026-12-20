@@ -43,7 +43,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const dupe = db.query<{ id: number }, [number, string]>("SELECT id FROM messages WHERE task_id = ? AND payload_hash = ?").get(task.id, hash);
   if (dupe) return { message_id: dupe.id, dropped: "duplicate" };
   const recent = db.query<{ n: number; first: number }, [number, number, number]>("SELECT count(*) AS n, min(created_at) AS first FROM messages WHERE task_id = ? AND author_id = ? AND created_at > ?").get(task.id, c.identityId, at - HOUR)!;
-  if (recent.n >= MESSAGES_PER_HOUR) throw new Limited(Math.ceil((recent.first + HOUR - at) / 1000), `more than ${MESSAGES_PER_HOUR} messages an hour on T-${task.id}`);
+  if (recent.n >= MESSAGES_PER_HOUR) throw new Limited(Math.ceil((recent.first + HOUR - at) / 1000), `more than ${MESSAGES_PER_HOUR} messages an hour on T-${task.id}; wait and combine updates into one message`);
   const owner = ownerOf(db, task);
   const roles = [...new Set(p.mentions ?? [])];
   const to = roles.map((m) => {
@@ -75,7 +75,7 @@ export function attach(db: Database, at: number, actor: number, h: Hold & { kind
   if (last) db.run("DELETE FROM artifacts WHERE task_id = ? AND kind = 'notes'", [h.taskId]);
   const { dropped, sent } = mirror(db, at, actor, h, triage);
   if (dropped.length && !sent) return { artifact_id: db.query<{ id: number }, [number]>("SELECT id FROM artifacts WHERE task_id = ? AND kind = 'phases' ORDER BY id DESC LIMIT 1").get(h.taskId)?.id ?? null, dropped };
-  if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts`);
+  if (db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM artifacts WHERE task_id = ?").get(h.taskId)!.n >= MAX_ARTIFACTS) throw new HubError("bad_request", 400, `T-${h.taskId} holds at most ${MAX_ARTIFACTS} artifacts; put further updates in a message instead`);
   const id = Number(db.run("INSERT INTO artifacts (task_id, kind, body, author_id, attempt_id, fence, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)", [h.taskId, h.kind, JSON.stringify(h.body), actor, h.attemptId, h.fence, at]).lastInsertRowid);
   append(db, { at, actorId: actor, kind: "task.artifact", subjectType: "task", subjectId: h.taskId, payload: { artifact_id: id, kind: h.kind, attempt_id: h.attemptId, fence: h.fence } });
   return { artifact_id: id, ...(dropped.length && { dropped }) };

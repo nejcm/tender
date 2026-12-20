@@ -4,8 +4,8 @@ import { memoryDb, openDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
-import { artifacts, callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
-import { MAX_NOTES_ARTIFACT } from "../src/protocol";
+import { artifacts, callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MAX_MESSAGE, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
+import { MAX_ARTIFACT, MAX_NOTES_ARTIFACT } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, policy } from "../src/node/deliver";
@@ -133,6 +133,8 @@ test("a repeated payload in a thread is dropped; over the hourly thread limit is
   for (let i = 3; i < MESSAGES_PER_HOUR; i++) expect((await h.say(h.worker, { kind: "status", body: `step ${i}` })).status).toBe(200);
   const over = await h.say(h.worker, { kind: "status", body: "one more" });
   expect([over.status, over.body.error, over.retryAfter]).toEqual([429, "rate_limited", String(HOUR / 1000 - 1)]);
+  expect(over.body.message).toBe(`more than ${MESSAGES_PER_HOUR} messages an hour on T-1; wait and combine updates into one message`);
+  expect((await h.say(h.worker, { kind: "status", body: "x".repeat(MAX_MESSAGE + 1) }, "T-2")).body).toEqual({ error: "bad_request", message: `body must be at most ${MAX_MESSAGE} characters; shorten it or summarize` });
   expect((await h.say(h.worker, { kind: "status", body: "elsewhere" }, "T-2")).status).toBe(200);
   expect((await h.say(h.peer, { kind: "status", body: "someone else" })).status).toBe(200);
   h.step(HOUR - 1001);
@@ -191,11 +193,12 @@ test("the holder attaches typed artifacts under its fence; the task shows them",
     [h.worker, { attempt_id, fence, kind: "finding", body: { x: "y".repeat(16_000) } }, "bad_request"],
   ] as const)
     expect((await h.call(token, "/v1/tasks/T-1/artifacts", body)).body.error).toBe(error);
+  expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "finding", body: { x: "y".repeat(MAX_ARTIFACT) } })).body).toEqual({ error: "bad_request", message: `body must be at most ${MAX_ARTIFACT} characters of JSON; shorten it or drop large fields` });
   const shown = await h.call(h.owner, "/v1/tasks/T-1", {}, "GET");
   expect(shown.body.artifacts).toEqual([{ id: 1, kind: "plan", body: plan, author_id: h.who(h.worker).identityId, attempt_id, created_at: T0 }]);
   expect(h.events(h.owner).at(-1)).toMatchObject({ kind: "task.artifact", payload: { artifact_id: 1, kind: "plan", attempt_id, fence } });
   for (let i = 1; i < MAX_ARTIFACTS; i++) h.db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
-  expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` });
+  expect((await h.call(h.worker, "/v1/tasks/T-1/artifacts", { attempt_id, fence, kind: "plan", body: plan })).body).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts; put further updates in a message instead` });
 });
 
 test("run notes: one handoff of up to 64 KiB of JSON, only the latest kept, a repeat not stored again, a stale fence refused, counted toward the task's artifacts", async () => {
@@ -211,7 +214,7 @@ test("run notes: one handoff of up to 64 KiB of JSON, only the latest kept, a re
   const notes = (body: object, f = fence) => call("/v1/tasks/T-1/artifacts", { attempt_id, fence: f, kind: "notes", body });
   const pad = (len: number) => ({ handoff: "h".repeat(len - JSON.stringify({ handoff: "" }).length) });
   expect(JSON.stringify(pad(MAX_NOTES_ARTIFACT)).length).toBe(MAX_NOTES_ARTIFACT);
-  expect(await notes(pad(MAX_NOTES_ARTIFACT + 1))).toMatchObject({ error: "bad_request" });
+  expect(await notes(pad(MAX_NOTES_ARTIFACT + 1))).toMatchObject({ error: "bad_request", message: `body must be at most ${MAX_NOTES_ARTIFACT} characters of JSON; shorten it or drop large fields` });
   expect(await notes({ handoff: "s", extra: "x" })).toMatchObject({ error: "bad_request", message: "a notes body has no extra" });
   for (const bad of [{ handoff: 1 }, { handoff: " " }, {}]) expect(await notes(bad)).toMatchObject({ error: "bad_request" });
   const kept = () => artifacts(db, 1).filter((a) => a.kind === "notes").map((a) => [a.id, a.body]);
@@ -227,7 +230,7 @@ test("run notes: one handoff of up to 64 KiB of JSON, only the latest kept, a re
   expect(kept()).toEqual([[third.artifact_id, { handoff: "third" }]]);
   db.run("DELETE FROM artifacts WHERE kind = 'notes'");
   db.run("INSERT INTO artifacts (task_id, kind, body, author_id, created_at) VALUES (1, 'plan', '{}', 1, ?)", [T0]);
-  expect(await notes({ handoff: "full" })).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` });
+  expect(await notes({ handoff: "full" })).toMatchObject({ error: "bad_request", message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts; put further updates in a message instead` });
   db.close();
 });
 

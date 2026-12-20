@@ -9,7 +9,7 @@ import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../t
 import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
-const MAX_QUESTION_CHARS = 8000;
+export const MAX_QUESTION_CHARS = 8000;
 const MAX_ANSWER_CHARS = 8000;
 const MAX_HISTORY_CHARS = 32_000;
 const OWN = /^\s*tender:\s*/i;
@@ -74,7 +74,7 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   }
   if (!text) return;
   const hash = hashOf(text);
-  const bad = text.length > MAX_QUESTION_CHARS ? `over ${MAX_QUESTION_CHARS} chars (${text.length})` : /[^\P{Cc}\n\t]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text) ? "control characters" : undefined;
+  const bad = text.length > MAX_QUESTION_CHARS ? `over ${MAX_QUESTION_CHARS} chars (${text.length}); shorten .tender/run/question.md` : /[^\P{Cc}\n\t]|[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(text) ? "control characters" : undefined;
   if (bad) return unposted(t, tr, io, dir, hash, bad, about);
   remove(io, join(dir, `${t.id}.unposted`));
   const file = join(dir, `${t.id}.question`);
