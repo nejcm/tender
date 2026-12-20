@@ -18,7 +18,7 @@ import { openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
-import { GIT, SLOW_SECS, SYSTEMD } from "../src/util";
+import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
 import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
 
 useTempRoot();
@@ -1902,9 +1902,10 @@ test("a session that died at launch: its pane lines and exit status go to the hu
   expect(logs).toContain("[tender] gh-1: session ended before its agent said anything: TOKEN=[redacted] [env]BUILD_[redacted]=[redacted] BUILD_[redacted]=[redacted] /usr/bin/codex: /nope: bad interpreter: No such file or directory exit status 126");
 });
 
-test("a launch death keeps glued-shape, nested-quote, cut-quote, key-block, header and invisible-character secrets out of both the tracker comment and the runner log", async () => {
+test("a launch death keeps glued-shape, nested-quote, cut-quote, escaped-quote, key-block, header and invisible/bidi-character secrets out of both the tracker comment and the runner log", async () => {
   const v = "FAKEKEY0".repeat(8);
   const pem = `-----BEGIN PRIVATE KEY-----\n${v}\n-----END PRIVATE KEY-----\n`;
+  const hidden = new RegExp(`[${INVISIBLE}${BIDI}]`, "u");
   const cases: [line: string, secret: string, kept?: string][] = [
     ["BUILD_tdj_20261215_release_TOKEN=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE"],
     [`SERVICE_CREDENTIALS=${JSON.stringify({ private_key: pem })}`, v],
@@ -1926,10 +1927,16 @@ test("a launch death keeps glued-shape, nested-quote, cut-quote, key-block, head
     [`TOKEN=-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\n\n${v}\n-----END PGP PRIVATE KEY BLOCK-----`, v],
     ['DB_PASSWORD="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
     ['BUILD_tdj_20261215_release_TOKEN="two FAKE_PRIVATE_VALUE\\"\nnext line', "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]\nnext line"],
+    ['DB_PASSWORD=\\"two FAKE_PRIVATE_VALUE\nnext line', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
+    ['{"cmd":"DB_PASSWORD=\\"two FAKE_PRIVATE_VALUE\nnext line', "FAKE_PRIVATE_VALUE", '{"cmd":"DB_PASSWORD=[redacted]\nnext line'],
     ["DB_PASSWORD='two FAKE_PRIVATE_VALUE'\\''\nnext line", "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]\nnext line"],
     ["BUILD_tdj_20261215_release_TOKEN\u200b=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "BUILD_[redacted]=[redacted]"],
     ['DB_PASSWORD=\u200b"two FAKE_PRIVATE_VALUE"', "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]"],
     ["SECRET=Authori\u200bzation: Bearer FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "SECRET=[redacted]"],
+    ["DB_PASS\u2060WORD=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "DB_PASSWORD=[redacted]"],
+    ['DB_PASSWORD=\u202e"two FAKE_PRIVATE_VALUE"', "FAKE_PRIVATE_VALUE", "DB_PASSWORD= [redacted]"],
+    ["DB_PASSWORD\u202e=FAKE_PRIVATE_VALUE", "FAKE_PRIVATE_VALUE", "DB_PASSWORD =[redacted]"],
+    ["SECRET=\u2066Authorization: Bearer FAKE_PRIVATE_VALUE\u2069", "FAKE_PRIVATE_VALUE", "SECRET= [redacted]"],
   ];
   for (const [line, secret, kept] of cases) {
     worktree("gh-1");
@@ -1943,6 +1950,9 @@ test("a launch death keeps glued-shape, nested-quote, cut-quote, key-block, head
     expect(log).toBeDefined();
     expect(comment).not.toContain(secret);
     expect(log).not.toContain(secret);
+    expect(comment).not.toMatch(hidden);
+    expect(log).not.toMatch(hidden);
+    expect(comment).toEndWith("\nexit status 126\n```");
     if (kept) {
       expect(comment).toContain(kept);
       expect(log).toContain(kept.replaceAll("\n", " "));
