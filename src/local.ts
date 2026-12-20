@@ -83,7 +83,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   mkdirSync(dirname(hubFile(cfg)), { recursive: true });
   const db = openHubDb(hubFile(cfg));
   event = hubEvents(db, cfg.host, log);
-  const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token") };
+  const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token"), local: true as const };
   const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
   const holder = (token: string | undefined) => {
     try {

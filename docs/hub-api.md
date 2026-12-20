@@ -96,7 +96,7 @@ A pool lets autoscaled runners (pods, containers) join without a join code each.
 
 A runner of a remote hub asks `POST /v1/tasks/:id/session-token` for each claim it starts or resumes, and hands the token to that claim's session, whose `tender` command then reaches the hub directly ([sandbox](sandbox.md#hub-session-token)). A local hub's sessions get none: they go through the runner's `.tender/run` files.
 
-- The token is the runner's identity bound to one attempt: messages and artifacts it writes are the runner's, under that attempt's hold. It is stored hashed, never in the idempotency store.
+- The token is the runner's identity bound to one attempt: messages and artifacts it writes are the runner's, under that attempt's hold. It is always `tdr_…` (even for a human's claim, so a runner holding a `tdo_…` owner token keeps its sessions writing), and is stored hashed, never in the idempotency store.
 - It reaches only these routes, each with only these body (or query) keys; any other route, task or key is `403 scope_denied`, so it cannot claim, renew, report, release, mint tokens, ask the hub directly, ack the runner's feed or read the operator routes. `POST /v1/enroll` takes only a pool secret.
   - `GET /v1/tasks/:id`, no query. A task ref that is not its own task, whether another task or none, is `403 scope_denied`, here and in `GET /v1/asks?task=`, so it cannot probe which tickets the hub has. Its `POST`s take no query keys.
   - `POST /v1/tasks/:id/messages`: `kind`, `body`, `reply_to`, `mentions`. A `finding` it posts reaches no dependent task.

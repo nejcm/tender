@@ -18,7 +18,7 @@ export function sessionHub(file: string) {
   }
   if (!text) throw new Error("no hub token: this claim ended or the hub refused one; use the .tender/run files");
   const s = JSON.parse(text) as { hub: string; task: string; token: string };
-  return { node: { hub: s.hub, tokenFile: file, token: s.token }, task: s.task };
+  return { node: { hub: s.hub, tokenFile: file, token: s.token, session: true }, task: s.task };
 }
 
 /** Runs one `tender` hub command of a session with its claim's token; returns what to print. */

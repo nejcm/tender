@@ -67,7 +67,7 @@ const TOKENS: [prefixes: string[], body: string, anchored: number, glued?: numbe
   [["sk-", "sk-ant-api03-", "sk-proj-"], `${ALNUM}_-`, 20],
   [["xoxa-", "xoxb-", "xoxp-"], `${ALNUM}-`, 10, 20],
   [["lin_api_"], ALNUM, 20, 40],
-  [["tdr_"], `${ALNUM}_-`, 20, 43],
+  [["tdr_", "tdo_"], `${ALNUM}_-`, 20, 43],
   [["tdj_"], `${ALNUM}_-`, 20, 20],
   [["tdp_"], `${ALNUM}_-`, 20, 32],
 ];

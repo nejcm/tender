@@ -23,7 +23,7 @@ export const TOKEN_SHAPES = [
   atWord(/xox[abprs]-(?![A-Za-z0-9-]{0,9}-----BEGIN )(?:[A-Za-z0-9-]{10,}?(?=-----BEGIN )|[A-Za-z0-9-]{10,})/g, `xox[abprs]-${fullBody("[A-Za-z0-9-]", 20)}`),
   atWord(/lin_api_[A-Za-z0-9]{20,}/g, `lin_api_${fullBody("[A-Za-z0-9]", 40)}`),
   atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
-  atWord(/td[rjp]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:r_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
+  atWord(/td[rjpo]_(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g, `td(?:[ro]_${fullBody("[A-Za-z0-9_-]", 43)}|j_${fullBody("[A-Za-z0-9_-]", 20)}|p_${fullBody("[A-Za-z0-9_-]", 32)})`),
   // After the prefixed shapes, whose tokens a cut block's base64-like runs would split, and before the header rule, which would take the BEGIN line; the END scan is bounded and stops at the next header, so a long text stays fast.
   // A key with no END of its label runs to the end of the text, as a cut block's headers, short last line or indent have no shape a scan could stop at.
   new RegExp(String.raw`-----BEGIN ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----(?:${UNTIL_BEGIN}-----END \1-----|[\s\S]*)`, "g"),

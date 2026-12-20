@@ -509,6 +509,27 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });
 
+test("preflight warns without failing when runner.token or dev.token holds a tdo_ owner token", async () => {
+  const run = async (over: object, token: string) => {
+    const tokenFile = join(root, `${crypto.randomUUID()}.token`);
+    writeFileSync(tokenFile, `${token}\n`);
+    const { io } = fakeIo();
+    io.fetch = (async () => Response.json({ nodes: [], areas: [], asks: [], outbox: 0 })) as any;
+    const cfg = config(over.hasOwnProperty("dev") ? { repos: [], hub: undefined, runner: undefined, dev: { hub: "http://hub", token: `file:${tokenFile}` } } : { hub: undefined, runner: { hub: "http://hub", token: `file:${tokenFile}` } });
+    const out: string[] = [];
+    const ok = await preflight(cfg, io, async () => {}, (m) => out.push(m));
+    return { ok, warns: out.filter((l) => l.includes("human owner token")) };
+  };
+  const rOwner = await run({ runner: true }, `tdo_${"a".repeat(43)}`);
+  expect(rOwner.ok).toBe(true);
+  expect(rOwner.warns).toEqual([expect.stringMatching(/^WARN runner\.token \(.+\): holds a human owner token \(tdo_…\)/)]);
+  const dOwner = await run({ dev: true }, `tdo_${"a".repeat(43)}`);
+  expect(dOwner.ok).toBe(true);
+  expect(dOwner.warns).toEqual([expect.stringMatching(/^WARN dev\.token \(.+\): holds a human owner token \(tdo_…\)/)]);
+  expect((await run({ runner: true }, `tdr_${"a".repeat(43)}`)).warns).toEqual([]);
+  expect((await run({ dev: true }, `tdr_${"a".repeat(43)}`)).warns).toEqual([]);
+});
+
 test("preflight warns that sandbox none sessions see a selected API key, only for an agent the repo runs", async () => {
   fakeApiKey("codex");
   const cfg = config({ ...BARE, runner: { ...BARE.runner, auth: { codex: "api-key" } }, defaults: { sandbox: "none" } });

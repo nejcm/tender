@@ -7,7 +7,7 @@ import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revok
 import { serve } from "../src/hub/serve";
 import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
-import { asks, call, feed, joinHub, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
+import { asks, call, feed, joinHub, OWNER_TOKEN_REFUSAL, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
 import { sessionCommand } from "../src/node/session";
 import { worker } from "../src/node/worker";
 import { hubStatus, inbox, team } from "../src/ui/hub";
@@ -128,7 +128,7 @@ test("task park and unpark pause a task with no ticket for an owner's token, ls 
   expect(await run("ls", [])).toBe("T-1\topen paused\tacme/web\tNative");
   const agent = { hub: "http://hub.test", tokenFile: join(root, "agent.token") };
   writeFileSync(agent.tokenFile, `${redeem(db, Date.now(), newAgent(db, Date.now(), "vps", "nejc")).token}\n`);
-  for (const sub of ["park", "unpark"]) await expect(task(io, agent, sub, ["T-1"], {})).rejects.toThrow(`hub: forbidden: only a human can ${sub} a task; on the hub host, run \`tender hub owner-token <you>\``);
+  for (const sub of ["park", "unpark"]) await expect(task(io, agent, sub, ["T-1"], {})).rejects.toThrow(`hub: forbidden: only a human can ${sub} a task; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender task ${sub} 'T-1' --config <that file>\``);
   expect(await run("unpark", ["T-1"])).toEqual({ ok: true });
   expect(await run("ls", [])).toBe("T-1\topen\tacme/web\tNative");
 });
@@ -819,7 +819,7 @@ test("interactive and session commands retry 429/503 while joinHub, why, status 
   expect(ib.count()).toBe(2);
 
   const artFile = join(root, "s.hubtoken");
-  writeFileSync(artFile, JSON.stringify({ hub: node.hub, task: "T-1", token: readFileSync(node.tokenFile, "utf8").trim() }));
+  writeFileSync(artFile, JSON.stringify({ hub: node.hub, task: "T-1", token: "tdr_session" }));
   const art = once429((async (_r: Request) => Response.json({ artifact_id: 1 })) as typeof fetch);
   expect(JSON.parse((await sessionCommand(art.io, artFile, ["artifact", "notes", '{"handoff":"x"}'], () => {}, wait))!)).toEqual({ artifact_id: 1 });
   expect(art.count()).toBe(2);
@@ -855,3 +855,129 @@ test("interactive and session commands retry 429/503 while joinHub, why, status 
     ndb.close();
   }
 });
+
+test("in a live agent session on a remote hub, a tdo_ owner token refuses every hub write without calling fetch while reads still work", async () => {
+  const { db, io, node, run } = setup();
+  await run("new", ["acme/web", "Seed"]);
+  let calls = 0;
+  const counted = { fetch: ((r: Request) => (calls++, io.fetch(r))) as typeof fetch };
+  const inSession = { ...node, session: true };
+  const writes: (() => Promise<unknown>)[] = [
+    () => task(counted, inSession, "new", ["acme/web", "Blocked"], {}),
+    () => task(counted, inSession, "claim", ["T-1"], {}),
+    () => task(counted, inSession, "cancel", ["T-1"], {}),
+    () => task(counted, inSession, "reopen", ["T-1"], {}),
+    () => task(counted, inSession, "park", ["T-1"], {}),
+    () => task(counted, inSession, "unpark", ["T-1"], {}),
+    () => task(counted, inSession, "renew", ["T-1"], { "--attempt": "1", "--fence": "1" }),
+    () => task(counted, inSession, "report", ["T-1", "working"], { "--attempt": "1", "--fence": "1" }),
+    () => say(counted, inSession, "T-1", "status", "nope"),
+    () => asks(counted, inSession, "answer", ["1", "yes"]),
+    () => asks(counted, inSession, "release", ["1"]),
+  ];
+  for (const w of writes) await expect(w()).rejects.toThrow(OWNER_TOKEN_REFUSAL);
+  const ownerSessionFile = join(root, "owner.hubtoken");
+  writeFileSync(ownerSessionFile, JSON.stringify({ hub: node.hub, task: "T-1", token: readFileSync(node.tokenFile, "utf8").trim() }));
+  for (const argv of [
+    ["task", "status", "nope"],
+    ["task", "new", "acme/web", "Follow-up"],
+    ["msg", "finding", "nope"],
+    ["artifact", "notes", '{"handoff":"x"}'],
+  ])
+    await expect(sessionCommand(counted, ownerSessionFile, argv)).rejects.toThrow(OWNER_TOKEN_REFUSAL);
+  expect(calls).toBe(0);
+
+  expect(await task(counted, inSession, "ls", [], {})).toContain("T-1");
+  expect(await task(counted, inSession, "show", ["T-1"], {})).toContain('"id": "T-1"');
+  expect(await asks(counted, inSession, undefined, [])).toBe("");
+  await thread(counted, inSession, "T-1", () => {});
+  expect(JSON.parse((await sessionCommand(counted, ownerSessionFile, ["task", "show"]))!).task.id).toBe("T-1");
+  expect(await sessionCommand(counted, ownerSessionFile, ["asks"])).toBe("");
+  expect(calls).toBeGreaterThan(0);
+
+  const agentNode = { ...node, tokenFile: join(root, "agent.token"), session: true };
+  writeFileSync(agentNode.tokenFile, `${redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", { interactive: true })).token}\n`);
+  expect(JSON.parse(await task(io, agentNode, "new", ["acme/web", "Allowed"], { "--for": "me" })).result).toBe("created");
+  expect(JSON.parse(await say(io, { ...inSession, local: true }, "T-1", "status", "local ok")).message_id).toBeNumber();
+
+  const claimed = await run("claim", ["T-1"]);
+  const minted = await call(io, node, "POST", "/v1/tasks/T-1/session-token", { attempt_id: claimed.attempt_id, fence: claimed.fence });
+  expect(minted.token).toMatch(/^tdr_/);
+  const runnerSessionFile = join(root, "runner-owner.hubtoken");
+  writeFileSync(runnerSessionFile, JSON.stringify({ hub: node.hub, task: minted.task, token: minted.token }));
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["task", "status", "runner ok"]))!).message_id).toBeNumber();
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["msg", "finding", "runner finding"]))!).message_id).toBeNumber();
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["task", "new", "acme/web", "Follow-up"]))!).task.parent_id).toBe("T-1");
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["artifact", "notes", '{"handoff":"ok"}']))!).artifact_id).toBeNumber();
+});
+
+test("CLI: inside a registered Claude session, a tdo_ token refuses every remote hub write (including through timeout/env) while reads, private/share, plain shells and tdr_ tokens work", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    const owner = ownerToken(db, Date.now(), "nejc");
+    const agent = redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", { interactive: true })).token;
+    const tokenFile = join(root, "node.token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const cfg = join(root, "tender.json");
+    writeFileSync(cfg, JSON.stringify({ host: "laptop", dev: { hub: s.url.origin, token: `file:${tokenFile}` } }));
+    const ws = join(root, ".tender/ws");
+    mkdirSync(ws, { recursive: true });
+    const ndb = nodeStore(join(ws, NODE_DB));
+    register(ndb, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
+    ndb.close();
+
+    const runCli = async (cmd: string[], wrap: string[] = []) => {
+      const p = Bun.spawn([...wrap, process.execPath, resolve(import.meta.dir, "../tender.ts"), ...cmd, "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { code, out, err };
+    };
+
+    await task({ fetch }, { hub: s.url.origin, tokenFile }, "new", ["acme/web", "Seed"], {});
+    const eventsBefore = db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n;
+
+    for (const [cmd, wrap] of [
+      [["task", "new", "acme/web", "Nope"], []],
+      [["task", "claim", "T-1"], []],
+      [["task", "status", "T-1", "Nope"], []],
+      [["task", "status", "Nope"], []],
+      [["task", "cancel", "T-1"], []],
+      [["msg", "T-1", "finding", "Nope"], []],
+      [["msg", "finding", "Nope"], []],
+      [["asks", "answer", "1", "yes"], []],
+      [["asks", "release", "1"], []],
+      [["task", "new", "acme/web", "Wrapped"], ["timeout", "10"]],
+      [["msg", "T-1", "status", "Wrapped"], ["env", "FOO=1"]],
+      [["asks", "release", "1"], ["timeout", "10", "env", "FOO=1"]],
+    ] as [string[], string[]][]) {
+      const r = await runCli(cmd, wrap);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.err.trim(), cmd.join(" ")).toBe(OWNER_TOKEN_REFUSAL);
+    }
+    expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n).toBe(eventsBefore);
+
+    expect((await runCli(["task", "ls"])).code).toBe(0);
+    expect((await runCli(["task", "show", "T-1"])).code).toBe(0);
+    expect((await runCli(["msg", "ls", "T-1"])).code).toBe(0);
+    expect((await runCli(["asks"])).code).toBe(0);
+    expect((await runCli(["private"])).code).toBe(0);
+    expect((await runCli(["share"])).code).toBe(0);
+
+    writeFileSync(tokenFile, `${agent}\n`);
+    expect((await runCli(["msg", "T-1", "status", "from agent"])).code).toBe(0);
+
+    writeFileSync(tokenFile, `${owner}\n`);
+    const ndb2 = nodeStore(join(ws, NODE_DB));
+    ndb2.run("UPDATE sessions SET dead_at = ?", [Date.now()]);
+    ndb2.close();
+    expect((await runCli(["msg", "T-1", "status", "from human shell"])).code).toBe(0);
+
+    writeFileSync(join(ws, NODE_DB), "not a sqlite database");
+    expect((await runCli(["task", "ls"])).code).toBe(0);
+    expect((await runCli(["task", "show", "T-1"])).code).toBe(0);
+    expect((await runCli(["asks"])).code).toBe(0);
+    expect((await runCli(["feed", "--after", "0", "--no-follow"])).code).toBe(0);
+  } finally {
+    await s.stop();
+  }
+}, CLI_TIMEOUT);

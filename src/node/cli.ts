@@ -8,10 +8,31 @@ import { authWord } from "../ui/status";
 import { clean, quote, retryAfter, save } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
-// `token`: a session's own token, read from its file by the caller.
-type Node = NonNullable<Config["node"]> & { token?: string };
+// `token`: a session's own token, read from its file by the caller; `session`: inside a live agent session, where a human token refuses hub writes.
+type Node = NonNullable<Config["node"]> & { token?: string; session?: boolean };
 type Opts = Record<string, string>;
 export type Wire = Record<string, any>;
+
+export const OWNER_TOKEN_REFUSAL =
+  "this machine's hub token is <owner>'s own; a coding agent must not write as you. Run `tender agent new <you>-laptop --owner <you> --interactive` on the hub host and `tender join` with its code.";
+export const isOwnerToken = (t: string) => t.startsWith("tdo_");
+
+/** Whether `node` holds a human owner token (`tdo_…`); false when its token file cannot be read. */
+export function hasOwnerToken(node: Node): boolean {
+  if (node.token !== undefined) return isOwnerToken(node.token);
+  try {
+    return isOwnerToken(readFileSync(node.tokenFile, "utf8").trim());
+  } catch {
+    return false;
+  }
+}
+
+/** Refuses a remote-hub write from inside a live agent session when the token is a human's (`tdo_…`). */
+export function refuseOwnerWrite(node: Node, bearer?: string) {
+  if (!node.session || node.local) return;
+  const t = bearer ?? node.token;
+  if (t !== undefined ? isOwnerToken(t) : hasOwnerToken(node)) throw new Error(OWNER_TOKEN_REFUSAL);
+}
 
 export const FEED_WAIT = 25;
 export const RETRY_MS = 1000;
@@ -44,12 +65,13 @@ export function token(node: Node) {
     return readFileSync(node.tokenFile, "utf8").trim();
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    throw new Error(`no hub token at ${node.tokenFile}; run \`tender join <code>\`, or save an owner token there`);
+    throw new Error(`no hub token at ${node.tokenFile}; run \`tender join <code>\``);
   }
 }
 
 /** One hub call; a refusal throws an error carrying the HTTP `status`, hub `code` and optional `retryAfter` seconds. */
 export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal, key: string = crypto.randomUUID(), opts?: CallOpts): Promise<Wire> {
+  if (method === "POST") refuseOwnerWrite(node, bearer);
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
   if (method === "POST") headers["idempotency-key"] = key;
@@ -178,7 +200,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
       await call(io, node, "POST", `${at(id)}/${sub}`, undefined, undefined, undefined, undefined, retry).catch((e: Error & { code?: string }) => {
-        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and run \`tender task ${sub} ${quote(id)} --config <that file>\``;
+        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender task ${sub} ${quote(id)} --config <that file>\``;
         throw e;
       }),
     );

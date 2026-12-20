@@ -224,3 +224,19 @@ test("a session token dies when the token that keeps its claim expires, rejoined
   join(db, late + 2000, mintJoinCode(db, late + 2000, r.ownerId!, r.identityId));
   expect(refusal(() => authenticate(db, late + 2000, s))).toBe("401 token_invalid");
 });
+
+test("issue mints tdo_ tokens for human identities and tdr_ tokens for everything else, including attempt-bound session tokens", () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  expect(owner).toMatch(/^tdo_[A-Za-z0-9_-]{43}$/);
+  const human = authenticate(db, T0, owner);
+  expect(issue(db, T0, human.identityId, OWNER_LIFE).token).toMatch(/^tdo_[A-Za-z0-9_-]{43}$/);
+  db.run("INSERT INTO attempts (id, task_id, fence, agent_id, token_id, started_at) VALUES (7, 3, 2, ?, ?, ?)", [human.identityId, human.tokenId, T0]);
+  expect(issue(db, T0, human.identityId, SESSION_LIFE, null, ALL, 7).token).toMatch(/^tdr_[A-Za-z0-9_-]{43}$/);
+  const joined = join(db, T0, newAgent(db, T0, "laptop", "nejc")).token;
+  expect(joined).toMatch(/^tdr_[A-Za-z0-9_-]{43}$/);
+  for (const kind of ["node", "adapter"] as const) {
+    const id = createIdentity(db, T0, kind, `k-${kind}`);
+    expect(issue(db, T0, id, SESSION_LIFE).token).toMatch(/^tdr_[A-Za-z0-9_-]{43}$/);
+  }
+});
