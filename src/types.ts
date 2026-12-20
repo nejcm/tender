@@ -20,6 +20,8 @@ export interface Repo {
   autoMerge: AutoMerge;
   /** A floor: added to the built-in and the repo's critical paths. */
   criticalPaths: string[];
+  /** Skill names that `skill:<name>` ticket labels may ask sessions to load. */
+  skills: string[];
   feedbackAuthors: string[];
   stallMinutes: number;
   /** PR feedback rounds before the ticket is parked; the repo's `feedback.maxRounds` overrides it. */

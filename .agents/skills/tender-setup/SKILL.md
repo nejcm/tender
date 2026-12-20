@@ -94,6 +94,8 @@ Under nono, tender gives sessions per-ticket config and available credentials fo
 
 Sessions commit as the host's git identity (`commitAuthor: "host"`, the default). `"commitAuthor": "agent"` on the entry makes tender's agent identity, `tender@tender.invalid`, the author instead; if the repo has a ruleset that restricts author emails or a CLA check, which reject that address, keep it on `host`, and set `"commitAuthor": "host"` on the entry when the host's `defaults` select `agent`. Orthogonal to `commitAuthor`, `"attribution": false` (the default) appends the no-attribution rule to the prompt header, passes `attribution: { commit: "", pr: "" }` to Claude Code, omits `Opened by tender` from PR footers, and uses a neutral `From <ID> (<url>)` line on filed findings; set `"attribution": true` in `defaults` or on the entry to write tender's footers and omit the no-attribution rule and Claude setting. The `tender` PR label is always added as a triage filter.
 
+Ask whether the user wants to allowlist any skills for `skill:<name>` ticket labels on this repo: add `"skills": ["<name>", …]` to the entry (or to `defaults` in `tender.json`; default `[]`). It is host-only (never in `.tender/config.yaml`), so a PR cannot widen the allowlist, and `tender runner doctor` does not check that listed skills exist.
+
 With no tracker, `tender.json` needs nothing more: a hub's `sources` default to none, and a runner of a remote hub has no `hub` section to add them to.
 
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { attributionOf, feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
+import { parseRepoConfig } from "../src/config/repo-config";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { register } from "../src/trackers/registry";
@@ -20,7 +21,7 @@ test("config: defaults applied and errors listed", () => {
   expect(c.reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", attribution: false, network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], skills: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", attribution: false, network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -361,6 +362,17 @@ test("config: values the name regexes would coerce from a non-string are rejecte
 test("config: host criticalPaths from defaults or per repo, validated", () => {
   expect(web(config({ defaults: { sandbox: "nono", criticalPaths: ["x/**"] } })).criticalPaths).toEqual(["x/**"]);
   for (const v of ["x", [""], null, ["./x/**"], ["{a,b}"]]) expect(() => config({ repos: [{ name: "acme/web", criticalPaths: v }] })).toThrow("repos[0] (acme/web).criticalPaths: array of non-empty glob strings");
+});
+
+test("config: host skills allowlist defaults to [], from defaults or per repo, validated; refused in repo config", () => {
+  expect(web(config()).skills).toEqual([]);
+  const c = config({ defaults: { sandbox: "nono", skills: ["tdd", "ns:code_review-1"] }, repos: ["acme/web", { name: "acme/api", skills: ["a".repeat(64)] }] });
+  expect(web(c).skills).toEqual(["tdd", "ns:code_review-1"]);
+  expect(c.repos["acme/api"]!.skills).toEqual(["a".repeat(64)]);
+  for (const v of ["tdd", [""], null, ["-bad"], ["BadCase"], ["has space"], ["a".repeat(65)], [1]]) {
+    expect(() => config({ repos: [{ name: "acme/web", skills: v }] })).toThrow("repos[0] (acme/web).skills: array of skill names");
+  }
+  expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: 14, text: "skills: [tdd]\n" }])).toThrow("skills: unknown key");
 });
 
 test("config: autoMerge ceiling from defaults or per repo, validated", () => {

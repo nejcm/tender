@@ -142,8 +142,8 @@ test("park calls go, then pauses the leased task through the holder's tracker ro
 
 test("a kind the core reads as a workflow label is left off the task's labels", async () => {
   const h = setup();
-  for (const kind of ["needs-human", "Agent-Model:opus", "agent-effort:high", "bug"]) h.task(kind, { kind });
-  expect(ids(await Promise.all([1, 2, 3, 4].map(h.ticketOf)))).toEqual(["T-1 ", "T-2 ", "T-3 ", "T-4 bug"]);
+  for (const kind of ["needs-human", "Agent-Model:opus", "agent-effort:high", "skill:tdd", "Skill:tdd", "bug", "skills:keep"]) h.task(kind, { kind });
+  expect(ids(await Promise.all([1, 2, 3, 4, 5, 6, 7].map(h.ticketOf)))).toEqual(["T-1 ", "T-2 ", "T-3 ", "T-4 ", "T-5 ", "T-6 bug", "T-7 skills:keep"]);
 });
 
 test("the tender source counts an open or claimed feedback round in review, and not once the round is canceled", async () => {

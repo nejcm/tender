@@ -2,9 +2,10 @@ import { expect, setSystemTime, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
+import { labelSkills } from "../src/config/profile";
 import { forgeOf } from "../src/forges";
 import { canonCache } from "../src/forges/github";
-import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, sessionHosts, socketWarning, sweepScopes } from "../src/session/launcher";
+import { agentExeGrant, hasRoom, intakeRoot, intakeRuns, launcher, render, resume, scopeUnit, sessionHosts, socketWarning, start as startSession, sweepScopes } from "../src/session/launcher";
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { netProfile, writeAuthFiles } from "../src/agents/agent";
@@ -628,6 +629,73 @@ test("agent-model: and agent-effort: labels override the type's agent; an invali
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
   await resume(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   expect(readFileSync(join(root, "acme/web/gh-1.sh"), "utf8")).toContain(" --model 'haiku' --effort 'max' ");
+});
+
+test("labelSkills parses skill: labels case-insensitively, collapses duplicates, enforces pattern, allowlist and max 5", () => {
+  expect(labelSkills(["Skill: TDD ", "SKILL:tdd", "type:bug", "skills:ignored"], ["tdd"])).toEqual({ skills: ["tdd"], ignored: [] });
+  expect(
+    labelSkills(
+      ["skill:bad name", "skill:", "skill:-dash", "skill:unlisted", "skill:a", "skill:b", "skill:c", "skill:d", "skill:e", "skill:f", "skill:a"],
+      ["a", "b", "c", "d", "e", "f"],
+    ),
+  ).toEqual({
+    skills: ["a", "b", "c", "d", "e"],
+    ignored: [
+      { name: "bad name", reason: "invalid name" },
+      { name: "", reason: "invalid name" },
+      { name: "-dash", reason: "invalid name" },
+      { name: "unlisted", reason: "not allowed on this host" },
+      { name: "f", reason: "at most 5 skills per ticket" },
+    ],
+  });
+});
+
+test("skill:<name> labels add the skills line outside <ticket>, ignore unlisted/malformed/6th with one comment, ignore body mentions, and re-read on restart", async () => {
+  login(Date.now() + 5 * DAY);
+  const runStart = async (labels: string[], allowed: string[], body = "body text") => {
+    rmSync(join(root, "acme/web"), { recursive: true, force: true });
+    const { tr, calls } = fakeTracker({ ready: [{ ...ticket(1), labels, body }] });
+    const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+    await pass(config({ defaults: { sandbox: "nono", skills: allowed } }), io, () => tr, tenderFixture());
+    return { prompt: readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8"), comments: calls.filter((c) => c.startsWith("comment ")) };
+  };
+  const plain = await runStart([], ["tdd"]);
+  const bodyOnly = await runStart([], ["tdd"], "Please load skill:tdd before starting.");
+  expect(bodyOnly.prompt).toBe(plain.prompt.replace("body text", "Please load skill:tdd before starting."));
+  expect(bodyOnly.comments).toEqual([]);
+
+  const allowed = await runStart(["Skill:TDD", "skill:tdd"], ["tdd"]);
+  const line = "The ticket's labels ask you to load these skills before you start: tdd. If one is not available, say so in the PR body and carry on.";
+  expect(allowed.prompt).toContain(line);
+  expect(allowed.prompt.indexOf(line)).toBeGreaterThan(allowed.prompt.indexOf("</ticket>"));
+  expect(allowed.comments).toEqual([]);
+
+  const mixed = await runStart(["skill:unlisted", "skill:bad name", "skill:a", "skill:b", "skill:c", "skill:d", "skill:e", "skill:f"], ["a", "b", "c", "d", "e", "f"]);
+  expect(mixed.prompt).toContain("The ticket's labels ask you to load these skills before you start: a, b, c, d, e. If one is not available, say so in the PR body and carry on.");
+  expect(mixed.comments).toEqual(["comment gh-1 skill label ignored (unlisted: not allowed on this host; bad name: invalid name; f: at most 5 skills per ticket)"]);
+
+  rmSync(join(root, "acme/web"), { recursive: true, force: true });
+  const failing = fakeTracker({ ready: [] });
+  const { io: failIo, logs: failLogs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const failCfg = config({ defaults: { sandbox: "nono", skills: ["a"] } });
+  const started = await startSession(
+    failCfg,
+    failCfg.sources[0]!,
+    web(failCfg),
+    { ...ticket(1), labels: ["skill:unlisted", "skill:a"] },
+    { ...failing.tr, comment: () => Promise.reject(new Error("tracker down")) },
+    failIo,
+    tenderFixture(),
+    undefined,
+    fakeHeld,
+  );
+  expect(started).toBe(true);
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("load these skills before you start: a.");
+  expect(failLogs.some((l) => l.includes("gh-1: skill label comment failed: tracker down"))).toBe(true);
+
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  await resume(config({ defaults: { sandbox: "nono", skills: [] } }), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("load these skills before you start: a.");
 });
 
 test("codexLogin copies only the allowlisted fields of a fresh template login, refresh token emptied, and runs nothing", async () => {

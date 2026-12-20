@@ -7,7 +7,7 @@ import { apiKey } from "../agents/api-key";
 import { repoDir, validRepo } from "../config/config";
 import { forgeOf } from "../forges";
 import type { Forge } from "../forges/forge";
-import { findingLabels, labelAgent, typeFor } from "../config/profile";
+import { findingLabels, labelAgent, labelSkills, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
@@ -417,6 +417,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   const type = typeFor(r.types, t.labels);
   const typed = withAgent(r, type.agent);
   const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);
+  const { skills, ignored: ignoredSkills } = labelSkills(t.labels, r.skills);
   const ses = withAgent(r, picked.agent);
   const auth = authState(cfg, io, ses.agent, host.sandbox === "nono");
   if (auth.status === "broken" || auth.status === "paused") throw new BrokenAuth(ses.agent, auth.reason!, auth.until);
@@ -426,14 +427,20 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message.
   const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.
   if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   if (picked.error) await tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
+  if (ignoredSkills.length) {
+    const detail = ignoredSkills.map((x) => `${x.name.replace(/[\r\n\p{Cc}]+/gu, " ").trim() || "(empty)"}: ${x.reason}`).join("; ");
+    await tr.comment(t, `skill label ignored (${detail})`).catch((e) => io.log(`${t.id}: skill label comment failed: ${e.message}`));
+  }
   return true;
 }
+
+const skillNote = (skills: string[]) => (skills.length ? `The ticket's labels ask you to load these skills before you start: ${skills.join(", ")}. If one is not available, say so in the PR body and carry on.` : "");
 
 const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. ";
 const NO_MIRROR = "It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. ";

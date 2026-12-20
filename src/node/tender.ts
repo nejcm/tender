@@ -14,7 +14,7 @@ export type Task = { id: string; repo: string; title: string; body: string; kind
 
 const PAGE = 500;
 // A kind is the task type's label, so one the core reads as a workflow label is left off.
-const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel) || /^agent-(model|effort):/i.test(kind);
+const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel) || /^(agent-(model|effort)|skill):/i.test(kind);
 
 const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review", "verifying"];
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
