@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { hubFile, isStore, SCHEMA } from "../db";
 import { forgeOf } from "../forges";
-import { canFile, marker, ownLabels, ticketAt } from "../intake";
+import { canFile, marker, markerMatch, ownLabels, ticketAt } from "../intake";
 import { ms } from "../intake-protocol";
 import { redact } from "../redact";
 import { adapter, adapters } from "../trackers";
@@ -43,11 +43,6 @@ export const counts = (db: Database, since: string, skip: string[]): Count[] =>
     .filter((r): r is typeof r & { code: WarningCode } => typeof r.code === "string" && Object.hasOwn(WARNINGS, r.code) && WARNINGS[r.code as WarningCode].trust === "trusted")
     .map((r) => ({ code: r.code, score: r.attempts + r.unbound, first: r.first, last: r.last }))
     .sort((a, b) => b.score - a.score || (a.code < b.code ? -1 : 1));
-
-type Found = Awaited<ReturnType<With<"markerTickets">["markerTickets"]>>;
-const adoptable = (code: WarningCode, found: Found) => (found.length === 1 && found[0]!.own && fits(code, found[0]!.body) ? found[0]! : undefined);
-const doubt = (found: Found) =>
-  !found.length ? "no issue carries its marker yet" : found.length > 1 ? `${found.length} issues carry its marker` : found[0]!.own ? `${clean(found[0]!.url)} carries its marker with edited text` : `${clean(found[0]!.url)} carries its marker but tender's GitHub user did not file it`;
 
 type Ok = { s: Source; tr: With<"fileTicket" | "markerTickets" | "reopen">; target: Target };
 
@@ -108,15 +103,14 @@ async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: numbe
   for (const row of seen.filter((r) => r.state === "filing" && Object.hasOwn(WARNINGS, r.key))) {
     const code = row.key as WarningCode;
     try {
-      const found = await tr.markerTickets(target, marker(SELF_REPORT, code));
-      const mine = adoptable(code, found);
-      if (!mine) {
-        say(`${code} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${doubt(found)}, so nothing is filed`);
+      const match = markerMatch(await tr.markerTickets(target, marker(SELF_REPORT, code)), target.repo, s, { fits: (b) => fits(code, b), who: "tender's GitHub user" });
+      if ("why" in match) {
+        say(`${code} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${match.why}, so nothing is filed`);
         continue;
       }
-      say(`${io.dry ? "would adopt" : "adopted"} ${code} as ${clean(mine.url)}`);
-      set(code, mine.url, "open");
-      Object.assign(row, { ticket_url: mine.url, state: "open" });
+      say(`${io.dry ? "would adopt" : "adopted"} ${code} as ${clean(match.hit.url)}`);
+      set(code, match.hit.url, "open");
+      Object.assign(row, { ticket_url: match.hit.url, state: "open" });
     } catch (e) {
       fail(`${code}: ${(e as Error).message}`);
     }
@@ -133,16 +127,16 @@ async function fileOver(io: Io, db: Database, ok: Ok, sr: SelfReport, now: numbe
     if (seen.some((r) => r.key === c.code)) continue;
     try {
       const found = await tr.markerTickets(target, marker(SELF_REPORT, c.code));
-      const mine = adoptable(c.code, found);
-      if (mine) {
-        say(`${io.dry ? "would adopt" : "adopted"} ${c.code} as ${clean(mine.url)}`);
-        set(c.code, mine.url, "open");
-        seen.push({ key: c.code, ticket_url: mine.url, state: "open", filed_at: iso });
-        continue;
-      }
       if (found.length) {
-        say(`${io.dry ? "would quarantine" : "quarantined"} ${c.code}: ${doubt(found)}; nothing filed`);
-        set(c.code, null, "quarantined");
+        const match = markerMatch(found, target.repo, s, { fits: (b) => fits(c.code, b), who: "tender's GitHub user" });
+        if ("hit" in match) {
+          say(`${io.dry ? "would adopt" : "adopted"} ${c.code} as ${clean(match.hit.url)}`);
+          set(c.code, match.hit.url, "open");
+          seen.push({ key: c.code, ticket_url: match.hit.url, state: "open", filed_at: iso });
+        } else {
+          say(`${io.dry ? "would quarantine" : "quarantined"} ${c.code}: ${match.why}; nothing filed`);
+          set(c.code, null, "quarantined");
+        }
         continue;
       }
       if (filed >= sr.maxPerRun) {

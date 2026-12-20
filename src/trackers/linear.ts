@@ -240,11 +240,11 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       if (typeof url !== "string" || !/^https:\/\/\S+$/.test(url)) throw new Error("linear issueCreate: no url returned");
       return url;
     },
-    async fileTicket(target, title, description, labels) {
+    async fileTicket(target, title, description, labels, go) {
       const project = (target.config as LinearRepo | undefined)?.project;
       const projectId = project === undefined ? undefined : await projectOf(project);
       const labelIds = await Promise.all(labels.map(labelId));
-      return (await create({ title, description, ...(projectId && { projectId }), ...(labelIds.length && { labelIds }) })).url;
+      return (await create({ title, description, ...(projectId && { projectId }), ...(labelIds.length && { labelIds }) }, go)).url;
     },
     async findMarker(_target, marker) {
       const q = `query($t: String!, $m: String!) { issues(filter: { team: { key: { eq: $t } }, description: { contains: $m } }, first: 100, includeArchived: true) { nodes { url description } pageInfo { hasNextPage } } }`;

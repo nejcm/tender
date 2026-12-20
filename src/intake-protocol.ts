@@ -15,7 +15,7 @@ export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 export const DAY = 86_400_000;
 /** The intake timer's heartbeat in the workspace, touched by each full `tender intake`; the dashboard reads its mtime. */
 export const HEARTBEAT = ".intake.beat";
-const KEY = /^[A-Za-z0-9.:\/-]{1,128}$/;
+export const KEY = /^[A-Za-z0-9.:\/-]{1,128}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 const SHORT_ID = /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;

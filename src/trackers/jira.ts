@@ -191,7 +191,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       });
       return url(key);
     },
-    fileTicket: async (_target, title, description, ls) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) })),
+    fileTicket: async (_target, title, description, ls, go) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) }, false, go)),
     // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
     async findMarker(_target, marker) {
       const words = marker.replace(/[^\p{L}\p{N}]+/gu, " ").trim();

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
-import { HEARTBEAT, ms, slotOf } from "../intake-protocol";
+import { HEARTBEAT, KEY, ms, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
@@ -14,6 +14,7 @@ const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
 const SELF_REPORT = "tender:self-report";
+const RULE_ID = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+|[a-z0-9-]+):[a-z0-9-]+$/;
 /** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
 /** SQL: when the latest event of kind `?1` happened. */
@@ -42,6 +43,7 @@ export interface RuleInfo {
   still?: number;
 }
 export type Filing = { code: WarningCode; state: "filing" | "quarantined"; since?: string };
+export type RuleFiling = { rule: string; key: string; state: "filing" | "quarantined"; since?: string };
 export interface IntakeInfo {
   timer: "ok" | "late" | "none";
   beat?: number;
@@ -49,6 +51,8 @@ export interface IntakeInfo {
   guardrails?: { last?: number };
   /** `hub.intake.selfReport` with its last run and its unresolved and quarantined filings. */
   selfReport?: { repo: string; threshold: number; window: string; ranAt?: number; error?: string; filings: Filing[] };
+  /** Unresolved and quarantined filings across intake rules other than `selfReport`. */
+  filings?: RuleFiling[];
   rules: RuleInfo[];
   errors: number;
   /** Set when tender.db could not be read. */
@@ -92,10 +96,11 @@ function history(file: string) {
   const counts: Counts = new Map();
   const last: Record<string, number | undefined> = {};
   const filings: Filing[] = [];
-  if (!existsSync(file)) return { runs, counts, last, filings };
+  const ruleFilings: RuleFiling[] = [];
+  if (!existsSync(file)) return { runs, counts, last, filings, ruleFilings };
   const db = new Database(file, { readonly: true });
   try {
-    if (!isStore(db, SCHEMA, file)) return { runs, counts, last, filings };
+    if (!isStore(db, SCHEMA, file)) return { runs, counts, last, filings, ruleFilings };
     const count = (rule: string) => counts.get(rule) ?? counts.set(rule, {}).get(rule)!;
     for (const r of db.query<{ rule: string; ran_at: string; error: string | null; task: number | null; state: string | null }, []>("SELECT r.rule, r.ran_at, r.error, t.id AS task, t.state FROM intake_runs r LEFT JOIN tasks t ON t.id = r.task_id").all())
       runs.set(r.rule, { ranAt: Date.parse(r.ran_at), ...(r.error && { error: clean(r.error, 300) }), ...(r.task !== null && { pending: { task: `T-${r.task}`, state: r.state === "blocked" ? "blocked" : r.state === "done" ? "filing" : "waiting" } }) });
@@ -107,9 +112,13 @@ function history(file: string) {
       const at = db.query<{ at: string | null }, [string]>(LAST_OF_KIND).get(k)?.at;
       last[k] = at ? Date.parse(at) : undefined;
     }
-    for (const r of db.query<{ key: string; state: Filing["state"]; filed_at: string | null }, [string]>("SELECT key, state, filed_at FROM intake_seen WHERE rule = ? AND state IN ('filing', 'quarantined') ORDER BY state, key").all(SELF_REPORT))
-      if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") && { since: r.filed_at!.slice(0, 10) }) });
-    return { runs, counts, last, filings };
+    for (const r of db.query<{ rule: string; key: string; state: Filing["state"]; filed_at: string | null }, []>("SELECT rule, key, state, filed_at FROM intake_seen WHERE state IN ('filing', 'quarantined') ORDER BY state, rule, key").all()) {
+      const since = r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") ? r.filed_at!.slice(0, 10) : undefined;
+      if (r.rule === SELF_REPORT) {
+        if (Object.hasOwn(WARNINGS, r.key)) filings.push({ code: r.key as WarningCode, state: r.state, ...(since && { since }) });
+      } else if (RULE_ID.test(r.rule) && KEY.test(r.key)) ruleFilings.push({ rule: r.rule, key: r.key, state: r.state, ...(since && { since }) });
+    }
+    return { runs, counts, last, filings, ruleFilings };
   } finally {
     db.close();
   }
@@ -120,7 +129,7 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
   if (!cfg.intake) return;
   const beat = mtime(join(cfg.workspaceRoot, HEARTBEAT));
   const timer = beat === undefined ? "none" : now - beat > STALE ? "late" : "ok";
-  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {}, filings: [] };
+  let h: ReturnType<typeof history> = { runs: new Map(), counts: new Map(), last: {}, filings: [], ruleFilings: [] };
   let problem: string | undefined;
   try {
     h = history(hubFile(cfg));
@@ -151,6 +160,7 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
     beat,
     ...(cfg.judge && { judge: { agent: cfg.judge.agent, model: cfg.judge.model, maxPerRun: cfg.judge.maxPerRun, last: h.last.judge }, ...(cfg.judge.guardrails && { guardrails: { last: h.last.guardrail } }) }),
     ...(selfReport && { selfReport }),
+    ...(h.ruleFilings.length && { filings: h.ruleFilings }),
     rules,
     errors: rules.filter((r) => r.error || (r.enabled && r.problem)).length + (selfReport?.error ? 1 : 0),
     ...(problem && { problem }),
@@ -270,8 +280,11 @@ export const ruleError = (info: IntakeInfo | undefined, sel: number) => {
   return r && (r.error ?? (r.enabled ? r.problem : undefined));
 };
 
-/** The selected rule's id while it has an error. */
-export const errorOf = (info: IntakeInfo | undefined, sel: number) => (ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : undefined);
+const hasFilings = (info: IntakeInfo | undefined) => !!((info?.selfReport?.filings.length ?? 0) + (info?.filings?.length ?? 0));
+
+/** The selected rule's id while it has an error, else `"filings"` while any unresolved or quarantined filing is open. */
+export const errorOf = (info: IntakeInfo | undefined, sel: number) =>
+  ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : hasFilings(info) ? "filings" : undefined;
 
 function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
   const lines = (tone: Parameters<typeof sp>[1], t: string) => wrap(t, Math.max(1, n - 1)).map((l) => [sp(P, tone, ` ${l}`)]);
@@ -283,15 +296,30 @@ function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
   ]);
 }
 
-function selfReportLines(sr: NonNullable<IntakeInfo["selfReport"]>, now: number, P: Palette): Line[] {
+function selfReportHead(sr: NonNullable<IntakeInfo["selfReport"]>, now: number, P: Palette): Line[] {
   return [
     [sp(P, "dim", " self-report "), sp(P, "fg", `${clean(sr.repo, 120)} · threshold ${sr.threshold}/${sr.window} · last run ${ago(sr.ranAt, now)}`)],
     ...(sr.error ? [[sp(P, "bad", ` self-report: ${clean(sr.error, 300)}`)]] : []),
-    ...sr.filings.map((f) => [sp(P, "warn", f.state === "filing" ? ` unresolved: ${WARNINGS[f.code].title}${f.since ? ` · since ${f.since}` : ""}` : ` quarantined: ${WARNINGS[f.code].title}`)]),
   ];
 }
 
-/** The intake view (`i`): globals, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the whole error scrolled by that many lines; every line exactly `n` columns. */
+function filingTexts(info: IntakeInfo) {
+  return [
+    ...(info.selfReport?.filings ?? []).map((f) => ({ state: f.state, text: f.state === "filing" ? `unresolved: ${WARNINGS[f.code].title}${f.since ? ` · since ${f.since}` : ""}` : `quarantined: ${WARNINGS[f.code].title}` })),
+    ...(info.filings ?? []).map((f) => {
+      const id = `${clean(f.rule, Infinity)}:${clean(f.key, Infinity)}`;
+      return { state: f.state, text: f.state === "filing" ? `unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : `quarantined: ${id}` };
+    }),
+  ];
+}
+
+function filingSummary(items: { state: "filing" | "quarantined" }[]) {
+  const unresolved = items.filter((x) => x.state === "filing").length;
+  const quarantined = items.length - unresolved;
+  return `filings: ${[unresolved && `${unresolved} unresolved`, quarantined && `${quarantined} quarantined`].filter(Boolean).join(", ")} (⏎ to view)`;
+}
+
+/** The intake view (`i`): globals, unresolved/quarantined filings, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the full error and filings scrolled by that many lines; every line exactly `n` columns. */
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
   const bg = { bg: P.head };
@@ -314,34 +342,45 @@ export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: str
     const width = (l: Line) => Bun.stringWidth(l.map((x) => x.t).join(""));
     top = width([mark, ...timer]) < n ? spread([mark], timer, n, bg) : [mark, ...timer.map((x) => ({ ...x, t: ` ${x.t.split(" · ")[0]!.trim()} ` }))];
     const j = info.judge;
-    const pre: Line[] = [
-      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
-      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
-      ...(info.selfReport ? selfReportLines(info.selfReport, now, P) : []),
+    const fs = filingTexts(info);
+    const summaryText = fs.length ? filingSummary(fs) : "";
+    const summaryLine: Line = summaryText ? [sp(P, "warn", ` ${summaryText}`)] : [];
+    const preTail: Line[] = [
       ...(info.timer !== "ok" ? [[sp(P, "warn", " timer: run tender service intake (or tender intake) to run rules on schedule")]] : []),
       ...(info.problem ? wrap(`${info.problem} — check store permissions or run tender check`, Math.max(1, n - 1)).map((l) => [sp(P, "bad", ` ${l}`)]) : []),
       ...(warnings && !(info.problem && warnings.problem) ? warningLines(warnings, now, n, P) : []),
       [],
     ];
+    const preHead: Line[] = [
+      [sp(P, "dim", " judge "), j ? sp(P, "fg", `${clean(`${j.agent} ${j.model}`, 60)} · ${j.maxPerRun}/run · last ${ago(j.last, now)}`) : sp(P, "dim", "off")],
+      [sp(P, "dim", " guardrails "), info.guardrails ? sp(P, "fg", `on · last ${ago(info.guardrails.last, now)}`) : sp(P, "dim", "off")],
+      ...(info.selfReport ? selfReportHead(info.selfReport, now, P) : []),
+    ];
+    const pre: Line[] = [...preHead, ...fs.map((f) => [sp(P, "warn", ` ${f.text}`)]), ...preTail];
+    const preCompact: Line[] = [...preHead, ...(summaryLine.length ? [summaryLine] : []), ...preTail];
     const cols = columns(info, n, now);
     const cells = (texts: string[], st: Omit<Span, "t">, tone: (i: number) => Parameters<typeof sp>[1], lead: Span = sp(P, "fg", " ", st)) => [lead, ...texts.flatMap((t, i) => [...clip([sp(P, tone(i), clean(t, 300), st)], cols[i]!.w, st), sp(P, "fg", " ", st)])];
     sel = Math.max(0, Math.min(sel, info.rules.length - 1));
     const r = info.rules[sel];
     const why = ruleError(info, sel);
     const full = why ? wrap(clean(`${r!.name}: ${why}`, 400), Math.max(1, n - 2)).map((t) => [sp(P, "warn", ` ${t}`)]) : [];
-    if (detail !== undefined && full.length) {
-      maxBack = Math.max(0, full.length - bodyH);
+    if (detail !== undefined && (full.length || fs.length)) {
+      const filingDetail = fs.flatMap((f) => wrap(f.text, Math.max(1, n - 2)).map((t) => [sp(P, "warn", ` ${t}`)]));
+      const detailLines = [...full, ...(full.length && filingDetail.length ? [[]] : []), ...filingDetail];
+      maxBack = Math.max(0, detailLines.length - bodyH);
       const at = Math.min(detail, maxBack);
-      body = full.slice(at, at + bodyH);
-      hints = [k("j/k", `scroll ${at + 1}-${Math.min(full.length, at + bodyH)}/${full.length}`, 1), k("⏎/esc", "close", 1), k("?", "help", 1), k("q", "quit", 1)];
+      body = detailLines.slice(at, at + bodyH);
+      hints = [k("j/k", `scroll ${at + 1}-${Math.min(detailLines.length, at + bodyH)}/${detailLines.length}`, 1), k("⏎/esc", "close", 1), k("?", "help", 1), k("q", "quit", 1)];
     } else {
-      // The globals give way first, then the rows, to the selected rule's error.
+      // The globals give way first (collapsing filing lines to a count before dropping globals), then the rows, to the selected rule's error.
       const fitsWith = (lead: number) => bodyH - lead - 1 - 1 - 1 >= full.length;
-      const lead = bodyH >= pre.length + 2 && (!full.length || fitsWith(pre.length)) ? pre : [];
-      if (!lead.length && info.problem && !msg) msg = info.problem;
+      const fits = (ls: Line[]) => bodyH >= ls.length + 2 && (!full.length || fitsWith(ls.length));
+      const lead = fits(pre) ? pre : fs.length && fits(preCompact) ? preCompact : fs.length && fits([summaryLine]) ? [summaryLine] : [];
+      const overflowed = fs.length > 0 && lead !== pre;
+      if (!msg) msg = info.problem && lead !== pre && lead !== preCompact ? info.problem : !lead.length ? summaryText : "";
       const room = bodyH - lead.length - 1;
       const shown = full.slice(0, Math.max(0, room - 2));
-      if (full.length) hints = [k("⏎", "full error", 1), k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
+      if (full.length || fs.length) hints = [k("⏎", full.length ? (overflowed ? "error/filings" : "full error") : "filings", 1), k("j/k", "select", 2), k("i/esc", "back", 2), k("r", "refresh", 3), k("?", "help", 1), k("q", "quit", 1)];
       const vis = Math.max(1, room - (shown.length ? shown.length + 1 : 0));
       if (r && cols[0]!.cell(r).trimEnd() !== r.id) {
         const coreW = hints.filter((x) => x.prio === 1).reduce((a, x) => a + x.line.reduce((b, s) => b + Bun.stringWidth(s.t), 0), 0);

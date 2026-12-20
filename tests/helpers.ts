@@ -198,7 +198,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     createTicket: async (t, title, body, go) => (go?.(), calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels, go) => (go?.(), calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),
     findMarker: async (_target, m) => s.markers?.[m],
-    markerTickets: async (_target, m) => s.markerTickets?.[m] ?? [],
+    markerTickets: async (_target, m) => s.markerTickets?.[m] ?? (s.markers?.[m] ? [{ url: s.markers[m]!, body: m, own: true }] : []),
     reopen: async (t) => void calls.push(`reopen ${t.id}`),
     view: async (t) => ({ title: `Ticket ${t.id}`, body: "body", labels: [], open: true, ...s.views?.[t.id] }),
     blockers: async (t) => {

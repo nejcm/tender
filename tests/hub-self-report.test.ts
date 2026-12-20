@@ -446,3 +446,24 @@ test("warnings on a self-report's own issue, also one adopted in the same run, n
     expect(side(f.calls)).toEqual([]);
   });
 });
+
+test("an own-author exact-text marker with an unexpected URL quarantines a fresh code and keeps a sent filing unresolved", async () => {
+  const badUrl = "https://github.com/other/repo/issues/77";
+  const db1 = memoryDb();
+  const { io: io1, logs: logs1 } = vis();
+  const f1 = fakeTracker({ markerTickets: { [M]: [found({ url: badUrl })] } });
+  seed(db1, three());
+  await run(cfgOf(), io1, db1, f1.tr);
+  expect(seen(db1).map((r) => [r.key, r.state, r.ticket_url])).toEqual([[CODE, "quarantined", null]]);
+  expect(creates(f1.calls)).toEqual([]);
+  expect(logs1).toContain(`self-report: quarantined ${CODE}: unexpected ticket URL ${badUrl}; nothing filed`);
+
+  const db2 = memoryDb();
+  const { io: io2, logs: logs2 } = vis();
+  db2.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state) VALUES (?, ?, NULL, ?, ?, 'filing')", [SELF_REPORT, CODE, new Date(NOW).toISOString(), new Date(NOW).toISOString()]);
+  const f2 = fakeTracker({ markerTickets: { [M]: [found({ url: badUrl })] } });
+  await run(cfgOf(), io2, db2, f2.tr, NOW + HOUR);
+  expect(seen(db2).map((r) => [r.key, r.state, r.ticket_url])).toEqual([[CODE, "filing", null]]);
+  expect(creates(f2.calls)).toEqual([]);
+  expect(logs2).toContain(`self-report: ${CODE} unresolved since 2026-06-08: unexpected ticket URL ${badUrl}, so nothing is filed`);
+});

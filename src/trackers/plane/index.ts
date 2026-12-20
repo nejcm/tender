@@ -246,10 +246,10 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       const ls = label ? await labelIds().then((known) => [labelId(label, known)]).catch((e) => (io.log(`${e.message}; filed without it`), [])) : [];
       return create({ name: title, description_html: toHtml(description), ...(ls.length && { labels: ls }) }, go);
     },
-    async fileTicket(_target, title, description, labels) {
+    async fileTicket(_target, title, description, labels, go) {
       const known = await labelIds();
       const ls = labels.map((n) => labelId(n, known));
-      return create({ name: title, description_html: toHtml(description), ...(ls.length && { labels: ls }) });
+      return create({ name: title, description_html: toHtml(description), ...(ls.length && { labels: ls }) }, go);
     },
     // v1 has no description search, so it reads every listed work item; archived ones are not listed.
     async findMarker(_target, marker) {
