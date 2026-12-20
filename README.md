@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.svg" alt="tender" width="120"></p>
+<p align="center"><img src="assets/tender-icon.png" alt="tender" width="200"></p>
 
 # tender — agent workflow
 
