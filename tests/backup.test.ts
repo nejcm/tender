@@ -10,6 +10,7 @@ import { backup, restore } from "../src/hub/backup";
 import { ID_GAP } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { parseArgs } from "../tender";
+import { storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -161,4 +162,30 @@ test("hub backup refuses a schema 3 store, which this tender cannot upgrade", ()
   db.run("PRAGMA user_version = 3");
   db.close();
   expect(() => backup(old, join(root, "v3.bak"))).toThrow(`(application_id ${SCHEMA.id}, schema 3)`);
+});
+
+const schema = (db: Database) => db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+
+test("a backup of a schema 20 store stays at schema 20, and restoring it gives a store at the current schema with the restore marked", () => {
+  storeV20(file()).close();
+  const copy = new Database(backup(file()), { readonly: true });
+  expect([schema(copy), count(copy), count(copy, "tasks")]).toEqual([20, 2, 2]);
+  copy.close();
+  const marker = restore(`${file()}.bak`, file(), 0);
+  const db = openHubDb(file());
+  expect([schema(db), count(db, "tasks"), head(db)]).toEqual([SCHEMA.version, 2, marker]);
+  expect(db.query("SELECT kind FROM events ORDER BY id DESC LIMIT 1").get()).toEqual({ kind: "hub.restored" });
+  db.close();
+});
+
+test("restore refuses a backup of a newer schema and leaves the live store as it was", () => {
+  openHubDb(file()).close();
+  const newer = join(root, "newer.bak");
+  openHubDb(newer).close();
+  const db = new Database(newer);
+  db.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
+  db.close();
+  const live = readFileSync(file());
+  expect(() => restore(newer, file())).toThrow(`${newer} is a tender store at schema ${SCHEMA.version + 1}, newer than this tender's schema ${SCHEMA.version}`);
+  expect(readFileSync(file())).toEqual(live);
 });

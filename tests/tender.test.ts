@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
@@ -7,6 +7,8 @@ import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
 import { agentSecrets } from "../src/agents";
+import { openDb, SCHEMA } from "../src/db";
+import { insert, storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -714,3 +716,94 @@ test("hubPolicy.attribution resolves configured repos ignoring case and returns 
   expect(policy.attribution("acme/api")).toBe(false);
   expect(policy.attribution("other/repo")).toBe(false);
 });
+
+const version = (file: string) => {
+  const db = new Database(file, { readonly: true });
+  try {
+    return db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+  } finally {
+    db.close();
+  }
+};
+
+test("agent new on an older store says how to migrate it and leaves the file as it was", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  storeV20(store).close();
+  const before = readFileSync(store);
+  expect(await t.done(t.tender("agent", "new", "probe", "--owner", "nejc"))).toEqual({ code: 1, err: `${store} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema 20); start tender hub serve or tender runner run of this version: it backs the store up and migrates it\n` });
+  expect(readFileSync(store)).toEqual(before);
+}, CLI_TIMEOUT);
+
+test("hub serve and a local run migrate an older store at start, and neither does while an admin command holds it", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  const log = `${store} migrated from schema 20 to ${SCHEMA.version}; the store as it was is ${store}.v20.bak\n`;
+  for (const argv of [["hub", "serve"], ["runner", "run"]]) {
+    for (const f of ["", "-wal", "-shm", ".v20.bak"]) rmSync(store + f, { force: true });
+    storeV20(store).close();
+    const admin = lockFd(`${store}.admin.lock`, true)!;
+    try {
+      expect(await t.done(t.tender(...argv))).toEqual({ code: 1, err: expect.stringMatching(/^store not migrated: .*\.admin\.lock; let it finish first\n$/) });
+      expect([version(store), existsSync(`${store}.v20.bak`)]).toEqual([20, false]);
+    } finally {
+      closeSync(admin);
+    }
+    const p = t.tender(...argv);
+    try {
+      expect(new TextDecoder().decode((await p.stderr.getReader().read()).value)).toStartWith(log);
+    } finally {
+      p.kill("SIGKILL");
+      await p.exited;
+    }
+    expect([version(store), version(`${store}.v20.bak`)]).toEqual([SCHEMA.version, 20]);
+  }
+}, CLI_TIMEOUT);
+
+test("hub serve starts on a store at the current schema while an admin command holds it", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  openDb(store).close();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  const admin = lockFd(`${store}.admin.lock`, true)!;
+  const p = t.tender("hub", "serve");
+  try {
+    expect(new TextDecoder().decode((await p.stderr.getReader().read()).value)).toStartWith(`hub on http://${listen}`);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+    closeSync(admin);
+  }
+}, CLI_TIMEOUT);
+
+test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  const db = storeV20(store);
+  insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
+  db.close();
+  const { code, err } = await t.done(t.tender("hub", "serve"));
+  expect([code, err]).toEqual([1, expect.stringContaining(`store not migrated: ${store}: runner names must be unique in any case, but these clash: agent Mac (id 3) and agent mac (id 5)`)]);
+  expect([version(store), version(`${store}.v20.bak`)]).toEqual([20, 20]);
+}, CLI_TIMEOUT);
+
+test("a run with a hub URL migrates this host's older store only while no hub serve holds it", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const store = join(root, "tender.db");
+  await t.done(t.tender("runner", "run"));
+  expect([store, `${store}.lock`].filter(existsSync)).toEqual([]);
+  storeV20(store).close();
+  const serving = lockFd(`${store}.lock`)!;
+  try {
+    expect((await t.done(t.tender("runner", "run"))).err).not.toContain("migrated");
+    expect(version(store)).toBe(20);
+  } finally {
+    closeSync(serving);
+  }
+  expect((await t.done(t.tender("runner", "run"))).err).toContain(`migrated from schema 20 to ${SCHEMA.version}`);
+  expect(version(store)).toBe(SCHEMA.version);
+}, CLI_TIMEOUT);

@@ -1,0 +1,89 @@
+import { Database } from "bun:sqlite";
+import { beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openHubDb, SCHEMA } from "../src/db";
+import { migrateStore } from "../src/hub/backup";
+import { insert, storeV20 } from "./fixtures/store-v20";
+import { root, useTempRoot } from "./helpers";
+
+useTempRoot();
+
+let file = "";
+let saved = "";
+beforeEach(() => {
+  file = join(root, "hub.db");
+  saved = `${file}.v20.bak`;
+});
+
+const read = (path: string) => {
+  const db = new Database(path, { readonly: true });
+  try {
+    const all = (sql: string) => db.prepare<Record<string, unknown>, []>(sql).all();
+    const tables = all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((t) => t.name as string);
+    return { version: all("PRAGMA user_version")[0]!.user_version, integrity: all("PRAGMA integrity_check")[0]!.integrity_check, rows: tables.map((t) => [t, all(`SELECT * FROM ${t} ORDER BY rowid`)]) };
+  } finally {
+    db.close();
+  }
+};
+
+test("an older store is copied to a private backup of its own schema, then migrated; a second call touches neither", () => {
+  storeV20(file).close();
+  const before = read(file);
+  expect(migrateStore(file)).toEqual({ from: 20, to: SCHEMA.version, backup: saved });
+  expect(before).toMatchObject({ version: 20, integrity: "ok" });
+  expect(read(saved)).toEqual(before);
+  expect((statSync(saved).mode & 0o777).toString(8)).toBe("600");
+  openHubDb(file).close();
+  expect(read(file)).toMatchObject({ version: SCHEMA.version, integrity: "ok" });
+
+  const kept = statSync(saved);
+  expect(migrateStore(file)).toBeUndefined();
+  expect(statSync(saved)).toEqual(kept);
+});
+
+test("a backup that cannot be written stops the migration with the store untouched", () => {
+  storeV20(file).close();
+  mkdirSync(saved);
+  const before = readFileSync(file);
+  expect(() => migrateStore(file)).toThrow();
+  expect(readFileSync(file)).toEqual(before);
+  expect(readdirSync(root).filter((f) => f.startsWith(".backup-"))).toEqual([]);
+});
+
+test("a store with clashing runner names is refused by name after its backup, and stays at its schema", () => {
+  const db = storeV20(file);
+  insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
+  db.close();
+  const before = read(file);
+  expect(() => migrateStore(file)).toThrow(`${file}: runner names must be unique in any case, but these clash: agent Mac (id 3) and agent mac (id 5)`);
+  expect(read(file)).toEqual(before);
+  expect(read(saved)).toEqual(before);
+});
+
+test("the hub refuses an older store it was not asked to migrate and a newer one, each with its way out", () => {
+  storeV20(file).close();
+  expect(() => openHubDb(file)).toThrow("schema 20); start tender hub serve or tender runner run of this version");
+  const newer = new Database(file);
+  newer.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
+  newer.close();
+  expect(() => openHubDb(file)).toThrow(`newer than this tender's schema ${SCHEMA.version}; use a tender version that reads schema ${SCHEMA.version + 1}`);
+});
+
+test("a missing, empty, current, newer, below-floor or foreign store is left alone", () => {
+  expect(migrateStore(file)).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
+  writeFileSync(file, "");
+  expect(migrateStore(file)).toBeUndefined();
+  expect(statSync(file).size).toBe(0);
+  storeV20(file).close();
+  for (const pragma of [`user_version = ${SCHEMA.version}`, `user_version = ${SCHEMA.version + 1}`, "user_version = 19", "application_id = 7"]) {
+    const db = new Database(file);
+    db.run(`PRAGMA ${pragma}`);
+    db.close();
+    const before = readFileSync(file);
+    expect(migrateStore(file)).toBeUndefined();
+    expect(readFileSync(file)).toEqual(before);
+  }
+  expect(readdirSync(root).filter((f) => f.endsWith(".bak"))).toEqual([]);
+});

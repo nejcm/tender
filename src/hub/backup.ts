@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HUB_BUSY_MS, isStore, SCHEMA, tx } from "../db";
+import { HUB_BUSY_MS, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { TASK_HEAD } from "./tasks";
 import { ID_GAP } from "../protocol";
 
@@ -39,11 +39,12 @@ const rmSidecars = (file: string) => {
 
 const rolledBack = new Error("rolled back");
 
-// Restore's own work on a staged copy, inside the caller's transaction: check it is a tender store at this version and append `hub.restored`; returns that event's id.
-function prepare(db: Database, from: string, live: { events: number; tasks: number }, now: number) {
+// Restore's own work on a staged copy, inside the caller's transaction: check it is a whole tender store, bring it to this version unless `asIs`, and append `hub.restored`; returns that event's id.
+function prepare(db: Database, from: string, live: { events: number; tasks: number }, now: number, asIs = false) {
   const ok = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
   if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
-  if (!isStore(db, SCHEMA, from)) throw new Error(`${from}: not a tender store: it is empty`);
+  if (!db.query("SELECT 1 FROM sqlite_master").get()) throw new Error(`${from}: not a tender store: it is empty`);
+  if (!asIs) upgrade(db, SCHEMA, from, "");
   try {
     const head = headOf(db);
     const marker = Math.max(head, live.events, now) + ID_GAP;
@@ -54,8 +55,8 @@ function prepare(db: Database, from: string, live: { events: number; tasks: numb
   }
 }
 
-/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. */
-export function backup(file: string, to = `${file}.bak`) {
+/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. With `asIs`, a store this version cannot migrate is copied too. */
+export function backup(file: string, to = `${file}.bak`, asIs = false) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
   // A directory of this run's own (mode 700) beside `to`: no one else reads the copy while it is written, nor shares its name.
   const dir = mkdtempSync(join(dirname(to), ".backup-"));
@@ -71,7 +72,7 @@ export function backup(file: string, to = `${file}.bak`) {
     const trial = new Database(tmp);
     try {
       trial.transaction(() => {
-        prepare(trial, file, { events: 0, tasks: 0 }, Date.now());
+        prepare(trial, file, { events: 0, tasks: 0 }, Date.now(), asIs);
         throw rolledBack;
       })();
     } catch (e) {
@@ -87,6 +88,33 @@ export function backup(file: string, to = `${file}.bak`) {
     db?.close();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The schema `migrateStore` would migrate the store `file` from; undefined when it is missing, empty, current, or a file `openDb` refuses. */
+export function migratesFrom(file: string) {
+  if (!existsSync(file)) return undefined;
+  const db = new Database(file, { readwrite: true, create: false });
+  try {
+    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
+    return upgradesFrom(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Backs an older store up to `<file>.v<schema>.bak`, then migrates it to this version's schema; undefined when `migratesFrom` finds nothing to migrate. The caller keeps every other process off the store. */
+export function migrateStore(file: string) {
+  const from = migratesFrom(file);
+  if (from === undefined) return undefined;
+  const copy = backup(file, `${file}.v${from}.bak`, true);
+  const db = new Database(file, { readwrite: true, create: false });
+  try {
+    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
+    tx(db, () => upgrade(db, SCHEMA, file));
+  } finally {
+    db.close();
+  }
+  return { from, to: SCHEMA.version, backup: copy };
 }
 
 /** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, and records the replaced store's newest task id, when it can still be read, so `propose` numbers past it, so no event id is given out twice and a feed cursor past the backup stays refused; returns that event's id. */

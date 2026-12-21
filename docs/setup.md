@@ -99,14 +99,18 @@ On Linux with a user manager `tender` starts the tmux server in its own scope (`
 
 ### Upgrading
 
-A runner runs the checkout it was started from, and its prompts, profile and sandbox files come from there, so merges to `main` change nothing until you move it. Keep it on a tag (`git checkout <tag>`, detached) in its own clone, apart from the clone you develop in. The store is not migrated between versions while tender is alpha. To move it:
+A runner runs the checkout it was started from, and its prompts, profile and sandbox files come from there, so merges to `main` change nothing until you move it. Keep it on a tag (`git checkout <tag>`, detached) in its own clone, apart from the clone you develop in. The first `runner run` or `hub serve` of the new tag [migrates the store](config.md#cli), after copying it to `<store>.v<schema>.bak`. To move it:
 
 1. `git fetch --tags`, then read `git log <current>..<tag>` for config or store changes.
 2. `bun tender.ts hub backup` (writes `<store>.bak`; `bun scripts/service.ts backup` installs an hourly timer for it).
 3. `systemctl --user stop tender-run`; sessions end, and clones stay.
 4. `git checkout <tag>` and `bun install`.
 5. `bun tender.ts runner doctor`.
-6. `systemctl --user start tender-run`.
+6. `systemctl --user start tender-run`; when the store's schema changed, its log names the copy. If the start is refused, the log says why and the store is as it was.
+
+After a migration from schema 20, 21 or 22, a ticket's open task has no author until the hub next reads that ticket from its tracker, so a runner with [`accept.from: "owner"`](config.md#runner) passes over it until then.
+
+To go back: stop it, `git checkout <old tag>`, `bun install`, `bun tender.ts hub restore <store>.v<schema>.bak`, start it. Work since the upgrade is lost. A tag from before migrations refuses the migrated store with advice to delete it: restore the copy instead.
 
 Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event; see [Notifications](#notifications).
 
