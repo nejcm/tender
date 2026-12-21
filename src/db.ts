@@ -11,10 +11,33 @@ const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, reque
 // A failed or canceled task's round is over, so it no longer holds a review slot or reopens as a round; only a review, never a round, goes done.
 const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
+// Agents outside pools and live pools share one namespace, `RUNNER_NAMED` in src/hub/auth.ts; no index spans both tables.
+function refuseNameClashes(db: Database) {
+  const clashes = db
+    .query<{ who: string }, []>("SELECT group_concat(who, ' and ') AS who FROM (SELECT name, 'agent ' || name || ' (id ' || id || ')' AS who FROM identities WHERE kind = 'agent' AND pool_id IS NULL UNION ALL SELECT name, 'pool ' || name || ' (id ' || id || ')' FROM pools WHERE revoked_at IS NULL) GROUP BY lower(name) HAVING count(*) > 1 ORDER BY lower(name)")
+    .all();
+  if (clashes.length) throw new Error(`runner names must be unique in any case, but these clash: ${clashes.map((c) => c.who).join("; ")}; rename all but one of each in the store with sqlite3, or delete the store to start fresh`);
+}
+
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
   version: 23,
+  floor: 20,
+  // A released step never changes, even when `sql` does: existing stores have already run it.
+  migrations: [
+    (db) => {
+      refuseNameClashes(db);
+      db.run("CREATE UNIQUE INDEX identities_runner ON identities (lower(name)) WHERE kind = 'agent' AND pool_id IS NULL");
+      db.run("DROP INDEX pools_name");
+      db.run("CREATE UNIQUE INDEX pools_name ON pools (lower(name)) WHERE revoked_at IS NULL");
+    },
+    (db) => void db.run("ALTER TABLE identities ADD COLUMN accept TEXT"),
+    (db) => {
+      db.run("ALTER TABLE tasks ADD COLUMN author_tracker TEXT");
+      db.run("ALTER TABLE tasks ADD COLUMN author_id TEXT");
+    },
+  ],
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
     "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
@@ -42,21 +65,42 @@ export const SCHEMA: Schema = {
     "CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
   ],
 };
-/** A kind of tender database: `id` is its SQLite `application_id`, `version` its `user_version`. */
-export type Schema = { name: string; id: number; version: number; sql: string[] };
+/** A kind of tender database: `id` is its SQLite `application_id`, `version` its `user_version`; `migrations[i]` takes a store from version `floor + i` to the next. */
+export type Schema = { name: string; id: number; version: number; sql: string[]; floor?: number; migrations?: ((db: Database) => void)[] };
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
 const BUSY_MS = 250;
 // The hub must not drop a write: three times the longest lock wait measured with 50 writer processes on one file.
 export const HUB_BUSY_MS = 5000;
 
+const DELETE_HINT = "; delete it and its -wal and -shm to start fresh";
+
+// One statement, so one snapshot: a store another process creates meanwhile is seen empty or whole. `temp.` keeps a same-named table from answering.
+const header = (db: Database) =>
+  db.query<{ id: number; version: number; tables: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version, EXISTS (SELECT 1 FROM sqlite_master) AS tables").get()!;
+
+const notOurs = (file: string, schema: Schema, id: number, version: number, hint: string) => new Error(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
+
 /** Whether `db` is a `schema` store at its version; false for a still-empty file, and throws for any other. */
 export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file", hint = "") {
-  // One statement, so one snapshot: a store another process creates meanwhile is seen empty or whole. `temp.` keeps a same-named table from answering.
-  const { id, version, tables } = db.query<{ id: number; version: number; tables: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version, EXISTS (SELECT 1 FROM sqlite_master) AS tables").get()!;
+  const { id, version, tables } = header(db);
   if (id === schema.id && version === schema.version) return true;
   if (id === 0 && version === 0 && !tables) return false;
-  throw new Error(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
+  throw notOurs(file, schema, id, version, hint);
+}
+
+/** Inside the caller's transaction, brings a `schema` store at `floor` or later to its version and returns the version it was at; throws for any other file. */
+export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file") {
+  if (!db.inTransaction) throw new Error(`${file} upgraded outside a transaction`);
+  const { id, version } = header(db);
+  const { floor = schema.version, migrations = [] } = schema;
+  if (id !== schema.id || version < floor) throw notOurs(file, schema, id, version, DELETE_HINT);
+  if (version > schema.version) throw new Error(`${file} is a ${schema.name} at schema ${version}, newer than this tender's schema ${schema.version}; use a tender version that reads schema ${version}`);
+  migrations.slice(version - floor).forEach((migrate, i) => {
+    migrate(db);
+    db.run(`PRAGMA user_version = ${version + i + 1}`);
+  });
+  return version;
 }
 
 // Reading the schema or switching to WAL fails at once, without the busy timeout, while another process opens the same new file.
@@ -84,13 +128,12 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
   try {
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     // A file this tender did not make, or at another version, is refused before WAL mode rewrites its header.
-    const hint = "; delete it and its -wal and -shm to start fresh";
-    const ours = retryBusy(() => isStore(db, schema, file, hint));
+    const ours = retryBusy(() => isStore(db, schema, file, DELETE_HINT));
     retryBusy(() => walMode(db));
     if (ours) return db;
     // IMMEDIATE: a second process creating the same new file waits, then finds it made.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
-    db.transaction(() => create(db, schema, file, hint)).immediate();
+    db.transaction(() => create(db, schema, file, DELETE_HINT)).immediate();
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     return db;
   } catch (e) {
