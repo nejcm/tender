@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { append, tx } from "../db";
-import { ALL, createIdentity, type Grant, hash, HubError, issue, NAME, narrowed, ownerNamed } from "./auth";
+import { ALL, createIdentity, type Grant, hash, HubError, issue, NAME, narrowed, ownerNamed, runnerNameFree } from "./auth";
 import { scoped } from "./presence";
 import { fence, LEASE, ORPHAN_GRACE } from "./tasks";
 
@@ -26,7 +26,8 @@ export function newPool(db: Database, at: number, name: string, owner: string | 
   if (!Number.isSafeInteger(max) || max < 1) throw new HubError("bad_request", 400, "max must be 1 or more");
   return tx(db, () => {
     const ownerId = ownerNamed(db, owner);
-    if (db.query("SELECT 1 FROM pools WHERE name = ? AND revoked_at IS NULL").get(name)) throw new HubError("pool_exists", 409, `pool ${name} exists; revoke it first`);
+    if (db.query("SELECT 1 FROM pools WHERE lower(name) = lower(?) AND revoked_at IS NULL").get(name)) throw new HubError("pool_exists", 409, `pool ${name} exists; revoke it first`);
+    runnerNameFree(db, name);
     const secret = `tdp_${randomBytes(24).toString("base64url")}`;
     const id = Number(db.run("INSERT INTO pools (name, owner_id, secret_hash, scopes, max_instances, created_at) VALUES (?, ?, ?, ?, ?, ?)", [name, ownerId, hash(secret), JSON.stringify(narrowed(g) ?? ALL), max, at]).lastInsertRowid);
     append(db, { at, actorId: ownerId, kind: "pool.created", subjectType: "pool", subjectId: id, payload: { name, max, ...g } });

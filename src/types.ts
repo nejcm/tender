@@ -173,6 +173,8 @@ export interface Config {
   hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
   runner?: true;
+  /** `runner.accept`, set only when it narrows what this runner takes: `routedOnly` takes only tickets routed to it, `from: "owner"` only tickets its owner wrote, and either takes no intake work. */
+  accept?: { routedOnly?: true; from?: "owner" };
   agentAuth?: Partial<Record<AgentName, string>>;
   /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };
@@ -200,6 +202,8 @@ export interface Ticket {
   repo?: string;
   /** 1 (urgent) to 4 (low); undefined = no priority, started last. */
   priority?: number;
+  /** The immutable tracker user id of who created it, in the form `hub link` stores; unset when unknown. */
+  authorId?: string;
   /** Who it is assigned to when that is not the tender user; unset when unassigned or assigned to it. */
   otherAssignee?: string;
   /** The hub holds the task Ready to merge (`ready_head`); `toReview` moves the ticket back from that status. */
@@ -264,8 +268,8 @@ export interface Tracker {
   markerTickets?(target: Target, marker: string): Promise<{ url: string; body: string; own: boolean }[]>;
   /** Reopens a closed ticket (to its tracker's todo state) and removes the ready label. */
   reopen?(t: Ticket): Promise<void>;
-  /** The ticket's current title, body, labels and whether it is open, read fresh. */
-  view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean }>;
+  /** The ticket's current title, body, labels, whether it is open and its creator (`Ticket.authorId`), read fresh. */
+  view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean; authorId?: string }>;
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
   blockers?(t: Ticket): Promise<string[]>;
   addLabels?(t: Ticket, labels: string[]): Promise<void>;

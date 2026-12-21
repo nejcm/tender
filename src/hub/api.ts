@@ -27,10 +27,10 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, type RunEvent, runs } from "./runs";
 import { inbox, status } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
+import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -119,6 +119,15 @@ const authIn = (v: unknown, at: number) => {
       return [agent, { source, status }];
     }),
   ) as Record<string, AuthState>;
+};
+// Strict, so a runner never believes the hub narrows what it takes by a key the hub does not know.
+const acceptIn = (b: Body): Accept | null => {
+  if (b.accept === undefined) return null;
+  const a = obj(b.accept, "accept");
+  for (const k of Object.keys(a)) if (k !== "routed_only" && k !== "from") throw bad(`accept.${k}: not an accept key; the keys are routed_only and from`);
+  if (a.routed_only !== undefined && typeof a.routed_only !== "boolean") throw bad("accept.routed_only must be true or false");
+  if (a.from !== undefined && a.from !== "anyone" && a.from !== "owner") throw bad('accept.from must be "anyone" or "owner"');
+  return a.routed_only || a.from === "owner" ? { ...(a.routed_only === true && { routed_only: true as const }), ...(a.from === "owner" && { from: "owner" as const }) } : null;
 };
 const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
@@ -518,6 +527,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (open >= cap) throw new Limited(60, `${open} open claims; report or release one first`);
     return cap - open;
   };
+  // A direct claim carries no `accept`, so it follows the one the runner's last claim-next or renew stored.
+  const storedFrom = (c: Ctx) => (JSON.parse(db.query<{ accept: string | null }, [number]>("SELECT accept FROM identities WHERE id = ?").get(c.caller.identityId)?.accept ?? "null") as Accept | null)?.from;
+  // Only a runner's own token says what it accepts: an interactive token takes reserved work only (a session token never reaches these routes).
+  const accepts = (c: Ctx, a: Accept | null) => {
+    if (c.caller.kind !== "human" && c.caller.scopes.claim !== "reserved" && !c.caller.bound) db.run("UPDATE identities SET accept = ? WHERE id = ?", [a && JSON.stringify(a), c.caller.identityId]);
+  };
   // Read inside the write: a poll or webhook may change the task's labels at any time.
   const covered = (c: Ctx) => {
     if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
@@ -620,11 +635,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const states = c.query.get("state")?.split(",") ?? null;
         const unknown = states?.find((x) => !(STATES as readonly string[]).includes(x));
         if (unknown !== undefined) throw bad(`state ${JSON.stringify(unknown)} is not one of ${STATES.join(", ")}`);
+        const reservedOnly = c.caller.scopes.claim === "reserved";
+        const worker = c.caller.kind !== "human" && !reservedOnly;
+        const who = whoIs(db, c.caller.identityId);
         const rows = db
-          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number, string]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR ${IN_SCOPE("?12", "?13")}))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+          .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number, string, number, string | null, string | null]>(
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR (${IN_SCOPE("?12", "?13")} AND (NOT ?16 OR ${ROUTED("?17", "?18")}))))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, c.caller.scopes.claim === "reserved" ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, labels ? JSON.stringify(labels) : null, open === null ? 0 : 1, INTAKE_KIND);
+          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, reservedOnly ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, labels ? JSON.stringify(labels) : null, open === null ? 0 : 1, INTAKE_KIND, worker ? 1 : 0, who?.name ?? null, who?.pool ?? null);
         return { tasks: rows.map(wire) };
       },
     },
@@ -711,7 +729,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId), declared);
+          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId, false, storedFrom(c) === "owner"), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -737,6 +755,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
         if (c.body.intake !== undefined && typeof c.body.intake !== "boolean") throw bad("intake must be true or false");
+        const accept = acceptIn(c.body);
+        accepts(c, accept);
         const { kinds: scoped, labels } = c.caller.scopes;
         const asked = kinds as string[] | undefined;
         const limits = new Map<string, number>();
@@ -748,7 +768,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const full = [...limits].filter(([, n]) => n === 0).map(([k]) => k);
         const reviewFull = list(c.body, "review_full");
         if (reviewFull.some((r) => typeof r !== "string")) throw bad("review_full must be an array of strings");
-        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, pace, ticketHold, tokenId: c.caller.tokenId };
+        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, fromOwner: accept?.from === "owner", pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c, r));
@@ -777,6 +797,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body);
+        const accept = acceptIn(c.body);
+        accepts(c, accept);
         if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth, c.at));
         const leases = holds.map((h) => {
           try {

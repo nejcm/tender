@@ -28,7 +28,7 @@ export function parseJira(r: Record<string, any>, at: string, check: Check) {
   return s;
 }
 
-export const JIRA_FIELDS = ["summary", "description", "labels", "status", "assignee", "priority", "updated"];
+export const JIRA_FIELDS = ["summary", "description", "labels", "status", "assignee", "priority", "updated", "creator"];
 const LIST_PAGES = 10;
 // JQL takes the window relative to now on the hub's clock, so the look-back also covers skew against Jira's.
 const OVERLAP = 5 * 60_000;
@@ -93,7 +93,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   const ticket = async (i: any): Promise<Ticket> => {
     const f = i.fields ?? {};
     const labels: string[] = Array.isArray(f.labels) ? f.labels.map(String) : [];
-    const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: ticketRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()] };
+    const t: Ticket = { id: i.key, ref: i.key, externalId: i.key, title: String(f.summary ?? ""), body: String(f.description ?? ""), url: url(i.key), labels, repo: ticketRepo(labels, f.description), priority: PRIORITY[String(f.priority?.name).toLowerCase()], authorId: nonEmpty(f.creator?.accountId) ? f.creator.accountId : undefined };
     if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
     return t;
   };
@@ -207,8 +207,8 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       await move(t.ref, l.todo);
     },
     async view(t) {
-      const i = await api("GET", `${issue(t.ref)}?fields=summary,description,labels,status`);
-      return { title: String(i.fields?.summary ?? ""), body: String(i.fields?.description ?? ""), labels: (i.fields?.labels ?? []).map(String), open: !isDone(i) };
+      const i = await api("GET", `${issue(t.ref)}?fields=summary,description,labels,status,creator`);
+      return { title: String(i.fields?.summary ?? ""), body: String(i.fields?.description ?? ""), labels: (i.fields?.labels ?? []).map(String), open: !isDone(i), authorId: nonEmpty(i.fields?.creator?.accountId) ? i.fields.creator.accountId : undefined };
     },
     // On the blocked issue, a Blocks link names its blocker as the inward issue.
     async blockers(t) {

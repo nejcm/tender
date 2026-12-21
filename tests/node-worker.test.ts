@@ -2002,6 +2002,36 @@ test("an idle runner's tick still calls the hub, as its heartbeat", async () => 
   expect([h.renews(), h.heartbeats()]).toEqual([0, 2]);
 });
 
+test("runner.accept rides on every claim-next and renew a runner sends, heartbeat and waitFor included, from with routedOnly, and the hub stores it", async () => {
+  const h = setup();
+  h.db.run(`UPDATE tasks SET labels = '["runner:a"]' WHERE id = 1`);
+  const a = h.node("a", false, { runner: { accept: { routedOnly: true } } });
+  const sent: [string, Record<string, unknown>][] = [];
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/v1/renew" || path === "/v1/claim-next") sent.push([path, await r.clone().json()]);
+    return real(r);
+  }) as typeof fetch;
+  await a.w.tick();
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  h.step(LEASE);
+  await a.w.tick();
+  await a.w.waitFor("T-9", "claude");
+  expect(h.state()).toBe("working");
+  expect(new Set(sent.map(([p, b]) => `${p} ${(b.holds as unknown[] | undefined)?.length ?? "-"}`))).toEqual(new Set(["/v1/renew 0", "/v1/claim-next -", "/v1/renew 1"]));
+  for (const [, b] of sent) expect(b.accept).toEqual({ routed_only: true });
+  const stored = (name: string) => h.db.query<{ accept: string | null }, [string]>("SELECT accept FROM identities WHERE name = ?").get(name)!.accept;
+  expect(stored("a")).toBe('{"routed_only":true}');
+  const b = h.node("b");
+  await b.w.tick();
+  expect(stored("b")).toBeNull();
+  const c = h.node("c", false, { runner: { accept: { routedOnly: true, from: "owner" } } });
+  await c.w.tick();
+  expect(stored("c")).toBe('{"routed_only":true,"from":"owner"}');
+});
+
 test("a renew goes out on its own schedule while the tick's App token refresh hangs", async () => {
   const h = setup();
   const a = h.node("a");

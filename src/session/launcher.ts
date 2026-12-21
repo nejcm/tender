@@ -293,8 +293,8 @@ export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
 export const INTAKE_OWNER = ".tender-attempt";
 /** Whether the intake root is a real dir or absent: no attempt is made, counted or swept through a symlink. */
 export const intakeRootOk = (cfg: Config) => lstatSync(intakeRoot(cfg), { throwIfNoEntry: false })?.isDirectory() ?? true;
-/** Whether this runner takes intake work: not with an agent source whose login the hub holds, which serves no judge (judge and intake tasks are claimed alike). */
-export const takesIntake = (cfg: Config) => !AGENT_NAMES.some((n) => authSource(cfg, n).broker);
+/** Whether this runner takes intake work: not with `runner.accept`, as intake runs and judge tasks are unrouted and have no human author, nor with an agent source whose login the hub holds, which serves no judge (judge and intake tasks are claimed alike). */
+export const takesIntake = (cfg: Config) => !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker);
 /** Intake runs in flight on this host, each holding one of its `maxConcurrent` slots. */
 export const intakeRuns = (cfg: Config) => {
   if (!takesIntake(cfg)) return 0;

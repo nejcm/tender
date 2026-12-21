@@ -57,7 +57,7 @@ export function projectRepo(claims: ProjectClaim[], team: string, p: { id: strin
 const labelNames = (c: any): string[] => (c?.nodes ?? []).map((x: any) => (x.parent?.name ? `${x.parent.name}:${x.name}` : x.name));
 
 const LIST_PAGES = 10;
-const FIELDS = "id identifier title description url priority updatedAt trashed state { name type } team { key } labels { nodes { name parent { name } } } project { id name } assignee { id name }";
+const FIELDS = "id identifier title description url priority updatedAt trashed state { name type } team { key } labels { nodes { name parent { name } } } project { id name } assignee { id name } creator { id }";
 export const LINEAR_CHANGED = `query($f: IssueFilter, $after: String) { issues(filter: $f, first: 100, after: $after, includeArchived: true, sort: [{ updatedAt: { order: Ascending } }]) { nodes { ${FIELDS} } pageInfo { hasNextPage endCursor } } }`;
 export const LINEAR_COMMENTS = `query($f: CommentFilter, $after: String) { comments(filter: $f, first: 100, after: $after) { nodes { id body createdAt user { id email } issue { identifier } } pageInfo { hasNextPage endCursor } } }`;
 // A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
@@ -68,7 +68,7 @@ const isOpen = (i: any) => !i.trashed && !["completed", "canceled", "duplicate"]
 export function linearTicket(i: any): Ticket {
   const labels = labelNames(i.labels);
   const priority = [1, 2, 3, 4].includes(i.priority) ? i.priority : undefined;
-  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: ticketRepo(labels, i.description), priority };
+  return { id: i.identifier, ref: i.id, externalId: i.identifier, title: i.title ?? "", body: i.description ?? "", url: i.url ?? "", labels, repo: ticketRepo(labels, i.description), priority, authorId: i.creator?.id ?? undefined };
 }
 
 async function graphql(io: Io, query: string, variables: object, mutate = false): Promise<any> {
@@ -259,9 +259,9 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       await move(t.ref, l.todo);
     },
     async view(t) {
-      const i = (await gql(`query($id: String!) { issue(id: $id) { title description trashed state { type } labels { nodes { name parent { name } } } } }`, { id: t.ref })).issue;
+      const i = (await gql(`query($id: String!) { issue(id: $id) { title description trashed state { type } labels { nodes { name parent { name } } } creator { id } } }`, { id: t.ref })).issue;
       if (!i) throw new Error(`linear issue ${t.id} not found`);
-      return { title: String(i.title ?? ""), body: String(i.description ?? ""), labels: labelNames(i.labels), open: isOpen(i) };
+      return { title: String(i.title ?? ""), body: String(i.description ?? ""), labels: labelNames(i.labels), open: isOpen(i), authorId: i.creator?.id ?? undefined };
     },
     // By state type, not this source's done names, so a blocker in another team counts too.
     async blockers(t) {

@@ -84,6 +84,7 @@ test("keyWarnings warns when the judge's api-key reaches a none repo's unboxed j
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } } }), new Map())).toEqual([]);
   expect(keyWarnings(config({ repos, hub: { ...hub, judge: { ...hub.judge, agent: "claude" } }, runner: { auth: { claude: "api-key" } } }), new Map())).toEqual(['WARN claude api-key: the judge\'s calls for sandbox "none" repos (acme/web, acme/api, acme/docs) see the real key']);
   expect(keyWarnings({ ...judged, agentAuth: { codex: "hub" } }, new Map())).toEqual([]);
+  expect(keyWarnings({ ...judged, accept: { routedOnly: true } }, new Map())).toEqual([]);
 });
 
 test("keyWarnings goes by a remote hub's judge when this config has no hub.judge, and by its own when it has one", () => {

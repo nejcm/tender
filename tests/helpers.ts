@@ -155,7 +155,7 @@ export const config = (over: object = {}): Config => parseConfig(raw(over), TEND
 export const web = (c: Config) => c.repos["acme/web"]!;
 export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`, ref: String(n), title: `Fix thing ${n}`, body: "body; rm -rf ~ $(whoami)", url: `https://x/${n}`, repo });
 
-export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; markerTickets?: Record<string, { url: string; body: string; own: boolean }[]>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]>; recent?: Awaited<ReturnType<NonNullable<Tracker["listRecent"]>>> }) {
+export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; markerTickets?: Record<string, { url: string; body: string; own: boolean }[]>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean; authorId?: string }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]>; recent?: Awaited<ReturnType<NonNullable<Tracker["listRecent"]>>> }) {
   const calls: string[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
@@ -200,7 +200,7 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
     findMarker: async (_target, m) => s.markers?.[m],
     markerTickets: async (_target, m) => s.markerTickets?.[m] ?? (s.markers?.[m] ? [{ url: s.markers[m]!, body: m, own: true }] : []),
     reopen: async (t) => void calls.push(`reopen ${t.id}`),
-    view: async (t) => ({ title: `Ticket ${t.id}`, body: "body", labels: [], open: true, ...s.views?.[t.id] }),
+    view: async (t) => ({ title: `Ticket ${t.id}`, body: "body", labels: [], open: true, authorId: t.authorId, ...s.views?.[t.id] }),
     blockers: async (t) => {
       asked.push(t.id);
       const b = s.blocked?.[`${t.repo}#${t.id}`] ?? s.blocked?.[t.id] ?? [];
@@ -384,7 +384,8 @@ export const PLANE = "https://plane.acme.test";
 export const PLANE_PID = "00000000-0000-4000-8000-0000000000aa";
 export const PLANE_BOT = "00000000-0000-4000-8000-0000000000b0";
 const planeUuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-export type PlaneItem = { seq: number; name?: string; description_html?: string; labels?: string[]; assignees?: string[]; state?: string; priority?: string; updated_at?: string; project?: string; blockedBy?: number[] };
+export const PLANE_AUTHOR = "00000000-0000-4000-8000-0000000000c1";
+export type PlaneItem = { seq: number; creator?: string; name?: string; description_html?: string; labels?: string[]; assignees?: string[]; state?: string; priority?: string; updated_at?: string; project?: string; blockedBy?: number[] };
 export type PlaneNote = { id: string; comment_html: string; created_at: string; actor: string };
 const PLANE_STATES = [["Backlog", "backlog"], ["Todo", "unstarted"], ["In Progress", "started"], ["In Review", "started"], ["Ready to merge", "started"], ["Done", "completed"], ["Cancelled", "cancelled"]].map(([name, group], i) => ({ id: `st-${i}`, name: name!, group: group! }));
 
@@ -409,6 +410,7 @@ export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]
     labels: (i.labels ?? ["agent"]).map((n) => (expand.includes("labels") ? { id: labels.get(n) ?? n, name: n } : (labels.get(n) ?? n))),
     assignees: (i.assignees ?? []).map((a) => (expand.includes("assignees") ? user(a) : a)),
     project: expand.includes("project") ? { id: i.project ?? PLANE_PID, identifier: i.project ? "OPS" : "ENG" } : (i.project ?? PLANE_PID),
+    created_by: i.creator ?? PLANE_AUTHOR,
   });
   const page = (all: object[], q: URLSearchParams) => {
     const per = Number(q.get("per_page") ?? 1000);
@@ -471,7 +473,8 @@ export const CU_TEAM = "9012345";
 export const CU_SPACE = "90123456";
 export const CU_LIST = "901234567";
 export const CU_BOT = 81000001;
-export type ClickUpTask = { n: number; custom?: string | null; name?: string; markdown?: string; tags?: string[]; assignees?: number[]; status?: string; priority?: number | null; updated?: number; space?: string; list?: string; parent?: number; dependsOn?: number[]; waitedOnBy?: number[] };
+export const CU_AUTHOR = 81000002;
+export type ClickUpTask = { n: number; creator?: number; custom?: string | null; name?: string; markdown?: string; tags?: string[]; assignees?: number[]; status?: string; priority?: number | null; updated?: number; space?: string; list?: string; parent?: number; dependsOn?: number[]; waitedOnBy?: number[] };
 export type ClickUpNote = { id: string; text: string; date: number; user: number };
 const CU_STATUSES = [["to do", "open"], ["in progress", "custom"], ["in review", "custom"], ["ready to merge", "custom"], ["complete", "closed"], ["canceled", "done"], ["shipped", "done"]].map(([status, type], i) => ({ id: `p-${i}`, status: status!, type: type!, orderindex: i }));
 const cuId = (n: number) => `86a${n.toString(36)}`;
@@ -496,6 +499,7 @@ export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUp
     date_updated: String(t.updated ?? 1764324000000),
     tags: (t.tags ?? ["agent"]).map((name) => ({ name, tag_fg: "#fff", tag_bg: "#000" })),
     assignees: (t.assignees ?? []).map(user),
+    creator: { ...user(t.creator ?? CU_AUTHOR), color: "#000", email: "", profilePicture: null },
     priority: t.priority ? { id: String(t.priority), priority: ["", "urgent", "high", "normal", "low"][t.priority], color: "#f00", orderindex: String(t.priority) } : null,
     url: `https://app.clickup.com/t/${cuId(t.n)}`,
     list: { id: t.list ?? CU_LIST },
@@ -599,7 +603,9 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   const taskOf = (ext: string) => findTask(db, `github:${ext}`);
   const proposed = (t: Ticket) => {
     known.set(extOf(t), t);
-    return taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+    const task = taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+    if (t.authorId) db.run("UPDATE tasks SET author_tracker = 'github', author_id = ? WHERE id = ? AND author_id IS NULL", [t.authorId, task.id]);
+    return task;
   };
   // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then exited.
   const earlier = async (t: Ticket, bodies: string[] = []) => {

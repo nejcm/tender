@@ -440,6 +440,27 @@ test("linear adapter: a permanently deleted issue throws Kept, keyed by ticket, 
   });
 });
 
+test("linear adapter: a ticket's creator is its user id on a poll and a view, and none for an integration's issue", async () => {
+  const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
+  const nodes = [{ ...issue("ENG-1", named("agent"), "repo: acme/web", null), creator: { id: "user-al" } }, { ...issue("ENG-2", named("agent"), "repo: acme/web", null), creator: null }];
+  const queries: string[] = [];
+  const { io } = fakeIo();
+  io.fetch = (async (_url: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    queries.push(query);
+    if (query.includes("viewer")) return Response.json({ data: { viewer: { id: "user-me" } } });
+    if (query.includes("issue(id: $id)")) return Response.json({ data: { issue: nodes.find((n) => n.id === variables.id) } });
+    return Response.json({ data: { issues: { nodes } } });
+  }) as any;
+  const tr = linear(l, io);
+  await withLinearKey(async () => {
+    const { tickets } = await tr.changes!();
+    expect(tickets.map((t) => t.authorId)).toEqual(["user-al", undefined]);
+    expect(await Promise.all(tickets.map(async (t) => (await tr.view(t)).authorId))).toEqual(["user-al", undefined]);
+  });
+  expect(queries.filter((q) => q.includes("creator { id }"))).toHaveLength(3);
+});
+
 test("linear adapter: a ticket assigned to another user carries their name; unassigned or the viewer's does not; the viewer is read once", async () => {
   const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   const nodes = [{ ...issue("ENG-1", named("agent"), null, null), assignee: null }, { ...issue("ENG-2", named("agent"), null, null), assignee: { id: "user-me", name: "Me" } }, { ...issue("ENG-3", named("agent"), null, null), assignee: { id: "user-al", name: "Alice" } }];

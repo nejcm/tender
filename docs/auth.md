@@ -12,6 +12,7 @@ tender does not provide inference and calls no undocumented endpoint: each sessi
 - **Antigravity `login`.** Each session gets a copy of the refresh token and refreshes it itself, so a long-lived credential sits in the session. Prefer `api-key` where your terms or threat model do not allow that.
 - **Cloud runners.** A VM or pod you control is still your machine, but provider terms may restrict remote, shared or resold use. Do not clone one subscription credential across a cloud fleet to offer hosted agents to others when your provider forbids it; use API keys.
 - **External input.** Tickets, PR feedback and messages reach your agent, and only owners and allowlisted authors count as instructions. That is your agent doing your work, not another person using your subscription; keep it that way.
+- **A runner others route to.** On a shared hub anyone may route a ticket to your runner, so it spends your logins on their work. `"accept": {"from": "owner"}` in its `runner` section keeps it to tickets you created, filed by tracker intake or by you (a hub task another member puts on your ticket does not count): `tender hub link <you> <tracker> <user> owner` (or `allowlisted`) decides which tracker user is you, so link your tracker login first ([Routing tickets to a runner](deploying.md#routing-tickets-to-a-runner)).
 
 ## API keys
 

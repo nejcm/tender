@@ -22,7 +22,7 @@ const T0 = Date.UTC(2026, 10, 28, 10);
 const iso = (min: number) => new Date(T0 + min * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
 
 // Shaped like the `--jq` output of `gh api --paginate repos/<repo>/issues` and `.../issues/comments`.
-type Issue = { number: number; title: string; body: string; html_url: string; state: "open" | "closed"; updated_at: string; labels: string[]; assignees: string[] };
+type Issue = { number: number; title: string; body: string; html_url: string; state: "open" | "closed"; updated_at: string; labels: string[]; assignees: string[]; user_id?: number };
 type Comment = { id: number; body: string; created_at: string; updated_at: string; issue_url: string; user: string };
 const issue = (n: number, o: Partial<Issue> = {}): Issue => ({ number: n, title: `Fix ${n}`, body: "It breaks.", html_url: `https://github.com/acme/web/issues/${n}`, state: "open", updated_at: iso(0), labels: ["agent"], assignees: [], ...o });
 const note = (id: number, n: number, body: string, min: number): Comment => ({ id, body, created_at: iso(min), updated_at: iso(min), issue_url: `https://api.github.com/repos/acme/web/issues/${n}`, user: "nejc" });
@@ -33,10 +33,8 @@ function world(issues: Issue[], comments: Comment[] = [], blockedBy: Record<stri
   const lines = (xs: { updated_at: string }[], since?: string) => ({ out: xs.filter((x) => !since || x.updated_at >= since).map((x) => JSON.stringify(x)).join("\n") });
   const fake = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
-    if (a[1] === "issue" && a[2] === "view" && a[7] === "title,body,labels,state,issueType") {
-      const i = issues.find((x) => String(x.number) === a[3])!;
-      return { out: JSON.stringify({ title: i.title, body: i.body, labels: i.labels.map((name) => ({ name })), state: i.state.toUpperCase() }) };
-    }
+    const one = a[1] === "api" && /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2] ?? "")?.[1];
+    if (one) return { out: JSON.stringify(issues.find((x) => String(x.number) === one)) };
     if (a[1] === "issue" && a[2] === "view") {
       const nodes = blockedBy[a[3]!];
       return nodes === null ? { code: 1, err: "gh: API rate limit exceeded" } : { out: JSON.stringify({ blockedBy: { nodes: nodes ?? [], totalCount: nodes?.length ?? 0 } }) };
@@ -128,6 +126,43 @@ test("only a task's own ticket sets its labels and priority; a priority without 
   tx(db, () => apply(db, T0, w, { tickets: [seen(1, { priority: 1, url: "https://github.com/acme/web/issues/1" })], comments: [] }, () => {}));
   expect(findTask(db, `T-${id}`)).toMatchObject({ labels: '["agent"]', priority: 1 });
   expect(db.query("SELECT url FROM external_refs WHERE external_id = 'acme/web#1'").get()).toEqual({ url: "https://github.com/acme/web/issues/1" });
+});
+
+test("a task's author is its own ticket's creator, as hub link stores the id: set on create, filled later while none is stored, never moved; another linked ticket's never counts", () => {
+  const { db, agent } = hub();
+  const author = (id: number) => db.query("SELECT author_tracker, author_id FROM tasks WHERE id = ?").get(id);
+  const seen = (system: string, externalId: string, authorId?: string) => ({ id: externalId, ref: externalId, repo: "acme/web", externalId, title: "t", body: "", url: "", state: "ready" as const, authorId });
+  const jira = { adapter: "jira", system: "jira" };
+  tx(db, () => apply(db, T0, jira, { tickets: [seen("jira", "ENG-1", "557058:F00D-cafe"), seen("jira", "ENG-2")], comments: [] }, () => {}));
+  expect(author(findTask(db, "jira:ENG-1")!.id)).toEqual({ author_tracker: "jira", author_id: "557058:f00d-cafe" });
+  expect(author(findTask(db, "jira:ENG-2")!.id)).toEqual({ author_tracker: null, author_id: null });
+  tx(db, () => apply(db, T0, jira, { tickets: [seen("jira", "ENG-1", "someone-else"), seen("jira", "ENG-2", "557058:abc")], comments: [] }, () => {}));
+  expect(author(findTask(db, "jira:ENG-1")!.id)).toEqual({ author_tracker: "jira", author_id: "557058:f00d-cafe" });
+  expect(author(findTask(db, "jira:ENG-2")!.id)).toEqual({ author_tracker: "jira", author_id: "557058:abc" });
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "linked", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  linkRef(db, T0, agent, id, { system: "github", externalId: "acme/web#2", kind: "ticket" });
+  const gh = { adapter: "github", system: "github" };
+  tx(db, () => apply(db, T0, gh, { tickets: [seen("github", "acme/web#2", "7002")], comments: [] }, () => {}));
+  expect(author(id)).toEqual({ author_tracker: null, author_id: null });
+  tx(db, () => apply(db, T0, gh, { tickets: [seen("github", "acme/web#1", "7001")], comments: [] }, () => {}));
+  expect(author(id)).toEqual({ author_tracker: "github", author_id: "7001" });
+});
+
+test("the blocker pass fills the author of a ticket proposed over the API from its view, as hub link stores the id, while none is stored; a view naming none leaves both columns empty", async () => {
+  const { db, agent } = hub();
+  const { io } = world([issue(1, { user_id: 7001 }), issue(2, { user_id: 7002 }), issue(3)]);
+  const route = refRouter(config(), io);
+  const as = claimer(db, route);
+  const ids = await Promise.all([1, 2, 3].map(async (n) => Number((await as.call("/v1/tasks/propose", { repo: "acme/web", title: `Fix ${n}`, ticket: `#${n}` })).body.task.id.slice(2))));
+  db.run("UPDATE tasks SET author_tracker = 'linear', author_id = '9' WHERE id = ?", [ids[1]!]);
+  await readBlockers(db, () => T0, route, () => {});
+  const author = (id: number) => db.query("SELECT author_tracker, author_id FROM tasks WHERE id = ?").get(id);
+  expect(ids.map(author)).toEqual([{ author_tracker: "github", author_id: "7001" }, { author_tracker: "linear", author_id: "9" }, { author_tracker: null, author_id: null }]);
+  const jira = { id: "ENG-3", ref: "ENG-3", externalId: "ENG-3", title: "", body: "", url: "" };
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix ENG-3", refs: [{ system: "jira", externalId: "ENG-3", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  await readBlockers(db, () => T0, () => ({ tracker: fakeTracker({ views: { "ENG-3": { authorId: "557058:MiXed-Id" } } }).tr, ticket: jira }), () => {});
+  expect(author(id)).toEqual({ author_tracker: "jira", author_id: "557058:mixed-id" });
 });
 
 test("a task proposed with a ticket takes its own ticket's title and URL once intake lists it; another linked ticket's never does", () => {
@@ -765,9 +800,9 @@ test("intake: a finding yields one task with dedupe_key rule:key however often t
       { state: "open", dedupe_key: "acme/web:errs:a", ref: "acme/web#101", role: "origin", by: "web" },
       { state: "blocked", dedupe_key: "acme/web:errs:b", ref: "acme/web#102", role: "origin", by: "web" },
     ]);
-    // A human hands the shadow ticket over: the poll opens its task and creates no other.
+    // A human hands the shadow ticket over: the poll opens its task and creates no other; both tasks' labels are read too.
     const { w } = world([issue(101), issue(102)]);
-    expect(await tick(db, w)).toBe(1);
+    expect(await tick(db, w)).toBe(3);
     expect(tasks(db).map((t) => t.state)).toEqual(["open", "open"]);
     expect(kinds(db)).toEqual(["task.created", "task.created", "task.blocked", "task.reopened"]);
   } finally {
@@ -1154,4 +1189,58 @@ test("a blocker read that clears a task wakes the hub's waiting pulls", async ()
   } finally {
     stop();
   }
+});
+
+test("a ticket's label change counts as a change, so its poll wakes waiting pulls, and relabelling a parent re-routes its child, whose own ticket's labels are read and re-read, in the same read", async () => {
+  const { db, owner } = hub();
+  createIdentity(db, T0, "human", "bob");
+  createIdentity(db, T0, "agent", "alice-1", owner);
+  const api = hubApi(db, () => T0);
+  const bob1 = redeem(db, T0, newAgent(db, T0, "bob-1", "bob")).token;
+  const twelve = issue(12, { labels: ["agent", "runner:alice-1"] });
+  const thirteen = issue(13, { labels: ["bug"] });
+  const { w } = world([twelve, thirteen]);
+  expect(await tick(db, w)).toBe(1);
+  const parent = findTask(db, "github:acme/web#12")!.id;
+  const child = propose(db, T0, owner, { repo: "acme/web", title: "Child", parentId: parent, refs: [{ system: "github", externalId: "acme/web#13", kind: "ticket" }] }).task.id;
+  expect([await tick(db, w, 1.5), findTask(db, `T-${child}`)!.labels]).toEqual([1, '["bug"]']);
+  Object.assign(thirteen, { labels: ["bug", "p1"], updated_at: iso(1.7) });
+  expect([await tick(db, w, 1.8), findTask(db, `T-${child}`)!.labels]).toEqual([1, '["bug","p1"]']);
+  const pull = api.fetch(new Request("http://hub/v1/claim-next?wait=25", { method: "POST", headers: { authorization: `Bearer ${bob1}`, "idempotency-key": "k" }, body: JSON.stringify({ max: 2 }) }));
+  await Bun.sleep(10);
+  Object.assign(twelve, { title: "Fix 12 now", updated_at: iso(2) });
+  expect(await tick(db, w, 2)).toBe(0);
+  Object.assign(twelve, { labels: ["agent", "Runner:Bob-1"], updated_at: iso(3) });
+  const started = Date.now();
+  const changed = await tick(db, w, 3);
+  expect(changed).toBe(1);
+  if (changed) api.notify();
+  const got = (await (await pull).json()) as { grants: { task: { id: string; labels: string[] } }[] };
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect(got.grants.map((g) => [g.task.id, g.task.labels])).toEqual([
+    [`T-${parent}`, ["agent", "Runner:Bob-1"]],
+    [`T-${child}`, ["bug", "p1"]],
+  ]);
+});
+
+test("a plugin ticket whose labels are not all strings leaves its labels unread, so claim-next still grants it and the ticket behind it", async () => {
+  const { db } = hub();
+  const api = hubApi(db, () => T0);
+  const token = redeem(db, T0, newAgent(db, T0, "box", "nejc")).token;
+  const w = { adapter: "acme", system: "acme" };
+  const seen = (n: number, labels: unknown) => ({ id: `a-${n}`, ref: `${n}`, repo: "acme/web", externalId: `A-${n}`, title: `Fix ${n}`, body: "", url: "", state: "ready" as const, labels: labels as string[] });
+  const logs: string[] = [];
+  tx(db, () => apply(db, T0, w, { tickets: [seen(1, ["agent", 5]), seen(2, ["agent", "runner:box"])], comments: [] }, (m) => logs.push(m)));
+  expect(logs).toEqual(["acme: A-1's labels left unread: not a list of labels"]);
+  expect([findTask(db, "acme:A-1")!.labels, findTask(db, "acme:A-2")!.labels]).toEqual([null, '["agent","runner:box"]']);
+  tx(db, () => apply(db, T0, w, { tickets: [seen(2, ["agent", { name: "runner:x" }])], comments: [] }, () => {}));
+  expect(findTask(db, "acme:A-2")!.labels).toBe('["agent","runner:box"]');
+  const pull = async (k: string) => {
+    const r = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": k }, body: JSON.stringify({ max: 1 }) }));
+    return [r.status, ((await r.json()) as { grants: { task: { id: string } }[] }).grants.map((g) => g.task.id)];
+  };
+  expect([await pull("k1"), await pull("k2")]).toEqual([[200, ["T-1"]], [200, ["T-2"]]]);
+  logs.length = 0;
+  tx(db, () => apply(db, T0, { ...w, stateLabels: ["in-progress"] }, { tickets: [{ ...seen(2, ["agent", 5]), state: "closed" as const }], comments: [] }, (m) => logs.push(m)));
+  expect(logs).toEqual(["acme: A-2's labels left unread: not a list of labels"]);
 });

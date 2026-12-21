@@ -27,7 +27,7 @@ const T0 = Date.UTC(2026, 10, 28, 10);
 const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path: "/src/web" }, { name: "acme/api", path: "/src/api" }], hub: { sources: [src({ name: "jira", tracker: "jira", site: SITE, project: "ENG", ...over })] } }).sources[0] as JiraSource;
 
 // Shaped like Jira Cloud REST v2 answers; the fake ignores JQL, which the tests read from `reqs`.
-type Issue = { key: string; description?: string; labels?: string[]; status?: string; assignee?: string; updated?: string; links?: object[] };
+type Issue = { key: string; creator?: string; description?: string; labels?: string[]; status?: string; assignee?: string; updated?: string; links?: object[] };
 type Note = { id: string; body: string; created: string; author?: { accountId: string; displayName: string } };
 const STATUSES = ["To Do", "In Progress", "In Review", "Done", "Won't Do"];
 const status = (name: string) => ({ name, statusCategory: { key: ["Done", "Won't Do"].includes(name) ? "done" : name === "To Do" ? "new" : "indeterminate" } });
@@ -38,7 +38,7 @@ function world(issues: Issue[], notes: Record<string, Note[]> = {}) {
   const state = { down: false };
   const bean = (i: Issue) => ({
     key: i.key,
-    fields: { summary: `Fix ${i.key}`, description: i.description ?? "repo: acme/web", labels: i.labels ?? ["agent"], status: status(i.status ?? "To Do"), assignee: i.assignee ? { accountId: i.assignee, displayName: i.assignee } : null, priority: { name: "Medium" }, updated: i.updated ?? "2026-11-28T10:00:00.000+0000", issuelinks: i.links ?? [] },
+    fields: { summary: `Fix ${i.key}`, description: i.description ?? "repo: acme/web", labels: i.labels ?? ["agent"], status: status(i.status ?? "To Do"), assignee: i.assignee ? { accountId: i.assignee, displayName: i.assignee } : null, priority: { name: "Medium" }, ...(i.creator && { creator: { accountId: i.creator, displayName: "Nejc" } }), reporter: { accountId: "557058:reporter", displayName: "Rep" }, updated: i.updated ?? "2026-11-28T10:00:00.000+0000", issuelinks: i.links ?? [] },
   });
   io.fetch = (async (url: string, init: any) => {
     const path = url.replace(`${SITE}/rest/api/2/`, "");
@@ -95,6 +95,17 @@ test("jira changes: delegated by the ready label or the bot assignee; needs-huma
   const { tickets } = await jira(source(), w.io, ["acme/web"]).changes!();
   expect(tickets.map((t) => [t.id, t.state, t.otherAssignee])).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-3", "ready", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "alice"]]);
   expect(tickets[0]).toMatchObject({ ref: "ENG-1", externalId: "ENG-1", url: `${SITE}/browse/ENG-1`, repo: "acme/web", priority: 3 });
+});
+
+test("jira reads a ticket's creator by accountId on a poll and a view, and none when Jira names none", async () => {
+  const w = world([{ key: "ENG-1", creator: "557058:f00d-Cafe" }, { key: "ENG-2" }]);
+  const tr = jira(source(), w.io, ["acme/web"]);
+  expect((await tr.changes!()).tickets.map((t) => t.authorId)).toEqual(["557058:f00d-Cafe", undefined]);
+  expect(w.reqs.find((r) => r.path === "search/jql")!.body.fields).toContain("creator");
+  const view = (key: string) => tr.view({ id: key, ref: key, title: "", body: "", url: "" });
+  expect((await view("ENG-1")).authorId).toBe("557058:f00d-Cafe");
+  expect(w.reqs.at(-1)!.path).toBe("issue/ENG-1?fields=summary,description,labels,status,creator");
+  expect((await view("ENG-2")).authorId).toBeUndefined();
 });
 
 test("jira claim assigns the bot, moves along the workflow and comments; a missing transition throws", async () => {

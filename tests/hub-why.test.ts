@@ -2,11 +2,12 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, type Grant, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { authenticate, type Grant, issue, join, linkExternal, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { adapterIdentity } from "../src/hub/intake";
 import { enqueue, type Route } from "../src/hub/outbox";
 import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
 import { enroll, GONE, newPool } from "../src/hub/pools";
-import { untasked } from "../src/hub/why";
+import { type Reason, untasked } from "../src/hub/why";
 import { INTAKE_KIND, PLANNER } from "../src/protocol";
 import type { Tracker } from "../src/types";
 import { fakeTracker, ticket } from "./helpers";
@@ -338,4 +339,102 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   h.task("Plan", { kind: PLANNER });
   h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 5");
   expect((await h.why("T-5")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
+});
+
+test("a routed-only runner shows routed_only for unrouted work and intake runs, none for work routed to it, until a renew sends no accept", async () => {
+  const h = setup();
+  const bob = h.agent("bob-1");
+  h.task("Unrouted");
+  h.task("To bob", { labels: ["runner:bob-1"] });
+  expect((await h.call(bob, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } })).status).toBe(200);
+  expect((await h.why("T-1")).runners.find((r: { name: string }) => r.name === "bob-1").reasons).toEqual([{ code: "routed_only", text: "this runner takes only tickets routed to it (runner.accept.routedOnly), and T-1 is not" }]);
+  expect(h.runnerCodes(await h.why("T-1"))).toEqual([]);
+  expect(h.runnerCodes(await h.why("T-2"), "bob-1")).toEqual([]);
+  h.task("Judge", { kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" });
+  expect(h.runnerCodes(await h.why("T-3"), "bob-1")).toEqual(["routed_only"]);
+  await h.call(bob, "POST", "/v1/renew", { holds: [] });
+  expect(h.runnerCodes(await h.why("T-1"), "bob-1")).toEqual([]);
+  h.agent("dev", { interactive: true });
+  h.db.run(`UPDATE identities SET accept = '{"routed_only":true}' WHERE name = 'dev'`);
+  h.task("Mine", { reservedFor: 1 });
+  expect(h.runnerCodes(await h.why("T-4"), "dev")).toEqual([]);
+});
+
+test("a from-owner runner shows not_owner for a task not by its owner, naming its author, that it is not linked, who filed it or that it has none, through a child's parent, until a hub link or a renew with no accept", async () => {
+  const h = setup();
+  ownerToken(h.db, T0, "bob");
+  const bob = h.agent("bob-1", {}, "bob");
+  const intake = adapterIdentity(h.db, T0, "intake");
+  linkExternal(h.db, T0, 1, h.db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'bob'").get()!.id, "github", "404", "allowlisted");
+  const byTicket = (title: string, n: number, author: string, over: object = {}, by?: number) => {
+    const id = h.task(title, { refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }], ...over });
+    h.db.run("UPDATE tasks SET author_tracker = 'github', author_id = ?, created_by = ifnull(?, created_by) WHERE id = ?", [author, by ?? null, id]);
+    return id;
+  };
+  h.task("Mine");
+  byTicket("Unlinked", 2, "202");
+  byTicket("Bob's", 3, "404", { kind: PLANNER }, intake);
+  h.task("Child", { parentId: 3 });
+  byTicket("Bob's, filed by nejc", 5, "404");
+  propose(h.db, T0, intake, { repo: "acme/web", title: "Judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" });
+  expect((await h.call(h.runner, "POST", "/v1/renew", { holds: [], accept: { from: "owner" } })).status).toBe(200);
+  const reasons = async (ref: string) => (await h.why(ref)).runners.find((r: { name: string }) => r.name === "claude").reasons;
+  const said = "claude takes only nejc's tickets (runner.accept.from); ";
+  expect(await reasons("T-1")).toEqual([]);
+  expect(await reasons("T-2")).toEqual([{ code: "not_owner", text: `${said}its author github:202 is not linked as owner or allowlisted (hub link)` }]);
+  expect(await reasons("T-3")).toEqual([{ code: "not_owner", text: `${said}this one is bob's` }]);
+  expect(await reasons("T-4")).toEqual([{ code: "not_owner", text: `${said}this one is bob's (through T-3)` }]);
+  expect(await reasons("T-5")).toEqual([{ code: "not_owner", text: `${said}nejc filed this one, not its ticket's author github:404` }]);
+  expect(await reasons("T-6")).toContainEqual({ code: "not_owner", text: `${said}it has no author` });
+  expect(h.runnerCodes(await h.why("T-2"), "bob-1")).toEqual([]);
+  expect((await h.call(bob, "POST", "/v1/renew", { holds: [], accept: { from: "owner" } })).status).toBe(200);
+  expect(h.runnerCodes(await h.why("T-4"), "bob-1")).toEqual([]);
+  expect(h.runnerCodes(await h.why("T-5"), "bob-1")).toEqual(["not_owner"]);
+  expect(h.codes(await h.why("T-2"))).toContain("no_runner");
+  linkExternal(h.db, T0, 1, 1, "github", "202", "owner");
+  expect(await reasons("T-2")).toEqual([]);
+  await h.call(h.runner, "POST", "/v1/renew", { holds: [] });
+  expect(await reasons("T-4")).toEqual([]);
+  h.agent("dev", { interactive: true });
+  h.db.run(`UPDATE identities SET accept = '{"from":"owner"}' WHERE name = 'dev'`);
+  byTicket("Bob's, reserved for nejc", 8, "404", { reservedFor: 1 }, intake);
+  expect(h.runnerCodes(await h.why("T-7"), "dev")).toEqual([]);
+});
+
+test("a routed task: routed_elsewhere for each runner it is not routed to, route_unknown when no runner: label names a runner, both through a child's parent", async () => {
+  const h = setup();
+  h.agent("bob-1");
+  enroll(h.db, T0, newPool(h.db, T0, "gpu", "nejc", { max: 1 }), "box-1");
+  const route = (w: { runners: { name: string; pool: string | null; reasons: Reason[] }[] }) => w.runners.map((r) => [r.name, r.pool, r.reasons.map((x) => `${x.code}: ${x.text}`)]);
+  h.task("Routed", { labels: ["Runner: Bob-1 "] });
+  expect(route(await h.why())).toEqual([
+    ["bob-1", null, []],
+    ["box-1", "gpu", ["routed_elsewhere: T-1 is routed to Bob-1"]],
+    ["claude", null, ["routed_elsewhere: T-1 is routed to Bob-1"]],
+  ]);
+  expect(h.codes(await h.why())).toEqual(["claimable"]);
+  expect(await h.claim(h.runner)).toBe("routed");
+  h.task("To the pool", { labels: ["runner:GPU"] });
+  expect(h.runnerCodes(await h.why("T-2"), "box-1")).toEqual([]);
+
+  h.task("Nobody", { labels: ["runner:alce"] });
+  expect((await h.why("T-3")).reasons).toEqual([
+    { code: "route_unknown", text: "runner:alce names no runner on this hub" },
+    { code: "no_runner", text: "no live runner token may claim T-3 in acme/web" },
+  ]);
+  await h.call(h.owner, "POST", "/v1/tasks/T-3/reserve");
+  expect(h.codes(await h.why("T-3"))).not.toContain("route_unknown");
+
+  h.task("Child", { parentId: 1 });
+  expect(h.runnerCodes(await h.why("T-4"))).toEqual(["routed_elsewhere"]);
+  expect((await h.why("T-4")).runners.find((r: { name: string }) => r.name === "claude").reasons[0].text).toBe("T-4 is routed to Bob-1 through T-1");
+  h.db.run("UPDATE tasks SET labels = '[\"runner:alce\"]' WHERE id = 1");
+  expect((await h.why("T-4")).reasons[0]).toEqual({ code: "route_unknown", text: "runner:alce names no runner on this hub (through T-1)" });
+
+  h.task("Instance or agent", { labels: ["runner:box-1", "runner:bob-1"] });
+  expect(h.runnerCodes(await h.why("T-5"), "box-1")).toEqual(["routed_elsewhere"]);
+  expect(h.codes(await h.why("T-5"))).toEqual(["claimable"]);
+  h.agent("dev", { interactive: true });
+  h.task("Reserved", { labels: ["runner:bob-1"], reservedFor: 1 });
+  expect(h.runnerCodes(await h.why("T-6"), "dev")).toEqual([]);
 });

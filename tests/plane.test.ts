@@ -7,7 +7,7 @@ import { apply, poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
 import { plane, type PlaneSource, toHtml, toText } from "../src/trackers/plane";
-import { config, fakeIo, PLANE, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot } from "./helpers";
+import { config, fakeIo, PLANE, PLANE_AUTHOR, PLANE_BOT, type PlaneItem, type PlaneNote, planeWorld, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -64,7 +64,8 @@ test("plane changes: delegated by the ready label or the bot assignee; needs-hum
   const { tickets } = await plane(source(), w.io, ["acme/web"]).changes!();
   const by = (id: string) => tickets.find((t) => t.id === id)!;
   expect(["ENG-1", "ENG-2", "ENG-4", "ENG-5", "ENG-6", "ENG-8"].map((id) => [id, by(id).state, by(id).otherAssignee])).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "Nejc"], ["ENG-6", "open", undefined], ["ENG-8", "open", undefined]]);
-  expect(by("ENG-1")).toMatchObject({ ref: w.uuid(1), externalId: "ENG-1", url: `${PLANE}/acme/browse/ENG-1/`, repo: "acme/web", priority: 3, title: "Fix 1", body: "repo: acme/web" });
+  expect(by("ENG-1")).toMatchObject({ ref: w.uuid(1), externalId: "ENG-1", url: `${PLANE}/acme/browse/ENG-1/`, repo: "acme/web", priority: 3, title: "Fix 1", body: "repo: acme/web", authorId: PLANE_AUTHOR });
+  expect((await plane(source(), w.io, ["acme/web"]).view(by("ENG-5"))).authorId).toBe(PLANE_AUTHOR);
   expect(by("ENG-8").priority).toBe(1);
   const missing = planeWorld([{ seq: 1 }]);
   await expect(plane(source({ inReview: "Code Review", done: ["Done", "Shipped"] }), missing.io).claim({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" })).rejects.toThrow('plane ENG: no state "Code Review", "Shipped"');
@@ -211,7 +212,7 @@ test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a re
   const created = { event: "issue", action: "created", webhook_id: "wh", workspace_id: "ws", data: { id: w.uuid(1), name: "stale" }, activity: { actor: { id: NEJC, display_name: "Nejc" } } };
   expect(await send(created, "d-0", "wrong")).toMatchObject({ status: 401, body: { error: "signature_invalid" } });
   expect((await send(created, "00000000-0000-4000-8000-000000000d01")).body).toEqual({ result: "applied", changed: 1 });
-  expect(findTask(db, "plane:ENG-1")).toMatchObject({ title: "Fix 1", state: "open" });
+  expect(findTask(db, "plane:ENG-1")).toMatchObject({ title: "Fix 1", state: "open", author_tracker: "plane", author_id: PLANE_AUTHOR });
 
   const comment = { event: "issue_comment", action: "created", webhook_id: "wh", workspace_id: "ws", data: { id: "c-1", issue: w.uuid(1), comment_html: "<p>Also the footer.</p>", created_at: "2026-11-28T10:05:00.000000Z", actor: NEJC, created_by: NEJC }, activity: { actor: { id: NEJC, display_name: "Nejc" } } };
   expect((await send(comment, "00000000-0000-4000-8000-000000000d02")).body).toEqual({ result: "applied", changed: 1 });

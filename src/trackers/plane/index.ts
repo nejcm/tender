@@ -48,6 +48,7 @@ const iso = (s: unknown) => {
   const t = Date.parse(String(s ?? ""));
   return Number.isNaN(t) ? "" : new Date(t).toISOString();
 };
+const creator = (i: any) => (typeof i.created_by === "string" ? i.created_by : undefined);
 // Plane's own answer for a work item that is deleted or archived; an unknown route answers "Page not found." instead.
 const gone = (e: Error) => /^plane 404: .*does not exist/.test(e.message);
 
@@ -147,7 +148,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
   const ticket = async (i: any): Promise<Ticket> => {
     const labels: string[] = (i.labels ?? []).map((x: any) => String(x?.name ?? x));
     const body = toText(i.description_html);
-    const t: Ticket = { id: key(i), ref: String(i.id), externalId: key(i), title: String(i.name ?? ""), body, url: url(key(i)), labels, repo: ticketRepo(labels, body), priority: PRIORITY[i.priority] };
+    const t: Ticket = { id: key(i), ref: String(i.id), externalId: key(i), title: String(i.name ?? ""), body, url: url(key(i)), labels, repo: ticketRepo(labels, body), priority: PRIORITY[i.priority], authorId: creator(i) };
     const assignees: any[] = i.assignees ?? [];
     if (assignees.length && !ids(i, "assignees").includes(await me())) t.otherAssignee = String(assignees[0]?.display_name || assignees[0]?.id || assignees[0]);
     return t;
@@ -266,7 +267,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     },
     async view(t) {
       const i = await item(t.ref);
-      return { title: String(i.name ?? ""), body: toText(i.description_html), labels: (i.labels ?? []).map((x: any) => String(x?.name ?? x)), open: isOpen(i) };
+      return { title: String(i.name ?? ""), body: toText(i.description_html), labels: (i.labels ?? []).map((x: any) => String(x?.name ?? x)), open: isOpen(i), authorId: creator(i) };
     },
     // By state group, so a blocker in another project counts too; a listed blocker that reads 404 may still be open, so it throws.
     async blockers(t) {

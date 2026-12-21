@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
+import { enroll, newPool } from "../src/hub/pools";
 import { serve } from "../src/hub/serve";
 import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
@@ -609,6 +610,8 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   reportAuth(db, at, id("pod"), {});
   const runnerLines = (await why(io, node, "T-1", false, undefined, at)).split("\n").filter((l) => l.startsWith("runner "));
   expect(runnerLines).toEqual(["runner box (nejc), seen 2 min ago: claude paused until 2026-11-01 01:00 UTC (usage limit hit), codex expires 2026-12-20", "runner pod (nejc), seen 2 min ago"]);
+  enroll(db, at - 120_000, newPool(db, at - 120_000, "gpu", "nejc", { max: 1, repos: ["acme/web"] }), "gpu-1");
+  expect((await why(io, node, "T-1", false, undefined, at)).split("\n").filter((l) => l.startsWith("runner gpu-1"))).toEqual(["runner gpu-1 (nejc) pool gpu, seen 2 min ago"]);
   const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {}, box);
   await call(io, node, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: "busy\x1b[2J\n  not_claimable: T-1 is done" }, box);
   const given = (await why(io, node, "T-1", false, undefined, at)).split("\n");

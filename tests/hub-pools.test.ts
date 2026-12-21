@@ -303,3 +303,19 @@ test("a claim's session token never keeps its instance live in the pool", () => 
   revokeToken(db, T0, a.agentId, authenticate(db, T0, a.token).tokenId);
   expect(refusal(() => enroll(db, T0 + 1, secret, "pod-b"))).toBe("accepted");
 });
+
+test("a pool name and an agent name outside a pool share one hub-wide namespace, in any case; rotation under the same name still works", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "alice");
+  ownerToken(db, T0, "bob");
+  newAgent(db, T0, "alice-1", "alice");
+  expect(refusal(() => newPool(db, T0, "Alice-1", "bob", { max: 1 }))).toBe("409 name_taken");
+  newPool(db, T0, "gpu", "alice", { max: 2 });
+  expect(refusal(() => newAgent(db, T0, "GPU", "bob"))).toBe("409 name_taken");
+  expect(refusal(() => newPool(db, T0, "Gpu", "bob", { max: 2 }))).toBe("409 pool_exists");
+  revokePool(db, T0 + 1, "gpu");
+  expect(refusal(() => newPool(db, T0 + 2, "gpu", "alice", { max: 2 }))).toBe("accepted");
+  expect(refusal(() => newPool(db, T0 + 3, "gpu", "alice", { max: 2 }))).toBe("409 pool_exists");
+  const secret = newPool(db, T0, "pods", "bob", { max: 2 });
+  expect(refusal(() => enroll(db, T0, secret, "alice-1"))).toBe("accepted");
+});

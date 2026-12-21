@@ -8,7 +8,7 @@ import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
 import { clickup, clickupAdapter, type ClickUpSource } from "../src/trackers/clickup";
 import { plainText } from "../src/trackers/shared";
-import { type ClickUpNote, type ClickUpTask, clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, src, useTempRoot } from "./helpers";
+import { type ClickUpNote, type ClickUpTask, clickupWorld, config, CU_AUTHOR, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, fakeIo, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -75,7 +75,8 @@ test("clickup changes: delegated by the ready tag or the bot assignee; needs-hum
   const { tickets } = await clickup(source(), w.io, ["acme/web"]).changes!();
   const by = (id: string) => tickets.find((t) => t.id === id)!;
   expect(tickets.map((t) => [t.id, t.state, t.otherAssignee]).sort()).toEqual([["ENG-1", "ready", undefined], ["ENG-2", "open", undefined], ["ENG-4", "ready", undefined], ["ENG-5", "open", "nejc"], ["ENG-6", "open", undefined], ["ENG-8", "open", undefined]]);
-  expect(by("ENG-1")).toMatchObject({ ref: w.id(1), externalId: "ENG-1", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-1`, repo: "acme/web", priority: undefined, title: "Fix 1", body: "repo: acme/web" });
+  expect(by("ENG-1")).toMatchObject({ ref: w.id(1), externalId: "ENG-1", url: `https://app.clickup.com/t/${CU_TEAM}/ENG-1`, repo: "acme/web", priority: undefined, title: "Fix 1", body: "repo: acme/web", authorId: String(CU_AUTHOR) });
+  expect((await clickup(source(), w.io, ["acme/web"]).view(by("ENG-5"))).authorId).toBe(String(CU_AUTHOR));
   expect(by("ENG-8").priority).toBe(1);
   const ids = clickupWorld([{ n: 1, custom: null }]);
   expect((await clickup(source({ prefix: undefined }), ids.io, ["acme/web"]).changes!()).tickets.map((t) => [t.id, t.url])).toEqual([[ids.id(1), `https://app.clickup.com/t/${ids.id(1)}`]]);
@@ -374,7 +375,7 @@ test("POST /v1/hooks/clickup verifies the raw body, reads the task fresh, dedupe
   expect(await send(created, "wrong")).toMatchObject({ status: 401, body: { error: "signature_invalid" } });
   expect((await send(created)).body).toEqual({ result: "applied", changed: 1 });
   expect((await send(created)).body).toEqual({ result: "replayed" });
-  expect(findTask(db, "clickup:ENG-1")).toMatchObject({ title: "Fix 1", state: "open" });
+  expect(findTask(db, "clickup:ENG-1")).toMatchObject({ title: "Fix 1", state: "open", author_tracker: "clickup", author_id: String(CU_AUTHOR) });
 
   const posted = (event: string, hid: string) => ({ event, task_id: w.id(1), webhook_id: WH, history_items: [item(hid, { field: "comment", after: "648893191", comment: { id: "648893191", parent: w.id(1), text_content: "Also the footer.\n", user: { id: NEJC, username: "nejc" }, date: String(AT + 5000) } })] });
   expect((await send(posted("taskCommentPosted", "2800002"))).body).toEqual({ result: "applied", changed: 1 });

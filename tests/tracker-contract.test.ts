@@ -39,6 +39,8 @@ type World = {
   cfg?: Config;
   sign?: (body: string, secret?: string) => Record<string, string>;
   writes: () => number;
+  // A plugin that reads no creator: its tickets have no author.
+  anonymous?: true;
 };
 
 const firstReady = async (w: World) => (await w.tr.changes!()).tickets.find((t) => t.state === "ready")!;
@@ -116,6 +118,13 @@ function trackerContract(name: string, make: () => World) {
     expect(w.writes()).toBeGreaterThan(start);
   });
 
+  test(`${name}: a ticket's creator is the same tracker user id in changes and in view`, async () => {
+    const w = make();
+    const t = await firstReady(w);
+    expect(t.authorId).toEqual(w.anonymous ? undefined : expect.any(String));
+    expect((await w.tr.view(t)).authorId).toBe(t.authorId);
+  });
+
   test(`${name}: linkPr and verifyWebhook hold their contract where present`, async () => {
     const w = make();
     const t = await firstReady(w);
@@ -140,7 +149,7 @@ function trackerContract(name: string, make: () => World) {
   });
 }
 
-const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web" });
+const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web", authorId: "u-1" });
 trackerContract("fakeTracker", () => {
   const { tr, calls, ready } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
   const changes = async () => ({ tickets: ready().map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), comments: [], cursor: "c" });
@@ -158,7 +167,10 @@ trackerContract("github", () => {
   const { io, cmds } = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/comments?")) return { out: "" };
-    if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login) })).join("\n") };
+    if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login), user_id: 7001 })).join("\n") };
+    const n = /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2] ?? "")?.[1];
+    const one = GH_ISSUES.find((i) => String(i.number) === n);
+    if (a[1] === "api" && one) return { out: JSON.stringify({ number: one.number, title: one.title, body: one.body, html_url: one.url, state: "open", labels: one.labels.map((x) => x.name), type: one.issueType?.name ?? null, user_id: 7001 }) };
     if (a[1] === "issue" && a[2] === "comment") {
       comments.push({ id: `IC_${comments.length + 1}`, author: { login: "tender-bot" }, authorAssociation: "OWNER", body: a.at(-1), createdAt: "2026-11-28T10:00:00Z", url: "u" });
       return { out: `https://github.com/acme/web/issues/${a[3]}#issuecomment-${comments.length}\n` };
@@ -170,7 +182,7 @@ trackerContract("github", () => {
 });
 
 // Shaped like Linear GraphQL answers.
-const LIN_NODE = (n: number) => ({ id: `uuid-${n}`, identifier: `ENG-${n}`, title: `Fix ${n}`, description: "repo: acme/web", url: `https://linear.app/acme/issue/ENG-${n}`, priority: 2, labels: { nodes: [{ name: "agent", parent: null }] }, project: null, assignee: null, updatedAt: `2026-11-28T10:0${n % 10}:00.000Z`, trashed: false, state: { name: "Todo", type: "unstarted" }, team: { key: "ENG" } });
+const LIN_NODE = (n: number) => ({ id: `uuid-${n}`, identifier: `ENG-${n}`, title: `Fix ${n}`, description: "repo: acme/web", url: `https://linear.app/acme/issue/ENG-${n}`, priority: 2, labels: { nodes: [{ name: "agent", parent: null }] }, project: null, assignee: null, creator: { id: "lin-user-7" }, updatedAt: `2026-11-28T10:0${n % 10}:00.000Z`, trashed: false, state: { name: "Todo", type: "unstarted" }, team: { key: "ENG" } });
 const LIN_STATES: Record<string, object> = { "ENG-12": { trashed: false, state: { name: "Todo", type: "unstarted" } }, "ENG-15": { trashed: false, state: { name: "Todo", type: "unstarted" } }, "ENG-13": { trashed: false, state: { name: "Done", type: "completed" } }, "ENG-14": { trashed: false, state: { name: "Canceled", type: "canceled" } } };
 trackerContract("linear", () => {
   const comments: object[] = [];
@@ -190,6 +202,7 @@ trackerContract("linear", () => {
     if (query.includes("comments(")) return data({ issue: { comments: { nodes: comments, pageInfo: { hasNextPage: false, endCursor: null } } } });
     if (query.includes("attachmentCreate")) return data({ attachmentCreate: { success: !!attachments.push(variables.i) } });
     if (query.includes("trashed state { name type }")) return data({ issue: LIN_STATES[variables.id] });
+    if (query.includes("issue(id: $id) { title description")) return data({ issue: [LIN_NODE(12), LIN_NODE(15)].find((i) => i.id === variables.id) });
     if (query.includes("workflowStates(")) return data({ workflowStates: { nodes: ["Todo", "In Progress", "In Review"].map((name, i) => ({ id: `st-${i}`, name, team: { id: "team-1" } })) } });
     if (query.includes("issueLabels(")) return data({ issueLabels: { nodes: [{ id: "lb-1", parent: null }] } });
     if (query.includes("issueUpdate(")) return data({ issueUpdate: { success: true } });
@@ -201,7 +214,7 @@ trackerContract("linear", () => {
 });
 
 // Shaped like Jira Cloud REST v2 answers.
-const JIRA_ISSUE = (n: number) => ({ id: String(10000 + n), key: `ENG-${n}`, fields: { summary: `Fix ${n}`, description: "repo: acme/web", labels: ["agent"], status: { name: "To Do", statusCategory: { key: "new" } }, assignee: null, priority: { name: "High" }, updated: `2026-11-28T10:0${n % 10}:00.000+0000` } });
+const JIRA_ISSUE = (n: number) => ({ id: String(10000 + n), key: `ENG-${n}`, fields: { summary: `Fix ${n}`, description: "repo: acme/web", labels: ["agent"], status: { name: "To Do", statusCategory: { key: "new" } }, assignee: null, priority: { name: "High" }, creator: { accountId: "557058:f00d-Cafe" }, updated: `2026-11-28T10:0${n % 10}:00.000+0000` } });
 const JIRA_STATUS: Record<string, object> = { "ENG-12": { name: "To Do", statusCategory: { key: "new" } }, "ENG-15": { name: "To Do", statusCategory: { key: "new" } }, "ENG-13": { name: "Done", statusCategory: { key: "done" } }, "ENG-14": { name: "Won't Do", statusCategory: { key: "done" } } };
 const jiraConfig = () => config({ hub: { sources: [src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "ENG" })] } });
 trackerContract("jira", () => {
@@ -224,6 +237,8 @@ trackerContract("jira", () => {
     const moving = /^issue\/([A-Z0-9-]+)\?fields=status&expand=transitions$/.exec(path)?.[1];
     if (init.method === "GET" && moving) return Response.json({ key: moving, fields: { status: JIRA_STATUS[moving] }, transitions: [{ id: "31", to: { name: "In Review" } }] });
     if ((init.method === "PUT" && /^issue\/[A-Z0-9-]+$/.test(path)) || (init.method === "POST" && path.endsWith("/transitions"))) return new Response(null, { status: 204 });
+    const viewed = /^issue\/ENG-(\d+)\?fields=summary,description,labels,status,creator$/.exec(path)?.[1];
+    if (init.method === "GET" && viewed) return Response.json(JIRA_ISSUE(Number(viewed)));
     const key = /^issue\/([A-Z0-9-]+)\?fields=status$/.exec(path)?.[1];
     if (init.method === "GET" && key) return Response.json({ key, fields: { status: JIRA_STATUS[key] } });
     return Response.json({ errorMessages: [`unexpected ${init.method} ${path}`] }, { status: 400 });
@@ -394,7 +409,7 @@ describe("files example plugin, loaded from beside a --config file", () => {
     let last = snap();
     let writes = 0;
     const tr = makeTracker(cfg.sources[0]!, fakeIo().io, ["acme/web"]);
-    return { tr, done: ["file-13", "acme/web"], canceled: ["file-14", "acme/web"], system: "files", cfg, writes: () => (snap() === last ? writes : ((last = snap()), ++writes)) };
+    return { tr, done: ["file-13", "acme/web"], canceled: ["file-14", "acme/web"], system: "files", cfg, anonymous: true, writes: () => (snap() === last ? writes : ((last = snap()), ++writes)) };
   });
   adapterContract("files", () => ({ system: "files", s: cfg.sources[0]!, externalId: "file-12", id: "file-12", url: `file://${tickets()}/12.json`, repo: "acme/web", label: "file-12", foreign: "acme/web#12" }));
 });

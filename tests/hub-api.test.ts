@@ -5,7 +5,7 @@ import { memoryDb, tx } from "../src/db";
 import { hub, MAX_HOLDS, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { ask, hold } from "../src/hub/asks";
 import { MAX_CHILDREN } from "../src/hub/planner";
-import { apply } from "../src/hub/intake";
+import { adapterIdentity, apply } from "../src/hub/intake";
 import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, type Scopes } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
@@ -457,6 +457,80 @@ test("claim-next grants no more of a repo than its limit (any case), and refuses
   for (const limits of [{ "acme/web": -1 }, { "Acme/Web": 0, "acme/web": 2 }, { "Acme/Web": 1, "acme/web": 1 }]) expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits })).status).toBe(400);
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 1 } })).body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual(["T-1", "T-4"]);
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 0 } })).body).toEqual({});
+});
+
+test("accept: claim-next and renew refuse a bad one, routed_only grants only routed work and is stored, sending none clears it, and a direct claim is not bound by it", async () => {
+  const h = setup();
+  const plain = propose(h.db, T0, 1, { repo: "acme/web", title: "plain", priority: 1 }).task.id;
+  const routed = propose(h.db, T0, 1, { repo: "acme/web", title: "routed", labels: ["runner:Claude"], priority: 2 }).task.id;
+  const stored = (name: string) => h.db.query<{ accept: string | null }, [string]>("SELECT accept FROM identities WHERE name = ?").get(name)!.accept;
+  for (const path of ["/v1/claim-next", "/v1/renew"])
+    for (const accept of [{ routed_only: "yes" }, { nope: 1 }, { from: "alice" }, { from: true }, true, []]) {
+      const r = await h.call(h.agent, "POST", path, { holds: [], accept });
+      expect([path, r.status, r.body.error]).toEqual([path, 400, "bad_request"]);
+    }
+  expect(stored("claude")).toBeNull();
+  const got = await h.call(h.agent, "POST", "/v1/claim-next", { max: 2, intake: true, accept: { routed_only: true } });
+  expect(got.body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual([`T-${routed}`]);
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { accept: { routed_only: true } })).status).toBe(204);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: false } });
+  expect(stored("claude")).toBeNull();
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [] });
+  expect(stored("claude")).toBeNull();
+  await h.call(h.owner, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect(stored("nejc")).toBeNull();
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect((await h.call(h.agent, "POST", `/v1/tasks/T-${plain}/claim`)).status).toBe(200);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [] });
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { accept: { routed_only: true } })).status).toBe(204);
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", {})).status).toBe(204);
+  expect(stored("claude")).toBeNull();
+  const laptop = join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
+  for (const path of ["/v1/renew", "/v1/claim-next"]) expect((await h.call(laptop, "POST", path, { holds: [], accept: { routed_only: true } })).status).toBeLessThan(300);
+  expect(stored("laptop")).toBeNull();
+});
+
+test("accept from owner: claim-next grants only the owner's tasks and stores it, a direct claim follows the stored value with 409 not_owner, and a renew with none lifts it", async () => {
+  const h = setup();
+  const foreign = propose(h.db, T0, 1, { repo: "acme/web", title: "foreign", priority: 1, refs: [{ system: "github", externalId: "acme/web#7", kind: "ticket" }] }).task.id;
+  h.db.run("UPDATE tasks SET author_tracker = 'github', author_id = '202' WHERE id = ?", [foreign]);
+  const mine = propose(h.db, T0, 1, { repo: "acme/web", title: "mine", priority: 2 }).task.id;
+  const stored = () => h.db.query<{ accept: string | null }, []>("SELECT accept FROM identities WHERE name = 'claude'").get()!.accept;
+  const got = await h.call(h.agent, "POST", "/v1/claim-next", { max: 2, intake: true, accept: { from: "owner" } });
+  expect(got.body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual([`T-${mine}`]);
+  expect(stored()).toBe('{"from":"owner"}');
+  const refused = await h.call(h.agent, "POST", `/v1/tasks/T-${foreign}/claim`);
+  expect([refused.status, refused.body.error, refused.body.message]).toEqual([409, "not_owner", `T-${foreign}: claude takes only nejc's tickets (runner.accept.from); its author github:202 is not linked as owner or allowlisted (hub link)`]);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true, from: "anyone" } });
+  expect(stored()).toBe('{"routed_only":true}');
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { from: "anyone" } });
+  expect(stored()).toBeNull();
+  expect((await h.call(h.agent, "POST", `/v1/tasks/T-${foreign}/claim`)).status).toBe(200);
+});
+
+test("accept from owner: a task another human files on the owner's ticket, by propose with a ticket or by linking a ref, is nobody's; the owner's and the hub's own are still taken, and an unrestricted runner takes the rest", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup((system, id) => (system === "github" && id.startsWith("acme/web#") ? { tracker: tr, ticket: ticket(Number(id.split("#")[1])) } : undefined));
+  linkExternal(h.db, T0, 1, 1, "github", "7001", "owner");
+  const bob = ownerToken(h.db, T0, "bob");
+  const bobs = join(h.db, T0, newAgent(h.db, T0, "bob-1", "bob")).token;
+  const id = (r: { body: { task: { id: string } } }) => r.body.task.id;
+  const proposed = id(await h.call(bob, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", body: "BOB'S INSTRUCTIONS", ticket: "#50" }));
+  const linked = id(await h.call(bobs, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "y", body: "BOB'S INSTRUCTIONS" }));
+  expect((await h.call(bobs, "POST", `/v1/tasks/${linked}/refs`, { system: "github", external_id: "acme/web#51", kind: "ticket" })).status).toBe(200);
+  const own = id(await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "mine", ticket: "#52" }));
+  const filed = propose(h.db, T0, adapterIdentity(h.db, T0, "github"), { repo: "acme/web", title: "filed", refs: [{ system: "github", externalId: "acme/web#53", kind: "ticket" }] }).task.id;
+  h.db.run("UPDATE tasks SET author_tracker = 'github', author_id = '7001', blocked = NULL, labels = '[]', priority = iif(created_by = 1, 3, 1)");
+  const ids = (r: { body: { grants: { task: { id: string } }[] } }) => r.body.grants.map((g) => g.task.id);
+  expect(ids(await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, accept: { from: "owner" } }))).toEqual([`T-${filed}`, own]);
+  const refused = await h.call(h.agent, "POST", `/v1/tasks/${linked}/claim`);
+  expect([refused.status, refused.body.error, refused.body.message]).toEqual([409, "not_owner", `${linked}: claude takes only nejc's tickets (runner.accept.from); bob filed this one, not its ticket's author github:7001`]);
+  const spare = join(h.db, T0, newAgent(h.db, T0, "spare", "nejc")).token;
+  expect(ids(await h.call(spare, "POST", "/v1/claim-next", { max: 4 }))).toEqual([proposed, linked]);
 });
 
 test("a token scoped to labels and kinds is never granted a task outside them: claim-next skips it, the claimable listing hides it, a claim or reserve is refused scope_denied", async () => {
@@ -1072,4 +1146,23 @@ test("a path through an sk- directory is proposed as sent; an sk- key in a title
   const r = await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: `rotate ${key}`, paths: ["src/sk-learn-pipeline-builder/index.ts"] });
   expect(r.status).toBe(200);
   expect(h.db.query("SELECT title, paths FROM tasks").get()).toEqual({ title: "rotate [redacted]", paths: '["src/sk-learn-pipeline-builder/index.ts"]' });
+});
+
+test("claimable=1 hides a task routed to another runner from a worker, not from a human or an interactive token, and keeps it listed once held or in review; its direct claim is 409 routed", async () => {
+  const h = setup();
+  const bob = join(h.db, T0, newAgent(h.db, T0, "bob-1")).token;
+  const routed = propose(h.db, T0, 1, { repo: "acme/web", title: "Routed", labels: ["runner:bob-1"] }).task.id;
+  const plain = propose(h.db, T0, 1, { repo: "acme/web", title: "Plain" }).task.id;
+  const listed = async (token: string, state = "open") => (await h.call(token, "GET", `/v1/tasks?state=${state}&claimable=1`)).body.tasks.map((t: { id: string }) => t.id);
+  expect(await listed(h.agent)).toEqual([`T-${plain}`]);
+  expect(await listed(bob)).toEqual([`T-${routed}`, `T-${plain}`]);
+  expect(await listed(h.owner)).toEqual([`T-${routed}`, `T-${plain}`]);
+  const laptop = join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
+  const mine = propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", labels: ["runner:bob-1"], reservedFor: 1 }).task.id;
+  expect(await listed(laptop)).toContain(`T-${mine}`);
+  expect(await h.call(h.agent, "POST", `/v1/tasks/T-${routed}/claim`)).toMatchObject({ status: 409, body: { error: "routed", message: `T-${routed} is routed to bob-1` } });
+  expect((await h.call(bob, "POST", `/v1/tasks/T-${routed}/claim`)).status).toBe(200);
+  expect(await listed(h.agent, "claimed")).toEqual([`T-${routed}`]);
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [routed]);
+  expect(await listed(h.agent, "in_review")).toEqual([`T-${routed}`]);
 });
