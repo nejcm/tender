@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config, Io, McpServer, OperatorIntakeRule, Profile, Repo, Share, Source } from "../types";
 import { parseIntake, reserved, SECRET } from "./repo-config";
-import { defaultProfile, loadProfile } from "./profile";
+import { defaultProfile, loadProfile, SKILL_NAME } from "./profile";
 import { AGENT_CLIS, AGENT_NAMES, AGENTS, authName, authSource, MODEL, type AgentName } from "../agents";
 import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers";
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
@@ -99,7 +99,7 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
 // Bash would not set these from a none session's launch script, or exporting them changes how that script runs.
@@ -255,6 +255,7 @@ export function parseConfig(raw: any, base: string): Config {
       maxInReview: v.maxInReview,
       autoMerge: v.autoMerge === undefined ? "off" : v.autoMerge,
       criticalPaths: v.criticalPaths === undefined ? [] : v.criticalPaths,
+      skills: v.skills === undefined ? [] : v.skills,
       feedbackAuthors: v.feedbackAuthors === undefined ? [] : v.feedbackAuthors,
       stallMinutes: or(v.stallMinutes, 30),
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
@@ -271,6 +272,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(r.maxInReview === undefined || posInt(r.maxInReview), `${at}.maxInReview: positive integer`);
     check(AUTO_MERGE.includes(r.autoMerge), `${at}.autoMerge: ${AUTO_MERGE.map((m) => `"${m}"`).join(" | ")}`);
     check(Array.isArray(r.criticalPaths) && r.criticalPaths.every(validGlob), `${at}.criticalPaths: array of non-empty glob strings (${GLOB_RULES})`);
+    check(Array.isArray(r.skills) && r.skills.every((s: unknown) => typeof s === "string" && SKILL_NAME.test(s)), `${at}.skills: array of skill names ([a-z0-9][a-z0-9:_-]{0,63})`);
     check(Array.isArray(r.feedbackAuthors) && r.feedbackAuthors.every(str), `${at}.feedbackAuthors: array of non-empty strings (comment author names, e.g. GitHub logins or emails)`);
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);

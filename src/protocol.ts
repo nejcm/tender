@@ -17,6 +17,7 @@ export type Finding = { key: string; title: string; body: string; facts: Record<
 export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
 /** The most bytes of request body the hub accepts. */
 export const MAX_REQUEST = 1 << 20;
+export const REQUEST_TOO_LARGE = `request body is over ${MAX_REQUEST} bytes; shorten the payload`;
 /** The most characters of JSON a `notes` artifact (the agent's hand-off file) may hold. */
 export const MAX_NOTES_ARTIFACT = 64 * 1024;
 /** The most characters of JSON any other artifact but `phases` may hold. */

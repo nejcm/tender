@@ -53,6 +53,31 @@ export function sessionProcess(pid = process.ppid): Proc | undefined {
   }
 }
 
+/** Ancestors from `pid` up to PID 1, with each process's start time; stops on an unreadable process or cycle. */
+export function ancestors(pid = process.ppid, readStat: (pid: number) => { ppid: number; start: string } = stat): Proc[] {
+  const out: Proc[] = [];
+  const seen = new Set<number>();
+  try {
+    while (pid > 0 && !seen.has(pid)) {
+      seen.add(pid);
+      const p = readStat(pid);
+      out.push({ pid, start: p.start });
+      if (pid === 1 || p.ppid <= 0) break;
+      pid = p.ppid;
+    }
+  } catch {}
+  return out;
+}
+
+/** Whether any ancestor up to PID 1 matches a live registered session in `db`. */
+export function inLiveSession(db: Database | undefined, procs?: Proc[]): boolean {
+  if (!db) return false;
+  const live = db.query<{ pid: number; proc_start: string }, []>("SELECT pid, proc_start FROM sessions WHERE dead_at IS NULL AND pid IS NOT NULL AND proc_start IS NOT NULL").all();
+  if (!live.length) return false;
+  const chain = procs ?? ancestors();
+  return live.some((s) => chain.some((p) => p.pid === s.pid && p.start === s.proc_start));
+}
+
 // The recorded start time tells a live session from a recycled pid.
 const alive = ({ pid, start }: Proc) => {
   try {

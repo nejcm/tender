@@ -50,7 +50,8 @@ const named = (db: Database, kind: Kind, name: string, ownerId: number | null) =
   db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ? AND ifnull(owner_id, 0) = ? AND name = ? AND pool_id IS NULL").get(kind, ownerId ?? 0, name)?.id;
 
 export function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL, attemptId: number | null = null) {
-  const token = `tdr_${randomBytes(32).toString("base64url")}`;
+  // Attempt-bound session tokens stay tdr_ so a runner holding a tdo_ owner token keeps its sessions writing.
+  const token = `${attemptId === null && identity(db, identityId)?.kind === "human" ? "tdo" : "tdr"}_${randomBytes(32).toString("base64url")}`;
   const row = db.run("INSERT INTO tokens (identity_id, hash, scopes, session_key, attempt_id, created_at, last_used_at, idle_expires_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [identityId, hash(token), JSON.stringify(scopes), sessionKey, attemptId, at, at, at + life.idle, at + life.ttl]);
   return { id: Number(row.lastInsertRowid), token };
 }

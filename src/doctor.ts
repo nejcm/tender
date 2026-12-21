@@ -7,6 +7,7 @@ import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus } from "./ui/hub";
+import { hasOwnerToken } from "./node/cli";
 import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
@@ -283,6 +284,8 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   const ro: Io = { ...io, dry: true, event: undefined };
   const quiet = { ...ro, log: () => {} };
   for (const w of feedbackWarnings(cfg)) say(w);
+  if (cfg.node && hasOwnerToken(cfg.node))
+    say(`WARN ${cfg.runner ? "runner.token" : "dev.token"} (${cfg.node.tokenFile}): holds a human owner token (tdo_…); live agent sessions cannot write directly with it — use \`tender agent new\` and \`tender join\` for a node token`);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
   else if (hub) hearHub(hub.logins);

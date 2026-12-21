@@ -7,7 +7,11 @@ import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revok
 import { serve } from "../src/hub/serve";
 import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
-import { call, feed, joinHub, task, tokenLock, why } from "../src/node/cli";
+import { asks, call, feed, joinHub, OWNER_TOKEN_REFUSAL, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
+import { sessionCommand } from "../src/node/session";
+import { worker } from "../src/node/worker";
+import { hubStatus, inbox, team } from "../src/ui/hub";
+import { REQUEST_TOO_LARGE } from "../src/protocol";
 import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
@@ -124,7 +128,7 @@ test("task park and unpark pause a task with no ticket for an owner's token, ls 
   expect(await run("ls", [])).toBe("T-1\topen paused\tacme/web\tNative");
   const agent = { hub: "http://hub.test", tokenFile: join(root, "agent.token") };
   writeFileSync(agent.tokenFile, `${redeem(db, Date.now(), newAgent(db, Date.now(), "vps", "nejc")).token}\n`);
-  for (const sub of ["park", "unpark"]) await expect(task(io, agent, sub, ["T-1"], {})).rejects.toThrow(`hub: forbidden: only a human can ${sub} a task; on the hub host, run \`tender hub owner-token <you>\``);
+  for (const sub of ["park", "unpark"]) await expect(task(io, agent, sub, ["T-1"], {})).rejects.toThrow(`hub: forbidden: only a human can ${sub} a task; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender task ${sub} 'T-1' --config <that file>\``);
   expect(await run("unpark", ["T-1"])).toEqual({ ok: true });
   expect(await run("ls", [])).toBe("T-1\topen\tacme/web\tNative");
 });
@@ -298,6 +302,8 @@ test("hub serve answers over a real socket and refuses an oversized body", async
     expect(JSON.parse(await task({ fetch }, node, "new", ["acme/web", "Over HTTP"], {})).task.id).toBe("T-1");
     expect(await task({ fetch }, node, "ls", [], {})).toBe("T-1\topen\tacme/web\tOver HTTP");
     expect((await fetch(`${s.url.origin}/v1/tasks/propose`, { method: "POST", body: "x".repeat(2 << 20) })).status).toBe(413);
+    const bare413 = { fetch: (async () => new Response(null, { status: 413 })) as unknown as typeof fetch };
+    await expect(call(bare413, node, "POST", "/v1/tasks/propose", {})).rejects.toThrow(`hub: 413: ${REQUEST_TOO_LARGE}`);
   } finally {
     await s.stop();
   }
@@ -659,3 +665,319 @@ test("hostWhy names a repo this host does not serve, its sessions against maxCon
   expect(hostWhy(cfg, wins([], false), "acme/web")[0]!.text).toContain("could not be listed");
   expect(hostWhy(cfg, Object.assign(wins([], false), { absent: true }), "acme/web")[0]).toEqual({ code: "sessions", text: "this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (cap 1)" });
 });
+
+test("call retries 429 and 503 with the same idempotency key up to 3 tries and 30s total wait, and formats retryAfter on errors", async () => {
+  const node = { hub: "http://hub.test", tokenFile: "", token: "t" };
+  const lim = (status: number, header?: string) =>
+    Response.json({ error: status === 429 ? "rate_limited" : "busy", message: status === 429 ? "slow down" : "busy" }, { status, headers: header === undefined ? {} : { "retry-after": header } });
+
+  const keys: (string | null)[] = [];
+  const waits: number[] = [];
+  const wait: Sleep = async (ms) => void waits.push(ms);
+  let replies: Response[] = [lim(429, "2"), Response.json({ ok: true })];
+  const io = {
+    fetch: (async (r: Request) => {
+      keys.push(r.headers.get("idempotency-key"));
+      return replies.shift()!;
+    }) as typeof fetch,
+  };
+  expect(await call(io, node, "POST", "/v1/tasks/propose", { title: "x" }, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: true });
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(waits).toEqual([2000]);
+
+  waits.length = 0;
+  replies = [lim(503, "1"), Response.json({ ok: 1 })];
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 1 });
+  expect(waits).toEqual([1000]);
+
+  waits.length = 0;
+  let calls = 0;
+  const zero = { fetch: (async (_r: Request) => (calls++, lim(429, "0"))) as typeof fetch };
+  const err0 = (await call(zero, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  expect(calls).toBe(3);
+  expect(waits).toEqual([0, 0]);
+  expect(err0.message).toEndWith(", retry in 0s");
+  expect(err0.retryAfter).toBe(0);
+
+  for (const secs of [40, 3600]) {
+    waits.length = 0;
+    calls = 0;
+    const big = { fetch: (async (_r: Request) => (calls++, lim(429, String(secs)))) as typeof fetch };
+    const err = (await call(big, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(err.message).toEndWith(`, retry in ${secs}s`);
+    expect(err.retryAfter).toBe(secs);
+  }
+
+  waits.length = 0;
+  replies = [lim(429, "15"), lim(429, "15"), Response.json({ ok: 2 })];
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 2 });
+  expect(waits).toEqual([15_000, 15_000]);
+
+  waits.length = 0;
+  replies = [lim(429, "20"), lim(429, "15")];
+  const overBudget = (await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  expect(waits).toEqual([20_000]);
+  expect(overBudget.message).toEndWith(", retry in 15s");
+  expect(overBudget.retryAfter).toBe(15);
+
+  for (const bad of [undefined, "not-a-number", "-5"]) {
+    waits.length = 0;
+    calls = 0;
+    const noHdr = { fetch: (async (_r: Request) => (calls++, lim(429, bad))) as typeof fetch };
+    const err = (await call(noHdr, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+    expect(err.message).not.toContain("retry in");
+    expect(err.retryAfter).toBeUndefined();
+  }
+
+  waits.length = 0;
+  calls = 0;
+  const noRetry = { fetch: (async (_r: Request) => (calls++, lim(429, "2"))) as typeof fetch };
+  const errNoRetry = (await call(noRetry, node, "GET", "/v1/tasks").catch((e) => e)) as Error & { retryAfter?: number };
+  expect(calls).toBe(1);
+  expect(errNoRetry.message).toEndWith(", retry in 2s");
+  expect(errNoRetry.retryAfter).toBe(2);
+
+  const ac = new AbortController();
+  calls = 0;
+  const aborted = { fetch: (async (_r: Request) => (calls++, lim(429, "5"))) as typeof fetch };
+  const cancelWait: Sleep = async (_ms, signal) => {
+    ac.abort(new Error("stopped"));
+    expect(signal).toBe(ac.signal);
+  };
+  await expect(call(aborted, node, "GET", "/v1/tasks", undefined, undefined, ac.signal, undefined, { retry: true, wait: cancelWait })).rejects.toThrow("stopped");
+  expect(calls).toBe(1);
+});
+
+test("sleep resolves at once on an already-aborted signal and removes its abort listener when the timer fires", async () => {
+  const already = new AbortController();
+  already.abort();
+  await sleep(60_000, already.signal);
+  const doneAc = new AbortController();
+  let removed = 0;
+  const origRemove = doneAc.signal.removeEventListener.bind(doneAc.signal);
+  doneAc.signal.removeEventListener = ((...args: Parameters<AbortSignal["removeEventListener"]>) => {
+    removed++;
+    return origRemove(...args);
+  }) as AbortSignal["removeEventListener"];
+  await sleep(1, doneAc.signal);
+  expect(removed).toBe(1);
+});
+
+test("interactive and session commands retry 429/503 while joinHub, why, status and team do not", async () => {
+  const { db, io, node } = setup();
+  const waited: number[] = [];
+  const wait: Sleep = async (ms) => void waited.push(ms);
+  const once429 = (next: typeof fetch) => {
+    let hit = false;
+    let count = 0;
+    const keys: (string | null)[] = [];
+    const wrapped = {
+      fetch: (async (r: Request) => {
+        count++;
+        keys.push(r.headers.get("idempotency-key"));
+        if (!hit) {
+          hit = true;
+          return Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "2" } });
+        }
+        return next(r);
+      }) as typeof fetch,
+    };
+    return { io: wrapped, count: () => count, keys };
+  };
+
+  const t = once429(io.fetch);
+  expect(JSON.parse(await task(t.io, node, "new", ["acme/web", "Retry task"], {}, undefined, wait))).toMatchObject({ result: "created", task: { id: "T-1" } });
+  expect(t.count()).toBe(2);
+  expect(t.keys[0]).toBe(t.keys[1]);
+
+  const m = once429(io.fetch);
+  expect(JSON.parse(await say(m.io, node, "T-1", "status", "ok", {}, wait))).toMatchObject({ message_id: 1 });
+  expect(m.count()).toBe(2);
+
+  const a = once429(io.fetch);
+  expect(await asks(a.io, node, undefined, [], wait)).toBe("");
+  expect(a.count()).toBe(2);
+
+  const th = once429(io.fetch);
+  const lines: string[] = [];
+  await thread(th.io, node, "T-1", (l) => lines.push(l), wait);
+  expect(lines).toHaveLength(1);
+  expect(th.count()).toBeGreaterThanOrEqual(3);
+
+  const f = once429(io.fetch);
+  await feed(f.io, node, 0, false, () => {}, undefined, wait);
+  expect(f.count()).toBeGreaterThanOrEqual(2);
+
+  const ib = once429(io.fetch);
+  await inbox(ib.io, node, 0, wait);
+  expect(ib.count()).toBe(2);
+
+  const artFile = join(root, "s.hubtoken");
+  writeFileSync(artFile, JSON.stringify({ hub: node.hub, task: "T-1", token: "tdr_session" }));
+  const art = once429((async (_r: Request) => Response.json({ artifact_id: 1 })) as typeof fetch);
+  expect(JSON.parse((await sessionCommand(art.io, artFile, ["artifact", "notes", '{"handoff":"x"}'], () => {}, wait))!)).toEqual({ artifact_id: 1 });
+  expect(art.count()).toBe(2);
+  expect(art.keys[0]).toBe(art.keys[1]);
+
+  const j = once429(io.fetch);
+  const code = newAgent(db, Date.now(), "no-retry");
+  await expect(joinHub(j.io, { ...node, tokenFile: join(root, "j.token") }, code)).rejects.toThrow("retry in 2s");
+  expect(j.count()).toBe(1);
+
+  const w = once429(io.fetch);
+  await expect(why(w.io, node, "T-1", false)).rejects.toThrow("retry in 2s");
+  expect(w.count()).toBe(1);
+
+  const st = once429(io.fetch);
+  expect(await hubStatus(st.io, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s" });
+  expect(st.count()).toBe(1);
+
+  const tmPaths: string[] = [];
+  const tmIo = { fetch: (async (r: Request) => (tmPaths.push(new URL(r.url).pathname), Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "2" } }))) as typeof fetch };
+  expect(await team(tmIo, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s" });
+  expect(tmPaths.filter((p) => p === "/v1/presence")).toHaveLength(1);
+
+  const wk = once429(io.fetch);
+  const ndb = nodeStore(join(root, "worker-retry.db"));
+  const wkLogs: string[] = [];
+  try {
+    const wkr = worker({ ...config({}), node }, { run: async () => ({ code: 0, out: "", err: "" }), dry: false, log: (m) => wkLogs.push(m), home: root, fetch: wk.io.fetch }, ndb);
+    expect(await wkr.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+    expect(wk.count()).toBe(1);
+    expect(wkLogs.join("\n")).toContain("retry in 2s");
+  } finally {
+    ndb.close();
+  }
+});
+
+test("in a live agent session on a remote hub, a tdo_ owner token refuses every hub write without calling fetch while reads still work", async () => {
+  const { db, io, node, run } = setup();
+  await run("new", ["acme/web", "Seed"]);
+  let calls = 0;
+  const counted = { fetch: ((r: Request) => (calls++, io.fetch(r))) as typeof fetch };
+  const inSession = { ...node, session: true };
+  const writes: (() => Promise<unknown>)[] = [
+    () => task(counted, inSession, "new", ["acme/web", "Blocked"], {}),
+    () => task(counted, inSession, "claim", ["T-1"], {}),
+    () => task(counted, inSession, "cancel", ["T-1"], {}),
+    () => task(counted, inSession, "reopen", ["T-1"], {}),
+    () => task(counted, inSession, "park", ["T-1"], {}),
+    () => task(counted, inSession, "unpark", ["T-1"], {}),
+    () => task(counted, inSession, "renew", ["T-1"], { "--attempt": "1", "--fence": "1" }),
+    () => task(counted, inSession, "report", ["T-1", "working"], { "--attempt": "1", "--fence": "1" }),
+    () => say(counted, inSession, "T-1", "status", "nope"),
+    () => asks(counted, inSession, "answer", ["1", "yes"]),
+    () => asks(counted, inSession, "release", ["1"]),
+  ];
+  for (const w of writes) await expect(w()).rejects.toThrow(OWNER_TOKEN_REFUSAL);
+  const ownerSessionFile = join(root, "owner.hubtoken");
+  writeFileSync(ownerSessionFile, JSON.stringify({ hub: node.hub, task: "T-1", token: readFileSync(node.tokenFile, "utf8").trim() }));
+  for (const argv of [
+    ["task", "status", "nope"],
+    ["task", "new", "acme/web", "Follow-up"],
+    ["msg", "finding", "nope"],
+    ["artifact", "notes", '{"handoff":"x"}'],
+  ])
+    await expect(sessionCommand(counted, ownerSessionFile, argv)).rejects.toThrow(OWNER_TOKEN_REFUSAL);
+  expect(calls).toBe(0);
+
+  expect(await task(counted, inSession, "ls", [], {})).toContain("T-1");
+  expect(await task(counted, inSession, "show", ["T-1"], {})).toContain('"id": "T-1"');
+  expect(await asks(counted, inSession, undefined, [])).toBe("");
+  await thread(counted, inSession, "T-1", () => {});
+  expect(JSON.parse((await sessionCommand(counted, ownerSessionFile, ["task", "show"]))!).task.id).toBe("T-1");
+  expect(await sessionCommand(counted, ownerSessionFile, ["asks"])).toBe("");
+  expect(calls).toBeGreaterThan(0);
+
+  const agentNode = { ...node, tokenFile: join(root, "agent.token"), session: true };
+  writeFileSync(agentNode.tokenFile, `${redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", { interactive: true })).token}\n`);
+  expect(JSON.parse(await task(io, agentNode, "new", ["acme/web", "Allowed"], { "--for": "me" })).result).toBe("created");
+  expect(JSON.parse(await say(io, { ...inSession, local: true }, "T-1", "status", "local ok")).message_id).toBeNumber();
+
+  const claimed = await run("claim", ["T-1"]);
+  const minted = await call(io, node, "POST", "/v1/tasks/T-1/session-token", { attempt_id: claimed.attempt_id, fence: claimed.fence });
+  expect(minted.token).toMatch(/^tdr_/);
+  const runnerSessionFile = join(root, "runner-owner.hubtoken");
+  writeFileSync(runnerSessionFile, JSON.stringify({ hub: node.hub, task: minted.task, token: minted.token }));
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["task", "status", "runner ok"]))!).message_id).toBeNumber();
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["msg", "finding", "runner finding"]))!).message_id).toBeNumber();
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["task", "new", "acme/web", "Follow-up"]))!).task.parent_id).toBe("T-1");
+  expect(JSON.parse((await sessionCommand(io, runnerSessionFile, ["artifact", "notes", '{"handoff":"ok"}']))!).artifact_id).toBeNumber();
+});
+
+test("CLI: inside a registered Claude session, a tdo_ token refuses every remote hub write (including through timeout/env) while reads, private/share, plain shells and tdr_ tokens work", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    const owner = ownerToken(db, Date.now(), "nejc");
+    const agent = redeem(db, Date.now(), newAgent(db, Date.now(), "laptop", "nejc", { interactive: true })).token;
+    const tokenFile = join(root, "node.token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const cfg = join(root, "tender.json");
+    writeFileSync(cfg, JSON.stringify({ host: "laptop", dev: { hub: s.url.origin, token: `file:${tokenFile}` } }));
+    const ws = join(root, ".tender/ws");
+    mkdirSync(ws, { recursive: true });
+    const ndb = nodeStore(join(ws, NODE_DB));
+    register(ndb, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
+    ndb.close();
+
+    const runCli = async (cmd: string[], wrap: string[] = []) => {
+      const p = Bun.spawn([...wrap, process.execPath, resolve(import.meta.dir, "../tender.ts"), ...cmd, "--config", cfg], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+      const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { code, out, err };
+    };
+
+    await task({ fetch }, { hub: s.url.origin, tokenFile }, "new", ["acme/web", "Seed"], {});
+    const eventsBefore = db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n;
+
+    for (const [cmd, wrap] of [
+      [["task", "new", "acme/web", "Nope"], []],
+      [["task", "claim", "T-1"], []],
+      [["task", "status", "T-1", "Nope"], []],
+      [["task", "status", "Nope"], []],
+      [["task", "cancel", "T-1"], []],
+      [["msg", "T-1", "finding", "Nope"], []],
+      [["msg", "finding", "Nope"], []],
+      [["asks", "answer", "1", "yes"], []],
+      [["asks", "release", "1"], []],
+      [["task", "new", "acme/web", "Wrapped"], ["timeout", "10"]],
+      [["msg", "T-1", "status", "Wrapped"], ["env", "FOO=1"]],
+      [["asks", "release", "1"], ["timeout", "10", "env", "FOO=1"]],
+    ] as [string[], string[]][]) {
+      const r = await runCli(cmd, wrap);
+      expect(r.code, cmd.join(" ")).toBe(1);
+      expect(r.err.trim(), cmd.join(" ")).toBe(OWNER_TOKEN_REFUSAL);
+    }
+    expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n).toBe(eventsBefore);
+
+    expect((await runCli(["task", "ls"])).code).toBe(0);
+    expect((await runCli(["task", "show", "T-1"])).code).toBe(0);
+    expect((await runCli(["msg", "ls", "T-1"])).code).toBe(0);
+    expect((await runCli(["asks"])).code).toBe(0);
+    expect((await runCli(["private"])).code).toBe(0);
+    expect((await runCli(["share"])).code).toBe(0);
+
+    writeFileSync(tokenFile, `${agent}\n`);
+    expect((await runCli(["msg", "T-1", "status", "from agent"])).code).toBe(0);
+
+    writeFileSync(tokenFile, `${owner}\n`);
+    const ndb2 = nodeStore(join(ws, NODE_DB));
+    ndb2.run("UPDATE sessions SET dead_at = ?", [Date.now()]);
+    ndb2.close();
+    expect((await runCli(["msg", "T-1", "status", "from human shell"])).code).toBe(0);
+
+    writeFileSync(join(ws, NODE_DB), "not a sqlite database");
+    expect((await runCli(["task", "ls"])).code).toBe(0);
+    expect((await runCli(["task", "show", "T-1"])).code).toBe(0);
+    expect((await runCli(["asks"])).code).toBe(0);
+    expect((await runCli(["feed", "--after", "0", "--no-follow"])).code).toBe(0);
+  } finally {
+    await s.stop();
+  }
+}, CLI_TIMEOUT);

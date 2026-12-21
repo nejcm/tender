@@ -79,6 +79,16 @@ export function signed(secret: string | undefined, body: string | Uint8Array, si
 
 export const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+/** Milliseconds to wait from `Retry-After` (integer seconds) or `X-RateLimit-Reset` (epoch or HTTP date), or undefined. */
+export function retryAfter(r: Response, now = Date.now()) {
+  const secs = r.headers.get("retry-after");
+  if (secs !== null && /^\d+$/.test(secs.trim())) return Number(secs) * 1000;
+  const raw = r.headers.get("x-ratelimit-reset")?.trim() ?? "";
+  // A number is a Unix time, in seconds or milliseconds; anything else an HTTP date.
+  const reset = /^\d+$/.test(raw) ? Number(raw) * (raw.length > 11 ? 1 : 1000) : Date.parse(raw);
+  return Number.isNaN(reset) ? undefined : Math.max(0, reset - now);
+}
+
 // Untrusted text: drop ESC sequences and invisible chars, blank controls and bidi; ZWJ/ZWNJ stay (emoji, Persian, Indic).
 export const INVISIBLE = "\\u00ad\\u200b\\u2060\\ufeff\\ufff9-\\ufffb\\u{e0000}-\\u{e007f}";
 export const BIDI = "\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069";

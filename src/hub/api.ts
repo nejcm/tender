@@ -30,7 +30,7 @@ import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, PLANNER, STATES } from "../protocol";
+import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -243,7 +243,7 @@ const area = (c: Ctx): Area | undefined => {
   if (!paths.every(validGlob)) throw bad(`paths must be globs (${GLOB_RULES})`);
   refuseTokens(paths, (i) => `paths[${i}]`);
   const all = [...new Set([...names.flatMap((n) => c.named![n as string]!), ...(paths as string[])])];
-  if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs`);
+  if (all.length > MAX_AREA_PATHS) throw bad(`an area is at most ${MAX_AREA_PATHS} globs; combine paths into broader globs like dir/**`);
   return all.length ? { paths: all, mode } : undefined;
 };
 const SESSION_REF = /^[\w.:-]{1,160}$/;
@@ -278,7 +278,8 @@ const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
 // Only these fields are read: a `trust`, `author` or anything else a sender adds is ignored.
 const message = (b: Body): Post => {
   const body = str(b, "body");
-  if (!body.trim() || body.length > MAX_MESSAGE) throw bad(`body must be 1-${MAX_MESSAGE} characters`);
+  if (!body.trim()) throw bad("body must not be empty");
+  if (body.length > MAX_MESSAGE) throw bad(`body must be at most ${MAX_MESSAGE} characters; shorten it or summarize`);
   const mentions = list(b, "mentions");
   if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
   return { kind: oneOf(b, "kind", MESSAGE_KINDS), body: redact(body), replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
@@ -288,7 +289,7 @@ const artifact = (b: Body) => {
   const kind = oneOf(b, "kind", ARTIFACT_KINDS);
   if (kind === "result" || kind === "verdict") throw bad(`a ${kind} is reported with the task's report, not attached`);
   const max = kind === "phases" ? MAX_PHASES_ARTIFACT : kind === "notes" ? MAX_NOTES_ARTIFACT : MAX_ARTIFACT;
-  if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON`);
+  if (JSON.stringify(body).length > max) throw bad(`body must be at most ${max} characters of JSON; shorten it or drop large fields`);
   const only = (...keys: string[]) => {
     const extra = Object.keys(body).find((k) => !keys.includes(k));
     if (extra !== undefined) throw bad(`a ${kind} body has no ${extra}`);
@@ -480,7 +481,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const w = writes.get(identityId);
     const n = w?.window === window ? w.n + 1 : 1;
     writes.set(identityId, { window, n });
-    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute`);
+    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token); wait a minute and retry`);
   };
 
   const poll = (c: Ctx) => {
@@ -1167,6 +1168,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       return Response.json(res);
     }
     const text = req.method === "POST" ? await req.text() : "";
+    if (req.method === "POST" && Buffer.byteLength(text) > MAX_REQUEST) throw new HubError("payload_too_large", 413, REQUEST_TOO_LARGE);
     // After the body: a slow upload must not authenticate a token by a time before it went idle.
     const at = now();
     const body = () => {

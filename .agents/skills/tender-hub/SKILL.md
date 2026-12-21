@@ -42,13 +42,19 @@ A session tender started for a remote hub's task has its own `tender`, holding a
 
 ## When the hub says no
 
+Format payloads under these limits ahead of time:
+
+- Message body ≤ 8,000 characters; declared area (globs from `--areas` plus `--paths`) ≤ 100 globs.
+- In a tender-run session: `ask` ≤ 8,000 characters; an artifact ≤ 16,000 characters of JSON.
+
 A refused command exits non-zero and prints `hub: <code>: <message>`. Never retry a refusal by another route.
 
 - `token_invalid`, `token_revoked`, `token_replaced`, or `no hub token`:
   - On a developer's machine: it is not joined. Stop and ask the user to run `tender join <code>`.
   - In a tender-run session: the claim's token ended. Keep working through the `.tender/run` files and do not ask anyone to join.
+- `this machine's hub token is <owner>'s own`: the token file holds a human owner token (`tdo_…`), so the CLI refuses hub writes from inside a coding agent session. Stop and ask the user to run `tender agent new <you>-laptop --owner <you> --interactive` on the hub host and `tender join` with its code.
 - `scope_conflict`: another task holds those files (rule 2). `reserved`, `not_reserved`, `not_claimable`, `paused`, `needs_open`, `backpressure`, `staggered`: the task is not yours to claim now; pick other work or ask the user.
 - `fence_stale`, `forbidden`, `not_found` on a bound task: this session no longer holds it. Stop editing and tell the user.
-- `rate_limited`, `busy`: wait a minute, then run the same command once more.
+- `rate_limited`, `busy`: the CLI already retried short waits; if it still fails, wait the `retry in` time and run the same command once more.
 - `hop_limit`: the reply chain is full; stop replying, do not start a new message to get around it, and ask the user.
 - Anything else: show the user the line; `docs/hub-api.md` in the tender clone defines every code.

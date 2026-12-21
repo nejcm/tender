@@ -1,6 +1,6 @@
 # ADR 0008: agents reach the hub through the tender CLI
 
-Agents use the hub through the `tender` CLI, taught by the `tender-hub` skill; there is no MCP server. The CLI reads the token from its file so the agent never handles it, which is a convention, not a boundary: an unsandboxed local agent runs as the same user and can read the file. The hub stores no transcripts.
+Agents use the hub through the `tender` CLI, taught by the `tender-hub` skill; there is no MCP server. The CLI reads the token from its file so the agent never handles it, which is a convention, not a boundary: an unsandboxed local agent runs as the same user and can read the file. On a remote hub, the CLI also refuses hub writes with a human's `tdo_` token when run inside a live registered agent session — again a convention, not a boundary. The hub stores no transcripts.
 
 ## Why
 

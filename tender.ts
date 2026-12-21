@@ -18,12 +18,12 @@ import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, flock, joinHub, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
+import { asks, feed, flock, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
-import { type Cli, hook, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
+import { type Cli, hook, inLiveSession, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { AGENT_NAMES, AGENTS, authName, clearPauses, DEVICE_AUTH, EXPIRES, hearHub, optedIn, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, ticketClone } from "./src/session/handoff";
@@ -705,8 +705,19 @@ async function main(argv: string[]) {
         const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
         return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, hubHolder({ fetch }, node))));
       }
+      const nodeDb = join(cfg.workspaceRoot, NODE_DB);
+      const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
+        if (!existsSync(nodeDb)) return fn();
+        const db = openNodeDb(nodeDb);
+        try {
+          return fn(db);
+        } finally {
+          db.close();
+        }
+      };
+      const target = () => (!node.local && hasOwnerToken(node) && withNodeDb((db) => inLiveSession(db)) ? { ...node, session: true } : node);
       if (cmd === "asks") {
-        const out = await asks({ fetch }, node, id, rest);
+        const out = await asks({ fetch }, id === undefined ? node : target(), id, rest);
         return out && console.log(out);
       }
       if (cmd === "why") {
@@ -724,19 +735,10 @@ async function main(argv: string[]) {
         return out && console.log(out);
       }
       if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
-      const nodeDb = join(cfg.workspaceRoot, NODE_DB);
-      const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
-        if (!existsSync(nodeDb)) return fn();
-        const db = openNodeDb(nodeDb);
-        try {
-          return fn(db);
-        } finally {
-          db.close();
-        }
-      };
       if (cmd === "msg" || (cmd === "task" && id === "status")) {
         const all = cmd === "msg" && id !== "ls" ? [id!, ...rest] : rest;
         const given = all.length === (cmd === "task" ? 2 : id === "ls" ? 1 : 3) ? all.shift() : undefined;
+        if (id !== "ls") refuseOwnerWrite(target());
         const t = withNodeDb((db) => taskOf(db, given));
         if (id === "ls") return void (await thread({ fetch }, node, t));
         return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts));
@@ -745,16 +747,17 @@ async function main(argv: string[]) {
         if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside an agent session that has tender's hooks (\`tender hook install ${AGENT_NAMES.join("|")}\`)`);
         return console.error(cmd === "private" ? "this session is private: it reports nothing and holds no task from the next minute" : "this session shares: its ticket-named branch links that ticket's task");
       }
+      const taskNode = id === "ls" || id === "show" ? node : target();
       const claimed = async (t: string, hold: { attempt_id: number; fence: number }) => {
         if (!existsSync(nodeDb)) return;
         try {
           const db = openNodeDb(nodeDb);
-          await bindClaim({ fetch, log: console.error, run: spawnRun }, node, db, t, hold).finally(() => db.close());
+          await bindClaim({ fetch, log: console.error, run: spawnRun }, taskNode, db, t, hold).finally(() => db.close());
         } catch (e) {
           console.error(`claimed, but not bound to this session: ${(e as Error).message}`);
         }
       };
-      const out = await task({ fetch }, node, id!, rest, opts, claimed);
+      const out = await task({ fetch }, taskNode, id!, rest, opts, claimed);
       return out && console.log(out);
     } catch (e) {
       console.error((e as Error).message);

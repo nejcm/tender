@@ -392,6 +392,21 @@ test("promptFor: attribution appends the no-attribution rule when false, omits i
   expect(on).toContain("- Never merge, approve or enable auto-merge on the PR yourself.\n\nKeep literal {{attribution}} and {{mirror}} in instructions.");
 });
 
+test("promptFor renders skills after the header rules and outside <ticket>, empty without, literal in instructions", () => {
+  const dir = join(root, "skills-prof");
+  mkdirSync(join(dir, "instructions"), { recursive: true });
+  writeFileSync(join(dir, "instructions/default.md"), "Keep literal {{skills}} in instructions.");
+  writeFileSync(join(dir, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md }\n");
+  const [t] = loadProfile(dir).types;
+  const line = "The ticket's labels ask you to load these skills before you start: tdd. If one is not available, say so in the PR body and carry on.";
+  expect(promptFor(t!, { mirror: "M", skills: "" })).toBe(promptFor(t!, { mirror: "M" }));
+  const withSkills = promptFor(t!, { mirror: "M", skills: line });
+  expect(withSkills.indexOf(line)).toBeGreaterThan(withSkills.indexOf("</ticket>"));
+  expect(withSkills).toContain(`\n\n${line}\n\nKeep literal {{skills}} in instructions.`);
+  const withAttr = promptFor(t!, { mirror: "M", skills: line }, { attribution: true });
+  expect(withAttr).toContain(`- Never merge, approve or enable auto-merge on the PR yourself.\n\n${line}\n\nKeep literal {{skills}} in instructions.`);
+});
+
 test("promptFor refuses an instruction file swapped for a symlink, or moved under one, after the profile was read", () => {
   const dir = join(root, "swap");
   mkdirSync(join(dir, "instructions"), { recursive: true });

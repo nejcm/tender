@@ -108,3 +108,25 @@ export function labelAgent(a: AgentConfig, labels: string[] = []): { agent: Agen
   const agent = agentConfig({ name: a.name, model: model[0] ?? a.model, effort: effort[0]?.toLowerCase() ?? a.effort }, "label", check);
   return errs.length ? { agent: a, error: errs.join("; ") } : { agent };
 }
+
+export const SKILL_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
+const MAX_LABEL_SKILLS = 5;
+
+/** `skill:<name>` ticket labels filtered by `allowed`; invalid, unlisted or over-cap names land in `ignored` with reasons while the rest still apply. */
+export function labelSkills(labels: string[] = [], allowed: string[] = []): { skills: string[]; ignored: { name: string; reason: string }[] } {
+  const allow = new Set(allowed);
+  const skills: string[] = [];
+  const ignored: { name: string; reason: string }[] = [];
+  const seen = new Set<string>();
+  for (const l of labels) {
+    if (!l.toLowerCase().startsWith("skill:")) continue;
+    const name = l.slice(6).trim().toLowerCase();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (!SKILL_NAME.test(name)) ignored.push({ name, reason: "invalid name" });
+    else if (!allow.has(name)) ignored.push({ name, reason: "not allowed on this host" });
+    else if (skills.length >= MAX_LABEL_SKILLS) ignored.push({ name, reason: `at most ${MAX_LABEL_SKILLS} skills per ticket` });
+    else skills.push(name);
+  }
+  return { skills, ignored };
+}

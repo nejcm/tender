@@ -9,7 +9,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { bind, enqueue, hook, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
+import { ancestors, bind, enqueue, hook, inLiveSession, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
@@ -471,4 +471,46 @@ test("re-registering a session in another checkout forgets the branch read from 
   expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", branch: "eng-1-x", repo: "acme/web" }]);
   at("/w/api", "acme/api");
   expect(presence(d, true)).toEqual([{ session_ref: `claude:${SID}`, state: "idle", repo: "acme/api" }]);
+});
+
+test("inLiveSession walks the full ancestor chain up to PID 1, through non-shell wrappers, and ignores dead or recycled sessions", () => {
+  const tree = new Map<number, { ppid: number; start: string }>([
+    [500, { ppid: 400, start: "s500" }],
+    [400, { ppid: 300, start: "s400" }],
+    [300, { ppid: 200, start: "s300" }],
+    [200, { ppid: 1, start: "s200" }],
+    [1, { ppid: 0, start: "s1" }],
+  ]);
+  const readStat = (pid: number) => {
+    const p = tree.get(pid);
+    if (!p) throw new Error(`no ${pid}`);
+    return p;
+  };
+  expect(ancestors(500, readStat)).toEqual([
+    { pid: 500, start: "s500" },
+    { pid: 400, start: "s400" },
+    { pid: 300, start: "s300" },
+    { pid: 200, start: "s200" },
+    { pid: 1, start: "s1" },
+  ]);
+  const cyclic = (pid: number) => ({ ppid: pid === 10 ? 11 : 10, start: `s${pid}` });
+  expect(ancestors(10, cyclic)).toEqual([{ pid: 10, start: "s10" }, { pid: 11, start: "s11" }]);
+  expect(ancestors(999, readStat)).toEqual([]);
+
+  const d = db();
+  expect(inLiveSession(undefined, ancestors(500, readStat))).toBe(false);
+  expect(inLiveSession(d, ancestors(500, readStat))).toBe(false);
+  register(d, NOW, { cli: "claude", id: SID, address: null, repo: "acme/web", mode: "default" }, { pid: 200, start: "s200" });
+  expect(inLiveSession(d, ancestors(500, readStat))).toBe(true);
+  expect(inLiveSession(d, [{ pid: 200, start: "recycled" }])).toBe(false);
+  expect(inLiveSession(d, [{ pid: 999, start: "s999" }])).toBe(false);
+  d.run("UPDATE sessions SET dead_at = ?", [NOW]);
+  expect(inLiveSession(d, ancestors(500, readStat))).toBe(false);
+
+  const probe = `import { ancestors, sessionProcess } from ${JSON.stringify(join(TENDER_DIR, "src/node/registry.ts"))}; console.log(JSON.stringify({ proc: sessionProcess(), chain: ancestors() }));`;
+  const r = Bun.spawnSync(["timeout", "10", "env", "FOO=1", process.execPath, "-e", probe], { stdout: "pipe", stderr: "pipe" });
+  expect(r.exitCode).toBe(0);
+  const { proc, chain } = JSON.parse(r.stdout.toString()) as { proc?: { pid: number; start: string }; chain: { pid: number; start: string }[] };
+  expect(proc?.pid).not.toBe(process.pid);
+  expect(chain).toContainEqual(self);
 });

@@ -694,7 +694,7 @@ test("at the artifact quota a dropped-only phases batch is still answered, and o
   const counts = () => ["artifacts", "outbox", "events"].map((t) => s.db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${t}`).get()!.n);
   const before = counts();
   expect(await post("phases", { phases: keys(20, 1) })).toEqual([200, { artifact_id: 1, dropped: ["k20"] }]);
-  expect(await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 1)], final: true })).toEqual([400, expect.objectContaining({ message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts` })]);
+  expect(await post("phases", { phases: [...keys(0, 1, "done"), ...keys(20, 1)], final: true })).toEqual([400, expect.objectContaining({ message: `T-1 holds at most ${MAX_ARTIFACTS} artifacts; put further updates in a message instead` })]);
   expect(counts()).toEqual(before);
 });
 

@@ -12,6 +12,7 @@ import { localHub } from "../src/local";
 import { LOCAL_HUB } from "../src/node/client";
 import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
+import { register, sessionProcess } from "../src/node/registry";
 import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
@@ -557,7 +558,7 @@ test("tender prs on a worker host whose hub token is missing logs it once, leave
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ workspaceRoot: h.ws, defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: undefined, runner: { hub: "http://127.0.0.1:9", token: "file:missing.token", maxConcurrent: 1 } })));
   const gh = prsGh(join(root, "bin"), [{ number: 1, headRefName: "agent/T-1" }, { number: 2, headRefName: "agent/T-2" }, { number: 3, headRefName: "feat/x" }]);
   const r = c.out("prs");
-  expect([r.code, r.out.split("\n").filter((l) => l.includes("not checked")).map((l) => l.slice(l.indexOf(" ") + 1))]).toEqual([0, [`hub tasks' PRs not checked: no hub token at ${join(root, "missing.token")}; run \`tender join <code>\`, or save an owner token there`]]);
+  expect([r.code, r.out.split("\n").filter((l) => l.includes("not checked")).map((l) => l.slice(l.indexOf(" ") + 1))]).toEqual([0, [`hub tasks' PRs not checked: no hub token at ${join(root, "missing.token")}; run \`tender join <code>\``]]);
   expect(r.out).toContain("3 open PRs, 0 orphans closed");
   expect(gh()).toBe("");
 }, 30_000);
@@ -731,3 +732,14 @@ test("localHub defaults attribution from cfg ignoring case and forwards an expli
     expect.stringContaining("---\nFiled by tender from the agent session on odd-10 (https://odd.example/t?key=ODD-10): agent-written, not reviewed by a human.\n\n"),
   ]);
 });
+
+test("local hub is exempt from the owner-token session refusal: tender msg inside a live session goes through", async () => {
+  const h = single(Date.now());
+  await h.cli("new", ["acme/web", "Local task"]);
+  expect(readFileSync(h.local.owner.tokenFile, "utf8")).toStartWith("tdo_");
+  const ndb = nodeStore(join(h.ws, NODE_DB));
+  register(ndb, Date.now(), { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" }, sessionProcess(process.pid));
+  ndb.close();
+  const c = cli(h);
+  expect(c.run("msg", "T-1", "status", "local session ok")).toEqual({ code: 0, err: "" });
+}, 30_000);
