@@ -71,6 +71,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
   // This host's agent credentials, as its last pass read them: sent with every renew.
   let auth: Record<string, AuthState> | undefined;
+  // Sent with every claim-next and renew: one without it clears what the hub shows this runner accepts.
+  const accept = cfg.accept?.routedOnly && { accept: { routed_only: true } };
   // Tasks this host gave back because their agent's credential is broken or paused here, passed over until it is not.
   const waiting = new Map<string, string>();
   // The hub's own state of the agent logins it holds, which a `hub` source's health follows.
@@ -81,7 +83,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
   const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
     if (!holds.length) return [];
-    const got = post("/v1/renew", { holds, ...(auth && { auth }) }, undefined, ms).then(heard);
+    const got = post("/v1/renew", { holds, ...(auth && { auth }), ...accept }, undefined, ms).then(heard);
     return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
   };
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
@@ -286,7 +288,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       for (const [g, run] of intakes) if (!unsent.has(g) && intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
       const grants = [...granted.values()].filter((g) => !intakes.get(g)?.stop.signal.aborted);
       // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
-      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }) }).then(heard).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
+      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }), ...accept }).then(heard).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
       const late: Row[] = [], rest: Row[] = [];
       for (const r of rows) (due(r) ? late : rest).push(r);
@@ -482,7 +484,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; review_full?: string[]; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       if (!(await announce())) return [];
       await giveBackAgain();
-      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
+      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), ...accept, skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
       const wait = o.wait ?? 0;
       const sent = Date.now();
       const mono = performance.now();
@@ -524,7 +526,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     waitFor: async (id: string, agent: AgentName) => {
       waiting.set(id, agent);
       auth = { ...auth, [agent]: authState(cfg, io, agent) };
-      await post("/v1/renew", { holds: [], auth }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
+      await post("/v1/renew", { holds: [], auth, ...accept }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
     },
     /** Lets the next pull try again the tasks passed over, and log again a refusal this pass logged. */
     newPass: () => void (passed.clear(), unclaimedLogged.clear(), (countLogged = false)),

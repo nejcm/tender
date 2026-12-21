@@ -340,6 +340,25 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   expect((await h.why("T-5")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
 });
 
+test("a routed-only runner shows routed_only for unrouted work and intake runs, none for work routed to it, until a renew sends no accept", async () => {
+  const h = setup();
+  const bob = h.agent("bob-1");
+  h.task("Unrouted");
+  h.task("To bob", { labels: ["runner:bob-1"] });
+  expect((await h.call(bob, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } })).status).toBe(200);
+  expect((await h.why("T-1")).runners.find((r: { name: string }) => r.name === "bob-1").reasons).toEqual([{ code: "routed_only", text: "this runner takes only tickets routed to it (runner.accept.routedOnly), and T-1 is not" }]);
+  expect(h.runnerCodes(await h.why("T-1"))).toEqual([]);
+  expect(h.runnerCodes(await h.why("T-2"), "bob-1")).toEqual([]);
+  h.task("Judge", { kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" });
+  expect(h.runnerCodes(await h.why("T-3"), "bob-1")).toEqual(["routed_only"]);
+  await h.call(bob, "POST", "/v1/renew", { holds: [] });
+  expect(h.runnerCodes(await h.why("T-1"), "bob-1")).toEqual([]);
+  h.agent("dev", { interactive: true });
+  h.db.run(`UPDATE identities SET accept = '{"routed_only":true}' WHERE name = 'dev'`);
+  h.task("Mine", { reservedFor: 1 });
+  expect(h.runnerCodes(await h.why("T-4"), "dev")).toEqual([]);
+});
+
 test("a routed task: routed_elsewhere for each runner it is not routed to, route_unknown when no runner: label names a runner, both through a child's parent", async () => {
   const h = setup();
   h.agent("bob-1");

@@ -459,6 +459,41 @@ test("claim-next grants no more of a repo than its limit (any case), and refuses
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { max: 4, limits: { "Acme/Web": 0 } })).body).toEqual({});
 });
 
+test("accept: claim-next and renew refuse a bad one, routed_only grants only routed work and is stored, sending none clears it, and a direct claim is not bound by it", async () => {
+  const h = setup();
+  const plain = propose(h.db, T0, 1, { repo: "acme/web", title: "plain", priority: 1 }).task.id;
+  const routed = propose(h.db, T0, 1, { repo: "acme/web", title: "routed", labels: ["runner:Claude"], priority: 2 }).task.id;
+  const stored = (name: string) => h.db.query<{ accept: string | null }, [string]>("SELECT accept FROM identities WHERE name = ?").get(name)!.accept;
+  for (const path of ["/v1/claim-next", "/v1/renew"])
+    for (const accept of [{ routed_only: "yes" }, { nope: 1 }, { from: "owner" }, true, []]) {
+      const r = await h.call(h.agent, "POST", path, { holds: [], accept });
+      expect([path, r.status, r.body.error]).toEqual([path, 400, "bad_request"]);
+    }
+  expect(stored("claude")).toBeNull();
+  const got = await h.call(h.agent, "POST", "/v1/claim-next", { max: 2, intake: true, accept: { routed_only: true } });
+  expect(got.body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual([`T-${routed}`]);
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { accept: { routed_only: true } })).status).toBe(204);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: false } });
+  expect(stored("claude")).toBeNull();
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [] });
+  expect(stored("claude")).toBeNull();
+  await h.call(h.owner, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect(stored("nejc")).toBeNull();
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true } });
+  expect((await h.call(h.agent, "POST", `/v1/tasks/T-${plain}/claim`)).status).toBe(200);
+  await h.call(h.agent, "POST", "/v1/renew", { holds: [] });
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", { accept: { routed_only: true } })).status).toBe(204);
+  expect(stored("claude")).toBe('{"routed_only":true}');
+  expect((await h.call(h.agent, "POST", "/v1/claim-next", {})).status).toBe(204);
+  expect(stored("claude")).toBeNull();
+  const laptop = join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
+  for (const path of ["/v1/renew", "/v1/claim-next"]) expect((await h.call(laptop, "POST", path, { holds: [], accept: { routed_only: true } })).status).toBeLessThan(300);
+  expect(stored("laptop")).toBeNull();
+});
+
 test("a token scoped to labels and kinds is never granted a task outside them: claim-next skips it, the claimable listing hides it, a claim or reserve is refused scope_denied", async () => {
   const h = setup();
   h.scoped(h.agent, { repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });

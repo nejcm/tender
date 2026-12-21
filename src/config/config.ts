@@ -56,9 +56,9 @@ const listsRecent = (cfg: Config, s: Source) => {
     return true;
   }
 };
-// Mirrors `takesIntake`: a runner with a hub-held login takes no judge task.
+// Mirrors `takesIntake`: a runner with a hub-held login or `runner.accept` takes no judge task.
 const judgedHere = (cfg: Config, judge: HubJudge | undefined, a: AgentName, key: string) =>
-  !!cfg.runner && judge?.agent === a && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
+  !!cfg.runner && judge?.agent === a && !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
 /** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. `hubJudge`: a remote hub's judge from `GET /v1/status`, used when this config has no `hub.judge`. */
 export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJudge?: HubJudge) => {
   const judge = judgeOf(cfg) ?? hubJudge;
@@ -97,7 +97,7 @@ export const noneWarnings = (cfg: Config) => {
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "auth", "accept"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
@@ -192,6 +192,8 @@ export function parseConfig(raw: any, base: string): Config {
     const agent = AGENT_NAMES.includes(name as AgentName) ? AGENTS[name as AgentName] : undefined;
     check(agent && typeof source === "string" && Object.hasOwn(agent.auth, source), `runner.auth.${name}: ${agent ? Object.keys(agent.auth).join(" | ") : "unknown agent"}`);
   }
+  const accept = shaped(run?.accept, "runner.accept", ["routedOnly"]);
+  check(accept?.routedOnly === undefined || typeof accept.routedOnly === "boolean", "runner.accept.routedOnly: true or false");
   const dev = shaped(raw.dev, "dev", DEV_KEYS);
   check(hub || run || dev, `needs a "hub", "runner" or "dev" section`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
@@ -444,6 +446,7 @@ export function parseConfig(raw: any, base: string): Config {
   return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
+    ...(accept?.routedOnly === true && { accept: { routedOnly: true as const } }),
     ...(obj(auth) && { agentAuth: auth }),
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),

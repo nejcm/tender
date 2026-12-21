@@ -77,6 +77,16 @@ Name your runners (`tender agent new alice-1`, `tender pool new alice-gpu --max 
 - A child task (a planner's, or one a session proposes) follows its parent's `runner:` labels unless its own ticket carries one; relabelling the parent re-routes its open children. A relabel never moves a ticket a runner holds: it applies to its next claim (a requeue or a feedback round).
 - GitHub and Linear cap a label at 50 characters, so keep `runner:<name>` within that; `agent new` and `pool new` warn when it is not.
 
+A runner still takes unrouted tickets too. To keep one private, for work routed to it only, its owner sets `"accept": {"routedOnly": true}` in its own `tender.json`'s `runner` section ([`runner.accept`](config.md#runner)), no hub admin needed, also on a pool's instances:
+
+```json
+{ "host": "alice-1", "repos": ["acme/web"], "runner": { "hub": "http://hub.tailnet:7420", "token": "file:node.token", "accept": { "routedOnly": true } } }
+```
+
+- It then takes no intake runs or judge tasks, which are never routed: keep at least one runner without `routedOnly` for intake, or intake rules and the judge wait. A local hub whose only runner sets it runs no intake.
+- The runner sends it with every `claim-next` and renew, and the hub keeps the last one: `tender why <ticket>` shows `routed_only` for that runner and `tender status` marks it `routed tickets only`, also while it is full; a runner that stops sending it clears it at its next renew.
+- It narrows the runner's own pulls only; a `tender task claim` with that runner's token is still bound by `runner:` routing alone. `--labels` on `agent new` still narrows a token by any label, set by the hub admin.
+
 ## Joining as a developer
 
 A developer's own Claude Code, Codex or Antigravity sessions can work beside the workers through the hub, sharing tasks, changed paths and messages, without nono, tracker keys or `scripts/setup.sh`. Each developer's session uses their own CLI login; do not route developer sessions through a runner's subscription login. You need the `tender` binary (`bun build --compile tender.ts --outfile dist/tender` in a checkout; below, `tender` is it), `git`, `flock` and `timeout` (on macOS `brew install coreutils flock`), and network access to the hub.

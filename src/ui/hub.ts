@@ -122,7 +122,7 @@ export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
   return [
     `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}`,
-    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${authLine(n.auth)}`),
+    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${authLine(n.auth)}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),

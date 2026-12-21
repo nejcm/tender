@@ -9,8 +9,8 @@ import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
 import { enroll, newPool } from "../src/hub/pools";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
-import { type FailureCause, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, ROUTED_HERE, routedHere, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
+import { type FailureCause, INTAKE_KIND, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
 import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
@@ -795,15 +795,20 @@ const routing = () => {
     return id;
   };
   const relabel = (id: number, labels: string[] | null) => db.run("UPDATE tasks SET labels = ? WHERE id = ?", [labels && JSON.stringify(labels), id]);
-  // Whether `actor`'s worker claim may take task `id`, asserting that ROUTED and its TS twin agree.
+  const sql = (fragment: string, id: number, w: { name: string | null; pool: string | null }) => !!db.query<{ ok: number }, [number, string | null, string | null]>(`SELECT ${fragment} AS ok FROM tasks t WHERE t.id = ?1`).get(id, w.name, w.pool)!.ok;
+  // Whether `actor`'s worker claim may take task `id`, asserting that ROUTED and ROUTED_HERE agree with their TS twins.
   const open = (id: number, actor: number) => {
     const w = whoIs(db, actor)!;
-    const ts = routedTo(routeOf(db, findTask(db, `T-${id}`)!), w);
-    expect(!!db.query<{ ok: number }, [number, string | null, string | null]>(`SELECT ${ROUTED("?2", "?3")} AS ok FROM tasks t WHERE t.id = ?1`).get(id, w.name, w.pool)!.ok).toBe(ts);
+    const route = routeOf(db, findTask(db, `T-${id}`)!);
+    const ts = routedTo(route, w);
+    expect(sql(ROUTED("?2", "?3"), id, w)).toBe(ts);
+    expect(sql(ROUTED_HERE("?2", "?3"), id, w)).toBe(routedHere(route, w));
     return ts;
   };
   const who = (id: number) => [r.a1, r.b1, r.pool].map((a) => open(id, a));
-  return { ...r, routed, relabel, open, who };
+  // Whether task `id` is routed to each of alice-1, bob-1 and the pool instance, as a routed-only runner takes it.
+  const here = (id: number) => [r.a1, r.b1, r.pool].map((a) => (open(id, a), routedHere(routeOf(db, findTask(db, `T-${id}`)!), whoIs(db, a)!)));
+  return { ...r, routed, relabel, open, who, here };
 };
 
 test("runner: labels route a task to agents outside pools and to pools, in any case and trimmed; ROUTED and routedTo agree", () => {
@@ -816,6 +821,33 @@ test("runner: labels route a task to agents outside pools and to pools, in any c
   expect(who(routed(["runner:nobody", "agent"]))).toEqual([false, false, false]);
   expect(who(routed(["agent", "runners:bob-1"]))).toEqual([true, true, true]);
   expect(who(routed(null))).toEqual([true, true, true]);
+});
+
+test("routedOnly: a worker's claimNext takes only tasks routed to it or its pool, never unrouted work or an intake run; ROUTED_HERE and routedHere agree", () => {
+  const { db, alice, routed, here } = routing();
+  expect(here(routed(["runner:bob-1"]))).toEqual([false, true, false]);
+  expect(here(routed([" Runner: GPU "]))).toEqual([false, false, true]);
+  expect(here(routed(["runner:"]))).toEqual([false, false, false]);
+  expect(here(routed(["agent"]))).toEqual([false, false, false]);
+  expect(here(routed(null))).toEqual([false, false, false]);
+  const db2 = memoryDb();
+  const owner = createIdentity(db2, T0, "human", "alice");
+  const runner = createIdentity(db2, T0, "agent", "alice-1", owner);
+  const plain = propose(db2, T0, owner, { repo: "acme/web", title: "plain", priority: 1 }).task.id;
+  const judge = propose(db2, T0, owner, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1", priority: 1 }).task.id;
+  const mine = propose(db2, T0, owner, { repo: "acme/web", title: "mine", labels: ["Runner:Alice-1"], priority: 5 }).task.id;
+  const only = { repos: ["*"], intake: true, routedOnly: true };
+  expect(claimNext(db2, T0, runner, only)!.task.id).toBe(mine);
+  expect(claimNext(db2, T0, runner, only)).toBeUndefined();
+  expect([state(db2, plain), state(db2, judge)]).toEqual(["open", "open"]);
+  expect(claimNext(db2, T0, runner, { repos: ["*"], intake: true })!.task.id).toBe(plain);
+  const laptop = createIdentity(db2, T0, "agent", "alice-laptop", owner);
+  const reserved = propose(db2, T0, owner, { repo: "acme/web", title: "reserved", reservedFor: owner }).task.id;
+  expect(claimNext(db2, T0, laptop, { repos: ["*"], reservedOnly: true, routedOnly: true })!.task.id).toBe(reserved);
+  const open = propose(db2, T0, owner, { repo: "acme/web", title: "open" }).task.id;
+  expect(claimNext(db2, T0, owner, { repos: ["*"], routedOnly: true })!.task.id).toBe(open);
+  const child = propose(db, T0, alice, { repo: "acme/web", title: "child", parentId: routed(["runner:alice-1"]) }).task.id;
+  expect(here(child)).toEqual([true, false, false]);
 });
 
 test("a routed task: another worker skips it in claimNext and is refused 409 routed, a task behind it is still granted, and its label removed unroutes it", () => {

@@ -480,3 +480,14 @@ test("a tracker adapter's own source keys reach its parse untouched, null includ
 test("config: hub.intake.selfReport is not a hub.intake key", () => {
   expect(() => config({ hub: { intake: { enabled: [], selfReport: { repo: "acme/web" } } } })).toThrow("hub.intake.selfReport: not a hub.intake key");
 });
+
+test("config: runner.accept.routedOnly is a boolean, set only when true, and no other accept key loads", () => {
+  expect(config().accept).toBeUndefined();
+  expect(config({ runner: { accept: {} } }).accept).toBeUndefined();
+  expect(config({ runner: { accept: { routedOnly: false } } }).accept).toBeUndefined();
+  expect(config({ runner: { accept: { routedOnly: true } } }).accept).toEqual({ routedOnly: true });
+  expect(() => config({ runner: { accept: { routedOnly: "yes" } } })).toThrow("runner.accept.routedOnly: true or false");
+  expect(() => config({ runner: { accept: { routed: true } } })).toThrow("runner.accept.routed: not a runner.accept key");
+  expect(() => config({ runner: { accept: { from: "owner" } } })).toThrow("runner.accept.from: not a runner.accept key");
+  expect(() => config({ runner: { accept: true } })).toThrow("runner.accept: object with routedOnly");
+});

@@ -7,8 +7,8 @@ import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import { printable } from "./intake";
 import { listed } from "./pools";
 import { shown } from "./status";
-import { claimable, HOLDING, inScopes, inSet, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, routedTo, routedText, routeOf, type Routing, stalled, type Task } from "./tasks";
-import { type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
+import { claimable, HOLDING, inScopes, inSet, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, routedHere, routedTo, routedText, routeOf, type Routing, stalled, type Task } from "./tasks";
+import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
 type WhyRunner = { name: string; owner: string | null; pool: string | null; last_seen_at: number; auth?: Record<string, AuthState>; reasons: Reason[] };
@@ -20,28 +20,29 @@ const INFO = ["given_back", "feedback", "outbox", "intake_runner"];
 const said = (e: HubError): Reason => ({ code: e.code, text: redact(e.message) });
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const LIVE_TOKENS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, ?3 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+const LIVE_TOKENS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, i.accept, ?3 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
   WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1
   AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.repos') WHERE value IN ('*', ?2)) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
 
 // What `claim` and `claimNext` refuse this one token for `t`, in `claim`'s order; claim-next's planner skip comes last.
-function tokenReasons(t: Task, s: Scopes, owner: number, route: Routing, runner: { name: string | null; pool: string | null }): Reason[] {
+function tokenReasons(t: Task, s: Scopes, owner: number, route: Routing, runner: { name: string | null; pool: string | null }, accept: Accept | null): Reason[] {
   const reservedOnly = s.claim === "reserved";
   if (!inScopes(t, s)) return [{ code: "scope_denied", text: `this token does not cover T-${t.id}'s kind or labels` }];
   if (t.kind === INTAKE_KIND && reservedOnly) return [{ code: "intake_runner", text: `T-${t.id} is an intake run; an interactive token never claims one` }];
   if (t.reserved_for === null && reservedOnly) return [{ code: "not_reserved", text: `T-${t.id} is not reserved; this token's claim-next takes only tasks reserved for its owner, while \`tender task claim\` reserves and takes it` }];
   if (t.reserved_for !== null && (owner !== t.reserved_for || !reservedOnly)) return [{ code: "reserved", text: `T-${t.id} is reserved for ${owner === t.reserved_for ? "its owner's interactive sessions" : "another owner"}` }];
   if (!reservedOnly && !routedTo(route, runner)) return [{ code: "routed_elsewhere", text: routedText(t.id, route) }];
+  if (!reservedOnly && accept?.routed_only && !routedHere(route, runner)) return [{ code: "routed_only", text: `this runner takes only tickets routed to it (runner.accept.routedOnly), and T-${t.id} is not` }];
   if (t.kind === PLANNER && !reservedOnly) return [{ code: "planner", text: `T-${t.id} is a planner; a runner's claim-next passes over it` }];
   return [];
 }
 
 function runners(db: Database, at: number, t: Task, repo: string, viewer: number): WhyRunner[] {
-  const rows = db.query<{ id: number; name: string; owner: string | null; owner_id: number; auth: string | null; mine: number; scopes: string; last_used_at: number; pool: string | null }, [number, string, number]>(LIVE_TOKENS).all(at, repo, viewer);
+  const rows = db.query<{ id: number; name: string; owner: string | null; owner_id: number; auth: string | null; accept: string | null; mine: number; scopes: string; last_used_at: number; pool: string | null }, [number, string, number]>(LIVE_TOKENS).all(at, repo, viewer);
   const by = new Map<number, WhyRunner>();
   const route = routeOf(db, t);
   for (const r of rows) {
-    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool });
+    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool }, r.accept === null ? null : JSON.parse(r.accept));
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_used_at);

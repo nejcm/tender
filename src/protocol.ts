@@ -42,6 +42,8 @@ export type FailureCause = (typeof FAILURE_CAUSES)[number];
 /** The longest a runner pauses an agent after a provider error: its transcript, which says until when, is agent-writable. */
 export const MAX_PAUSE = 6 * 3_600_000;
 /** A runner's report of one agent's credential: `expires_at` (ms) only with `expiry`, `reason` with `broken` and `paused`, `until` (ms) only with `paused` (the runner starts none of that agent's sessions until then). */
+/** What a runner sends in `claim-next` and `/v1/renew` to narrow what it takes: `routed_only` takes only tasks routed to it. */
+export type Accept = { routed_only?: true };
 export type AuthState = { source: string; status: "ok" | "expiry" | "broken" | "paused"; expires_at?: number; reason?: string; until?: number };
 /** The hub's half of an agent login it holds for its runners: whether a stored login is due a refresh, the refresh, and what a claim is served (`expires_at` in ms). */
 export type LoginBroker = { due(login: string, now: number): boolean; refresh(login: string, io: { fetch: typeof fetch }, now: number): Promise<string>; serve(login: string, now: number): { login: string; expires_at: number } };
@@ -51,7 +53,7 @@ export type HubLoginState = { status: "ok" } | { status: "broken"; reason: strin
 export type HubJudge = { agent: string; repos: string[] };
 /** `GET /v1/status`. */
 export type HubStatus = {
-  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState> }[];
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState>; accept?: Accept }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;

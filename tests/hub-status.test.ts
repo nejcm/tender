@@ -66,6 +66,19 @@ test("status: every node in the caller's repos, active areas, open asks and unse
   expect(later).toEqual({ nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
 });
 
+test("status shows what a runner last said it accepts, in its node row and line, until a renew sends no accept", async () => {
+  const h = hubWithWork();
+  const api = hub(h.db, () => T0 + MIN);
+  const renew = (body: object) => api.fetch(new Request("http://hub.test/v1/renew", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+  const all = { repos: ["*"], actions: ["*"] };
+  const claude = () => status(h.db, T0 + MIN, { identityId: h.ownerId, scopes: all }, new Set()).nodes.find((n) => n.name === "claude")!;
+  expect((await renew({ holds: [], accept: { routed_only: true } })).status).toBe(200);
+  expect(claude().accept).toEqual({ routed_only: true });
+  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  not following  1 session  seen 0s ago");
+  await renew({ holds: [] });
+  expect(claude()).not.toHaveProperty("accept");
+});
+
 test("a node's session count holds only the sessions presence shows the caller", () => {
   const h = hubWithWork();
   const peer = join(h.db, T0, newAgent(h.db, T0, "peer", "other")).agentId;

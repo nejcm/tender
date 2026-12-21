@@ -30,7 +30,7 @@ import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
+import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -119,6 +119,14 @@ const authIn = (v: unknown, at: number) => {
       return [agent, { source, status }];
     }),
   ) as Record<string, AuthState>;
+};
+// Strict, so a runner never believes the hub narrows what it takes by a key the hub does not know.
+const acceptIn = (b: Body): Accept | null => {
+  if (b.accept === undefined) return null;
+  const a = obj(b.accept, "accept");
+  for (const k of Object.keys(a)) if (k !== "routed_only") throw bad(`accept.${k}: not an accept key; the only one is routed_only`);
+  if (a.routed_only !== undefined && typeof a.routed_only !== "boolean") throw bad("accept.routed_only must be true or false");
+  return a.routed_only ? { routed_only: true } : null;
 };
 const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
@@ -518,6 +526,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (open >= cap) throw new Limited(60, `${open} open claims; report or release one first`);
     return cap - open;
   };
+  // Only a runner's own token says what it accepts: an interactive token takes reserved work only (a session token never reaches these routes).
+  const accepts = (c: Ctx, a: Accept | null) => {
+    if (c.caller.kind !== "human" && c.caller.scopes.claim !== "reserved" && !c.caller.bound) db.run("UPDATE identities SET accept = ? WHERE id = ?", [a && JSON.stringify(a), c.caller.identityId]);
+  };
   // Read inside the write: a poll or webhook may change the task's labels at any time.
   const covered = (c: Ctx) => {
     if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
@@ -740,6 +752,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
         if (c.body.intake !== undefined && typeof c.body.intake !== "boolean") throw bad("intake must be true or false");
+        const accept = acceptIn(c.body);
+        accepts(c, accept);
         const { kinds: scoped, labels } = c.caller.scopes;
         const asked = kinds as string[] | undefined;
         const limits = new Map<string, number>();
@@ -751,7 +765,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const full = [...limits].filter(([, n]) => n === 0).map(([k]) => k);
         const reviewFull = list(c.body, "review_full");
         if (reviewFull.some((r) => typeof r !== "string")) throw bad("review_full must be an array of strings");
-        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, pace, ticketHold, tokenId: c.caller.tokenId };
+        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c, r));
@@ -780,6 +794,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body);
+        const accept = acceptIn(c.body);
+        accepts(c, accept);
         if (c.body.auth !== undefined) reportAuth(db, c.at, c.caller.identityId, authIn(c.body.auth, c.at));
         const leases = holds.map((h) => {
           try {

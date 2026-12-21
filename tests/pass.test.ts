@@ -13,7 +13,8 @@ import { CURATED } from "../src/config/network";
 import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, codexRepoMcp, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
-import { MAX_PAUSE } from "../src/protocol";
+import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
+import { propose } from "../src/hub/tasks";
 import { lastFailure } from "../src/ui/tail";
 import { openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
@@ -1788,6 +1789,24 @@ test("concurrency: a pull asks for no more than each capped repo's free slots, a
     await pass(c, io, () => h.tr, tenderFixture());
     expect([h.calls, h.db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.released'").get()]).toEqual([["claim gh-1"], { n: 0 }]);
   }
+});
+
+test("runner.accept.routedOnly: a pass sends accept with no intake, takes only tickets routed to this runner and leaves intake work, also with no free repo", async () => {
+  const c = config({ runner: { maxConcurrent: 4, accept: { routedOnly: true } } });
+  const h = fakeTracker({ ready: [ticket(1), { ...ticket(2), labels: ["Runner: box"] }, { ...ticket(3), labels: ["runner:other"] }] });
+  const judge = propose(h.db, Date.now(), 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:r@1", priority: 1 }).task.id;
+  const sent: Record<string, unknown>[] = [];
+  h.wire.cut = async (r, send) => (new URL(r.url).pathname.endsWith("/claim-next") && sent.push(await r.clone().json()), send());
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(c, io, () => h.tr, tenderFixture());
+  expect(h.calls).toEqual(["claim gh-2"]);
+  expect(sent.length).toBeGreaterThan(0);
+  for (const b of sent) expect([b.accept, b.intake, b.kinds]).toEqual([{ routed_only: true }, undefined, undefined]);
+  expect(h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(judge)!.state).toBe("open");
+  c.repos["acme/web"]!.maxConcurrent = 0;
+  const before = sent.length;
+  await pass(c, io, () => h.tr, tenderFixture());
+  expect(sent.length).toBe(before);
 });
 
 test("blockers: the hub holds a blocked ticket and one whose blockers are unknown, which hold no concurrency slot; one starts once unblocked", async () => {
