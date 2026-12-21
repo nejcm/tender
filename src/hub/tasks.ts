@@ -335,8 +335,8 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` (only for a kind that goes to review) or `staggered`, and stays open. An intake run needs `intake`, the opt-in only `claimNext` passes. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
-export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null, intake = false) {
+/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` (only for a kind that goes to review) or `staggered`, and stays open. An intake run needs `intake`, the opt-in only `claimNext` passes. With `fromOwner` (`runner.accept.from: "owner"`), a worker is refused a task not by its owner (`authorOf`) with `not_owner`. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
+export function claim(db: Database, at: number, actor: number, taskId: number, reservedOnly = false, area?: Area, pace: Pace = {}, session = false, reserve = false, ticketHold?: (t: Task) => HubError | undefined, tokenId: number | null = null, intake = false, fromOwner = false) {
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
   // on SQLite's 100 ms busy sleeps, so losers that see the claim refuse without the lock, and a deferred CAS-first transaction waits less.
   const seen = must(db, taskId);
@@ -352,6 +352,13 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const runner = who?.kind !== "human" && !reservedOnly;
   const route = runner ? routeOf(db, seen) : undefined;
   if (route && !routedTo(route, who ?? { name: null, pool: null })) throw new HubError("routed", 409, routedText(taskId, route));
+  if (runner && fromOwner) {
+    const a = authorOf(db, seen);
+    if (a.human === null || a.human !== who?.owner) {
+      const me = db.query<{ name: string; owner: string | null }, [number]>("SELECT i.name, o.name AS owner FROM identities i LEFT JOIN identities o ON o.id = i.owner_id WHERE i.id = ?").get(actor);
+      throw new HubError("not_owner", 409, `T-${taskId}: ${notOwnerText(db, me?.name ?? "this runner", me?.owner ?? null, a)}`);
+    }
+  }
   const lease = session || who?.kind === "human" ? LEASE : START_LEASE;
   // Again after the caller's checks, so a reserved task still answers `reserved` before its ticket's hold.
   const [held] = refusals(seen, runner, ticketHold);
@@ -458,26 +465,66 @@ export const routedHere = (r: Routing, w: { name: string | null; pool: string | 
 /** Whether route `r` lets in that worker, as `ROUTED` says. */
 export const routedTo = (r: Routing, w: { name: string | null; pool: string | null }) => !r.names.length || routedHere(r, w);
 export const routedText = (taskId: number, r: Routing) => `T-${taskId} is routed to ${r.names.map((n) => n || "nobody").join(", ")}${r.via === undefined ? "" : ` through T-${r.via}`}`;
+// A task with a ticket is its ticket creator's, linked as owner or allowlisted, only when an adapter or that creator's own identities filed it; one with none is its creator's human.
+const HUMAN_OF = (c: string) => `iif(${c}.kind = 'human', ${c}.id, ${c}.owner_id)`;
+const OWN_AUTHOR = (t: string) =>
+  `CASE WHEN EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = ${t}.id AND x.kind = 'ticket') THEN (SELECT e.identity_id FROM external_identities e JOIN identities c ON c.id = ${t}.created_by WHERE e.tracker = ${t}.author_tracker AND e.external_user_id = ${t}.author_id AND e.trust IN ('owner', 'allowlisted') AND (c.kind = 'adapter' OR e.identity_id = ${HUMAN_OF("c")})) ELSE (SELECT ${HUMAN_OF("c")} FROM identities c WHERE c.id = ${t}.created_by) END`;
+/** SQL: the human task `t` is by (see `authorOf`), resolved now, so a later `hub link` applies; NULL when nobody. */
+export const AUTHOR = `iif(t.parent_id IS NULL, ${OWN_AUTHOR("t")}, (SELECT ${OWN_AUTHOR("p")} FROM tasks p WHERE p.id = t.parent_id))`;
+/** Who a task is by: `human` (null = nobody); `ticket`, for a task with a ticket, its stored creator (null = none); `filer`, when a linked creator does not count, the human who filed it (null = none); `via`, the parent it resolves through. */
+export type Author = { human: number | null; ticket?: { tracker: string; id: string } | null; filer?: number | null; via?: number };
+type Authored = Pick<Task, "id" | "parent_id" | "created_by" | "author_tracker" | "author_id">;
+function ownAuthor(db: Database, t: Authored): Author {
+  const by = t.created_by === null ? null : db.query<{ kind: string; h: number | null }, [number]>(`SELECT c.kind, ${HUMAN_OF("c")} AS h FROM identities c WHERE c.id = ?`).get(t.created_by);
+  if (!db.query("SELECT 1 FROM external_refs WHERE task_id = ? AND kind = 'ticket'").get(t.id)) return { human: by?.h ?? null };
+  if (t.author_tracker === null || t.author_id === null) return { human: null, ticket: null };
+  const ticket = { tracker: t.author_tracker, id: t.author_id };
+  const linked = db.query<{ h: number }, [string, string]>("SELECT identity_id AS h FROM external_identities WHERE tracker = ? AND external_user_id = ? AND trust IN ('owner', 'allowlisted')").get(t.author_tracker, t.author_id);
+  if (linked && by?.kind !== "adapter" && (by?.h ?? null) !== linked.h) return { human: null, ticket, filer: by?.h ?? null };
+  return { human: linked?.h ?? null, ticket };
+}
+/** The human `t` is by, as `AUTHOR` says: a child through its parent; a task with a ticket through its ticket's creator only, when an adapter or that creator filed it; else `created_by` (a human, or an agent's or node's owner). */
+export function authorOf(db: Database, t: Authored): Author {
+  if (t.parent_id === null) return ownAuthor(db, t);
+  const p = get(db, t.parent_id);
+  return { ...(p ? ownAuthor(db, p) : { human: null }), via: t.parent_id };
+}
+/** Why a runner `name` of `owner` with `runner.accept.from: "owner"` passes over a task by `a`. */
+export function notOwnerText(db: Database, name: string, owner: string | null, a: Author) {
+  const nameOf = (id: number | null | undefined) => (id == null ? undefined : db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(id)?.name);
+  const by = nameOf(a.human);
+  const which =
+    by !== undefined
+      ? `this one is ${by}'s`
+      : a.filer !== undefined && a.ticket
+        ? `${nameOf(a.filer) ?? "nobody"} filed this one, not its ticket's author ${a.ticket.tracker}:${a.ticket.id}`
+        : a.ticket
+          ? `its author ${a.ticket.tracker}:${a.ticket.id} is not linked (hub link)`
+          : a.ticket === null
+            ? "its ticket names no author"
+            : "it has no author";
+  return `${name} takes only ${owner ?? "its owner"}'s tickets (runner.accept.from); ${which}${a.via === undefined ? "" : ` (through T-${a.via})`}`;
+}
 type Who = { kind: string; owner: number; name: string | null; pool: string | null };
 /** The claimer `actor`: its kind, its owner (itself for a human), and the names a route may give it (see `ROUTED`). */
 export const whoIs = (db: Database, actor: number) =>
   db.query<Who, [number]>("SELECT i.kind, ifnull(i.owner_id, i.id) AS owner, iif(i.pool_id IS NULL, i.name, NULL) AS name, p.name AS pool FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.id = ?").get(actor);
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`, an intake run only with `intake` and, for a worker with `routedOnly`, only a task routed to it (`ROUTED_HERE`); undefined when none. */
-export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; routedOnly?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
+/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`, an intake run only with `intake` and, for a worker with `routedOnly`, only a task routed to it (`ROUTED_HERE`) and, with `fromOwner`, only one by its owner (`AUTHOR`); undefined when none. */
+export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; routedOnly?: boolean; fromOwner?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
   const who = whoIs(db, actor);
   const runner = who?.kind !== "human" && !o.reservedOnly;
   // Leaves out up front the tasks `claim` would refuse whatever their ticket says, so a waiting pull's retries try only the rest.
   const rows = db
-    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string, string | null, string | null, number]>(
-      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (NOT ?12 OR (${ROUTED("?17", "?18")} AND (NOT ?19 OR ${ROUTED_HERE("?17", "?18")}))) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string, string | null, string | null, number, number]>(
+      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (NOT ?12 OR (${ROUTED("?17", "?18")} AND (NOT ?19 OR ${ROUTED_HERE("?17", "?18")}) AND (NOT ?20 OR ${AUTHOR} = ?13))) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []), who?.name ?? null, who?.pool ?? null, o.routedOnly ? 1 : 0);
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []), who?.name ?? null, who?.pool ?? null, o.routedOnly ? 1 : 0, o.fromOwner ? 1 : 0);
   const pressed = new Set<string>();
   for (const r of rows) {
     if (pressed.has(r.slug) && !r.round && r.kind !== INTAKE_KIND) continue;
     try {
-      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake);
+      return claim(db, at, actor, r.id, o.reservedOnly, undefined, o.pace?.(r.slug), false, false, o.ticketHold, o.tokenId, o.intake, o.fromOwner);
     } catch (e) {
       if (!(e instanceof HubError) || e.status !== 409) throw e;
       if (e.code === "backpressure") pressed.add(r.slug);

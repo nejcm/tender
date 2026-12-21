@@ -2,7 +2,8 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, type Grant, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { authenticate, type Grant, issue, join, linkExternal, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { adapterIdentity } from "../src/hub/intake";
 import { enqueue, type Route } from "../src/hub/outbox";
 import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
 import { enroll, GONE, newPool } from "../src/hub/pools";
@@ -357,6 +358,47 @@ test("a routed-only runner shows routed_only for unrouted work and intake runs, 
   h.db.run(`UPDATE identities SET accept = '{"routed_only":true}' WHERE name = 'dev'`);
   h.task("Mine", { reservedFor: 1 });
   expect(h.runnerCodes(await h.why("T-4"), "dev")).toEqual([]);
+});
+
+test("a from-owner runner shows not_owner for a task not by its owner, naming its author, that it is not linked, who filed it or that it has none, through a child's parent, until a hub link or a renew with no accept", async () => {
+  const h = setup();
+  ownerToken(h.db, T0, "bob");
+  const bob = h.agent("bob-1", {}, "bob");
+  const intake = adapterIdentity(h.db, T0, "intake");
+  linkExternal(h.db, T0, 1, h.db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'bob'").get()!.id, "github", "404", "allowlisted");
+  const byTicket = (title: string, n: number, author: string, over: object = {}, by?: number) => {
+    const id = h.task(title, { refs: [{ system: "github", externalId: `acme/web#${n}`, kind: "ticket" }], ...over });
+    h.db.run("UPDATE tasks SET author_tracker = 'github', author_id = ?, created_by = ifnull(?, created_by) WHERE id = ?", [author, by ?? null, id]);
+    return id;
+  };
+  h.task("Mine");
+  byTicket("Unlinked", 2, "202");
+  byTicket("Bob's", 3, "404", { kind: PLANNER }, intake);
+  h.task("Child", { parentId: 3 });
+  byTicket("Bob's, filed by nejc", 5, "404");
+  propose(h.db, T0, intake, { repo: "acme/web", title: "Judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" });
+  expect((await h.call(h.runner, "POST", "/v1/renew", { holds: [], accept: { from: "owner" } })).status).toBe(200);
+  const reasons = async (ref: string) => (await h.why(ref)).runners.find((r: { name: string }) => r.name === "claude").reasons;
+  const said = "claude takes only nejc's tickets (runner.accept.from); ";
+  expect(await reasons("T-1")).toEqual([]);
+  expect(await reasons("T-2")).toEqual([{ code: "not_owner", text: `${said}its author github:202 is not linked (hub link)` }]);
+  expect(await reasons("T-3")).toEqual([{ code: "not_owner", text: `${said}this one is bob's` }]);
+  expect(await reasons("T-4")).toEqual([{ code: "not_owner", text: `${said}this one is bob's (through T-3)` }]);
+  expect(await reasons("T-5")).toEqual([{ code: "not_owner", text: `${said}nejc filed this one, not its ticket's author github:404` }]);
+  expect(await reasons("T-6")).toContainEqual({ code: "not_owner", text: `${said}it has no author` });
+  expect(h.runnerCodes(await h.why("T-2"), "bob-1")).toEqual([]);
+  expect((await h.call(bob, "POST", "/v1/renew", { holds: [], accept: { from: "owner" } })).status).toBe(200);
+  expect(h.runnerCodes(await h.why("T-4"), "bob-1")).toEqual([]);
+  expect(h.runnerCodes(await h.why("T-5"), "bob-1")).toEqual(["not_owner"]);
+  expect(h.codes(await h.why("T-2"))).toContain("no_runner");
+  linkExternal(h.db, T0, 1, 1, "github", "202", "owner");
+  expect(await reasons("T-2")).toEqual([]);
+  await h.call(h.runner, "POST", "/v1/renew", { holds: [] });
+  expect(await reasons("T-4")).toEqual([]);
+  h.agent("dev", { interactive: true });
+  h.db.run(`UPDATE identities SET accept = '{"from":"owner"}' WHERE name = 'dev'`);
+  byTicket("Bob's, reserved for nejc", 8, "404", { reservedFor: 1 }, intake);
+  expect(h.runnerCodes(await h.why("T-7"), "dev")).toEqual([]);
 });
 
 test("a routed task: routed_elsewhere for each runner it is not routed to, route_unknown when no runner: label names a runner, both through a child's parent", async () => {

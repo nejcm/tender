@@ -4,14 +4,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub as api } from "../src/hub/api";
-import { authenticate, createIdentity, issue, join as redeem, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { authenticate, createIdentity, issue, join as redeem, linkExternal, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
 import { enroll, newPool } from "../src/hub/pools";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, ROUTED_HERE, routedHere, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
+import { AUTHOR, authorOf, cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, ROUTED_HERE, routedHere, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
 import { type FailureCause, INTAKE_KIND, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
 import { root, useTempRoot, refusal } from "./helpers";
+import { userKey } from "../src/trackers";
 
 useTempRoot();
 
@@ -848,6 +849,139 @@ test("routedOnly: a worker's claimNext takes only tasks routed to it or its pool
   expect(claimNext(db2, T0, owner, { repos: ["*"], routedOnly: true })!.task.id).toBe(open);
   const child = propose(db, T0, alice, { repo: "acme/web", title: "child", parentId: routed(["runner:alice-1"]) }).task.id;
   expect(here(child)).toEqual([true, false, false]);
+});
+
+// alice owns alice-1 and the node alice-box; github 101 is alice (owner), 202 is nobody, 303 carol (other), 404 bob (allowlisted).
+function authors() {
+  const db = memoryDb();
+  const [alice, bob, carol] = ["alice", "bob", "carol"].map((n) => createIdentity(db, T0, "human", n));
+  const a1 = createIdentity(db, T0, "agent", "alice-1", alice!);
+  const b1 = createIdentity(db, T0, "agent", "bob-1", bob!);
+  const box = createIdentity(db, T0, "node", "alice-box", alice!);
+  const adapter = createIdentity(db, T0, "adapter", "github");
+  linkExternal(db, T0, alice!, alice!, "github", "101", "owner");
+  linkExternal(db, T0, carol!, carol!, "github", "303", "other");
+  linkExternal(db, T0, bob!, bob!, "github", "404", "allowlisted");
+  let n = 0;
+  const ticket = (by: number, author: string | null, p: Partial<Proposal> = {}, tracker = "github") => {
+    const id = propose(db, T0, by, { repo: "acme/web", title: `t${++n}`, refs: [{ system: tracker, externalId: `acme/web#${n}`, kind: "ticket" }], ...p }).task.id;
+    if (author) db.run("UPDATE tasks SET author_tracker = ?, author_id = ? WHERE id = ?", [tracker, author, id]);
+    return id;
+  };
+  const plain = (by: number, p: Partial<Proposal> = {}) => propose(db, T0, by, { repo: "acme/web", title: `p${++n}`, ...p }).task.id;
+  const human = (id: number) => authorOf(db, findTask(db, `T-${id}`)!).human;
+  const sql = () => db.query<{ id: number; h: number | null }, []>(`SELECT t.id, ${AUTHOR} AS h FROM tasks t ORDER BY t.id`).all();
+  const twin = () => sql().map(({ id }) => ({ id, h: human(id) }));
+  const fromOwner = (actor: number, id: number) => refusal(() => claim(db, T0, actor, id, false, undefined, {}, false, false, undefined, null, false, true));
+  return { db, alice: alice!, bob: bob!, carol: carol!, a1, b1, box, adapter, ticket, plain, human, sql, twin, fromOwner };
+}
+
+test("from owner: a runner takes its owner's tickets only, by the ticket's creator linked as owner or allowlisted, refusing the rest 409 not_owner; AUTHOR and authorOf agree", () => {
+  const { db, alice, bob, a1, b1, box, adapter, ticket, plain, human, sql, twin, fromOwner } = authors();
+  const own = ticket(adapter, "101");
+  const unlinked = ticket(adapter, "202");
+  const other = ticket(adapter, "303");
+  const bobs = ticket(adapter, "404");
+  const none = ticket(adapter, null);
+  const hubOnly = plain(a1);
+  const byHuman = plain(alice);
+  const proposed = ticket(a1, "202");
+  const linked = plain(box);
+  linkRef(db, T0, box, linked, { system: "github", externalId: "acme/web#99", kind: "ticket" });
+  const unlinkedLater = plain(box);
+  expect([own, unlinked, other, bobs, none, hubOnly, byHuman, proposed, linked, unlinkedLater].map(human)).toEqual([alice, null, null, bob, null, alice, alice, null, null, alice]);
+  expect(sql()).toEqual(twin());
+  expect(authorOf(db, findTask(db, `T-${unlinked}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "202" } });
+  expect(authorOf(db, findTask(db, `T-${none}`)!)).toEqual({ human: null, ticket: null });
+  expect(authorOf(db, findTask(db, `T-${hubOnly}`)!)).toEqual({ human: alice });
+  expect(() => claim(db, T0, b1, own, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${own}: bob-1 takes only bob's tickets (runner.accept.from); this one is alice's`);
+  expect(fromOwner(a1, own)).toBe("accepted");
+  expect(fromOwner(a1, hubOnly)).toBe("accepted");
+  for (const id of [unlinked, other, bobs, none, proposed, linked]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
+  expect(() => claim(db, T0, b1, unlinked, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${unlinked}: bob-1 takes only bob's tickets (runner.accept.from); its author github:202 is not linked (hub link)`);
+  expect(() => claim(db, T0, a1, none, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its ticket names no author");
+  expect(fromOwner(b1, bobs)).toBe("accepted");
+  expect(fromOwner(b1, unlinked)).toBe("409 not_owner");
+  expect(refusal(() => claim(db, T0, b1, unlinked))).toBe("accepted");
+  expect(fromOwner(alice, other)).toBe("accepted");
+});
+
+test("from owner: a ticket counts only when an adapter or its creator's own identities filed the task; another human's proposal or link, an adapter's ticketless task or a missing creator is nobody's", () => {
+  const { db, alice, bob, a1, b1, box, adapter, ticket, plain, human, sql, twin, fromOwner } = authors();
+  const byAlice = ticket(alice, "101");
+  const byAgent = ticket(a1, "101");
+  const byNode = ticket(box, "101");
+  const linkedByNode = plain(box);
+  linkRef(db, T0, box, linkedByNode, { system: "github", externalId: "acme/web#90", kind: "ticket" });
+  const byBob = ticket(bob, "101");
+  const byBobsAgent = ticket(b1, "101");
+  const linkedByBob = plain(b1);
+  linkRef(db, T0, b1, linkedByBob, { system: "github", externalId: "acme/web#91", kind: "ticket" });
+  db.run("UPDATE tasks SET author_tracker = 'github', author_id = '101' WHERE id IN (?, ?)", [linkedByNode, linkedByBob]);
+  const judge = propose(db, T0, adapter, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" }).task.id;
+  const orphan = ticket(adapter, "101");
+  db.run("UPDATE tasks SET created_by = NULL WHERE id = ?", [orphan]);
+  const withPr = plain(a1);
+  linkRef(db, T0, a1, withPr, { system: "github", externalId: "acme/web#pr-7", kind: "pr" });
+  const otherTracker = ticket(adapter, "101", {}, "clickup");
+  linkExternal(db, T0, alice, alice, "jira", "557058:F00D-cafe", "owner");
+  const jira = ticket(adapter, userKey("jira", "557058:f00d-CAFE"), {}, "jira");
+  const plugin = ticket(adapter, "Acct:Bob", {}, "files");
+  linkExternal(db, T0, bob, bob, "files", "Acct:Bob", "allowlisted");
+  const all = [byAlice, byAgent, byNode, linkedByNode, byBob, byBobsAgent, linkedByBob, judge, orphan, withPr, otherTracker, jira, plugin];
+  expect(all.map(human)).toEqual([alice, alice, alice, alice, null, null, null, null, null, alice, null, alice, bob]);
+  expect(sql()).toEqual(twin());
+  expect(authorOf(db, findTask(db, `T-${byBob}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "101" }, filer: bob });
+  expect(authorOf(db, findTask(db, `T-${orphan}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "101" }, filer: null });
+  expect(authorOf(db, findTask(db, `T-${judge}`)!)).toEqual({ human: null });
+  expect(() => claim(db, T0, a1, byBobsAgent, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${byBobsAgent}: alice-1 takes only alice's tickets (runner.accept.from); bob filed this one, not its ticket's author github:101`);
+  expect(() => claim(db, T0, a1, orphan, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("nobody filed this one, not its ticket's author github:101");
+  expect(() => claim(db, T0, a1, otherTracker, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its author clickup:101 is not linked (hub link)");
+  for (const id of [byBob, byBobsAgent, linkedByBob, orphan, otherTracker]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
+  for (const id of [byAlice, byAgent, byNode, linkedByNode, withPr, jira]) expect([id, fromOwner(a1, id)]).toEqual([id, "accepted"]);
+  expect(fromOwner(b1, plugin)).toBe("accepted");
+  expect(refusal(() => claim(db, T0, b1, byBob))).toBe("accepted");
+});
+
+test("from owner: children resolve through their parent, whoever proposed them and whatever their own ticket says", () => {
+  const { db, alice, bob, a1, b1, adapter, ticket, plain, human, sql, twin, fromOwner } = authors();
+  const parent = ticket(adapter, "101", { kind: PLANNER });
+  const session = plain(b1, { parentId: parent });
+  const planned = plain(a1, { parentId: parent });
+  const foreign = ticket(adapter, "404", { kind: PLANNER });
+  const underBob = plain(a1, { parentId: foreign });
+  const ownTicket = ticket(adapter, "101", { parentId: foreign });
+  expect([session, planned, underBob, ownTicket].map(human)).toEqual([alice, alice, bob, bob]);
+  expect(authorOf(db, findTask(db, `T-${ownTicket}`)!)).toEqual({ human: bob, ticket: { tracker: "github", id: "404" }, via: foreign });
+  expect(sql()).toEqual(twin());
+  expect(fromOwner(a1, session)).toBe("accepted");
+  expect(fromOwner(a1, planned)).toBe("accepted");
+  expect(() => claim(db, T0, a1, ownTicket, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`this one is bob's (through T-${foreign})`);
+  expect(fromOwner(a1, underBob)).toBe("409 not_owner");
+});
+
+test("from owner: claimNext leaves out foreign tasks ahead in the queue and intake runs, and a later hub link applies at the next claim", () => {
+  const { db, alice, a1, adapter, ticket, fromOwner } = authors();
+  const unlinked = ticket(adapter, "202", { priority: 1 });
+  const bobs = ticket(adapter, "404", { priority: 1 });
+  const judge = propose(db, T0, adapter, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1", priority: 1 }).task.id;
+  const own = ticket(adapter, "101", { priority: 3 });
+  const api = ticket(adapter, "404", { repo: "acme/api", priority: 1 });
+  const tried: string[] = [];
+  const o = { repos: ["*"], intake: true, fromOwner: true, pace: (repo: string) => (tried.push(repo), {}) };
+  expect(claimNext(db, T0, a1, o)!.task.id).toBe(own);
+  expect(claimNext(db, T0, a1, o)).toBeUndefined();
+  expect(tried).toEqual(["acme/web"]);
+  expect([state(db, unlinked), state(db, bobs), state(db, judge)]).toEqual(["open", "open", "open"]);
+  linkExternal(db, T0 + 1, alice, alice, "github", "202", "allowlisted");
+  expect(claimNext(db, T0 + 1, a1, o)!.task.id).toBe(unlinked);
+  expect(fromOwner(a1, bobs)).toBe("409 not_owner");
+  expect(claimNext(db, T0 + 1, a1, { repos: ["*"], intake: true })!.task.id).toBe(bobs);
+  const laptop = createIdentity(db, T0, "agent", "alice-laptop", alice);
+  const reserved = ticket(adapter, "202", { reservedFor: alice });
+  db.run("DELETE FROM external_identities WHERE external_user_id = '202'");
+  expect(claimNext(db, T0 + 2, laptop, { repos: ["*"], reservedOnly: true, fromOwner: true })!.task.id).toBe(reserved);
+  expect(claimNext(db, T0 + 2, alice, { repos: ["*"], fromOwner: true })!.task.id).toBe(api);
 });
 
 test("a routed task: another worker skips it in claimNext and is refused 409 routed, a task behind it is still granted, and its label removed unroutes it", () => {

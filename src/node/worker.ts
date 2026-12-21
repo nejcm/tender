@@ -72,7 +72,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // This host's agent credentials, as its last pass read them: sent with every renew.
   let auth: Record<string, AuthState> | undefined;
   // Sent with every claim-next and renew: one without it clears what the hub shows this runner accepts.
-  const accept = cfg.accept?.routedOnly && { accept: { routed_only: true } };
+  const accept = cfg.accept && { accept: { ...(cfg.accept.routedOnly && { routed_only: true }), ...(cfg.accept.from && { from: cfg.accept.from }) } };
   // Tasks this host gave back because their agent's credential is broken or paused here, passed over until it is not.
   const waiting = new Map<string, string>();
   // The hub's own state of the agent logins it holds, which a `hub` source's health follows.

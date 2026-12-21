@@ -2002,7 +2002,7 @@ test("an idle runner's tick still calls the hub, as its heartbeat", async () => 
   expect([h.renews(), h.heartbeats()]).toEqual([0, 2]);
 });
 
-test("runner.accept rides on every claim-next and renew a runner sends, heartbeat and waitFor included, and the hub stores it", async () => {
+test("runner.accept rides on every claim-next and renew a runner sends, heartbeat and waitFor included, from with routedOnly, and the hub stores it", async () => {
   const h = setup();
   h.db.run(`UPDATE tasks SET labels = '["runner:a"]' WHERE id = 1`);
   const a = h.node("a", false, { runner: { accept: { routedOnly: true } } });
@@ -2027,6 +2027,9 @@ test("runner.accept rides on every claim-next and renew a runner sends, heartbea
   const b = h.node("b");
   await b.w.tick();
   expect(stored("b")).toBeNull();
+  const c = h.node("c", false, { runner: { accept: { routedOnly: true, from: "owner" } } });
+  await c.w.tick();
+  expect(stored("c")).toBe('{"routed_only":true,"from":"owner"}');
 });
 
 test("a renew goes out on its own schedule while the tick's App token refresh hangs", async () => {

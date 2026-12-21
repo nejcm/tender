@@ -603,7 +603,9 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   const taskOf = (ext: string) => findTask(db, `github:${ext}`);
   const proposed = (t: Ticket) => {
     known.set(extOf(t), t);
-    return taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+    const task = taskOf(extOf(t)) ?? propose(db, Date.now(), 1, { repo: t.repo ?? "acme/web", title: t.title, body: t.body, refs: [{ system: "github", externalId: extOf(t), kind: "ticket", url: t.url }], labels: [], priority: t.priority }).task;
+    if (t.authorId) db.run("UPDATE tasks SET author_tracker = 'github', author_id = ? WHERE id = ? AND author_id IS NULL", [t.authorId, task.id]);
+    return task;
   };
   // An attempt of another host's before this one, which posted `bodies` on the ticket through the hub, then exited.
   const earlier = async (t: Ticket, bodies: string[] = []) => {

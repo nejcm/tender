@@ -192,8 +192,9 @@ export function parseConfig(raw: any, base: string): Config {
     const agent = AGENT_NAMES.includes(name as AgentName) ? AGENTS[name as AgentName] : undefined;
     check(agent && typeof source === "string" && Object.hasOwn(agent.auth, source), `runner.auth.${name}: ${agent ? Object.keys(agent.auth).join(" | ") : "unknown agent"}`);
   }
-  const accept = shaped(run?.accept, "runner.accept", ["routedOnly"]);
+  const accept = shaped(run?.accept, "runner.accept", ["routedOnly", "from"]);
   check(accept?.routedOnly === undefined || typeof accept.routedOnly === "boolean", "runner.accept.routedOnly: true or false");
+  check(accept?.from === undefined || accept.from === "anyone" || accept.from === "owner", 'runner.accept.from: "anyone" | "owner"');
   const dev = shaped(raw.dev, "dev", DEV_KEYS);
   check(hub || run || dev, `needs a "hub", "runner" or "dev" section`);
   check(str(raw.host) && /^[A-Za-z0-9._-]+$/.test(raw.host), "host: required, [A-Za-z0-9._-]");
@@ -446,7 +447,7 @@ export function parseConfig(raw: any, base: string): Config {
   return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
-    ...(accept?.routedOnly === true && { accept: { routedOnly: true as const } }),
+    ...((accept?.routedOnly === true || accept?.from === "owner") && { accept: { ...(accept.routedOnly === true && { routedOnly: true as const }), ...(accept.from === "owner" && { from: "owner" as const }) } }),
     ...(obj(auth) && { agentAuth: auth }),
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),

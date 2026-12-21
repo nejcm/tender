@@ -173,8 +173,8 @@ export interface Config {
   hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
   runner?: true;
-  /** `runner.accept`, set only when it narrows what this runner takes: `routedOnly` takes only tickets routed to it, and no intake work. */
-  accept?: { routedOnly: true };
+  /** `runner.accept`, set only when it narrows what this runner takes: `routedOnly` takes only tickets routed to it, `from: "owner"` only tickets its owner wrote, and either takes no intake work. */
+  accept?: { routedOnly?: true; from?: "owner" };
   agentAuth?: Partial<Record<AgentName, string>>;
   /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };

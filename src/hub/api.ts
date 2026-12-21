@@ -124,9 +124,10 @@ const authIn = (v: unknown, at: number) => {
 const acceptIn = (b: Body): Accept | null => {
   if (b.accept === undefined) return null;
   const a = obj(b.accept, "accept");
-  for (const k of Object.keys(a)) if (k !== "routed_only") throw bad(`accept.${k}: not an accept key; the only one is routed_only`);
+  for (const k of Object.keys(a)) if (k !== "routed_only" && k !== "from") throw bad(`accept.${k}: not an accept key; the keys are routed_only and from`);
   if (a.routed_only !== undefined && typeof a.routed_only !== "boolean") throw bad("accept.routed_only must be true or false");
-  return a.routed_only ? { routed_only: true } : null;
+  if (a.from !== undefined && a.from !== "anyone" && a.from !== "owner") throw bad('accept.from must be "anyone" or "owner"');
+  return a.routed_only || a.from === "owner" ? { ...(a.routed_only === true && { routed_only: true as const }), ...(a.from === "owner" && { from: "owner" as const }) } : null;
 };
 const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
@@ -526,6 +527,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (open >= cap) throw new Limited(60, `${open} open claims; report or release one first`);
     return cap - open;
   };
+  // A direct claim carries no `accept`, so it follows the one the runner's last claim-next or renew stored.
+  const storedFrom = (c: Ctx) => (JSON.parse(db.query<{ accept: string | null }, [number]>("SELECT accept FROM identities WHERE id = ?").get(c.caller.identityId)?.accept ?? "null") as Accept | null)?.from;
   // Only a runner's own token says what it accepts: an interactive token takes reserved work only (a session token never reaches these routes).
   const accepts = (c: Ctx, a: Accept | null) => {
     if (c.caller.kind !== "human" && c.caller.scopes.claim !== "reserved" && !c.caller.bound) db.run("UPDATE identities SET accept = ? WHERE id = ?", [a && JSON.stringify(a), c.caller.identityId]);
@@ -726,7 +729,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId), declared);
+          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId, false, storedFrom(c) === "owner"), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;
@@ -765,7 +768,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const full = [...limits].filter(([, n]) => n === 0).map(([k]) => k);
         const reviewFull = list(c.body, "review_full");
         if (reviewFull.some((r) => typeof r !== "string")) throw bad("review_full must be an array of strings");
-        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, pace, ticketHold, tokenId: c.caller.tokenId };
+        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, fromOwner: accept?.from === "owner", pace, ticketHold, tokenId: c.caller.tokenId };
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c, r));

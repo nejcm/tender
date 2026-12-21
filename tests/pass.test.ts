@@ -15,6 +15,7 @@ import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
+import { linkExternal } from "../src/hub/auth";
 import { lastFailure } from "../src/ui/tail";
 import { openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
@@ -1802,6 +1803,25 @@ test("runner.accept.routedOnly: a pass sends accept with no intake, takes only t
   expect(h.calls).toEqual(["claim gh-2"]);
   expect(sent.length).toBeGreaterThan(0);
   for (const b of sent) expect([b.accept, b.intake, b.kinds]).toEqual([{ routed_only: true }, undefined, undefined]);
+  expect(h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(judge)!.state).toBe("open");
+  c.repos["acme/web"]!.maxConcurrent = 0;
+  const before = sent.length;
+  await pass(c, io, () => h.tr, tenderFixture());
+  expect(sent.length).toBe(before);
+});
+
+test("runner.accept.from owner: a pass sends accept with no intake, takes only tickets whose creator is linked to this runner's owner and leaves intake work, also with no free repo", async () => {
+  const c = config({ runner: { maxConcurrent: 4, accept: { from: "owner" } } });
+  const h = fakeTracker({ ready: [{ ...ticket(1), authorId: "202", priority: 1 }, { ...ticket(2), authorId: "101" }, ticket(3)] });
+  linkExternal(h.db, Date.now(), 1, 1, "github", "101", "owner");
+  const judge = propose(h.db, Date.now(), 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:o@1", priority: 1 }).task.id;
+  const sent: Record<string, unknown>[] = [];
+  h.wire.cut = async (r, send) => (new URL(r.url).pathname.endsWith("/claim-next") && sent.push(await r.clone().json()), send());
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(c, io, () => h.tr, tenderFixture());
+  expect(h.calls).toEqual(["claim gh-2"]);
+  expect(sent.length).toBeGreaterThan(0);
+  for (const b of sent) expect([b.accept, b.intake]).toEqual([{ from: "owner" }, undefined]);
   expect(h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(judge)!.state).toBe("open");
   c.repos["acme/web"]!.maxConcurrent = 0;
   const before = sent.length;

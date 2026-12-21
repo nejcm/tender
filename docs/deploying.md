@@ -83,9 +83,15 @@ A runner still takes unrouted tickets too. To keep one private, for work routed 
 { "host": "alice-1", "repos": ["acme/web"], "runner": { "hub": "http://hub.tailnet:7420", "token": "file:node.token", "accept": { "routedOnly": true } } }
 ```
 
-- It then takes no intake runs or judge tasks, which are never routed: keep at least one runner without `routedOnly` for intake, or intake rules and the judge wait. A local hub whose only runner sets it runs no intake.
+- It then takes no intake runs or judge tasks, which are never routed: keep at least one runner without `runner.accept` (`routedOnly` or `from: "owner"`) for intake, or intake rules and the judge wait. A local hub whose only runner sets it runs no intake.
 - The runner sends it with every `claim-next` and renew, and the hub keeps the last one: `tender why <ticket>` shows `routed_only` for that runner and `tender status` marks it `routed tickets only`, also while it is full; a runner that stops sending it clears it at its next renew.
 - It narrows the runner's own pulls only; a `tender task claim` with that runner's token is still bound by `runner:` routing alone. `--labels` on `agent new` still narrows a token by any label, set by the hub admin.
+
+Anyone can route a ticket to your runner, and it then runs on your logins. To take only your own tickets, set `"accept": {"from": "owner"}` (with or without `routedOnly`) in the runner's `tender.json`:
+
+1. Link your tracker login first: `tender hub link <you> github <login> owner` on the hub host (or `allowlisted`; `other` does not count). A ticket is yours when its creator is linked to you, checked at each claim, so a link made later applies to tickets already waiting.
+2. The author is who created the ticket, never who labelled or last edited it: a ticket someone else created stays theirs even when you route it to yourself, and someone allowed to edit a ticket you created can rewrite it and route it here. A hub task someone else proposes with your ticket, or links onto it, is not yours: it carries their body, so it is nobody's ("bob filed this one, not its ticket's author github:1001"). A child task is its parent's author's; a task with no ticket is its creator's (you, or one of your agents or nodes); a ticket the hub files itself is the hub's tracker user's, so nobody's unless linked.
+3. It takes no intake runs or judge tasks either, as `routedOnly`. `tender why <ticket>` shows `not_owner` for that runner ("alice-1 takes only alice's tickets (runner.accept.from); this one is bob's", or "its author github:1001 is not linked (hub link)"), and `tender status` marks it `owner's tickets only`. Unlike `routedOnly`, it also refuses a `tender task claim` with that runner's token (`409 not_owner`).
 
 ## Joining as a developer
 

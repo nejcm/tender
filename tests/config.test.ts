@@ -481,13 +481,18 @@ test("config: hub.intake.selfReport is not a hub.intake key", () => {
   expect(() => config({ hub: { intake: { enabled: [], selfReport: { repo: "acme/web" } } } })).toThrow("hub.intake.selfReport: not a hub.intake key");
 });
 
-test("config: runner.accept.routedOnly is a boolean, set only when true, and no other accept key loads", () => {
+test("config: runner.accept.routedOnly is a boolean and from is \"anyone\" or \"owner\", each set only when it narrows, and no other accept key loads", () => {
   expect(config().accept).toBeUndefined();
   expect(config({ runner: { accept: {} } }).accept).toBeUndefined();
   expect(config({ runner: { accept: { routedOnly: false } } }).accept).toBeUndefined();
   expect(config({ runner: { accept: { routedOnly: true } } }).accept).toEqual({ routedOnly: true });
   expect(() => config({ runner: { accept: { routedOnly: "yes" } } })).toThrow("runner.accept.routedOnly: true or false");
   expect(() => config({ runner: { accept: { routed: true } } })).toThrow("runner.accept.routed: not a runner.accept key");
-  expect(() => config({ runner: { accept: { from: "owner" } } })).toThrow("runner.accept.from: not a runner.accept key");
-  expect(() => config({ runner: { accept: true } })).toThrow("runner.accept: object with routedOnly");
+  expect(config({ runner: { accept: { from: "anyone" } } }).accept).toBeUndefined();
+  expect(config({ runner: { accept: { from: "owner" } } }).accept).toEqual({ from: "owner" });
+  expect(config({ runner: { accept: { routedOnly: true, from: "owner" } } }).accept).toEqual({ routedOnly: true, from: "owner" });
+  expect(config({ runner: { accept: { routedOnly: false, from: "owner" } } }).accept).toEqual({ from: "owner" });
+  expect(config({ runner: { accept: { routedOnly: true, from: "anyone" } } }).accept).toEqual({ routedOnly: true });
+  for (const from of ["alice", "Owner", true, null]) expect(() => config({ runner: { accept: { from } } })).toThrow('runner.accept.from: "anyone" | "owner"');
+  expect(() => config({ runner: { accept: true } })).toThrow("runner.accept: object with routedOnly, from");
 });

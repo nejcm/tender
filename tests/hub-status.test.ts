@@ -75,6 +75,11 @@ test("status shows what a runner last said it accepts, in its node row and line,
   expect((await renew({ holds: [], accept: { routed_only: true } })).status).toBe(200);
   expect(claude().accept).toEqual({ routed_only: true });
   expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  not following  1 session  seen 0s ago");
+  expect((await renew({ holds: [], accept: { routed_only: true, from: "owner" } })).status).toBe(200);
+  expect(claude().accept).toEqual({ routed_only: true, from: "owner" });
+  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  owner's tickets only  not following  1 session  seen 0s ago");
+  expect((await renew({ holds: [], accept: { from: "owner" } })).status).toBe(200);
+  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  owner's tickets only  not following  1 session  seen 0s ago");
   await renew({ holds: [] });
   expect(claude()).not.toHaveProperty("accept");
 });
