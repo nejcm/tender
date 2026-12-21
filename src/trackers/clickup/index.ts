@@ -64,6 +64,7 @@ const keyOf = (s: ClickUpSource, i: any) => {
   const id = String((s.prefix ? i?.custom_id : i?.id) ?? "");
   return (s.prefix ? isKey(id) && id.startsWith(`${s.prefix}-`) : TASK_ID.test(id)) ? id : undefined;
 };
+const creator = (i: any) => (i.creator?.id == null ? undefined : String(i.creator.id));
 const urlOf = (s: ClickUpSource, id: string) => id && (s.prefix ? `${APP}/t/${s.team}/${id}` : `${APP}/t/${id}`);
 
 function rest(io: Io, method: string, path: string, body?: object): Promise<any> {
@@ -148,7 +149,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     inScope.add(String(i.id)).add(id);
     const labels = tags(i);
     const priority = Number(i.priority?.id ?? i.priority);
-    const t: Ticket = { id, ref: String(i.id), externalId: id, title: String(i.name ?? ""), body: body(i), url: urlOf(l, id), labels, repo: ticketRepo(labels, body(i)), priority: priority >= 1 && priority <= 4 ? priority : undefined };
+    const t: Ticket = { id, ref: String(i.id), externalId: id, title: String(i.name ?? ""), body: body(i), url: urlOf(l, id), labels, repo: ticketRepo(labels, body(i)), priority: priority >= 1 && priority <= 4 ? priority : undefined, authorId: creator(i) };
     const people: any[] = i.assignees ?? [];
     if (people.length && !assigned(i).includes(await me())) t.otherAssignee = String(people[0]?.username || people[0]?.id || people[0]);
     return t;
@@ -264,7 +265,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     },
     async view(t) {
       const i = await item(t.ref);
-      return { title: String(i.name ?? ""), body: body(i), labels: tags(i), open: !closedOf(i) };
+      return { title: String(i.name ?? ""), body: body(i), labels: tags(i), open: !closedOf(i), authorId: creator(i) };
     },
     // A task's dependencies hold both directions; it waits on each `depends_on` other than itself. A blocker that cannot be read may still be open, so it throws.
     async blockers(t) {

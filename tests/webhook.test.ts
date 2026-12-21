@@ -25,8 +25,8 @@ afterEach(() => {
 });
 
 // The issue as `gh api repos/<repo>/issues/<n> --jq` prints it, and as a webhook body carries it.
-type Issue = { number: number; title: string; body: string; html_url: string; state: "open" | "closed"; updated_at: string; labels: string[]; assignees: string[] };
-const issue = (n: number, o: Partial<Issue> = {}): Issue => ({ number: n, title: `Fix ${n}`, body: "It breaks.", html_url: `https://github.com/acme/web/issues/${n}`, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: ["agent"], assignees: [], ...o });
+type Issue = { number: number; title: string; body: string; html_url: string; state: "open" | "closed"; updated_at: string; labels: string[]; assignees: string[]; user_id: number };
+const issue = (n: number, o: Partial<Issue> = {}): Issue => ({ number: n, title: `Fix ${n}`, body: "It breaks.", html_url: `https://github.com/acme/web/issues/${n}`, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: ["agent"], assignees: [], user_id: 1001, ...o });
 const hooked = (i: Issue) => ({ ...i, labels: i.labels.map((name) => ({ id: 1, name })), assignees: i.assignees.map((login) => ({ login })), user: { login: "nejcm" } });
 const repository = { full_name: "acme/web", private: true };
 const USER_IDS: Record<string, number> = { nejcm: 1001, ana: 1002 };
@@ -87,9 +87,9 @@ test("a valid delivery creates or updates the task from a fresh read, and a repl
   const opened = { action: "opened", issue: hooked(issue(12)), repository };
   expect(await send("issues", opened, { delivery: "aaa-1" })).toEqual({ status: 200, body: { result: "applied", changed: 1 } });
   const t = findTask(db, "github:acme/web#12")!;
-  expect(t).toMatchObject({ title: "Fix 12", state: "open" });
+  expect(t).toMatchObject({ title: "Fix 12", state: "open", author_tracker: "github", author_id: "1001" });
   expect(db.query("SELECT role, kind FROM external_refs WHERE task_id = ?").all(t.id)).toEqual([{ role: "origin", kind: "ticket" }]);
-  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name}`);
+  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id}`);
 
   const events = count(db, "events");
   const calls = cmds.length;
@@ -254,6 +254,7 @@ const linIssue = (n: number, o: { state?: string; type?: string; team?: string; 
   labels: { nodes: (o.labels ?? ["agent"]).map((name) => ({ name, parent: null })) },
   project: null,
   assignee: null,
+  creator: { id: "u-nejc" },
 });
 
 test("POST /v1/hooks/linear reads the named issue fresh, adds created comments with trust by user id, and applies a delivery once", () =>
@@ -288,7 +289,7 @@ test("POST /v1/hooks/linear reads the named issue fresh, adds created comments w
       expect([count(db, "tasks"), reads.length]).toEqual([0, 0]);
 
       expect((await send(created, { delivery: "d-1" })).body).toEqual({ result: "applied", changed: 1 });
-      expect(findTask(db, "linear:ENG-12")).toMatchObject({ title: "Fix 12", state: "open" });
+      expect(findTask(db, "linear:ENG-12")).toMatchObject({ title: "Fix 12", state: "open", author_tracker: "linear", author_id: "u-nejc" });
       expect((await send(created, { delivery: "d-1" })).body).toEqual({ result: "replayed" });
       expect(reads).toEqual(["uuid-12"]);
 

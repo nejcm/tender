@@ -57,6 +57,9 @@ export type Task = {
   feedback: string | null;
   /** JSON: how far the gate has read the PR's feedback, and how many rounds it opened. */
   feedback_cursor: string | null;
+  /** Its own ticket's creator: the tracker system and user id as `hub link` stores them; null until intake or the blocker pass reads one. */
+  author_tracker: string | null;
+  author_id: string | null;
 };
 export type Ref = { system: string; externalId: string; kind?: "ticket" | "error" | "pr" | "other"; url?: string };
 /** `paths`: the globs the task expects to touch; `labels` and `priority`: its ticket's; `untilReady`: a new task starts `blocked` until the tracker shows its origin ticket ready (see `follow`); `reservedFor`: the human whose interactive sessions alone may claim it; `parentId`: the planner task it is a child of. */

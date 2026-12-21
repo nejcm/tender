@@ -202,6 +202,8 @@ export interface Ticket {
   repo?: string;
   /** 1 (urgent) to 4 (low); undefined = no priority, started last. */
   priority?: number;
+  /** The immutable tracker user id of who created it, in the form `hub link` stores; unset when unknown. */
+  authorId?: string;
   /** Who it is assigned to when that is not the tender user; unset when unassigned or assigned to it. */
   otherAssignee?: string;
   /** The hub holds the task Ready to merge (`ready_head`); `toReview` moves the ticket back from that status. */
@@ -266,8 +268,8 @@ export interface Tracker {
   markerTickets?(target: Target, marker: string): Promise<{ url: string; body: string; own: boolean }[]>;
   /** Reopens a closed ticket (to its tracker's todo state) and removes the ready label. */
   reopen?(t: Ticket): Promise<void>;
-  /** The ticket's current title, body, labels and whether it is open, read fresh. */
-  view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean }>;
+  /** The ticket's current title, body, labels, whether it is open and its creator (`Ticket.authorId`), read fresh. */
+  view(t: Ticket): Promise<{ title: string; body: string; labels: string[]; open: boolean; authorId?: string }>;
   /** Open tickets blocking `t`, as ids or URLs; throws when they cannot all be read. */
   blockers?(t: Ticket): Promise<string[]>;
   addLabels?(t: Ticket, labels: string[]): Promise<void>;

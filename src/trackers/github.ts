@@ -48,13 +48,18 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   const otherAssignee = async (logins: string[]) => (logins.length && !logins.map((x) => x.toLowerCase()).includes(await viewer()) ? logins.join(", ") : undefined);
   const seen = async (repo: string, i: any): Promise<Seen> => {
     const labels = typed(i.labels ?? [], i.type);
-    const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []) };
+    const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []), authorId: i.user_id == null ? undefined : String(i.user_id) };
     const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
     return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" };
   };
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
+  // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket: undefined then.
+  const restIssue = async (repo: string, n: number) => {
+    const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
+    return i.number === n && String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/issues/${n}`.toLowerCase()) ? i : undefined;
+  };
   const feed = prFeed(io, repos, bases);
   // gh's LabelsToIDs says `'<x>' not found`; `issue create` and `issue edit` wrap it differently.
   const missingLabel = (e: Error) => /could not add label: .* not found|failed to update .*: '.*' not found/.test(e.message);
@@ -179,8 +184,9 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       await write(io, ["gh", "issue", "reopen", t.ref, "--repo", t.repo!]);
     },
     async view(t) {
-      const i = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "title,body,labels,state,issueType"]));
-      return { title: String(i.title ?? ""), body: String(i.body ?? ""), labels: typed((i.labels ?? []).map((x: any) => String(x.name)), i.issueType?.name), open: i.state === "OPEN" };
+      const i = await restIssue(t.repo!, Number(t.ref));
+      if (!i) throw new Error(`gh api repos/${t.repo}/issues/${t.ref}: moved to another repo`);
+      return { title: String(i.title ?? ""), body: String(i.body ?? ""), labels: typed((i.labels ?? []).map(String), i.type), open: i.state === "open", authorId: i.user_id == null ? undefined : String(i.user_id) };
     },
     async blockers(t) {
       const b = openBlockers(JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "blockedBy"])).blockedBy ?? null);
@@ -227,9 +233,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         if (event === "pull_request") return { tickets: [], comments: [], prs: await feed.delivered(p) };
         if (!repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
         // The ticket is read fresh, so a delivery that arrives late cannot roll it back to an older state.
-        const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
-        // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket.
-        if (i.number !== n || !String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/issues/${n}`.toLowerCase())) return { tickets: [], comments: [] };
+        const i = await restIssue(repo, n);
+        if (!i) return { tickets: [], comments: [] };
         const flat = c && { ...c, user: c.user?.login, user_id: c.user?.id };
         return { tickets: [await seen(repo, i)], comments: flat && !(await own(flat)) ? [note(repo, String(n), flat)] : [] };
       };

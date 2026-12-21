@@ -181,8 +181,29 @@ test("github adapter: an issue type adds a type:<name> label unless one is there
   const tr = github(gh(), io, ["acme/web"]);
   expect((await tr.changes!()).tickets.map((t) => t.labels)).toEqual([["agent", "type:bug"], ["Type:bug"], []]);
   expect(cmds.find((x) => x.startsWith("gh api --paginate"))).toContain("type: .type.name");
-  const viewed = fakeIo((a) => (a[2] === "view" ? { out: JSON.stringify({ title: "t", body: "", state: "OPEN", labels: [{ name: "agent" }], issueType: { name: "Bug" } }) } : undefined));
+  const viewed = fakeIo((a) => (a[2] === "repos/acme/web/issues/1" ? { out: issue(1, "Bug", "agent") } : undefined));
   expect((await github(gh(), viewed.io, ["acme/web"]).view(ticket(1))).labels).toEqual(["agent", "type:bug"]);
+});
+
+test("github adapter: a ticket's creator is its numeric user id on a poll, a webhook and a view, which reads REST and refuses a transferred issue", async () => {
+  const rest = (number: number, o: object = {}) => JSON.stringify({ number, title: "t", body: "b", html_url: `https://github.com/acme/web/issues/${number}`, state: "open", updated_at: "2026-01-01T00:00:00Z", labels: ["agent"], assignees: [], type: "Bug", user_id: 7001, ...o });
+  const { io, cmds } = fakeIo((a) => {
+    if (a[1] === "api" && a[2] === "user") return { out: "me\n" };
+    if (a[2] === "--paginate") return { out: a[3]!.includes("/comments") ? "" : rest(1) };
+    if (a[2] === "repos/acme/web/issues/1") return { out: rest(1) };
+    if (a[2] === "repos/acme/web/issues/2") return { out: rest(2, { state: "closed", user_id: null }) };
+    if (a[2] === "repos/acme/web/issues/3") return { out: rest(9, { html_url: "https://github.com/acme/other/issues/9" }) };
+  });
+  const tr = github(gh(), io, ["acme/web"]);
+  expect((await tr.changes!()).tickets.map((t) => t.authorId)).toEqual(["7001"]);
+  expect(cmds.find((x) => x.startsWith("gh api --paginate"))).toContain("user_id: .user.id");
+  expect(await tr.view(ticket(1))).toEqual({ title: "t", body: "b", labels: ["agent", "type:bug"], open: true, authorId: "7001" });
+  expect(cmds.at(-1)).toStartWith("gh api repos/acme/web/issues/1 --jq {number,");
+  expect(await tr.view(ticket(2))).toMatchObject({ open: false, authorId: undefined });
+  await expect(tr.view(ticket(3))).rejects.toThrow("moved to another repo");
+  expect(cmds.some((c) => c.startsWith("gh issue view"))).toBe(false);
+  const req = new Request("http://hub", { method: "POST", headers: { "x-github-event": "issues" }, body: JSON.stringify({ action: "edited", repository: { full_name: "acme/web" }, issue: { number: 1 } }) });
+  expect((await (await tr.webhook!(req)).changes()).tickets.map((t) => t.authorId)).toEqual(["7001"]);
 });
 
 test("github adapter: blockers are read fresh; open, cross-repo and closed read right; truncated or malformed throws", async () => {
