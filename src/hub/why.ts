@@ -44,8 +44,9 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
   const route = routeOf(db, t);
   const author = authorOf(db, t);
   for (const r of rows) {
-    const notOwner = author.human === r.owner_id ? undefined : notOwnerText(db, r.name, r.owner, author);
-    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool }, r.accept === null ? null : JSON.parse(r.accept), notOwner);
+    const accept: Accept | null = r.accept === null ? null : JSON.parse(r.accept);
+    const notOwner = accept?.from === "owner" && author.human !== r.owner_id ? notOwnerText(db, r.name, r.owner, author) : undefined;
+    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool }, accept, notOwner);
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_used_at);

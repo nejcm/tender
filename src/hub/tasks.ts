@@ -499,7 +499,7 @@ export function notOwnerText(db: Database, name: string, owner: string | null, a
       : a.filer !== undefined && a.ticket
         ? `${nameOf(a.filer) ?? "nobody"} filed this one, not its ticket's author ${a.ticket.tracker}:${a.ticket.id}`
         : a.ticket
-          ? `its author ${a.ticket.tracker}:${a.ticket.id} is not linked (hub link)`
+          ? `its author ${a.ticket.tracker}:${a.ticket.id} is not linked as owner or allowlisted (hub link)`
           : a.ticket === null
             ? "its ticket names no author"
             : "it has no author";

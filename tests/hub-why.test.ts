@@ -381,7 +381,7 @@ test("a from-owner runner shows not_owner for a task not by its owner, naming it
   const reasons = async (ref: string) => (await h.why(ref)).runners.find((r: { name: string }) => r.name === "claude").reasons;
   const said = "claude takes only nejc's tickets (runner.accept.from); ";
   expect(await reasons("T-1")).toEqual([]);
-  expect(await reasons("T-2")).toEqual([{ code: "not_owner", text: `${said}its author github:202 is not linked (hub link)` }]);
+  expect(await reasons("T-2")).toEqual([{ code: "not_owner", text: `${said}its author github:202 is not linked as owner or allowlisted (hub link)` }]);
   expect(await reasons("T-3")).toEqual([{ code: "not_owner", text: `${said}this one is bob's` }]);
   expect(await reasons("T-4")).toEqual([{ code: "not_owner", text: `${said}this one is bob's (through T-3)` }]);
   expect(await reasons("T-5")).toEqual([{ code: "not_owner", text: `${said}nejc filed this one, not its ticket's author github:404` }]);

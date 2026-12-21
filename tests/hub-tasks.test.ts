@@ -898,7 +898,7 @@ test("from owner: a runner takes its owner's tickets only, by the ticket's creat
   expect(fromOwner(a1, own)).toBe("accepted");
   expect(fromOwner(a1, hubOnly)).toBe("accepted");
   for (const id of [unlinked, other, bobs, none, proposed, linked]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
-  expect(() => claim(db, T0, b1, unlinked, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${unlinked}: bob-1 takes only bob's tickets (runner.accept.from); its author github:202 is not linked (hub link)`);
+  expect(() => claim(db, T0, b1, unlinked, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${unlinked}: bob-1 takes only bob's tickets (runner.accept.from); its author github:202 is not linked as owner or allowlisted (hub link)`);
   expect(() => claim(db, T0, a1, none, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its ticket names no author");
   expect(fromOwner(b1, bobs)).toBe("accepted");
   expect(fromOwner(b1, unlinked)).toBe("409 not_owner");
@@ -936,7 +936,7 @@ test("from owner: a ticket counts only when an adapter or its creator's own iden
   expect(authorOf(db, findTask(db, `T-${judge}`)!)).toEqual({ human: null });
   expect(() => claim(db, T0, a1, byBobsAgent, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${byBobsAgent}: alice-1 takes only alice's tickets (runner.accept.from); bob filed this one, not its ticket's author github:101`);
   expect(() => claim(db, T0, a1, orphan, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("nobody filed this one, not its ticket's author github:101");
-  expect(() => claim(db, T0, a1, otherTracker, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its author clickup:101 is not linked (hub link)");
+  expect(() => claim(db, T0, a1, otherTracker, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its author clickup:101 is not linked as owner or allowlisted (hub link)");
   for (const id of [byBob, byBobsAgent, linkedByBob, orphan, otherTracker]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
   for (const id of [byAlice, byAgent, byNode, linkedByNode, withPr, jira]) expect([id, fromOwner(a1, id)]).toEqual([id, "accepted"]);
   expect(fromOwner(b1, plugin)).toBe("accepted");

@@ -504,7 +504,7 @@ test("accept from owner: claim-next grants only the owner's tasks and stores it,
   expect(got.body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual([`T-${mine}`]);
   expect(stored()).toBe('{"from":"owner"}');
   const refused = await h.call(h.agent, "POST", `/v1/tasks/T-${foreign}/claim`);
-  expect([refused.status, refused.body.error, refused.body.message]).toEqual([409, "not_owner", `T-${foreign}: claude takes only nejc's tickets (runner.accept.from); its author github:202 is not linked (hub link)`]);
+  expect([refused.status, refused.body.error, refused.body.message]).toEqual([409, "not_owner", `T-${foreign}: claude takes only nejc's tickets (runner.accept.from); its author github:202 is not linked as owner or allowlisted (hub link)`]);
   await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { routed_only: true, from: "anyone" } });
   expect(stored()).toBe('{"routed_only":true}');
   await h.call(h.agent, "POST", "/v1/renew", { holds: [], accept: { from: "anyone" } });
