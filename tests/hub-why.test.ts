@@ -6,7 +6,7 @@ import { authenticate, type Grant, issue, join, newAgent, ownerToken, SESSION_LI
 import { enqueue, type Route } from "../src/hub/outbox";
 import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
 import { enroll, GONE, newPool } from "../src/hub/pools";
-import { untasked } from "../src/hub/why";
+import { type Reason, untasked } from "../src/hub/why";
 import { INTAKE_KIND, PLANNER } from "../src/protocol";
 import type { Tracker } from "../src/types";
 import { fakeTracker, ticket } from "./helpers";
@@ -338,4 +338,42 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   h.task("Plan", { kind: PLANNER });
   h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 5");
   expect((await h.why("T-5")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
+});
+
+test("a routed task: routed_elsewhere for each runner it is not routed to, route_unknown when no runner: label names a runner, both through a child's parent", async () => {
+  const h = setup();
+  h.agent("bob-1");
+  enroll(h.db, T0, newPool(h.db, T0, "gpu", "nejc", { max: 1 }), "box-1");
+  const route = (w: { runners: { name: string; pool: string | null; reasons: Reason[] }[] }) => w.runners.map((r) => [r.name, r.pool, r.reasons.map((x) => `${x.code}: ${x.text}`)]);
+  h.task("Routed", { labels: ["Runner: Bob-1 "] });
+  expect(route(await h.why())).toEqual([
+    ["bob-1", null, []],
+    ["box-1", "gpu", ["routed_elsewhere: T-1 is routed to Bob-1"]],
+    ["claude", null, ["routed_elsewhere: T-1 is routed to Bob-1"]],
+  ]);
+  expect(h.codes(await h.why())).toEqual(["claimable"]);
+  expect(await h.claim(h.runner)).toBe("routed");
+  h.task("To the pool", { labels: ["runner:GPU"] });
+  expect(h.runnerCodes(await h.why("T-2"), "box-1")).toEqual([]);
+
+  h.task("Nobody", { labels: ["runner:alce"] });
+  expect((await h.why("T-3")).reasons).toEqual([
+    { code: "route_unknown", text: "runner:alce names no runner on this hub" },
+    { code: "no_runner", text: "no live runner token may claim T-3 in acme/web" },
+  ]);
+  await h.call(h.owner, "POST", "/v1/tasks/T-3/reserve");
+  expect(h.codes(await h.why("T-3"))).not.toContain("route_unknown");
+
+  h.task("Child", { parentId: 1 });
+  expect(h.runnerCodes(await h.why("T-4"))).toEqual(["routed_elsewhere"]);
+  expect((await h.why("T-4")).runners.find((r: { name: string }) => r.name === "claude").reasons[0].text).toBe("T-4 is routed to Bob-1 through T-1");
+  h.db.run("UPDATE tasks SET labels = '[\"runner:alce\"]' WHERE id = 1");
+  expect((await h.why("T-4")).reasons[0]).toEqual({ code: "route_unknown", text: "runner:alce names no runner on this hub (through T-1)" });
+
+  h.task("Instance or agent", { labels: ["runner:box-1", "runner:bob-1"] });
+  expect(h.runnerCodes(await h.why("T-5"), "box-1")).toEqual(["routed_elsewhere"]);
+  expect(h.codes(await h.why("T-5"))).toEqual(["claimable"]);
+  h.agent("dev", { interactive: true });
+  h.task("Reserved", { labels: ["runner:bob-1"], reservedFor: 1 });
+  expect(h.runnerCodes(await h.why("T-6"), "dev")).toEqual([]);
 });

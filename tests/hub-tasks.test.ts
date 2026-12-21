@@ -8,8 +8,9 @@ import { authenticate, createIdentity, issue, join as redeem, newAgent, ownerTok
 import { answer, ask } from "../src/hub/asks";
 import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
-import { type FailureCause, MAX_PAUSE, START_LEASE } from "../src/protocol";
+import { enroll, newPool } from "../src/hub/pools";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
+import { type FailureCause, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
 import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
@@ -780,4 +781,114 @@ test("a renew's requeue_ms is never later than the sweep's requeue: a question a
   const lease = renew(db, T0 + 1, agent, s);
   expect(lease.requeue_ms).toBe(LEASE);
   expect(sweep(db, T0 + 1 + lease.requeue_ms).requeued).toContain(mine);
+});
+
+const routing = () => {
+  const db = memoryDb();
+  const alice = createIdentity(db, T0, "human", "alice");
+  const bob = createIdentity(db, T0, "human", "bob");
+  const pool = enroll(db, T0, newPool(db, T0, "gpu", "alice", { max: 2 }), "box-1").agentId;
+  const r = { db, alice, bob, a1: createIdentity(db, T0, "agent", "alice-1", alice), b1: createIdentity(db, T0, "agent", "bob-1", bob), pool };
+  const routed = (labels: string[] | null, over: Partial<Proposal> = {}) => {
+    const id = propose(db, T0, alice, { repo: "acme/web", title: `t ${labels}`, labels: labels ?? [], ...over }).task.id;
+    if (labels === null) db.run("UPDATE tasks SET labels = NULL WHERE id = ?", [id]);
+    return id;
+  };
+  const relabel = (id: number, labels: string[] | null) => db.run("UPDATE tasks SET labels = ? WHERE id = ?", [labels && JSON.stringify(labels), id]);
+  // Whether `actor`'s worker claim may take task `id`, asserting that ROUTED and its TS twin agree.
+  const open = (id: number, actor: number) => {
+    const w = whoIs(db, actor)!;
+    const ts = routedTo(routeOf(db, findTask(db, `T-${id}`)!), w);
+    expect(!!db.query<{ ok: number }, [number, string | null, string | null]>(`SELECT ${ROUTED("?2", "?3")} AS ok FROM tasks t WHERE t.id = ?1`).get(id, w.name, w.pool)!.ok).toBe(ts);
+    return ts;
+  };
+  const who = (id: number) => [r.a1, r.b1, r.pool].map((a) => open(id, a));
+  return { ...r, routed, relabel, open, who };
+};
+
+test("runner: labels route a task to agents outside pools and to pools, in any case and trimmed; ROUTED and routedTo agree", () => {
+  const { routed, who } = routing();
+  expect(who(routed(["runner:bob-1"]))).toEqual([false, true, false]);
+  expect(who(routed([" Runner: GPU "]))).toEqual([false, false, true]);
+  expect(who(routed(["runner:alice-1", "RUNNER:Bob-1"]))).toEqual([true, true, false]);
+  expect(who(routed(["runner:"]))).toEqual([false, false, false]);
+  expect(who(routed(["runner:box-1"]))).toEqual([false, false, false]);
+  expect(who(routed(["runner:nobody", "agent"]))).toEqual([false, false, false]);
+  expect(who(routed(["agent", "runners:bob-1"]))).toEqual([true, true, true]);
+  expect(who(routed(null))).toEqual([true, true, true]);
+});
+
+test("a routed task: another worker skips it in claimNext and is refused 409 routed, a task behind it is still granted, and its label removed unroutes it", () => {
+  const { db, a1, b1, pool, routed, relabel } = routing();
+  const first = routed(["runner:bob-1"], { priority: 1 });
+  const next = routed(["agent"], { priority: 2 });
+  expect(claimNext(db, T0, a1, { repos: ["*"] })!.task.id).toBe(next);
+  expect(refusal(() => claim(db, T0, a1, first))).toBe("409 routed");
+  expect(() => claim(db, T0, pool, first)).toThrow(`T-${first} is routed to bob-1`);
+  expect(claimNext(db, T0, pool, { repos: ["*"] })).toBeUndefined();
+  const later = routed(["runner:bob-1"]);
+  relabel(later, ["agent"]);
+  expect(claimNext(db, T0, pool, { repos: ["*"] })!.task.id).toBe(later);
+  expect(claimNext(db, T0, b1, { repos: ["*"] })!.task.id).toBe(first);
+});
+
+test("routing binds worker claims only: reserved stays reserved, scopes still apply, and human and interactive claims keep their rules", () => {
+  const { db, alice, a1, b1, routed } = routing();
+  const reserved = routed(["runner:bob-1"], { reservedFor: alice });
+  expect(refusal(() => claim(db, T0, b1, reserved))).toBe("409 reserved");
+  const laptop = createIdentity(db, T0, "agent", "alice-laptop", alice);
+  expect(refusal(() => claim(db, T0, laptop, reserved, true))).toBe("accepted");
+  const pulled = routed(["runner:bob-1"], { reservedFor: alice });
+  expect(claimNext(db, T0, laptop, { repos: ["*"], reservedOnly: true })!.task.id).toBe(pulled);
+  const human = routed(["runner:bob-1"]);
+  expect(claimNext(db, T0, alice, { repos: ["*"] })!.task.id).toBe(human);
+  const scoped = routed(["runner:bob-1"]);
+  expect(claimNext(db, T0, b1, { repos: ["*"], labels: ["gpu"] })).toBeUndefined();
+  expect(claimNext(db, T0, b1, { repos: ["*"], kinds: ["bug"] })).toBeUndefined();
+  expect(refusal(() => claim(db, T0, alice, scoped))).toBe("accepted");
+  expect(refusal(() => claim(db, T0, a1, routed(["runner:bob-1"])))).toBe("409 routed");
+});
+
+test("a requeued task and a feedback round stay routed", () => {
+  const { db, a1, b1, routed } = routing();
+  const id = routed(["runner:bob-1"]);
+  const c = claim(db, T0, b1, id);
+  release(db, T0 + 1, b1, { taskId: id, ...c, reason: "window open" });
+  expect(state(db, id)).toBe("open");
+  expect(refusal(() => claim(db, T0 + 2, a1, id))).toBe("409 routed");
+  const again = claim(db, T0 + 2, b1, id);
+  report(db, T0 + 3, b1, { taskId: id, ...again, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  db.run("UPDATE tasks SET state = 'open', feedback = 'fix the test' WHERE id = ?", [id]);
+  expect(claimNext(db, T0 + 4, a1, { repos: ["*"] })).toBeUndefined();
+  expect(claimNext(db, T0 + 4, b1, { repos: ["*"] })!.task).toMatchObject({ id, feedback: "fix the test" });
+});
+
+test("a child with no runner: label of its own follows its parent's route; its own runner: label wins, even one naming nobody; nothing is copied", () => {
+  const { db, a1, b1, routed, relabel, open, who } = routing();
+  const planner = routed(["runner:bob-1"], { kind: PLANNER });
+  const plannerChild = routed([], { parentId: planner });
+  expect(who(plannerChild)).toEqual([false, true, false]);
+  expect(findTask(db, `T-${plannerChild}`)!.labels).toBe("[]");
+  expect(() => claim(db, T0, a1, plannerChild)).toThrow(`T-${plannerChild} is routed to bob-1 through T-${planner}`);
+  const parent = routed(["runner:bob-1"]);
+  const sessionChild = routed(null, { parentId: parent });
+  expect(who(sessionChild)).toEqual([false, true, false]);
+  relabel(sessionChild, ["agent"]);
+  expect(who(sessionChild)).toEqual([false, true, false]);
+  relabel(sessionChild, ["agent", "bug"]);
+  expect(who(sessionChild)).toEqual([false, true, false]);
+  relabel(sessionChild, ["runner:alice-1"]);
+  expect(who(sessionChild)).toEqual([true, false, false]);
+  relabel(sessionChild, ["runner:"]);
+  expect(who(sessionChild)).toEqual([false, false, false]);
+  relabel(sessionChild, []);
+  const held = routed([], { parentId: parent });
+  claim(db, T0, b1, held);
+  relabel(parent, ["runner:alice-1"]);
+  expect(who(sessionChild)).toEqual([true, false, false]);
+  expect(claimNext(db, T0, b1, { repos: ["*"], skip: [planner, plannerChild] })).toBeUndefined();
+  expect(state(db, held)).toBe("claimed");
+  expect(open(held, b1)).toBe(false);
+  relabel(parent, ["agent"]);
+  expect(who(sessionChild)).toEqual([true, true, true]);
 });

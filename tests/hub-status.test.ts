@@ -5,6 +5,7 @@ import { ask } from "../src/hub/asks";
 import { hub } from "../src/hub/api";
 import { authenticate, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { notifyOwners, trackerWrite } from "../src/hub/outbox";
+import { enroll, newPool } from "../src/hub/pools";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, propose } from "../src/hub/tasks";
@@ -155,7 +156,8 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   const other = ownerToken(db, T0, "other");
   const worker = join(db, T0, newAgent(db, T0, "worker", "nejc")).agentId;
   const mine = join(db, T0, newAgent(db, T0, "claude", "nejc")).agentId;
-  const theirs = join(db, T0, newAgent(db, T0, "claude", "other")).agentId;
+  // Runner names are unique hub-wide, so the other claude is a pool instance.
+  const theirs = enroll(db, T0, newPool(db, T0, "other-pool", "other", { max: 1 }), "claude").agentId;
   const login = propose(db, T0, worker, { repo: "acme/web", title: "Fix login" }).task.id;
   const asked = propose(db, T0, worker, { repo: "acme/web", title: "Ask first" }).task.id;
   claim(db, T0, worker, login, false);
@@ -171,10 +173,10 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   await Bun.write(node.tokenFile, `${nejc}\n`);
   const t = await team(io, node);
   expect(t).toMatchObject({ sessions: [{ identity_id: theirs, session_ref: "claude:a" }, { identity_id: mine, session_ref: "claude:b" }], more: false });
-  expect(teamLines(t, T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", "session claude via nejc  idle  -  -  -  seen 2m ago", ...claims]);
+  expect(teamLines(t, T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", "session claude via nejc  idle  -  -  -  seen 2m ago", "runner claude via other  pool other-pool  seen 2m ago", ...claims]);
 
   await Bun.write(node.tokenFile, `${other}\n`);
-  expect(teamLines(await team(io, node), T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", ...claims]);
+  expect(teamLines(await team(io, node), T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", "runner claude via other  pool other-pool  seen 2m ago", ...claims]);
 
   const down = await team({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });
@@ -185,7 +187,7 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   const lines = hubLines(node.hub, s, T0 + 2 * MIN, await team(io, node));
   expect(lines.filter((l) => /^(node|session|claim|runner) /.test(l))).toEqual([
     "node claude via nejc  not following  1 session  seen 2m ago",
-    "node claude via other  not following  1 session  seen 2m ago",
+    "node claude via other  pool other-pool  not following  1 session  seen 2m ago",
     "node worker via nejc  not following  0 sessions  seen 2m ago",
     "session claude via other  working  acme/web  T-1  fix-login  seen 2m ago",
     "session claude via nejc  idle  -  -  -  seen 2m ago",

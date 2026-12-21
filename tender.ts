@@ -210,10 +210,13 @@ export const hubStore = (file: string) => ({
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
+// Some trackers cap a label at 50 characters.
+const routeHint = (name: string) => `; route tickets here with runner:${name}${`runner:${name}`.length > 50 ? ` (warning: that label is over 50 characters, more than some trackers allow)` : ""}`;
+
 function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
   if (sub === "new") {
     console.log(newPool(db, at, name, owner, { max: Number(opts["--max"]), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
-    return `pool secret for ${name}; shown once; enrolls up to ${opts["--max"]} live runners`;
+    return `pool secret for ${name}; shown once; enrolls up to ${opts["--max"]} live runners${routeHint(name)}`;
   }
   if (sub === "revoke") {
     revokePool(db, at, name, instance);
@@ -661,7 +664,7 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     if (cmd === "pool") return note && console.error(note);
-    return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour`);
+    return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour${argv.includes("--interactive") ? "" : routeHint(name!)}`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "why" || cmd === "private" || cmd === "share") {
     const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg" || cmd === "why");

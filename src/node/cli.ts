@@ -225,7 +225,7 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
   return [
     r.task ? `${clean(r.task)} ${clean(r.repo)} ${clean(r.state)}` : `${clean(r.ref)}${r.repo ? ` ${clean(r.repo)}` : ""}: no task`,
     ...(r.reasons as Reason[]).map(line),
-    ...(r.runners as Wire[]).flatMap((x) => [`runner ${clean(x.name)}${x.owner ? ` (${clean(x.owner)})` : ""}, seen ${ago(now, x.last_seen_at)}${authLine(x.auth) ? `: ${authLine(x.auth)}` : ""}`, ...(x.reasons as Reason[]).map(line)]),
+    ...(r.runners as Wire[]).flatMap((x) => [`runner ${clean(x.name)}${x.owner ? ` (${clean(x.owner)})` : ""}${x.pool ? ` pool ${clean(x.pool)}` : ""}, seen ${ago(now, x.last_seen_at)}${authLine(x.auth) ? `: ${authLine(x.auth)}` : ""}`, ...(x.reasons as Reason[]).map(line)]),
     ...(here ? ["this host:", ...here.map(line)] : []),
   ].join("\n");
 }

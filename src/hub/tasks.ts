@@ -339,7 +339,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   const seen = must(db, taskId);
   const [early] = refusals(seen);
   if (early) throw early;
-  const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+  const who = whoIs(db, actor);
   if (seen.kind === INTAKE_KIND && (!intake || who?.kind === "human" || reservedOnly || session || reserve || area)) throw new HubError("intake_runner", 409, `T-${taskId} is an intake run; only a runner that asks claim-next for intake claims it, with no area`);
   const reserving = (reserve || (session && reservedOnly)) && seen.reserved_for === null;
   if (reserving && (!who || (who.kind !== "human" && !reservedOnly))) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
@@ -347,6 +347,8 @@ export function claim(db: Database, at: number, actor: number, taskId: number, r
   if (reservedFor === null && reservedOnly) throw new HubError("not_reserved", 409, `T-${taskId} is not reserved; this token claims only tasks reserved for its owner`);
   if (reservedFor !== null && (who?.owner !== reservedFor || (who.kind !== "human" && !reservedOnly))) throw new HubError("reserved", 409, `T-${taskId} is reserved for ${who?.owner === reservedFor ? "its owner's interactive sessions" : "another owner"}`);
   const runner = who?.kind !== "human" && !reservedOnly;
+  const route = runner ? routeOf(db, seen) : undefined;
+  if (route && !routedTo(route, who ?? { name: null, pool: null })) throw new HubError("routed", 409, routedText(taskId, route));
   const lease = session || who?.kind === "human" ? LEASE : START_LEASE;
   // Again after the caller's checks, so a reserved task still answers `reserved` before its ticket's hold.
   const [held] = refusals(seen, runner, ticketHold);
@@ -423,16 +425,46 @@ export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]
 };
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
+const RUNNER_LABEL = (l: string) => `substr(lower(trim(${l})), 1, 7) = 'runner:'`;
+// A child (one level: children have no children) follows its parent's route unless its own labels carry a `runner:` label.
+const ROUTE_LABELS = `CASE WHEN EXISTS (SELECT 1 FROM json_each(t.labels) o WHERE ${RUNNER_LABEL("o.value")}) THEN t.labels ELSE (SELECT p.labels FROM tasks p WHERE p.id = t.parent_id) END`;
+/** SQL: task `t` is open to a worker named `name` (an agent outside a pool, else NULL) of pool `pool` (else NULL): its route (see `routeOf`) names it or its pool, or it has none. */
+export const ROUTED = (name: string, pool: string) =>
+  `(NOT EXISTS (SELECT 1 FROM json_each(${ROUTE_LABELS}) r WHERE ${RUNNER_LABEL("r.value")}) OR EXISTS (SELECT 1 FROM json_each(${ROUTE_LABELS}) r WHERE ${RUNNER_LABEL("r.value")} AND lower(trim(substr(trim(r.value), 8))) IN (lower(${name}), lower(${pool}))))`;
+// SQLite's trim() takes only spaces and lower() only ASCII, so the TS twin does the same.
+const trimmed = (s: string) => s.replace(/^ +| +$/g, "");
+const lowered = (s: string) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+const runnerNames = (labels: string | null) =>
+  (JSON.parse(labels ?? "[]") as string[])
+    .map(trimmed)
+    .filter((l) => lowered(l.slice(0, 7)) === "runner:")
+    .map((l) => trimmed(l.slice(7)));
+export type Routing = { names: string[]; via?: number };
+/** The runner names that route `t`, as `ROUTED` reads them: its own `runner:` labels, else its parent's (`via`); no names = unrouted. */
+export function routeOf(db: Database, t: Pick<Task, "labels" | "parent_id">): Routing {
+  const own = runnerNames(t.labels);
+  if (own.length || t.parent_id === null) return { names: own };
+  const names = runnerNames(db.query<{ labels: string | null }, [number]>("SELECT labels FROM tasks WHERE id = ?").get(t.parent_id)?.labels ?? null);
+  return names.length ? { names, via: t.parent_id } : { names };
+}
+/** Whether route `r` lets in a worker named `name` (outside a pool) of pool `pool`, as `ROUTED` says. */
+export const routedTo = (r: Routing, w: { name: string | null; pool: string | null }) => !r.names.length || r.names.some((n) => [w.name, w.pool].some((x) => x !== null && lowered(x) === lowered(n)));
+export const routedText = (taskId: number, r: Routing) => `T-${taskId} is routed to ${r.names.map((n) => n || "nobody").join(", ")}${r.via === undefined ? "" : ` through T-${r.via}`}`;
+type Who = { kind: string; owner: number; name: string | null; pool: string | null };
+/** The claimer `actor`: its kind, its owner (itself for a human), and the names a route may give it (see `ROUTED`). */
+export const whoIs = (db: Database, actor: number) =>
+  db.query<Who, [number]>("SELECT i.kind, ifnull(i.owner_id, i.id) AS owner, iif(i.pool_id IS NULL, i.name, NULL) AS name, p.name AS pool FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.id = ?").get(actor);
+
 /** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners` and an intake run only with `intake`; undefined when none. */
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
-  const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+  const who = whoIs(db, actor);
   const runner = who?.kind !== "human" && !o.reservedOnly;
   // Leaves out up front the tasks `claim` would refuse whatever their ticket says, so a waiting pull's retries try only the rest.
   const rows = db
-    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string]>(
-      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string, string | null, string | null]>(
+      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (NOT ?12 OR ${ROUTED("?17", "?18")}) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []));
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []), who?.name ?? null, who?.pool ?? null);
   const pressed = new Set<string>();
   for (const r of rows) {
     if (pressed.has(r.slug) && !r.round && r.kind !== INTAKE_KIND) continue;

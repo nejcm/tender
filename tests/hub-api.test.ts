@@ -1073,3 +1073,22 @@ test("a path through an sk- directory is proposed as sent; an sk- key in a title
   expect(r.status).toBe(200);
   expect(h.db.query("SELECT title, paths FROM tasks").get()).toEqual({ title: "rotate [redacted]", paths: '["src/sk-learn-pipeline-builder/index.ts"]' });
 });
+
+test("claimable=1 hides a task routed to another runner from a worker, not from a human or an interactive token, and keeps it listed once held or in review; its direct claim is 409 routed", async () => {
+  const h = setup();
+  const bob = join(h.db, T0, newAgent(h.db, T0, "bob-1")).token;
+  const routed = propose(h.db, T0, 1, { repo: "acme/web", title: "Routed", labels: ["runner:bob-1"] }).task.id;
+  const plain = propose(h.db, T0, 1, { repo: "acme/web", title: "Plain" }).task.id;
+  const listed = async (token: string, state = "open") => (await h.call(token, "GET", `/v1/tasks?state=${state}&claimable=1`)).body.tasks.map((t: { id: string }) => t.id);
+  expect(await listed(h.agent)).toEqual([`T-${plain}`]);
+  expect(await listed(bob)).toEqual([`T-${routed}`, `T-${plain}`]);
+  expect(await listed(h.owner)).toEqual([`T-${routed}`, `T-${plain}`]);
+  const laptop = join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
+  const mine = propose(h.db, T0, 1, { repo: "acme/web", title: "Mine", labels: ["runner:bob-1"], reservedFor: 1 }).task.id;
+  expect(await listed(laptop)).toContain(`T-${mine}`);
+  expect(await h.call(h.agent, "POST", `/v1/tasks/T-${routed}/claim`)).toMatchObject({ status: 409, body: { error: "routed", message: `T-${routed} is routed to bob-1` } });
+  expect((await h.call(bob, "POST", `/v1/tasks/T-${routed}/claim`)).status).toBe(200);
+  expect(await listed(h.agent, "claimed")).toEqual([`T-${routed}`]);
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [routed]);
+  expect(await listed(h.agent, "in_review")).toEqual([`T-${routed}`]);
+});

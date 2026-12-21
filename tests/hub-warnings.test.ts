@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
+import { enroll, newPool } from "../src/hub/pools";
 import { propose } from "../src/hub/tasks";
 
 const T0 = Date.UTC(2026, 0, 5, 10, 0, 0);
@@ -116,7 +117,8 @@ test("a live T-1 binds only for its holder and in its own repo, and a blocked ta
 test("agents of different owners with the same name each keep their own unbound row", async () => {
   const h = setup();
   ownerToken(h.db, T0, "ana");
-  const other = join(h.db, T0, newAgent(h.db, T0, "w1", "ana")).token;
+  // Runner names are unique hub-wide, so the other w1 is a pool instance.
+  const other = enroll(h.db, T0, newPool(h.db, T0, "ana-pool", "ana", { max: 1 }), "w1").token;
   await h.warn({});
   await h.warn({}, other);
   expect(h.rows().map((r) => r.host)).toEqual(["w1", "w1"]);

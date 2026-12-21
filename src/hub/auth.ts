@@ -46,8 +46,15 @@ const LIVE = "identity_id = ?1 AND session_key IS NOT NULL AND revoked_at IS NUL
 // Secrets are 120+ random bits, so a plain sha256 is enough to keep them out of the db.
 export const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 const identity = (db: Database, id: number) => db.query<{ kind: Kind; owner_id: number | null; pool_id: number | null }, [number]>("SELECT kind, owner_id, pool_id FROM identities WHERE id = ?").get(id);
+// Agents match in any case, as runner names are unique that way; humans match exactly, as `ownerNamed` does.
 const named = (db: Database, kind: Kind, name: string, ownerId: number | null) =>
-  db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ? AND ifnull(owner_id, 0) = ? AND name = ? AND pool_id IS NULL").get(kind, ownerId ?? 0, name)?.id;
+  db.query<{ id: number }, [string, number, string]>("SELECT id FROM identities WHERE kind = ?1 AND ifnull(owner_id, 0) = ?2 AND (name = ?3 OR (kind = 'agent' AND lower(name) = lower(?3))) AND pool_id IS NULL").get(kind, ownerId ?? 0, name)?.id;
+/** SQL: an agent outside a pool or a live pool is named `?1` in any case, so a `runner:` label of that name routes to it. */
+export const RUNNER_NAMED = "SELECT 1 FROM identities WHERE kind = 'agent' AND pool_id IS NULL AND lower(name) = lower(?1) UNION ALL SELECT 1 FROM pools WHERE revoked_at IS NULL AND lower(name) = lower(?1)";
+/** Refuses `name` as a new runner name when `RUNNER_NAMED` finds it. */
+export function runnerNameFree(db: Database, name: string) {
+  if (db.query(RUNNER_NAMED).get(name)) throw new HubError("name_taken", 409, `runner name ${name} is taken by another agent or pool on this hub; runner names are unique in any case`);
+}
 
 export function issue(db: Database, at: number, identityId: number, life: { idle: number; ttl: number }, sessionKey: string | null = null, scopes: Scopes = ALL, attemptId: number | null = null) {
   // Attempt-bound session tokens stay tdr_ so a runner holding a tdo_ owner token keeps its sessions writing.
@@ -61,6 +68,7 @@ export function createIdentity(db: Database, at: number, kind: Kind, name: strin
   if (!NAME.test(name)) throw new HubError("bad_name", 400, `${JSON.stringify(name)}: a name is 1-64 letters, digits, '_', '.' or '-'`);
   return tx(db, () => {
     if (ownerId !== null && identity(db, ownerId)?.kind !== "human") throw new HubError("bad_owner", 400, `owner ${ownerId} is not a human`);
+    if (kind === "agent" && poolId === null) runnerNameFree(db, name);
     const id = Number(db.run("INSERT INTO identities (kind, name, owner_id, pool_id, created_at) VALUES (?, ?, ?, ?, ?)", [kind, name, ownerId, poolId, at]).lastInsertRowid);
     append(db, { at, actorId: ownerId, kind: "identity.created", subjectType: "identity", subjectId: id, payload: { kind, name, owner_id: ownerId, ...(poolId !== null && { pool_id: poolId }) } });
     return id;

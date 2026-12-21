@@ -46,7 +46,7 @@ Details in [docs/setup.md](docs/setup.md).
 
 ## How it works
 
-The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender runner run` on a host whose runner names no hub URL, polls the trackers every 20 s and makes a task per ready ticket (the source's `readyLabel`, default `agent`, or on Jira, Plane and ClickUp assignment to the tracker user; see [`sources`](docs/config.md#sources)); `host:` is an ordinary label, and a runner takes only tasks its token's [runner scopes](docs/hub-api.md#requests) cover (repos, kinds, labels). Every `runner.pollIntervalMs` (default 60 s) `tender`'s pass claims the hub's open tasks in the repos you allowlist, up to its free slots (and long-polls for more between passes), and for each:
+The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender runner run` on a host whose runner names no hub URL, polls the trackers every 20 s and makes a task per ready ticket (the source's `readyLabel`, default `agent`, or on Jira, Plane and ClickUp assignment to the tracker user; see [`sources`](docs/config.md#sources)); `host:` is an ordinary label, and a runner takes only tasks its token's [runner scopes](docs/hub-api.md#requests) cover (repos, kinds, labels) and that no `runner:<name>` label [routes](docs/hub-api.md#routing) to another runner. Every `runner.pollIntervalMs` (default 60 s) `tender`'s pass claims the hub's open tasks in the repos you allowlist, up to its free slots (and long-polls for more between passes), and for each:
 
 1. clones the repo and makes a session clone on branch `agent/<ID>`;
 2. starts the agent in a tmux window, sandboxed by nono, with a prompt built from the ticket and the repo's `.tender/` config;

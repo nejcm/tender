@@ -765,9 +765,9 @@ test("intake: a finding yields one task with dedupe_key rule:key however often t
       { state: "open", dedupe_key: "acme/web:errs:a", ref: "acme/web#101", role: "origin", by: "web" },
       { state: "blocked", dedupe_key: "acme/web:errs:b", ref: "acme/web#102", role: "origin", by: "web" },
     ]);
-    // A human hands the shadow ticket over: the poll opens its task and creates no other.
+    // A human hands the shadow ticket over: the poll opens its task and creates no other; both tasks' labels are read too.
     const { w } = world([issue(101), issue(102)]);
-    expect(await tick(db, w)).toBe(1);
+    expect(await tick(db, w)).toBe(3);
     expect(tasks(db).map((t) => t.state)).toEqual(["open", "open"]);
     expect(kinds(db)).toEqual(["task.created", "task.created", "task.blocked", "task.reopened"]);
   } finally {
@@ -1154,4 +1154,58 @@ test("a blocker read that clears a task wakes the hub's waiting pulls", async ()
   } finally {
     stop();
   }
+});
+
+test("a ticket's label change counts as a change, so its poll wakes waiting pulls, and relabelling a parent re-routes its child, whose own ticket's labels are read and re-read, in the same read", async () => {
+  const { db, owner } = hub();
+  createIdentity(db, T0, "human", "bob");
+  createIdentity(db, T0, "agent", "alice-1", owner);
+  const api = hubApi(db, () => T0);
+  const bob1 = redeem(db, T0, newAgent(db, T0, "bob-1", "bob")).token;
+  const twelve = issue(12, { labels: ["agent", "runner:alice-1"] });
+  const thirteen = issue(13, { labels: ["bug"] });
+  const { w } = world([twelve, thirteen]);
+  expect(await tick(db, w)).toBe(1);
+  const parent = findTask(db, "github:acme/web#12")!.id;
+  const child = propose(db, T0, owner, { repo: "acme/web", title: "Child", parentId: parent, refs: [{ system: "github", externalId: "acme/web#13", kind: "ticket" }] }).task.id;
+  expect([await tick(db, w, 1.5), findTask(db, `T-${child}`)!.labels]).toEqual([1, '["bug"]']);
+  Object.assign(thirteen, { labels: ["bug", "p1"], updated_at: iso(1.7) });
+  expect([await tick(db, w, 1.8), findTask(db, `T-${child}`)!.labels]).toEqual([1, '["bug","p1"]']);
+  const pull = api.fetch(new Request("http://hub/v1/claim-next?wait=25", { method: "POST", headers: { authorization: `Bearer ${bob1}`, "idempotency-key": "k" }, body: JSON.stringify({ max: 2 }) }));
+  await Bun.sleep(10);
+  Object.assign(twelve, { title: "Fix 12 now", updated_at: iso(2) });
+  expect(await tick(db, w, 2)).toBe(0);
+  Object.assign(twelve, { labels: ["agent", "Runner:Bob-1"], updated_at: iso(3) });
+  const started = Date.now();
+  const changed = await tick(db, w, 3);
+  expect(changed).toBe(1);
+  if (changed) api.notify();
+  const got = (await (await pull).json()) as { grants: { task: { id: string; labels: string[] } }[] };
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect(got.grants.map((g) => [g.task.id, g.task.labels])).toEqual([
+    [`T-${parent}`, ["agent", "Runner:Bob-1"]],
+    [`T-${child}`, ["bug", "p1"]],
+  ]);
+});
+
+test("a plugin ticket whose labels are not all strings leaves its labels unread, so claim-next still grants it and the ticket behind it", async () => {
+  const { db } = hub();
+  const api = hubApi(db, () => T0);
+  const token = redeem(db, T0, newAgent(db, T0, "box", "nejc")).token;
+  const w = { adapter: "acme", system: "acme" };
+  const seen = (n: number, labels: unknown) => ({ id: `a-${n}`, ref: `${n}`, repo: "acme/web", externalId: `A-${n}`, title: `Fix ${n}`, body: "", url: "", state: "ready" as const, labels: labels as string[] });
+  const logs: string[] = [];
+  tx(db, () => apply(db, T0, w, { tickets: [seen(1, ["agent", 5]), seen(2, ["agent", "runner:box"])], comments: [] }, (m) => logs.push(m)));
+  expect(logs).toEqual(["acme: A-1's labels left unread: not a list of labels"]);
+  expect([findTask(db, "acme:A-1")!.labels, findTask(db, "acme:A-2")!.labels]).toEqual([null, '["agent","runner:box"]']);
+  tx(db, () => apply(db, T0, w, { tickets: [seen(2, ["agent", { name: "runner:x" }])], comments: [] }, () => {}));
+  expect(findTask(db, "acme:A-2")!.labels).toBe('["agent","runner:box"]');
+  const pull = async (k: string) => {
+    const r = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": k }, body: JSON.stringify({ max: 1 }) }));
+    return [r.status, ((await r.json()) as { grants: { task: { id: string } }[] }).grants.map((g) => g.task.id)];
+  };
+  expect([await pull("k1"), await pull("k2")]).toEqual([[200, ["T-1"]], [200, ["T-2"]]]);
+  logs.length = 0;
+  tx(db, () => apply(db, T0, { ...w, stateLabels: ["in-progress"] }, { tickets: [{ ...seen(2, ["agent", 5]), state: "closed" as const }], comments: [] }, (m) => logs.push(m)));
+  expect(logs).toEqual(["acme: A-2's labels left unread: not a list of labels"]);
 });

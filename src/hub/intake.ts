@@ -37,7 +37,7 @@ export const unlinkedSources = (db: Database, ws: Watch[]) =>
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its title, labels and priority), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`); seen open again, any unsent one is dropped as superseded. Returns how many changes it made, not counting title, labels, priority and that removal, which append no event. */
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its title, labels and priority; labels that are not a list of strings count as not sent), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`); seen open again, any unsent one is dropped as superseded. Returns how many changes it made, counting a change of labels (which can route or unroute a task and its children) but not of title or priority, nor that removal, which append no event. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
@@ -46,6 +46,8 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       log(`${w.adapter}: ${t.externalId} skipped: T-<n> names a hub task`);
       continue;
     }
+    const labels = stringList(t.labels) ? t.labels : undefined;
+    if (t.labels != null && !labels) log(`${w.adapter}: ${t.externalId}'s labels left unread: not a list of labels`);
     try {
       const task = findTask(db, `${w.system}:${t.externalId}`);
       const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : "open";
@@ -55,18 +57,19 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === t.externalId) {
           // A park sent since the read began is newer than this snapshot's labels.
-          db.run("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3", [t.labels ? JSON.stringify(t.labels) : null, t.priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null]);
-          if (to === "closed") unlabel(db, at, task.id, own, t.labels, w.stateLabels);
+          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, t.priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
+          if (stored !== task.labels) changed++;
+          if (to === "closed") unlabel(db, at, task.id, own, labels, w.stateLabels);
           else db.run("UPDATE outbox SET done_at = ?1, outcome = 'superseded' WHERE task_id = ?2 AND op = 'unlabel' AND done_at IS NULL AND created_at <= ?3", [at, task.id, readAt]);
         }
       } else if (to === "ready" && !t.repo) {
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
         log(`${w.adapter}: ${t.externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
       } else if (to === "ready") {
-        const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels: t.labels, priority: t.priority, refs: [{ system: w.system, externalId: t.externalId, kind: "ticket", url: t.url }] });
+        const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels, priority: t.priority, refs: [{ system: w.system, externalId: t.externalId, kind: "ticket", url: t.url }] });
         if (p.result === "created") {
           changed++;
-          unread(db, p.task.id, !t.labels);
+          unread(db, p.task.id, !labels);
         }
       }
     } catch (e) {

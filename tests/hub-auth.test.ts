@@ -84,10 +84,10 @@ test("the bootstrap needs one owner, or --owner to pick one", () => {
   expect(() => newAgent(db, T0, "claude")).toThrow("more than one owner");
   expect(() => newAgent(db, T0, "claude", "bob")).toThrow("no owner named bob");
   newAgent(db, T0, "claude", "ana");
-  newAgent(db, T0, "claude", "nejc");
+  newAgent(db, T0, "codex", "nejc");
   expect(db.query("SELECT i.name, o.name AS owner FROM identities i JOIN identities o ON o.id = i.owner_id ORDER BY i.id").all()).toEqual([
     { name: "claude", owner: "ana" },
-    { name: "claude", owner: "nejc" },
+    { name: "codex", owner: "nejc" },
   ]);
 });
 
@@ -240,3 +240,31 @@ test("issue mints tdo_ tokens for human identities and tdr_ tokens for everythin
     expect(issue(db, T0, id, SESSION_LIFE).token).toMatch(/^tdr_[A-Za-z0-9_-]{43}$/);
   }
 });
+
+test("agent names outside pools are unique hub-wide in any case: another owner's is name_taken, its own owner re-mints it in any case", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "alice");
+  ownerToken(db, T0, "bob");
+  const first = join(db, T0, newAgent(db, T0, "alice-1", "alice"));
+  expect(refusal(() => newAgent(db, T0, "Alice-1", "bob"))).toBe("409 name_taken");
+  expect(join(db, T0, newAgent(db, T0, "ALICE-1", "alice", { force: true })).agentId).toBe(first.agentId);
+  expect(db.query("SELECT name FROM identities WHERE kind = 'agent'").all()).toEqual([{ name: "alice-1" }]);
+  ownerToken(db, T0, "Alice");
+  expect(db.query("SELECT name FROM identities WHERE kind = 'human' ORDER BY id").all()).toEqual([{ name: "alice" }, { name: "bob" }, { name: "Alice" }]);
+});
+
+test("agent new and pool new print the runner: label that routes to them, warn past 50 characters, and refuse a taken name", async () => {
+  writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
+  const cli = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", path(import.meta.dir, "../tender.ts"), ...args, "--config", path(root, "tender.json")], { stdout: "ignore", stderr: "pipe" });
+    const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    return `${code} ${err.trim()}`;
+  };
+  const long = "a".repeat(44);
+  expect(await cli("hub", "owner-token", "alice")).toBe("0 owner token for alice; shown once");
+  expect(await cli("agent", "new", "alice-1")).toBe("0 join code for agent alice-1; works once, for one hour; route tickets here with runner:alice-1");
+  expect(await cli("agent", "new", "laptop", "--interactive")).toBe("0 join code for agent laptop; works once, for one hour");
+  expect(await cli("agent", "new", "a".repeat(43))).toBe(`0 join code for agent ${"a".repeat(43)}; works once, for one hour; route tickets here with runner:${"a".repeat(43)}`);
+  expect(await cli("pool", "new", long, "--max", "1")).toBe(`0 pool secret for ${long}; shown once; enrolls up to 1 live runners; route tickets here with runner:${long} (warning: that label is over 50 characters, more than some trackers allow)`);
+  expect(await cli("pool", "new", "Alice-1", "--max", "1")).toBe("1 runner name Alice-1 is taken by another agent or pool on this hub; runner names are unique in any case");
+}, CLI_TIMEOUT);
