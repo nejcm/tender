@@ -105,7 +105,7 @@ test("github adapter: phases become sub-issues that are never picked up as work"
     if (a[1] === "api") return { out: JSON.stringify(issues.filter((x) => a[2] === `repos/acme/web/issues/${x.parent}/sub_issues?per_page=100`)) };
     const i = issues.find((x) => String(x.number) === a[3]);
     if (a[2] === "edit") {
-      i!.labels.push(a[a.indexOf("--add-label") + 1]!);
+      if (a.includes("--add-label")) i!.labels.push(a[a.indexOf("--add-label") + 1]!);
       i!.labels = i!.labels.filter((x) => !a.includes("--remove-label") || x !== a[a.indexOf("--remove-label") + 1]);
     }
     if (a[2] === "close") i!.open = false;
@@ -129,7 +129,8 @@ test("github adapter: phases become sub-issues that are never picked up as work"
   expect(cmds.slice(at).filter((x) => /issue (create|edit|close|comment)|createIssue/.test(x))).toEqual([]);
   at = cmds.length;
   await post(phases(true));
-  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web"]);
+  expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 3 --repo acme/web --remove-label in-progress"]);
+  expect(issues[2]!.labels).toEqual([]);
 });
 
 test("priority: Linear field and GitHub priority:* labels map to one rank", () => {

@@ -205,8 +205,12 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     },
     listPhases: async (parent) =>
       (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
-    setPhase: (parent, ref, status) =>
-      write(io, status === "done" ? ["gh", "issue", "close", ref, "--repo", parent.repo!] : ["gh", "issue", "edit", ref, "--repo", parent.repo!, "--add-label", l.inProgressLabel]).then(() => {}),
+    async setPhase(parent, ref, status) {
+      const label = (flag: string) => write(io, ["gh", "issue", "edit", ref, "--repo", parent.repo!, flag, l.inProgressLabel]);
+      if (status !== "done") return void (await label("--add-label"));
+      await write(io, ["gh", "issue", "close", ref, "--repo", parent.repo!]);
+      await label("--remove-label").catch((e) => io.log(`${parent.id}: ${l.inProgressLabel} label not removed from #${ref}: ${e.message}`));
+    },
     async changes(cursor, at = Date.now()) {
       const { tickets, comments, prs }: Changes & { prs: SeenPr[] } = { tickets: [], comments: [], prs: [] };
       // The first poll lists open tickets only; comments start with the second.
