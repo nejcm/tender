@@ -65,6 +65,21 @@ export const localGit = (env: Record<string, string | undefined>): Record<string
 
 export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "maintenance.auto=false", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never"].flatMap((c) => ["-c", c])];
 
+let described: string | undefined;
+function describeCheckout() {
+  if (described !== undefined) return described;
+  try {
+    // `--git-dir`, not `-C`: an inherited GIT_DIR or a repo above an unpacked copy would answer with its own tags.
+    described = Bun.spawnSync([...GIT, "--git-dir", join(TENDER_DIR, ".git"), "describe", "--tags", "--match", "v[0-9]*"], { env: localGit(process.env), stderr: "ignore", timeout: 5000 }).stdout.toString();
+  } catch {
+    described = "";
+  }
+  return described;
+}
+const release = (s = "") => /^v?(\d+\.\d+\.\d+[\w.+-]*)$/.exec(s.trim())?.[1];
+/** This tender's version: `TENDER_VERSION`, else the release tag its checkout is at or descends from; undefined when neither is an `x.y.z`. */
+export const tenderVersion = (env: Record<string, string | undefined> = process.env, describe: () => string = describeCheckout) => release(env.TENDER_VERSION) ?? release(describe());
+
 /** Whether `body` has `marker` as a whole line, so a marker for key `a` never matches one for `abc`. */
 export const hasMarker = (body: string, marker: string) => body.split("\n").some((l) => l.trim() === marker);
 

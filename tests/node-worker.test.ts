@@ -327,6 +327,25 @@ test("a renew refused with fence_stale stops the session on that tick; a dead wi
   expect(tr.calls).toEqual([]);
 });
 
+test("a hub on another minor stops no session before its lease runs out and grants nothing", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  expect(a.hold().state).toBe("held");
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2" });
+  const message = "this machine runs tender 0.30.2, the hub runs 0.31.0";
+  a.io.fetch = (async () => Response.json({ error: "version_skew", message, hub: "0.31.0", min: "0.31", max: "0.31" }, { status: 409 })) as unknown as typeof fetch;
+  await a.w.tick();
+  expect(a.logs).toContain(`renew T-1 failed: hub: version_skew: ${message}`);
+  expect(a.hold().state).toBe("held");
+  expect(a.cmds.filter((c) => c.startsWith("tmux kill-window"))).toEqual([]);
+  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+  expect(a.logs).toContain(`not claimed: hub: version_skew: ${message}`);
+  expect(a.starts()).toBe(1);
+});
+
 test("an owner cancel stops a working session and its node acks the stop once, within one renew interval", async () => {
   const h = setup();
   const [a, b] = [h.node("a"), h.node("b")];

@@ -779,6 +779,32 @@ test("hub serve starts on a store at the current schema while an admin command h
   }
 }, CLI_TIMEOUT);
 
+test("hub serve checks machines against its tender version, or warns that it does not know it", async () => {
+  localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  // A git that knows no tag, as in a clone made without them.
+  writeFileSync(join(root, "bin", "git"), "#!/bin/sh\nexit 128\n", { mode: 0o755 });
+  const started = async (version: string, last: string) => {
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "hub", "serve", "--config", join(root, "tender.json")], { env: { ...process.env, TENDER_VERSION: version, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stderr: "pipe" });
+    try {
+      let err = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of p.stderr) if ((err += decoder.decode(chunk, { stream: true })).includes(last)) break;
+      const health = await (await fetch(`http://${listen}/v1/health`)).json();
+      const join = await fetch(`http://${listen}/v1/join`, { method: "POST", body: JSON.stringify({ code: "nope" }) });
+      return { err, health, join: ((await join.json()) as { error: string }).error };
+    } finally {
+      p.kill("SIGKILL");
+      await p.exited;
+    }
+  };
+  expect(await started("0.30.2", "tender 0.30.2\n")).toEqual({ err: `hub on http://${listen}/, store ${join(root, "tender.db")}, tender 0.30.2\n`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
+  expect(await started("", "not refused\n")).toEqual({ err: expect.stringContaining("\nWARN tender version unknown "), health: { ok: true }, join: "join_code_invalid" });
+}, CLI_TIMEOUT);
+
 test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {
   const t = localCli();
   const store = join(root, "tender.db");

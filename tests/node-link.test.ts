@@ -221,6 +221,21 @@ test("a branch whose ticket no tracker source of the hub routes links nothing an
   expect(h.logs).toEqual([expect.stringContaining("ticket_unknown")]);
 });
 
+test("a branch link refused for version skew, at its proposal or its claim, is made once the versions match", async () => {
+  for (const refused of ["/propose", "/claim"]) {
+    const h = setup();
+    const fetch = h.io.fetch;
+    h.io.fetch = (async (r: Request) => (r.url.endsWith(refused) ? Response.json({ error: "version_skew", message: "the hub runs 0.31.0" }, { status: 409 }) : fetch(r))) as unknown as typeof fetch;
+    await h.run();
+    expect(h.row()).toEqual({ task: null, attempt_id: null, ticket: null });
+    expect(h.logs).toEqual(["session claude:s: hub: version_skew: the hub runs 0.31.0"]);
+    h.io.fetch = fetch;
+    await h.run();
+    expect(h.row()).toEqual({ task: "T-1", attempt_id: 1, ticket: "ENG-123" });
+    expect(h.hubDb.query("SELECT count(*) AS n FROM tasks").get()).toEqual({ n: 1 });
+  }
+});
+
 test("reserve: only an open, unclaimed task, by its human or their interactive agent; theirs again is a no-op", () => {
   const db = memoryDb();
   const nejc = createIdentity(db, T0, "human", "nejc");

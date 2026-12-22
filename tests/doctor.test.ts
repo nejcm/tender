@@ -509,6 +509,17 @@ test("preflight: on a host with node, one read-only hub call checks the hub's UR
   expect(out[0]).toStartWith(`hub http://hub failed: no hub token at ${tokenFile}`);
 });
 
+test("preflight fails on a hub of another tender minor and prints the hub's refusal", async () => {
+  const tokenFile = join(root, "node.token");
+  writeFileSync(tokenFile, "tok");
+  const cfg = config({ repos: [], hub: undefined, runner: undefined, dev: { hub: "http://hub", token: `file:${tokenFile}` } });
+  const { io } = fakeIo();
+  io.fetch = (async () => Response.json({ error: "version_skew", message: "the hub runs 0.31.0", hub: "0.31.0", min: "0.31", max: "0.31" }, { status: 409 })) as any;
+  const out: string[] = [];
+  expect(await preflight(cfg, io, probeSources, (m) => out.push(m))).toBe(false);
+  expect(out).toContain("hub http://hub failed: hub: version_skew: the hub runs 0.31.0");
+});
+
 test("preflight warns without failing when runner.token or dev.token holds a tdo_ owner token", async () => {
   const run = async (over: object, token: string) => {
     const tokenFile = join(root, `${crypto.randomUUID()}.token`);

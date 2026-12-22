@@ -15,6 +15,8 @@ export type JudgeResult = { reply: unknown } | { error: string; timeout?: true }
 export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string };
 /** An intake run's `result` artifact: `findings` from collect with the rule's next `state` (base64), or `error` when the run failed (`timeout` when a script ran out of time); with findings, one answer per asked recheck. */
 export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
+/** The `major.minor` of a tender version such as `0.28.0` or `0.28.0-3-g6d5472a`, which a hub and its machines must share; undefined for anything else. */
+export const minorOf = (version: string) => /^(\d+\.\d+)\.\d+/.exec(version)?.[1];
 /** The most bytes of request body the hub accepts. */
 export const MAX_REQUEST = 1 << 20;
 export const REQUEST_TOO_LARGE = `request body is over ${MAX_REQUEST} bytes; shorten the payload`;

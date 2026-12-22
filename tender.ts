@@ -49,7 +49,7 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
+import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -646,12 +646,15 @@ async function main(argv: string[]) {
     const { areasOf, pace, app, attribution } = hubPolicy(cfg, io);
     const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
     const logins = hubLogins(hubDb, brokers, io, lockFd);
-    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg), attribution);
+    const version = tenderVersion();
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg), attribution, version);
     let asked = false;
     // A second signal does not wait for the loops' running work.
     const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
-    return console.error(`hub on ${served.url}, store ${hubDb}`);
+    console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
+    if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
+    return;
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {

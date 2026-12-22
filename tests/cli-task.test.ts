@@ -984,3 +984,14 @@ test("CLI: inside a registered Claude session, a tdo_ token refuses every remote
     await s.stop();
   }
 }, CLI_TIMEOUT);
+
+test("call sends this tender's version, and no header when it is unknown", async () => {
+  const script = `
+    import { call } from "${join(import.meta.dir, "../src/node/cli")}";
+    const fetch = async (r) => Response.json({ sent: r.headers.get("tender-version") });
+    console.log(JSON.stringify(await call({ fetch }, { hub: "http://hub", tokenFile: "" }, "GET", "/v1/tasks", undefined, "tok")));`;
+  const sent = (env: Record<string, string | undefined>) => JSON.parse(Bun.spawnSync([process.execPath, "-e", script], { env }).stdout.toString()).sent;
+  expect(sent({ ...process.env, TENDER_VERSION: "0.30.2" })).toBe("0.30.2");
+  // No git on PATH, so no tag either.
+  expect(sent({ HOME: root, PATH: root })).toBeNull();
+}, CLI_TIMEOUT);

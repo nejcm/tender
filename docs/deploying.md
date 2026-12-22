@@ -53,6 +53,8 @@ On each other machine:
 
 A joined token expires 30 days after the join (or after a day unused). When it does, `tender runner run` stops its sessions and exits 3, like a pool runner whose token is refused, and `tender join` is refused while that run lives. Before day 30: on the hub host, `tender agent new <name> --force` (a code without `--force` gets `409 session_live` while the old token lives); on the machine, stop `tender runner run`, `tender join` with that code, then start the worker again; tmux sessions survive the restart and its startup call lists them; their session `tender` is refused from the join until the new run's first renew, about a minute.
 
+Every machine, a developer's and a pool's image included, must run the hub's `major.minor`: after a hub upgrade to a new minor, move them too ([Upgrading](setup.md#upgrading)). A copy of tender with no `.git` or no tags, such as an image, or a binary outside its checkout, does not know its version, and the hub refuses it: set `TENDER_VERSION` to the release it was built from (`0.28.0`). Set it per build, never to match the hub: a wrong value defeats the check. A hub that does not know its own version logs a warning at start and refuses nobody.
+
 ## Runner pools
 
 > [!WARNING]

@@ -6,6 +6,7 @@ import { createIdentity, join as redeem, linkExternal, newAgent, ownerToken } fr
 import { enqueue, type Route } from "../src/hub/outbox";
 import { DRAIN_MS, loops, serve } from "../src/hub/serve";
 import { claim, LEASE, propose } from "../src/hub/tasks";
+import { call } from "../src/node/cli";
 import { fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -152,4 +153,29 @@ test("loops and serve forward attribution to drain when filing findings", async 
     expect(await run(via, (repo) => repo === "acme/web")).toContain("---\nFiled by tender from the agent session on gh-12 (https://x/12): agent-written, not reviewed by a human.\n\n");
     expect(await run(via, () => false)).toContain("---\nFrom gh-12 (https://x/12)\n\n");
   }
+});
+
+test("a served hub names its version in health and refuses a machine on another minor", async () => {
+  const db = memoryDb();
+  const token = ownerToken(db, Date.now(), "nejc");
+  const served = async (version: string | undefined, check: (origin: string) => Promise<void>) => {
+    const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, version);
+    try {
+      await check(s.url.origin);
+    } finally {
+      await s.stop();
+    }
+  };
+  const health = async (origin: string) => (await fetch(`${origin}/v1/health`)).json();
+  const tasks = (origin: string) => call({ fetch }, { hub: origin, tokenFile: "" }, "GET", "/v1/tasks", undefined, token);
+  await served(process.env.TENDER_VERSION, async (origin) => {
+    expect(await health(origin)).toEqual({ ok: true, version: "0.30.2" });
+    expect(await tasks(origin)).toEqual({ tasks: [] });
+  });
+  await served("0.31.0", async (origin) => {
+    await expect(tasks(origin)).rejects.toThrow("hub: version_skew: this machine runs tender 0.30.2, the hub runs 0.31.0");
+  });
+  await served(undefined, async (origin) => {
+    expect(await health(origin)).toEqual({ ok: true });
+  });
 });

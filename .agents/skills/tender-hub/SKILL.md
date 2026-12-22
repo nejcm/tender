@@ -55,6 +55,7 @@ A refused command exits non-zero and prints `hub: <code>: <message>`. Never retr
 - `this machine's hub token is <owner>'s own`: the token file holds a human owner token (`tdo_…`), so the CLI refuses hub writes from inside a coding agent session. Stop and ask the user to run `tender agent new <you>-laptop --owner <you> --interactive` on the hub host and `tender join` with its code.
 - `scope_conflict`: another task holds those files (rule 2). `reserved`, `not_reserved`, `not_claimable`, `routed`, `not_owner`, `paused`, `needs_open`, `backpressure`, `staggered`: the task is not yours to claim now; pick other work or ask the user.
 - `fence_stale`, `forbidden`, `not_found` on a bound task: this session no longer holds it. Stop editing and tell the user.
+- `version_skew`: this machine's tender is not on the hub's minor version. Do not retry; show the user the line, which names the tag to check out.
 - `rate_limited`, `busy`: the CLI already retried short waits; if it still fails, wait the `retry in` time and run the same command once more.
 - `hop_limit`: the reply chain is full; stop replying, do not start a new message to get around it, and ask the user.
 - Anything else: show the user the line; `docs/hub-api.md` in the tender clone defines every code.

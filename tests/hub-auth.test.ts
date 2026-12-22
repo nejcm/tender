@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { loadConfig } from "../src/config/config";
+import { hub } from "../src/hub/api";
 import { hubFile, memoryDb, openHubDb } from "../src/db";
 import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { linkUser } from "../src/trackers";
@@ -268,3 +269,17 @@ test("agent new and pool new print the runner: label that routes to them, warn p
   expect(await cli("pool", "new", long, "--max", "1")).toBe(`0 pool secret for ${long}; shown once; enrolls up to 1 live runners; route tickets here with runner:${long} (warning: that label is over 50 characters, more than some trackers allow)`);
   expect(await cli("pool", "new", "Alice-1", "--max", "1")).toBe("1 runner name Alice-1 is taken by another agent or pool on this hub; runner names are unique in any case");
 }, CLI_TIMEOUT);
+
+test("a join from a machine on another minor is refused before its code is used", async () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const code = newAgent(db, T0, "claude");
+  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const joinAs = async (version?: string) => {
+    const res = await api.fetch(new Request("http://hub/v1/join", { method: "POST", headers: version ? { "tender-version": version } : {}, body: JSON.stringify({ code }) }));
+    return { status: res.status, body: await res.json() };
+  };
+  expect(await joinAs("0.29.9")).toMatchObject({ status: 409, body: { error: "version_skew", hub: "0.30.2" } });
+  expect(await joinAs()).toMatchObject({ status: 409, body: { error: "version_skew" } });
+  expect(await joinAs("0.30.7")).toMatchObject({ status: 200, body: { token: expect.any(String) } });
+});

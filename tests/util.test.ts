@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { defang, dur, localGit, readRun, removeRun, writeRun } from "../src/util";
+import { minorOf } from "../src/protocol";
+import { defang, dur, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -69,4 +70,26 @@ test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager 
   expect(systemd({})).toBe("false");
   writeFileSync(join(root, "run/systemd/private"), "");
   expect(systemd({ XDG_RUNTIME_DIR: join(root, "run") })).toBe("true");
+});
+
+test("tenderVersion is TENDER_VERSION, else the described release tag, else unknown; minorOf reads its minor", () => {
+  const described = (tag: string) => tenderVersion({}, () => tag);
+  expect(tenderVersion({ TENDER_VERSION: "0.30.2" }, () => "v0.29.1\n")).toBe("0.30.2");
+  expect(tenderVersion({ TENDER_VERSION: "" }, () => "v0.29.1\n")).toBe("0.29.1");
+  expect(described("v0.29.1\n")).toBe("0.29.1");
+  expect(described("v0.28.0-3-g6d5472a\n")).toBe("0.28.0-3-g6d5472a");
+  expect(["", "main", "v1", "0.30.2 dirty"].map(described)).toEqual([undefined, undefined, undefined, undefined]);
+  expect(["0.29.1", "0.28.0-3-g6d5472a", "10.2.33", "garbage", "0.30", ""].map(minorOf)).toEqual(["0.29", "0.28", "10.2", undefined, undefined, undefined]);
+});
+
+test("tenderVersion reads its own checkout's tag, not that of a repo GIT_DIR names", () => {
+  const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).exitCode).toBe(0);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "x");
+  git("tag", "v99.0.0");
+  const script = `console.log((await import("${join(import.meta.dir, "../src/util")}")).tenderVersion())`;
+  const { TENDER_VERSION: _, ...env } = process.env;
+  const r = Bun.spawnSync(["bun", "-e", script], { cwd: root, env: { ...env, GIT_DIR: join(root, ".git") } });
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout.toString()).not.toContain("99.0.0");
 });
