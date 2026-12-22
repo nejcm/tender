@@ -55,3 +55,11 @@ export function nextChange(w: StartWindow, now: number) {
   while (open(at) === was);
   return at;
 }
+
+/** When new sessions start again, as one line; undefined while they may. */
+export function closedNote(w: StartWindow | undefined, now: number) {
+  if (!w || isOpen(w, now)) return;
+  const at = nextChange(w, now);
+  const [day, time] = clock(w.timezone)(at);
+  return `new sessions start ${at - now < 24 * 60 * MINUTE ? "at" : day} ${time} (${w.timezone})`;
+}

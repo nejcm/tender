@@ -285,6 +285,18 @@ test("the maxInReview note stays in the header at narrow widths", () => {
   expect(text(screen(model(), 80, 30, C).lines[0]!)).not.toContain("maxInReview");
 });
 
+test("the closed start window's note keeps its opening time in the header at narrow widths, also before a review cap", () => {
+  const note = "new sessions start Mon 22:00 (Europe/Ljubljana)";
+  const top = (n: number, note?: string) => text(screen(model({ note }), n, 30, C).lines[0]!);
+  expect(top(110, note)).toContain(note);
+  for (const both of [note, `${note}; maxInReview reached, no new starts: 5/5 on this host`])
+    for (const n of [80, 60]) {
+      expect(top(n, both)).toContain(" new sessions start Mon 22:00 ");
+      expect(Bun.stringWidth(top(n, both))).toBe(n);
+    }
+  expect(top(110, "")).toBe(top(110));
+});
+
 test("card and detail show non-running unparked reasons, clean and cap them, and skip running or parked rows", () => {
   const whole = (r: Parameters<typeof detail>[0]) => detail(r, 120, 30, ctx, C).map(text);
   const kept = row({ session: "orphan", state: "ended", reason: "cleanup blocked: 2 local commits not on any remote branch" });

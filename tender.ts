@@ -40,7 +40,7 @@ import { NATIVE, NATIVE_DESCRIBE, runsNative } from "./src/node/tender";
 import { defaultProfile } from "./src/config/profile";
 import { dirEntries, loadSession, parseRepoConfig } from "./src/config/repo-config";
 import { hubLines, hubStatus, type HubView, inbox, team, teamLines } from "./src/ui/hub";
-import { agentLogins, authLines, type ForgeLogin, forgeLogin, hostWhy, reviewLimit, snapshot, table } from "./src/ui/status";
+import { agentLogins, authLines, type ForgeLogin, forgeLogin, hostWhy, snapshot, startLimits, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
 import { pluginLines, said } from "./src/trackers/plugins";
@@ -113,12 +113,11 @@ export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
 };
 
 async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false, forge?: Promise<ForgeLogin>, all = false) {
-  const full = reviewLimit(cfg);
   const asked = node ? hubStatus(io, node, inProc) : Promise.resolve(undefined);
   const [hub, crew, rows, auth] = await Promise.all([asked, node && team(io, node), snapshot(cfg, io), localAuth(cfg, io, asked, forge)]);
   return [
     ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
-    ...(full ? [full] : []),
+    ...startLimits(cfg),
     ...sourceLines(cfg, io, unbuilt),
     ...Object.values(cfg.repos).map((r) => `${r.key}  ${r.sandbox}  max ${r.maxConcurrent ?? "-"}${r.maxInReview === undefined ? "" : `  review max ${r.maxInReview}`}  merge up to ${r.autoMerge}  ${r.path}`),
     ...(hub ? hubLines(node!.hub, hub, Date.now(), crew || undefined) : []),

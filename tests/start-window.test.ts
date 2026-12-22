@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isOpen, nextChange, parseWindow } from "../src/start-window";
+import { closedNote, isOpen, nextChange, parseWindow } from "../src/start-window";
 
 const win = (hours: string, days?: string[], timezone = "Europe/Ljubljana") =>
   parseWindow({ hours, days, timezone }, (ok, msg) => {
@@ -50,4 +50,12 @@ test("an edge in the hour the autumn clock change repeats counts both times", ()
   const flips = (w: ReturnType<typeof win>) => ["2026-10-24T23:00Z", "2026-10-25T00:30Z", "2026-10-25T01:00Z", "2026-10-25T01:30Z"].map((t) => [isOpen(w, at(t)), next(w, t).slice(11)]);
   expect(flips(win("22:00-02:30"))).toEqual([[true, "00:30"], [false, "01:00"], [true, "01:30"], [false, "21:00"]]);
   expect(flips(win("02:30-07:00"))).toEqual([[false, "00:30"], [true, "01:00"], [false, "01:30"], [true, "06:00"]]);
+});
+
+test("closedNote names the next open on the zone's clock, with its day when more than a day away; nothing while open or with no window", () => {
+  const nights = win("22:00-07:00", ["mon", "tue", "wed", "thu", "fri"]);
+  expect(closedNote(nights, at("2026-12-23T12:00Z"))).toBe("new sessions start at 22:00 (Europe/Ljubljana)");
+  expect(closedNote(nights, at("2026-12-26T06:00Z"))).toBe("new sessions start Mon 22:00 (Europe/Ljubljana)");
+  expect(closedNote(win("02:30-07:00"), at("2027-03-28T00:00Z"))).toBe("new sessions start at 03:00 (Europe/Ljubljana)");
+  expect([closedNote(nights, at("2026-12-23T21:00Z")), closedNote(undefined, 0)]).toEqual([undefined, undefined]);
 });

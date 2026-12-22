@@ -12,6 +12,7 @@ import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus, savedType, type Step } from "../review/phases";
 import { openQuestion } from "../session/question";
 import { resolve, type State } from "../session/state";
+import { closedNote } from "../start-window";
 import type { Failure } from "../agents/failure";
 import type { AuthState } from "../protocol";
 import { lastFailure, stamp, transcript } from "./tail";
@@ -204,7 +205,10 @@ export function reviewLimit(cfg: Config) {
   return full.length ? `maxInReview reached, no new starts: ${full.join(", ")}` : undefined;
 }
 
-/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, and its last pass's in-review count against `maxInReview`. */
+/** Why this host starts no new session now, one line each: its closed start window, then `reviewLimit`. */
+export const startLimits = (cfg: Config) => [closedNote(cfg.startWindow, Date.now()), reviewLimit(cfg)].filter((l) => l !== undefined);
+
+/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, its last pass's in-review count against `maxInReview`, and when its closed start window opens. */
 export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, repo: string) {
   const key = allowedRepo(cfg, repo);
   if (!key) return [{ code: "not_served", text: `${repo} is not in this host's repos` }];
@@ -215,10 +219,12 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   // No tmux session at all runs nothing; any other listing failure leaves the count unknown.
   const [all, here] = wins.listed || wins.absent ? [running(wins), running(wins, key)] : [];
   const full = all !== undefined && (all >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
+  const closed = closedNote(cfg.startWindow, Date.now());
   const reviewFull = (Number(counts[key]) || 0) >= (r.maxInReview ?? Infinity) || reviewing >= (cfg.maxInReview ?? Infinity);
   return [
     all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})` },
     { code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in review, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` },
+    ...(closed ? [{ code: "outside_window", text: closed }] : []),
   ];
 }
 

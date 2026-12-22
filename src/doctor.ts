@@ -12,6 +12,7 @@ import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReas
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
+import { closedNote } from "./start-window";
 import { secretEnv } from "./trackers/registry";
 import { clean, findBun, GIT, quote, read, strip, SYSTEMD } from "./util";
 
@@ -372,6 +373,11 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   if (!cfg.node && !cfg.hub?.githubApp) say(NO_APP);
   for (const w of noneWarnings(cfg)) say(w);
+  if (cfg.startWindow) {
+    const { opens, closes, days, timezone } = cfg.startWindow;
+    const closed = closedNote(cfg.startWindow, Date.now());
+    say(`start window ${opens}-${closes} ${days.join(", ")} (${timezone}): ${closed ? `closed now, ${closed}` : "open now"}`);
+  }
   if (!boxed) {
     if (nono.length) say(`nono repos cannot run on macOS: tender's nono profiles are Linux-only (Landlock), use sandbox "none" (${nono.map((r) => r.key).join(", ")})`);
     ok &&= !nono.length;
