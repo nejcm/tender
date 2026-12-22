@@ -336,7 +336,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable sandbox checks in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -451,6 +451,6 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
   }
   await cliVersions(cfg, { ...io, dry: true, event: undefined, log: () => {} }, path, say, hubJudge);
   say(platform === "linux" && SYSTEMD ? "sessions: each in its own systemd user scope" : "sessions: no systemd user manager, so no scopes: a stop kills only the session's tmux window");
-  say(`manual checks (docs/setup.md, First-run checklist):\n${MANUAL.filter(([, box]) => boxed || !box).map(([m]) => `  - ${m}`).join("\n")}`);
+  say(`manual checks (docs/setup.md, First-run checklist and Sandbox checks):\n${MANUAL.filter(([, box]) => boxed || !box).map(([m]) => `  - ${m}`).join("\n")}`);
   return ok;
 }
