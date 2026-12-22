@@ -271,7 +271,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt));
+  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), io.home);
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
@@ -347,7 +347,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const exited = said === undefined && composed === undefined ? exitNote(dir, t.id, values) : undefined;
         const launch = composed ?? exited;
         // exitLines took the values out already; a second pass could match inside its `[redacted]`.
-        const note = noteExcerpt(said ?? launch, exited === undefined ? values : []);
+        const note = noteExcerpt(said ?? launch, exited === undefined ? values : [], io.home);
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));

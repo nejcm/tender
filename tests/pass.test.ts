@@ -2366,6 +2366,17 @@ test("stall: the pane excerpt is redacted before it is cut, so the cut cannot ke
   expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
 });
 
+test("stall and exit notes show the home directory as ~", async () => {
+  const d = stall({ pane: `row above\nerror at ${root}/acme/web/gh-1/a.ts\n` });
+  await d.run();
+  expect(d.calls[1]).toEndWith("```\nerror at ~/acme/web/gh-1/a.ts\n```");
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.exit"), `top\n${root}/bin/codex: not found\nexit status 127\n`);
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(2)] });
+  await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
+  expect(calls.join("\n")).toContain("```\n~/bin/codex: not found\nexit status 127\n```");
+});
+
 const URL_SECRET = "postgres://dbuser:FAKE_DB_PASS_1@db.internal:5432/app";
 const PLAIN_SECRET = "FAKE_PLAIN_SECRET_42";
 const OTHER_SECRET = "FAKE_OTHER_REPO_SECRET";
