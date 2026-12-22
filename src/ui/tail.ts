@@ -6,7 +6,7 @@ import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, withFile } from ".
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
-import { clean, diskRepos, mtime, SAFE_ID } from "../util";
+import { clean, diskRepos, mtime, runMtime, SAFE_ID } from "../util";
 
 const CHUNK = 256 * 1024;
 
@@ -101,7 +101,9 @@ export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0
     // A transcript the agent lists already had its cwd checked, so a nested one recorded for another worktree is not counted again.
     return [...owned, ...owned.flatMap((p) => jsonl(p.replace(/\.jsonl$/, ""), true)).filter((f) => !listed.has(f))];
   });
-  const writes = files.map((f) => mtime(f) ?? 0);
+  const state = agent && AGENTS[agent].stateFile;
+  const hook = state ? runMtime(wt, state) : undefined;
+  const writes = [...files.flatMap((f) => mtime(f) ?? []), ...(hook !== undefined && hook >= since ? [hook] : [])];
   return writes.length ? Math.max(...writes) : undefined;
 }
 

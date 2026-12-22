@@ -3,7 +3,7 @@ import { tx } from "./db";
 import { sanitized } from "./review/findings";
 import { answerOf, ask, ASKS, lastAsk } from "./judge";
 import { CLOSED, type JudgeRun } from "./protocol";
-import { type Decision, heldFindings, release, type Route, settle } from "./hub/outbox";
+import { type Decision, filing, heldFindings, release, type Route, settle } from "./hub/outbox";
 import type { Task } from "./hub/tasks";
 import type { Config, Io, Tracker } from "./types";
 import { clean } from "./util";
@@ -66,22 +66,36 @@ export function parseTriage(raw: unknown, n: number, candidates: Candidate[]): T
     .sort((a, b) => a.finding - b.finding);
 }
 
+const askKey = (taskId: number) => `${ASKS[2]}T-${taskId}@`;
+
 /** Matches the findings the hub holds against the repo's recent issues: settles each batch a runner answered, and asks a runner about each task's new findings within the judge's `budget`. A failed ask, no judge or no candidates files them as new. Never calls an agent itself. */
 export async function triage(cfg: Config, io: Io, db: Database, budget: { left: number }, route: Route, now = Date.now()) {
   const tasks = new Map<number, ReturnType<typeof heldFindings>>();
   for (const r of heldFindings(db, now)) tasks.set(r.task_id, [...(tasks.get(r.task_id) ?? []), r]);
-  let full = false;
+  // Repos with an ask still open: like one with issues still to be filed, a second ask there would not see them and file the same problem twice.
+  const busy = new Set<string>();
+  const waiting = new Map<number, ReturnType<typeof heldFindings>>();
   for (const [taskId, rows] of tasks) {
     const name = `triage T-${taskId}`;
     try {
-      const key = `${ASKS[2]}T-${taskId}@`;
-      const last = lastAsk(db, key);
-      if (last && !CLOSED.includes(last.state)) continue;
+      const last = lastAsk(db, askKey(taskId));
+      if (last && !CLOSED.includes(last.state)) {
+        busy.add(rows[0]!.repo);
+        continue;
+      }
       const run = last && (JSON.parse(last.body) as JudgeRun);
       const asked = rows.filter((r) => run?.rows?.includes(r.id));
       if (asked.length) apply(io, db, now, name, last!, run!, asked, route);
       const held = rows.filter((r) => !asked.includes(r));
-      if (!held.length) continue;
+      if (held.length) waiting.set(taskId, held);
+    } catch (e) {
+      io.log(`${name}: failed, retried next run: ${(e as Error).message}`);
+    }
+  }
+  let full = false;
+  for (const [taskId, held] of waiting) {
+    const name = `triage T-${taskId}`;
+    try {
       const ref = { system: held[0]!.adapter_id, id: JSON.parse(held[0]!.payload).external_id as string };
       const free = (why: string) => {
         tx(db, () => release(db, now, held.map((r) => r.id)));
@@ -112,6 +126,10 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
         full = true;
         continue;
       }
+      if (busy.has(held[0]!.repo) || filing(db, now, held[0]!.repo)) {
+        io.log(`${name}: waits for the next run, after the findings ahead of it in ${held[0]!.repo}`);
+        continue;
+      }
       const recent = await hit.tracker.listRecent(hit.ticket);
       if (!recent.length) {
         free("the repo has no open or recently closed issues");
@@ -119,12 +137,13 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
       }
       const { prompt, issues } = triagePrompt(findings, recent);
       budget.left--;
+      busy.add(held[0]!.repo);
       if (io.dry) {
         io.log(`dry: ${name} with ${cfg.judge.agent} ${cfg.judge.model}`);
         continue;
       }
       const candidates = issues.map((i) => ({ ref: i.ref, url: i.url, externalId: i.externalId, open: i.open }));
-      const task = ask(cfg, db, now, held[0]!.repo, `${name} findings`, key, { ask: "triage", prompt, candidates, rows: held.map((r) => r.id) });
+      const task = ask(cfg, db, now, held[0]!.repo, `${name} findings`, askKey(taskId), { ask: "triage", prompt, candidates, rows: held.map((r) => r.id) });
       io.log(`${name}: asked T-${task.id} about ${held.length} finding(s)`);
     } catch (e) {
       io.log(`${name}: failed, retried next run: ${(e as Error).message}`);

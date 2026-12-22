@@ -15,7 +15,7 @@ import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion } from "./session/question";
+import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -257,12 +257,15 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   const quiet = (since: number, ms = limit) => now - since >= ms;
   const resumed = join(dir, `${t.id}.resumed`);
   if (!quiet(started, limit / 2)) return;
-  if ((await state(dir, t.id, now, true)) !== "working") return void remove(io, resumed);
-  const at = Math.max(started, stamp(wt, recordedAgent(dir, t.id), io.home, started) ?? 0);
+  const agent = recordedAgent(dir, t.id);
+  const live = await state(dir, t.id, now, true);
+  const silent = unstarted(agent, live);
+  if (live !== "working" && !silent) return void remove(io, resumed);
+  const at = Math.max(started, stamp(wt, agent, io.home, started) ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
-    if (!quiet(at, limit / 2) || existsSync(resumed)) return;
-    const pane = await deliveryPane(io, recordedAgent(dir, t.id), win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
+    if (silent || !quiet(at, limit / 2) || existsSync(resumed)) return;
+    const pane = await deliveryPane(io, agent, win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
     if (pane === undefined) return;
     put(io, resumed, String(now));
     io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);
@@ -334,7 +337,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           // The inbox holds one line: a message waits a pass behind a resume prompt, an answer behind either.
           if (sent) return;
           const unit = scopeUnit(cfg, key, t.id);
-          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, () => state(dir, t.id), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
+          await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
           if (sent) return;
           return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
         }

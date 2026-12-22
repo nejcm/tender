@@ -39,7 +39,7 @@ export const exeHelperGrants = (cmd: string, exe: string): [string, string][] =>
 };
 /** The prompt's note for a sandboxed session whose PATH has a `codex`, which cannot start a sandbox of its own inside it. */
 export const nestedSandboxNote = (onPath: Map<string, string>) =>
-  onPath.has("codex") ? "This session's sandbox bounds every process you start, and none can start a sandbox of its own inside it: run a helper\n`codex` with `-s danger-full-access`, as its `read-only` or `workspace-write` sandbox, which a repo's own config can set, fails\nevery command it runs. For a read-only review, tell it in its prompt not to write.\n\n" : "";
+  onPath.has("codex") ? "This session's sandbox bounds every process you start, and none can start a sandbox of its own inside it: run a helper\n`codex` with `-s danger-full-access`, as its `read-only` or `workspace-write` sandbox, which a repo's own config can set, fails\nevery command it runs, and with `</dev/null`, as it otherwise waits for input until its stdin closes. For a read-only review, tell it in\nits prompt not to write.\n\n" : "";
 export const DEVICE_AUTH = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.deviceAuth));
 export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.expires));
 

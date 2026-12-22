@@ -1,4 +1,3 @@
-import { AGENTS } from "../agents";
 import { bar, barTone, box, clip, GLYPH, put, s, spread, TONE, type Line, type Look, type Palette, type Tone } from "./dash-view";
 import { label, prLabel, sessionLook, type Row } from "./status";
 import { clean } from "../util";
@@ -13,7 +12,6 @@ interface TreeCard extends TreeNode {
   subtitle: string;
   status: Look | "done";
   phase: boolean;
-  noState?: boolean;
   motion?: "spin" | "pulse";
   activity: string;
   progress: { done: number; total: number } | null;
@@ -100,7 +98,7 @@ export const treeLive = (r: Row) => ["working", "waiting", "question"].includes(
 
 const PHASE = { done: ["✓", "Done", "ok"], working: ["◐", "Active", "accent"], idle: ["○", "Todo", "dim"] } as const;
 const STATUS: Record<Look, string> = { working: "Working", idle: "Idle", waiting: "Waiting", question: "Question", parked: "Parked", unknown: "Unknown", handoff: "Handoff", orphan: "Orphan", ended: "Ended" };
-const face = (n: TreeCard): readonly [string, string, Tone] => (n.phase ? PHASE[n.status as keyof typeof PHASE] : n.noState ? [GLYPH.unknown, "No state", "idle"] : [GLYPH[n.status as Look], STATUS[n.status as Look], TONE[n.status as Look]]);
+const face = (n: TreeCard): readonly [string, string, Tone] => (n.phase ? PHASE[n.status as keyof typeof PHASE] : [GLYPH[n.status as Look], STATUS[n.status as Look], TONE[n.status as Look]]);
 
 export function ticketTree(r: Row): TreeCard {
   const id = `${r.repo}/${r.id}`;
@@ -114,7 +112,6 @@ export function ticketTree(r: Row): TreeCard {
     subtitle: `${r.agent} · ${r.type?.name ?? "ticket"}`,
     status: look,
     phase: false,
-    noState: look === "unknown" && !!AGENTS[r.agent].noLiveState,
     motion: live === "working" ? "spin" : live === "waiting" || live === "question" ? "pulse" : undefined,
     activity: clean(r.waitingFor ?? items.find((p) => p.status === "in-progress")?.title ?? (r.phases ? "No phase in progress" : "No phases reported"), 120),
     progress: r.phases,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName } from "../src/agents";
 import { claudeDir, claudeHome } from "../src/agents/claude";
 import { antigravityHome } from "../src/agents/antigravity";
@@ -142,6 +142,15 @@ test("an antigravity session's .db transcript is never picked: no transcript, st
   expect(lastSay(wt, "antigravity")).toBeUndefined();
   expect(lastFailure(wt, "antigravity", 0)).toBeUndefined();
   await expect(run("PER-8")).rejects.toThrow("no transcript found for PER-8");
+  const state = join(wt, ".tender/run/antigravity-state.json");
+  mkdirSync(dirname(state), { recursive: true });
+  writeFileSync(state, "{}");
+  utimesSync(state, 3000, 3000);
+  expect(stamp(wt, "antigravity", root)).toBe(3_000_000);
+  expect(stamp(wt, "antigravity", root, 3_000_001)).toBeUndefined();
+  renameSync(state, join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), state);
+  expect(stamp(wt, "antigravity", root)).toBeUndefined();
 });
 
 test("worktreesFor rejects traversal and unsafe ids, finds the worktree on disk, else falls back to configured repos", () => {

@@ -415,26 +415,15 @@ test("transcript follow indicator shows following or paused with event count acr
   expect(mono.map(text).join("\n")).toContain(" paused · 3 new · G to follow ");
 });
 
-test("antigravity sessions explain why state and transcript are unavailable instead of a bare red ?", () => {
+test("an antigravity session explains why it shows no transcript", () => {
   const agy = row({ id: "PER-3", repo: "acme/api", agent: "antigravity", state: "unknown", idleMs: null, transcript: null, phases: null });
-  const c1 = card(agy, 80, false, false, C)[0]!;
-  expect(text(c1)).toContain("? PER-3");
-  expect(text(c1)).toContain("agy reports no state");
-  expect(c1.find((s) => s.t === "?")?.fg).toBe(C.idle);
-
-  const det = detail(agy, 100, Infinity, ctx, C);
-  expect(text(det[0]!)).toContain("antigravity");
-  expect(text(det[0]!)).toContain("? unknown");
-  expect(text(det[0]!)).toContain("agy reports no state");
-  expect(det[0]!.find((s) => s.t.includes("? unknown"))?.fg).toBe(C.idle);
-
   for (const [w, h] of [[80, 24], [120, 40], [200, 50]] as const) {
     for (const P of [C, M]) {
       const ls = screen(model({ rs: [agy], events: [] }), w, h, P).lines;
       expect(ls).toHaveLength(h);
       for (const l of ls) expect(W(l)).toBe(w);
       const out = ls.map(text).join("\n");
-      expect(out).toContain("agy reports no state");
+      expect(out).toContain("no transcript (agy's format is not readable)");
       expect(out).toContain("press a to attach");
     }
   }

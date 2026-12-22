@@ -12,7 +12,7 @@ import { serviceJob } from "../src/service";
 import { agentLogins } from "../src/ui/status";
 import { runJudge } from "../src/session/intake";
 import { dropLogins, isolated, launcher, nonoAuthProfile, PTY_BOX, refuseLoginGrants, resume, scopeUnit, start } from "../src/session/launcher";
-import { TENDER_DIR } from "../src/util";
+import { quote, TENDER_DIR } from "../src/util";
 import { config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
 useTempRoot();
@@ -61,11 +61,12 @@ test("antigravity's node hooks: config/hooks.json, one named hook with flat Sess
 });
 
 test("antigravity launches agy interactively in Gemini API mode with HOME set to its sidecar, --model and --effort only when given", () => {
+  const env = expect.stringContaining("export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir");
   expect(agy.launch("'/ws/a'", prompt, true, { model: "gemini-4-neon-high", effort: "xhigh" })).toEqual([
-    "export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir",
+    env,
     ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "--model", "'gemini-4-neon-high'", "--effort", "'xhigh'", "-i", prompt],
   ]);
-  expect(agy.launch("'/ws/a'", prompt, false)).toEqual(["export CODEX_HOME='/ws/a'.codex CLAUDE_CONFIG_DIR='/ws/a'.claude CLAUDE_CODE_TMPDIR='/ws/a'.tmpdir", ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]]);
+  expect(agy.launch("'/ws/a'", prompt, false)).toEqual([env, ["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", "agy", "--settings", "'{\"modelProvider\":\"gemini\"}'", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]]);
 });
 
 test("antigravity keeps its config under the sidecar's .gemini, takes efforts low to xhigh, and resumes with agy", () => {
@@ -154,11 +155,11 @@ test("seed makes a fresh private .gemini when the session runs agy or is sandbox
   writeFileSync(join(home, "stale"), "x");
   const { io, logs } = fakeIo();
   agy.seed(io, wt, wt, { primary: true, nono: false });
-  expect(readdirSync(home, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json"]);
+  expect(readdirSync(home, { recursive: true }).sort()).toEqual([".gemini", ".gemini/antigravity-cli", ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cache/onboarding.json", ".gemini/config", ".gemini/config/hooks.json"]);
   expect(JSON.parse(readFileSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json"), "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
   expect([statSync(home).mode & 0o777, statSync(join(home, ".gemini")).mode & 0o777, statSync(join(home, ".gemini/antigravity-cli/cache/onboarding.json")).mode & 0o777]).toEqual([0o700, 0o700, 0o600]);
   agy.seed(io, join(root, "gh-2"), wt, { primary: false, nono: true });
-  expect(readdirSync(antigravityHome(join(root, "gh-2")))).toEqual([".gemini"]);
+  expect(readdirSync(join(antigravityHome(join(root, "gh-2")), ".gemini"))).toEqual(["antigravity-cli"]);
   agy.seed(io, join(root, "gh-3"), wt, { primary: false, nono: false });
   expect(() => statSync(antigravityHome(join(root, "gh-3")))).toThrow();
   expect(logs).toEqual([`seed ${home}/.gemini`, `seed ${antigravityHome(join(root, "gh-2"))}/.gemini`]);
@@ -169,6 +170,34 @@ test("seed makes a fresh private .gemini when the session runs agy or is sandbox
   const helper = fakeIo(undefined, true);
   agy.seed(helper.io, join(root, "gh-5"), wt, { primary: false, nono: true, mcp: { docs: { command: "docs-mcp" } as any } });
   expect(helper.logs).toEqual([`dry: seed ${antigravityHome(join(root, "gh-5"))}/.gemini`]);
+});
+
+test("the seeded state hooks record the session's own turns, never a subagent's, and only in a real .tender/run", async () => {
+  const wt = join(root, "it's gh-1");
+  agy.seed(fakeIo().io, wt, wt, { primary: true, nono: true });
+  const hooks = JSON.parse(readFileSync(join(antigravityHome(wt), ".gemini/config/hooks.json"), "utf8"))["tender-state"];
+  const lookup = await agy.live(root, [wt]);
+  const fire = (event: string, conversationId = "root", o: object = {}) => {
+    const input = JSON.stringify({ conversationId, hookEventName: event, lastUserInput: '{"conversationId":"quoted"}', rootConversationId: "root", ...o });
+    const r = Bun.spawnSync(["sh", "-c", hooks[event][0].command], { cwd: antigravityHome(wt), stdin: Buffer.from(input) });
+    expect(r.stdout.toString()).toBe("{}\n");
+    return lookup(wt, 0, Date.now())?.state;
+  };
+  expect(fire("PreInvocation")).toBeUndefined();
+  mkdirSync(join(wt, ".tender/run"), { recursive: true });
+  expect(fire("PreInvocation", "child", { pad: "x".repeat(1 << 21) })).toBeUndefined();
+  expect(fire("PreInvocation")).toBe("working");
+  expect(fire("Stop", "child")).toBe("working");
+  expect(fire("Stop", "root", { fullyIdle: false })).toBe("idle");
+  expect(fire("PreInvocation", "child")).toBe("idle");
+  expect(fire("PreInvocation")).toBe("working");
+  expect(fire("Stop")).toBe("idle");
+  expect(readdirSync(join(wt, ".tender/run"))).toEqual(["antigravity-state.json"]);
+  expect(lookup(wt, Date.now() + 5000, Date.now())).toBeUndefined();
+  renameSync(join(wt, ".tender/run"), join(root, "run"));
+  symlinkSync(join(root, "run"), join(wt, ".tender/run"));
+  fire("PreInvocation");
+  expect(JSON.parse(readFileSync(join(root, "run/antigravity-state.json"), "utf8")).state).toBe("idle");
 });
 
 test("seed links the host's mise, git and gh config into the sidecar where the host has them, never agy's own login", () => {
@@ -182,7 +211,7 @@ test("seed links the host's mise, git and gh config into the sidecar where the h
   const links = [".config/mise", ".config/gh", ".config/git", ".local/share/mise", ".gitconfig"];
   expect(links.map((p) => readlinkSync(join(home, p)))).toEqual(links.map((p) => join(host, p)));
   expect(readdirSync(join(home, ".config")).sort()).toEqual(["gh", "git", "mise"]);
-  expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
+  expect(readdirSync(join(home, ".gemini")).sort()).toEqual(["antigravity-cli", "config"]);
   expect(statSync(join(home, ".local")).mode & 0o777).toBe(0o700);
   agy.seed({ ...fakeIo().io, home: host }, wt, wt, { primary: true, nono: true });
   expect(readdirSync(join(host, ".config/mise"))).toEqual(["config.toml"]);

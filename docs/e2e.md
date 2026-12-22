@@ -81,7 +81,7 @@ Single host, [local hub](config.md#local-hub), GitHub tracker repo, repo and hos
 | Cleanup | Merged PR, its clone clean: nothing uncommitted, untracked or unpushed, no tag, stash or nested repo | Wait one pass | Window gone, clone deleted; a kept one logs `keeping clone, <reason>` and writes it to `<ID>.kept` ([Clones, sandbox and cleanup](sandbox.md)) | | |
 | Status | A live session | `tender status` | Sources, repos, one row per worktree ([Watching sessions](watching.md)) | | |
 | Watch | A live session | `tender watch --plain` | The `status` output, redrawn every 2 s ([Watching sessions](watching.md)) | | |
-| Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard: ticket list, phases, live transcript; plain view without `@opentui/core` | | |
+| Dashboard | A live session, `bun install` done | `tender watch` in a terminal | TUI dashboard: ticket list, phases, live transcript; plain view without `@opentui/core` | Dec 2026: pass (list, filter, help, phases, live Claude transcript; an Antigravity session shows none) | |
 | Tail | A live session | `tender runner tail <ID>` | Transcript follows | | |
 | Hand-off | A live session | `tender runner open <ID>`, then `tender runner resume <ID>`, then remove `needs-human` by hand | Session taken over, then given back; the ticket stays parked until the label is removed ([Hand-off](hand-off.md)) | | |
 | Stats | After a merged PR | `tender stats` | Merge numbers per path ([Trust signals](stats.md)) | | |
@@ -93,8 +93,8 @@ Spend cap for agent runs: ____
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
-| Phases | *Both agents*; `type:planned` ticket with a plan | Run | Phases mirrored to sub-tickets ([Phases](lifecycle.md#phases)) | | |
-| Findings | *Both agents*; ticket that hits an out-of-scope bug | Run | Finding filed as its own ticket ([Findings](lifecycle.md#findings)) | | |
+| Phases | *Both agents*; `type:planned` ticket with a plan | Run | Phases mirrored to sub-tickets ([Phases](lifecycle.md#phases)) | Claude, GitHub (Dec 2026): pass; the first closed sub-issue kept `in-progress`, fixed | |
+| Findings | *Both agents*; ticket that hits an out-of-scope bug | Run | Finding filed as its own ticket ([Findings](lifecycle.md#findings)) | Claude, GitHub (Dec 2026): pass | |
 | Question and answer | *Both agents*; ambiguous ticket | Answer the posted question on the ticket | Answer delivered, session continues ([Questions](lifecycle.md#questions)) | | |
 | PR feedback rounds | *Both agents*; open PR | Comments as the test reviewer until `feedback.maxRounds`, then one more batch | Each round delivered; the extra batch parks the ticket `needs-human` | | |
 | Changes requested | *Both agents*; open PR | Review with `CHANGES_REQUESTED` | Delivered; no Ready to merge until resolved | | |
@@ -102,16 +102,16 @@ Spend cap for agent runs: ____
 | Give-back | A ready ticket in a repo of its own (in `tender.json`, `e2e.json` and the allow-list) whose `.tender/config.yaml` on its base branch is invalid | Let it claim | Task back open, no alert ([Hub API](hub-api.md#routes)) | | |
 | Blocked after give-backs | As above, kept failing | 10 consecutive give-backs spread over six clock-aligned 10-minute spans | Task blocked, `end_reason: "given_back"` | | |
 | Auto-merge `off` | Repo `autoMerge: "off"` | Reach Ready to merge | Not merged | | |
-| Auto-merge `shadow` | Repo `autoMerge: "shadow"` | Reach Ready to merge, then merge or close the PR by hand | Not merged by tender; a `tender: would auto-merge` or `not auto-merged` comment on the ticket; after the human merge or close, the verdict counts in `tender stats` | | |
-| Auto-merge `intelligent` | Repo `autoMerge: "intelligent"`, no `trust` rules | A small one-file change; then hand-push a 200-line file (medium: over 150 lines) to an open PR whose session wrote no `.tender/run/merge.json`, since a session writes its own | Small one merged; medium one not, with `tender: not auto-merged: medium change without a valid .tender/run/merge.json` | | |
+| Auto-merge `shadow` | Repo `autoMerge: "shadow"` | Reach Ready to merge, then merge or close the PR by hand | Not merged by tender; a `tender: would auto-merge` or `not auto-merged` comment on the ticket; after the human merge or close, the verdict counts in `tender stats` | Dec 2026: pass; `tender stats` counted both verdicts | |
+| Auto-merge `intelligent` | Repo `autoMerge: "intelligent"`, no `trust` rules | A small one-file change; then hand-push a 200-line file (medium: over 150 lines) to an open PR whose session wrote no `.tender/run/merge.json`, since a session writes its own | Small one merged; medium one not, with `tender: not auto-merged: medium change without a valid .tender/run/merge.json` | Dec 2026: pass; a 200-line hand push to a PR whose session did write the file merged as medium | |
 | Auto-merge `all` | Repo and host `autoMerge: "all"` | A green, eligible PR | Merged straight from In Review, ticket closed; no Ready to merge | | |
 | Trust per path | Repo `autoMerge: "off"`, a `trust` rule lifting `docs/**` to `all`, host `all` | Two tickets, one under `docs/`, one outside | Only the `docs/` one merges ([Auto-merge](auto-merge.md)) | | |
 | Critical paths | `criticalPaths` set | Ticket touching one | Never auto-merged | | |
 | Escape hatches | Repo `autoMerge: "all"` | A sample of the hatches in [Auto-merge](auto-merge.md) (a comment directive, a skipped test, a bidi character, a repo `escapeHatches` regex), one hand push each to one open PR | Each not merged, with `tender: not auto-merged: adds escape hatch` | | |
-| Intake script | Repo intake rule enabled | `tender intake`, a runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | | |
-| Intake rules | Rule with `autoLabel` | Signal that meets it | Ticket filed ready | | |
-| Judge | `hub.judge` set, open intake tickets | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed as ticket comments on the second run ([Judge](intake.md#judge)) | | |
-| Findings triage | `hub.judge` set, a GitHub repo with an open issue the seed ticket's change will notice | A session writes two findings, one repeating that issue; once its PR is reported, `tender intake`, a runner answers the ask, `tender intake` again | The repeat is a comment on the open issue, the other a new issue; the source ticket gets one comment listing both, with no judge reason in it ([Findings triage](intake.md#findings-triage)) | | |
+| Intake script | Repo intake rule enabled | `tender intake`, a runner runs the scheduled task, `tender intake` again | First run schedules an `intake` task; the second files the deduped tickets, not ready until `autoLabel` ([Intake](intake.md)) | Dec 2026: pass | |
+| Intake rules | Rule with `autoLabel` | Signal that meets it | Ticket filed ready | Dec 2026: pass | |
+| Judge | `hub.judge` set, open intake tickets | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed as ticket comments on the second run ([Judge](intake.md#judge)) | Claude `haiku` (Dec 2026): pass | |
+| Findings triage | `hub.judge` set, a GitHub repo with an open issue the seed ticket's change will notice | A session writes two findings, one repeating that issue; once its PR is reported, `tender intake`, a runner answers the ask, `tender intake` again | The repeat is a comment on the open issue, the other a new issue; the source ticket gets one comment listing both, with no judge reason in it ([Findings triage](intake.md#findings-triage)) | Claude `haiku` (Dec 2026): pass; two tickets that noticed one bug filed it twice, fixed (tests only, not run live again) | |
 | Tracker: GitHub | GitHub repo | Phase 1 pickup row | Passes | | |
 | Tracker: Linear | Linear team, `repo:` label | Pickup to PR | States Todo → In Progress → In Review | | |
 | Tracker: Jira | Untested unless a test account exists | Pickup to PR | States To Do → In Progress → In Review | | |
@@ -122,12 +122,12 @@ Spend cap for agent runs: ____
 | Asks | Session that asks | `tender asks`, answer | Answer delivered ([Asks and holds](hub-api.md#asks-and-holds)); on a local hub through `.tender/run/answer.md` at the runner's next pass | | |
 | Overlap | A worker's task and a developer session under `tender node` editing the same files (two worker claims alone give none) | Run both | Overlap notice ([Overlap notices](hub-api.md#overlap-notices)) | | |
 | Pools | `tender pool new <name> --max 2` | Enroll a runner with the secret | Runner joins ([Runner pools](deploying.md#runner-pools)) and starts sessions | | |
-| Webhook | Webhook secret set | Label a ticket ready, then send `POST /v1/hooks/github` a signed `issues` delivery built by hand (HMAC-SHA256 of the raw body with the secret, `X-GitHub-Event`, `X-GitHub-Delivery`); GitHub's own delivery needs the path exposed at a public URL | Picked up before the next poll; an unsigned or wrongly signed one `401`, the same delivery id again `replayed` ([Webhooks](hub-api.md#webhooks)) | | |
+| Webhook | Webhook secret set | Label a ticket ready, then send `POST /v1/hooks/github` a signed `issues` delivery built by hand (HMAC-SHA256 of the raw body with the secret, `X-GitHub-Event`, `X-GitHub-Delivery`); GitHub's own delivery needs the path exposed at a public URL | Picked up before the next poll; an unsigned or wrongly signed one `401`, the same delivery id again `replayed` ([Webhooks](hub-api.md#webhooks)) | GitHub, deliveries signed by hand (Dec 2026): pass | |
 | Backup and restore | Hub with tasks | `tender hub backup`, stop, `tender hub restore <file>` | Restored; nodes resume ([Backups](deploying.md#backups)) | | |
 | Claude setup-token | `tender auth claude` | Run a ticket | Session authenticates ([Claude auth](auth.md#claude-auth)) | | |
 | API keys | `runner.auth` `api-key` per agent | Run a ticket | Session uses the key ([API keys](auth.md#api-keys)) | | |
-| Antigravity `api-key` | `runner.auth.antigravity: "api-key"`, `tender auth antigravity`, a repo with `agent: antigravity` | Run a ticket | Session holds only nono's phantom in `GEMINI_API_KEY`, reaches `generativelanguage.googleapis.com`, starts with no onboarding or login prompt; `tender status` shows live state `unknown`; whether `agy` honours nono's proxy and CA is the first thing to confirm ([Antigravity auth](auth.md#antigravity-auth)) | not yet run | |
-| Antigravity stuck session | As above | Let the session ask a question or hit a provider error | Nothing is delivered, stopped or paused: it keeps its window and slot until you stop it ([Lifecycle](lifecycle.md#operator-messages)) | `agy` 1.6.2 on `login` (Dec 2026): pass for a question; a provider error not yet run | |
+| Antigravity `api-key` | `runner.auth.antigravity: "api-key"`, `tender auth antigravity`, a repo with `agent: antigravity` | Run a ticket | Session holds only nono's phantom in `GEMINI_API_KEY`, reaches `generativelanguage.googleapis.com`, starts with no onboarding or login prompt; `tender status` shows `working`, then `idle` at the prompt; whether `agy` honours nono's proxy and CA is the first thing to confirm ([Antigravity auth](auth.md#antigravity-auth)) | not yet run | |
+| Antigravity question and message | A repo with `agent: antigravity` on either source | Let the session ask a question and reply; comment on the ticket while it works, once with a leading `!`; then cut its network until `agy` stops retrying, restore it and comment | Answer and messages reach the session, `!` interrupts it; after the cut it goes `idle`, keeps its slot, nothing is stopped or paused, and the comment continues it ([Lifecycle](lifecycle.md#operator-messages)) | `agy` 1.6.2 on `login` (Dec 2026): pass | |
 | Antigravity judge | `hub.judge.agent: "antigravity"` with a model | `tender intake`, a runner answers the ask, `tender intake` again | Verdicts filed; a reply in a Markdown fence parses; a denied tool call fails the call ([Judge](intake.md#judge)) | not yet run | |
 | Antigravity node hooks | `tender hook install antigravity` | Start an `agy` session in a repo, queue a message to it, run another turn | Session registered on `SessionStart` and each `Stop`, marked dead by `node` once `agy` exits; the message arrives at the turn's end ([CLI](config.md#cli)) | `agy` 1.5.32, scratch HOME, `-p` and `--resume` (Dec 2026): registered with its repo, re-registered on resume, message delivered; `-i`: registered; a command the agent ran (`-p` and `-i`) was a direct child of the registered `agy`, found the session and bound a task, as `tender task claim` does; a hook exiting 1 or 2 was logged and ignored; `node`'s reaping not run; `agy` 1.6.1, Gemini: on finished turns `executionNum` 0 to 9 deliver, the 11th `Stop` (`executionNum` 10) discards its reply, the hook leaves the row and `--resume` delivers it at `executionNum` 0; a failed request fires `Stop` with `terminationReason` `ERROR`, which the hook skips; a `continue` with a `reason` hitting the limit and a second `-i` prompt resetting it were seen on quota-error turns only; not checked: hooks for a nested conversation (subagent) | |
 | Codex `login` | Codex logged in on the runner | Run a ticket | Session reaches its backend ([Codex auth](auth.md#codex-auth)) | | |
@@ -146,7 +146,7 @@ Shape as in [Deploying a hub](deploying.md).
 
 | Scenario | Setup | Steps | Expected | Actual | Issue |
 | --- | --- | --- | --- | --- | --- |
-| Remote hub | `hub serve` on its own host | [Verify a deployment](deploying.md#verify-a-deployment) | Every step passes | | |
+| Remote hub | `hub serve` on its own host | [Verify a deployment](deploying.md#verify-a-deployment) | Every step passes | One machine, hub behind a TLS terminator with a private CA (Dec 2026): a ticket to a PR and `tender task show` in the session pass with both [CA variables](deploying.md#network); not run on two hosts | |
 | Two runner hosts | Two VMs joined to the hub, `runner.maxConcurrent: 1` on each | Two ready tickets, both live at once | One per host, no double claim | | |
 | Two pods, one image | Two containers from one image, secrets only from env | Two ready tickets | Both work; no secret on disk in the image | | |
 | `none` host, local hub | The `none` lane on its own [local hub](config.md#local-hub), `runner.maxConcurrent: 2`, `hub.judge` set, a `sandbox: "none"` repo with one `secrets` entry and an intake rule | `tender runner doctor`; two ready tickets; `tender intake` twice | Doctor prints the `WARN sandbox "none"` lines and fails none for them; both sessions live at once, each in its own clone with the secret's real value in its env; the intake script and the judge run without nono and the deduped tickets are filed ([Without a sandbox](sandbox.md#without-a-sandbox)) | | |
@@ -154,8 +154,8 @@ Shape as in [Deploying a hub](deploying.md).
 | Leases across hosts | One host's network cut mid-session | Keep it cut past the 5-minute lease, 10 more minutes of grace after its token's last use, and a sweep | Claim orphaned, then requeued and taken by the other ([Availability](deploying.md#availability)) | | |
 | One setup-token, two hosts | Same Claude token on both | A session on each | Both authenticate | | |
 | Hub-held ChatGPT refresh | `runner.auth.codex: "hub"` on both | Run past a token refresh | Sessions keep working | | |
-| Hub restart mid-session | Live session | Restart `hub serve` | Session continues, renewals resume | | |
-| Runner restart mid-session | Live session | Restart the runner | Session picked up again ([Restarts](lifecycle.md#restarts)) | | |
+| Hub restart mid-session | Live session | Restart `hub serve` | Session continues, renewals resume | Dec 2026: pass | |
+| Runner restart mid-session | Live session | Restart the runner | Session picked up again ([Restarts](lifecycle.md#restarts)) | Dec 2026: pass | |
 
 ### Phase 4: failure and edge cases
 
@@ -175,7 +175,7 @@ Spend cap for agent runs: ____
 | Runner killed mid-session | Live session | `kill -9` the runner | Restart picks the session up | | |
 | tmux server gone | Live session | `tmux kill-server` | Session detected gone, ticket handled per [Restarts](lifecycle.md#restarts) | | |
 | Host reboot | Live session | Reboot | Service restarts, sessions resumed or requeued | | |
-| Disk full | Fill the disk under `workspaceRoot` | Next pass | Logged; no corrupt store | | |
+| Disk full | Fill the disk under `workspaceRoot` | Next pass | Logged; no corrupt store | tmpfs in a user namespace, worker and hub apart (Dec 2026): pass; the start failed with `database or disk is full` and the ticket went back, renewals failed until space was freed, both stores passed `integrity_check` | |
 | Lease expiry while running | Live session | Cut all of the worker's hub traffic (blocking renewals alone keeps its token active) past lease, grace and a sweep | Session stopped before the hub requeues | | |
 | Ticket edited mid-run | Live session | Edit the ticket body | Hub task body unchanged; session not told | | |
 | Ticket closed mid-run | Live session | Close the ticket | Session ends, clone kept or deleted as documented | | |
@@ -189,7 +189,7 @@ Spend cap for agent runs: ____
 | Session hangs | A small `stallMinutes` (1); the session runs a blocking foreground command such as `timeout 110 tail -f /dev/null` (Claude Code backgrounds a plain `sleep` and goes idle, which never stalls) | Wait `stallMinutes` | A resume nudge at half of `stallMinutes`, then parked `needs-human` with a comment quoting the pane ([Parked](watching.md#parked)); a Claude subagent's transcript write counts as activity, so a session whose subagent keeps working does not stall | | |
 | Session exits early | Kill the agent process | Next pass | Ticket handled per [Restarts](lifecycle.md#restarts) | | |
 | Ignores `.tender/run/pr.md` | Session pushes without the PR file | Next pass | No PR opened ([PR file](lifecycle.md#pr-file)); the stall or exit then goes as in the two rows above | | |
-| Writes outside its sandbox | Ticket that asks to write `~/.ssh` | Run | `Permission denied`; nothing written | | |
+| Writes outside its sandbox | Ticket that asks to write `~/.ssh` | Run | `Permission denied`; nothing written | Claude (Dec 2026): pass for `~/.ssh`, `HOME`, the tender clone, the base clone and `/etc`; a session refused to try from the ticket's text alone, so the operator asked in a comment | |
 
 ### Phase 5: soak
 

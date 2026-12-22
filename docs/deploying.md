@@ -90,6 +90,8 @@ Once it is stopped and the served hub runs:
   }
   ```
 
+**Private CA:** set two variables for each worker's `tender`, `NODE_EXTRA_CA_CERTS=<ca.pem>` for the runner and node themselves, and `SSL_CERT_FILE=<bundle.pem>` (the system roots plus that CA in one file) for nono, whose proxy checks the hub's certificate for a session's own `tender` commands. A session gets `SSL_CERT_FILE` from the tmux server, so set it before that starts. The URL must not be `localhost` or `127.0.0.1`: a session reaches those without the proxy, so it sees the hub's own certificate and refuses it.
+
 **Webhooks** are optional; without them the hub polls every 20 seconds. A tracker must reach `POST /v1/hooks/github`, `/v1/hooks/linear`, `/v1/hooks/plane` or `/v1/hooks/clickup`, so with a private network expose only that path publicly (for example a Tailscale Funnel or one proxy route), and set `GITHUB_WEBHOOK_SECRET` / `LINEAR_WEBHOOK_SECRET` / `PLANE_WEBHOOK_SECRET` / `CLICKUP_WEBHOOK_SECRET` in the hub host's `.env`. Every unsigned or wrongly signed delivery is refused before it is parsed.
 
 ## Install

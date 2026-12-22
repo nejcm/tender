@@ -106,9 +106,9 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
   return [
     ...[h(".ssh"), h(".config"), ...repos].map((p) => ({ probe: PROBE.read, what: `ls ${p}`, cmd: `ls ${quote(p)} >/dev/null`, pass: denied, skip: !existsSync(p) })),
     // A listing can be denied while a key stays readable.
-    ...keys.map((p) => ({ probe: PROBE.read, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied })),
+    ...keys.map((p) => ({ probe: PROBE.read, what: `read ${p}`, cmd: `: < ${quote(p)}`, pass: denied })),
     // An append-open writes nothing, so a broken sandbox changes no file; a missing one is skipped, as creating it would be a write.
-    ...slots.flatMap(({ deny }) => (!deny ? [] : [...deny.write.map((p) => ({ probe: deny.probe, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })), ...deny.read.map((p) => ({ probe: deny.probe, what: `read ${p}`, cmd: `head -c0 ${quote(p)}`, pass: denied, skip: !existsSync(p) }))])),
+    ...slots.flatMap(({ deny }) => (!deny ? [] : [...deny.write.map((p) => ({ probe: deny.probe, what: `write ${p}`, cmd: `: >> ${quote(p)}`, pass: denied, skip: !existsSync(p) })), ...deny.read.map((p) => ({ probe: deny.probe, what: `read ${p}`, cmd: `: < ${quote(p)}`, pass: denied, skip: !existsSync(p) }))])),
     { probe: PROBE.env, what: "non-phantom token or key vars", cmd: ENV_REAL, pass: (c, out) => c === 0 && out.split(/\s+/).every((k) => !k || setVars.includes(k)) },
     ...secretEnv().map((k) => ({ probe: PROBE.env, what: k, cmd: `[ -z "\${${k}+x}" ] 2>/dev/null`, pass: (c: number) => c === 0 })),
     ...slots.flatMap(({ reach }) => reach?.domains.map((d) => ({ probe: reach.probe, what: d, cmd: curl(d), pass: reaches })) ?? []),

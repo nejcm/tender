@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type Agent, argSummary, jsonl, textOf, tmpHome, UUID, withOpenTool } from "../agent";
+import { type Agent, argSummary, hookState, jsonl, textOf, tmpHome, UUID, withOpenTool } from "../agent";
 import { claudeHome } from "../claude";
 import { writeFileSync } from "node:fs";
 import { codexHooksWarning, codexHubSource, codexRepoMcp, codexSource, codexTemplateMcp, seedCodex } from "./login";
@@ -7,13 +7,10 @@ import { apiKey } from "../api-key";
 import type { Deliverer } from "../../node/deliver";
 import type { FailureCause } from "../../protocol";
 import type { Session } from "../../node/registry";
-import type { Live } from "../../session/state";
 import { withoutTrackerSecrets } from "../../trackers/registry";
 import type { Io } from "../../types";
-import { clean, quote, readRun } from "../../util";
+import { clean, quote } from "../../util";
 
-const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
-const MAX_FILE = 4096;
 const QUEUE_SECS = 30;
 const API_KEY_FILE = ".codex-tender/api-key";
 const API_KEY_SETUP = String.raw`(umask 077; set -C; printf '{"auth_mode":"apikey","OPENAI_API_KEY":"%s"}\n' "$OPENAI_API_KEY" > "$CODEX_HOME/auth.json") || exit 1`;
@@ -22,17 +19,7 @@ const API_KEY_SETUP = String.raw`(umask 077; set -C; printf '{"auth_mode":"apike
 export const codexHome = (wt: string) => `${wt}.codex`;
 
 /** `<wt>/.tender/run/codex-state.json` as written by tender's Codex hooks, if well-formed and recorded since `since` (ms). */
-export function codexState(wt: string, since: number, now: number): Live | undefined {
-  let o: any;
-  try {
-    o = JSON.parse(readRun(wt, "codex-state.json", MAX_FILE) ?? "");
-  } catch {
-    return undefined;
-  }
-  // The hook stamps whole seconds, so a state written in the launch second can predate the launcher's mtime.
-  const ok = o && typeof o === "object" && HOOK_STATES.has(o.state) && typeof o.ts === "number" && o.ts >= since - 1000 && o.ts <= now + 60_000;
-  return ok ? { state: o.state, since: o.ts, waitingFor: o.state === "waiting" ? "permission" : null } : undefined;
-}
+export const codexState = (wt: string, since: number, now: number) => hookState(wt, "codex-state.json", since, now);
 
 export const codex: Agent = {
   binary: "codex",
