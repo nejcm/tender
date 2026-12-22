@@ -200,7 +200,6 @@ export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined
 /** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
 export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
   const look = label(r);
-  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const gone = ["ended", "orphan"].includes(sessionLook(r));
   const bg = selected ? P.sel : undefined;
   const st = { bg, r: selected && P.mono ? true : undefined };
@@ -217,10 +216,8 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
           ? ["bad", FAILURE_NOTE[r.failure.cause]]
           : rowNote(r)
             ? ["warn", clean(rowNote(r)!, 24)]
-            : noState
-              ? ["dim", clean(noState, 24)]
-              : undefined;
-  const left = [x(noState ? "idle" : TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(cardNote ? [x(cardNote[0], `${cardNote[1]}  `)] : []), x("dim", clean(r.repo, 80))];
+            : undefined;
+  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(cardNote ? [x(cardNote[0], `${cardNote[1]}  `)] : []), x("dim", clean(r.repo, 80))];
   const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
   const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
   const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
@@ -511,10 +508,8 @@ export interface DetailCtx {
 export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
   if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
   const look = label(r);
-  const noState = look === "unknown" ? AGENTS[r.agent].noLiveState : undefined;
   const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, noState ? "idle" : TONE[look])];
-  if (noState) title.push(s(P, "dim", ` ${noState}`));
+  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
@@ -730,8 +725,8 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
 
   const emptyTail = () => {
     if (!sel) return m.filter?.text ? "no transcript — press esc to clear the filter" : "no transcript — select a ticket or start tender runner run";
-    const noState = AGENTS[sel.agent].noLiveState;
-    if (noState) return sel.window ? `no readable transcript (${noState}) — press a to attach` : `no readable transcript (${noState}) — session is not running`;
+    const why = AGENTS[sel.agent].noTranscript;
+    if (why) return sel.window ? `no transcript (${why}) — press a to attach` : `no transcript (${why}) — session is not running`;
     return sel.window ? `${m.empty} — press a to attach` : `${m.empty} — session is not running; press r to refresh`;
   };
 

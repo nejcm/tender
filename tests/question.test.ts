@@ -734,20 +734,25 @@ test("message: no cursor means no read; with one, read while Codex works (for a 
   expect(d.keys()).toHaveLength(3);
 });
 
-test("answer and message: an antigravity session's live state reads unknown, so neither reaches it", async () => {
+test("answer and message: an antigravity session gets each once its hooks report idle, and a `!` while busy", async () => {
   const d = deliver({ agent: "antigravity", state: liveStates(root) });
+  const hook = (state: string) => writeFileSync(join(root, "acme/web/gh-1/.tender/run/antigravity-state.json"), JSON.stringify({ state, ts: Date.now() }));
   ask("Which DB?");
   await d.run();
   d.answer();
+  await d.run();
+  hook("working");
+  await d.run();
+  expect([d.keys(), existsSync(answered())]).toEqual([[], false]);
+  hook("idle");
+  await d.run();
+  expect(readFileSync(answered(), "utf8")).toContain("Use Postgres");
+  expect(d.keys()).toEqual(pasted(POINTER));
   steer(0);
-  listed(d, [c("m1", iso(at), "op", "do A")]);
+  hook("working");
+  listed(d, [c("m1", iso(at + 1000), "op", "!stop")]);
   await d.run();
-  await d.run();
-  expect(d.keys()).toEqual([]);
-  expect(d.sidecar()).toMatchObject({ askId: 1 });
-  expect(d.sidecar().answerId).toBeUndefined();
-  expect([answered(), message(), inbox()].map((p) => existsSync(p))).toEqual([false, false, false]);
-  expect(seen()).toBe(0);
+  expect(d.keys().slice(3)).toEqual(["tmux send-keys -t %5 Escape", ...pasted(INTERRUPT_POINTER)]);
 });
 
 test("message: unlisted, tender's own, authorless and already-seen comments are never sent; with no feedbackAuthors none is trusted", async () => {
@@ -940,15 +945,6 @@ test("message: a `!` waits while the launcher pane is missing or in copy mode, c
     await d.run();
     expect([d.keys(), existsSync(message()), seen()]).toEqual([[], false, 0]);
   }
-});
-
-test("message: an antigravity session gets no `!` interrupt and its comments are not read while busy", async () => {
-  const d = deliver({ agent: "antigravity" });
-  steer(0);
-  d.setState("working");
-  listed(d, [c("m1", iso(at + 1000), "op", "!stop")]);
-  await d.run();
-  expect([d.reads, d.keys(), seen()]).toEqual([[], [], 0]);
 });
 
 test("message: a comment before the question goes first; the answer is sent once as an answer, never as a message, nor in the next round", async () => {

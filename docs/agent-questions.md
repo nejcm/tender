@@ -71,5 +71,5 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 
 ## Risks
 
-- `gh issue view --json comments` cost grows with comment count; only paid for tickets with an open question or a steerable session (`<ID>.steer`, no PR; busy too, except Antigravity), and once per start.
+- `gh issue view --json comments` cost grows with comment count; only paid for tickets with an open question or a steerable session (`<ID>.steer`, no PR; busy too), and once per start.
 - Under nono the agent's GitHub API token is read-only, so it cannot post its own "answer" or operator message. With `sandbox: "none"` it runs as the operator, can use the operator's `gh` login and could; the allowlist stops that only if the agent's token belongs to a different login than the operator, otherwise it is a prompt rule, as with phases. On a host with an owner token it can also answer through the owner CLI ([Without a sandbox](sandbox.md#without-a-sandbox)).

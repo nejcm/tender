@@ -101,7 +101,8 @@ export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0
     // A transcript the agent lists already had its cwd checked, so a nested one recorded for another worktree is not counted again.
     return [...owned, ...owned.flatMap((p) => jsonl(p.replace(/\.jsonl$/, ""), true)).filter((f) => !listed.has(f))];
   });
-  const writes = files.map((f) => mtime(f) ?? 0);
+  const state = agent && AGENTS[agent].stateFile;
+  const writes = [...files, ...(state ? [join(wt, ".tender/run", state)] : [])].flatMap((f) => mtime(f) ?? []);
   return writes.length ? Math.max(...writes) : undefined;
 }
 

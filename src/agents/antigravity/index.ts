@@ -1,6 +1,6 @@
 import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type Agent, type AuthHealth, type AuthSource, files, tmpHome, UUID } from "../agent";
+import { type Agent, type AuthHealth, type AuthSource, files, hookState, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -187,6 +187,17 @@ const nodeHook = (command: string) => {
   return { SessionStart: handlers, Stop: handlers };
 };
 
+const STATE_FILE = "antigravity-state.json";
+const STATE_HOOK = "tender-state";
+// agy runs a hook in the config dir, so the clone's path is absolute. A subagent's events carry its own conversationId, and the prompt can be idle while one works.
+const ROOT_EVENT = `[ "$(head -c 1048576 | grep -oE '"(rootC|c)onversationId":"[^"]*"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
+const record = (wt: string, state: "working" | "idle") =>
+  `[ -d ${wt}/.tender/run ] && cd ${wt} && [ ! -L .tender ] && [ ! -L .tender/run ] && t=$(mktemp .tender/run/${STATE_FILE}.XXXXXX) && printf '{"state":"${state}","ts":%s000}' "$(date +%s)" > "$t" && mv -f "$t" .tender/run/${STATE_FILE}`;
+const stateHooks = (wt: string) => {
+  const on = (state: "working" | "idle") => [{ type: "command", command: `${ROOT_EVENT} && ${record(quote(wt), state)}; echo '{}'`, timeout: 10 }];
+  return { [STATE_HOOK]: { PreInvocation: on("working"), Stop: on("idle") } };
+};
+
 const tenders = (hook: unknown, ours: RegExp) => {
   const commands = hook && typeof hook === "object" && !Array.isArray(hook) ? Object.values(hook).filter(Array.isArray).flat().map((h) => h?.command) : [];
   return commands.length > 0 && commands.every((c) => typeof c === "string" && ours.test(c));
@@ -196,14 +207,17 @@ export const antigravity: Agent = {
   binary: "agy",
   optIn: true,
   isolate: true,
+  // `working` from the start: at its sign-in menu agy runs no hook, and only a `working` session is ever parked as stalled.
   // HOME goes in argv, inside the sandbox: exported before `nono run`, it would move the host's git identity and nono's own $HOME expansion. XDG dirs too, as agy reads them and the profiles pass the host's.
-  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
+  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}\n(${record(wt, "working")})`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
   store: (wt) => [geminiDir(wt), CONVERSATIONS],
-  // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so all read as unknown.
+  // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so state comes from its hooks alone.
   transcripts,
   cwd: () => undefined,
-  live: async () => () => undefined,
-  noLiveState: "agy reports no state",
+  live: async () => (wt, since, now) => hookState(wt, STATE_FILE, since, now),
+  noTranscript: "agy's format is not readable",
+  stateFile: STATE_FILE,
+  interrupt: "Escape",
   efforts: ["low", "medium", "high", "xhigh"],
   home: antigravityHome,
   envPrefixes: ["GEMINI", "GOOGLE_GEMINI", "ANTIGRAVITY", "AGY"],
@@ -215,6 +229,10 @@ export const antigravity: Agent = {
     rmSync(antigravityHome(wt), { recursive: true, force: true });
     mkdirSync(dirname(join(geminiDir(wt), ONBOARDING)), { recursive: true, mode: 0o700 });
     writeFileSync(join(geminiDir(wt), ONBOARDING), ONBOARDED, { mode: 0o600 });
+    if (primary) {
+      mkdirSync(join(geminiDir(wt), "config"), { mode: 0o700 });
+      writeFileSync(join(geminiDir(wt), "config/hooks.json"), JSON.stringify(stateHooks(wt)), { mode: 0o600 });
+    }
     for (const p of HOST_LINKS.filter((p) => existsSync(join(io.home, p)))) {
       mkdirSync(dirname(join(antigravityHome(wt), p)), { recursive: true, mode: 0o700 });
       symlinkSync(join(io.home, p), join(antigravityHome(wt), p));

@@ -7,7 +7,7 @@ import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live, ToolCall } from "../session/state";
 import type { Io, McpServer, Repo } from "../types";
 import { CURATED, DENY } from "../config/network";
-import { clean, mtime, save } from "../util";
+import { clean, mtime, readRun, save } from "../util";
 
 export type ToolEvent =
   | { kind: "open"; id: string; name: string; at: number | null; msgId?: string }
@@ -15,6 +15,22 @@ export type ToolEvent =
   | { kind: "clear"; exceptMsgId?: string };
 
 export type Lookup = (wt: string, since: number, now: number) => Live | undefined;
+
+const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
+const MAX_STATE_FILE = 4096;
+
+/** `<wt>/.tender/run/<file>` as written by an agent's state hooks, if well-formed and recorded since `since` (ms). */
+export function hookState(wt: string, file: string, since: number, now: number): Live | undefined {
+  let o: any;
+  try {
+    o = JSON.parse(readRun(wt, file, MAX_STATE_FILE) ?? "");
+  } catch {
+    return undefined;
+  }
+  // The hook stamps whole seconds, so a state written in the launch second can predate the launcher's mtime.
+  const ok = o && typeof o === "object" && HOOK_STATES.has(o.state) && typeof o.ts === "number" && o.ts >= since - 1000 && o.ts <= now + 60_000;
+  return ok ? { state: o.state, since: o.ts, waitingFor: o.state === "waiting" ? "permission" : null } : undefined;
+}
 
 export type AuthHealth = { status: "ok"; warning?: string } | { status: "expiry"; expiresAt: number; renews?: true; warning?: string } | { status: "broken"; reason: string };
 export type CredentialRoute = {
@@ -141,8 +157,10 @@ export interface Agent {
   cwd(entry: any): unknown;
   /** Once per snapshot for the worktrees in `wts`; the lookup gives a worktree's live state. */
   live(home: string, wts: string[]): Promise<Lookup>;
-  /** Why this agent reports no live state or readable transcript, when it does not. */
-  noLiveState?: string;
+  /** Why tender cannot read this agent's transcript, when it cannot. */
+  noTranscript?: string;
+  /** Its hooks' state file in `.tender/run`, whose writes count as activity where no transcript shows any. */
+  stateFile?: string;
   efforts: string[];
   /** The session's own config dir, a sidecar of its worktree. */
   home(wt: string): string;
