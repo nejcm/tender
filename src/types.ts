@@ -178,8 +178,10 @@ export interface Config {
   agentAuth?: Partial<Record<AgentName, string>>;
   /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };
-  /** Run once per park, question, ready-to-merge and agent-paused event on this host, the event's JSON on stdin. */
+  /** Run once per event of a `notifyOn` kind on this host, the event's JSON on stdin. */
   notify?: string[];
+  /** The kinds `notify` runs for; unset, the default ones. */
+  notifyOn?: EventKind[];
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
   /** The host's MCP servers, which a repo's `mcp` picks by name. */

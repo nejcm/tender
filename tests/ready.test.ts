@@ -148,6 +148,13 @@ test("ready to merge: the gate raises a ready-to-merge event once per head, for 
   expect(d.abouts["ready-to-merge"]).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
 });
 
+test("merged: the gate's event carries the ticket's title and URL and the PR, for runner.notify", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ ...d.gh.pr, state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() });
+  await d.round();
+  expect(d.abouts.merged).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
+});
+
 test("ready to merge: the event names the ticket URL a poll stored over the one its route derives", async () => {
   const d = gateRig({ readyToMerge: true });
   d.db.run("UPDATE external_refs SET url = 'https://github.com/acme/web/issues/1' WHERE kind = 'ticket'");

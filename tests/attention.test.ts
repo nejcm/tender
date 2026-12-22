@@ -43,6 +43,29 @@ test("notify: agent-paused runs the command with the agent, its end in local tim
   expect(readFileSync(out, "utf8")).toBe("claude paused until 14:30 (quota): acme/web gh-1 Fix it\n");
 });
 
+test("notify: only the kinds on the list run the command, and one merge recorded twice runs it once", async () => {
+  const out = join(root, "kinds");
+  const seen: string[] = [];
+  const cfg = { host: "box", notify: ["sh", "-c", `printf '%s\\n' "$1" >> ${out}`, "sh", "{message}"] };
+  const lines = () => (existsSync(out) ? readFileSync(out, "utf8").trim().split("\n").sort() : []);
+  const unlisted = notifying((k) => void seen.push(k), cfg, () => {})!;
+  for (const k of ["park", "question", "ready-to-merge", "merged"] as const) unlisted(k, "acme/web", "gh-1", {}, "u1");
+  unlisted("agent-paused", "acme/web", "gh-1", { agent: "claude", cause: "auth", until: 0 });
+  await until(() => lines().length === 4);
+  await Bun.sleep(100);
+  expect(seen).toEqual(["park", "question", "ready-to-merge", "merged", "agent-paused"]);
+  expect(lines()).toEqual([expect.stringMatching(/^claude paused until \d\d:\d\d \(auth\): acme\/web gh-1$/), "parked: acme/web gh-1", "question: acme/web gh-1", "ready to merge: acme/web gh-1"]);
+
+  writeFileSync(out, "");
+  const listed = notifying(() => {}, { ...cfg, notifyOn: ["merged", "ready-to-merge"] }, () => {})!;
+  listed("park", "acme/web", "gh-1");
+  for (const once of ["u1", "u1", "u2"]) listed("merged", "acme/web", "gh-1", { pr: once }, once);
+  for (const head of ["h", "h"]) listed("ready-to-merge", "acme/web", "gh-1", { head }, head);
+  await until(() => lines().length === 4);
+  await Bun.sleep(100);
+  expect(lines()).toEqual(["merged: acme/web gh-1", "merged: acme/web gh-1", "ready to merge: acme/web gh-1", "ready to merge: acme/web gh-1"]);
+});
+
 test("notify: a worker the command backgrounds is killed with its process group at the deadline", async () => {
   const pidFile = join(root, "worker.pid");
   notifying(() => {}, { host: "box", notify: ["sh", "-c", `sleep 30 & echo $! > ${pidFile}`] }, () => {}, 200)!("park", "acme/web", "gh-1");
