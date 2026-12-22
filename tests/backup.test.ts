@@ -157,7 +157,7 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   const tender = async (...args: string[]) => {
     const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "hub", ...args, "--config", cfg], { stdout: "ignore", stderr: "pipe" });
     const [code, err] = await Promise.all([p.exited, new Response(p.stderr).text()]);
-    return { code, err };
+    return { code, err: err.replace(/^WARN SQLite .*\n/, "") };
   };
   expect(await tender("backup")).toEqual({ code: 0, err: `${store} backed up to ${store}.bak\n` });
 

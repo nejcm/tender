@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { AGENTS, type AgentName, DEFAULT_AGENT, recordedAgent } from "../agents";
 import { withFile } from "../agents/agent";
@@ -10,7 +10,7 @@ import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { transcript } from "../ui/tail";
 import type { Config, Io } from "../types";
-import { agentBranch, diskRepos, passLocked, put, SAFE_ID } from "../util";
+import { agentBranch, diskRepos, fdPath, passLocked, put, SAFE_ID } from "../util";
 
 /** The repo and clone of `<ID>` or `<owner/repo>/<ID>`; throws unless exactly one clone exists. */
 export function ticketClone(cfg: Config, target: string) {
@@ -32,7 +32,7 @@ export function adopt(agent: AgentName, wt: string, store: string) {
   const own = join(realpathSync(home), sub) + "/";
   // One open: where the fd really points, so a link planted in the agent-writable store is refused.
   const found = withFile(p, (fd) => {
-    const real = readlinkSync(`/proc/self/fd/${fd}`);
+    const real = realpathSync(fdPath(fd));
     const rel = real.startsWith(own) ? real.slice(own.length) : "";
     const id = AGENTS[agent].transcriptId.exec(rel)?.[1];
     return id ? { rel, id, data: readFileSync(fd) } : undefined;

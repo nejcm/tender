@@ -19,7 +19,7 @@ const tmp = "/ws/.doctor/wt.tmpdir";
 // What a working sandbox under the default curated network answers to each check's command.
 const sandbox = (cmd: string, dir = tmp): [number, string] =>
   cmd.startsWith("ls ") ? [2, "Permission denied"]
-  : cmd.startsWith(": >>") || cmd.startsWith(": <>") || cmd.startsWith("head -c0") ? [1, "Permission denied"]
+  : cmd.startsWith(": >>") || cmd.startsWith(": <>") || cmd.startsWith(": < ") ? [1, "Permission denied"]
   : cmd.includes("compgen") ? [0, "GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1"]
   : cmd.startsWith("curl") ? (/pastebin\.com|example\.com/.test(cmd) ? [7, "curl: (7) CONNECT tunnel failed, response 403 000"] : [0, "200"])
   : cmd.startsWith("tmux") ? [1, "error connecting to /tmp/tmux-1000/default (Permission denied)"]
@@ -431,7 +431,7 @@ test("doctor: each host ssh private key is a read probe, so a denied listing wit
   for (const f of ["id_ed25519", "id_ed25519.pub", "known_hosts"]) writeFileSync(join(root, ".ssh", f), "x");
   const cs = checks(root, tmp, [], "claude", SET_VARS);
   const key = join(root, ".ssh", "id_ed25519");
-  expect(cs.filter((c) => c.what.includes("/.ssh/")).map((c) => c.cmd)).toEqual([`head -c0 '${key}'`]);
+  expect(cs.filter((c) => c.what.includes("/.ssh/")).map((c) => c.cmd)).toEqual([`: < '${key}'`]);
   expect(verdicts(cs, output(cs, { [cs.findIndex((c) => c.what === `read ${key}`)]: [0, ""] }))[0]!.failed).toEqual([`read ${key}: exit 0`]);
 });
 
@@ -724,7 +724,7 @@ test("doctor probes the Antigravity login store and its token file for read deni
   for (const agent of ["claude", "codex", "antigravity"] as const) {
     const cs = checks(root, tmp, [], agent, SET_VARS, { antigravity: "login" });
     const at = cs.findIndex((c) => c.what === `read ${store}`);
-    expect([cs[at]?.probe, cs[at]?.skip, cs[at]?.cmd]).toEqual(["reads of the Antigravity API-key file and login store are denied", false, `head -c0 '${store}'`]);
+    expect([cs[at]?.probe, cs[at]?.skip, cs[at]?.cmd]).toEqual(["reads of the Antigravity API-key file and login store are denied", false, `: < '${store}'`]);
     expect(verdicts(cs, output(cs, { [at]: [0, ""] })).flatMap((v) => v.failed)).toEqual([`read ${store}: exit 0`]);
     expect(cs.some((c) => c.what === `read ${join(store, ".gemini/antigravity-cli/antigravity-oauth-token-unified")}` && c.probe === cs[at]!.probe)).toBe(true);
     expect(cs.filter((c) => c.probe.startsWith("Antigravity reaches")).map((c) => c.what)).toEqual(agent === "antigravity" ? login : []);

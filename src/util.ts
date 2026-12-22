@@ -189,11 +189,18 @@ export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: (
   }
 }
 
-// An agent-writable dir: pin it by fd (no symlink) so a swap can't redirect tender elsewhere. Linux only.
+/** A path to what open `fd` holds, wherever its name points by now: through `/proc`, or macOS's volfs, which names a file by device and inode. */
+export const fdPath = (fd: number) => {
+  if (process.platform !== "darwin") return `/proc/self/fd/${fd}`;
+  const { dev, ino } = fstatSync(fd);
+  return `/.vol/${dev}/${ino}`;
+};
+
+// An agent-writable dir: pin it by fd (no symlink) so a swap can't redirect tender elsewhere.
 export function inDir<T>(dir: string, fn: (dir: string) => T): T {
   const d = openSync(dir, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW);
   try {
-    return fn(`/proc/self/fd/${d}`);
+    return fn(fdPath(d));
   } finally {
     closeSync(d);
   }

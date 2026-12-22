@@ -1,4 +1,4 @@
-import { closeSync, constants as C, fstatSync, lstatSync, openSync, readdirSync, readlinkSync, readSync, realpathSync, type Stats } from "node:fs";
+import { closeSync, constants as C, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
@@ -7,7 +7,7 @@ import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live, ToolCall } from "../session/state";
 import type { Io, McpServer, Repo } from "../types";
 import { CURATED, DENY } from "../config/network";
-import { clean, mtime, readRun, save } from "../util";
+import { clean, fdPath, mtime, readRun, save } from "../util";
 
 export type ToolEvent =
   | { kind: "open"; id: string; name: string; at: number | null; msgId?: string }
@@ -315,7 +315,7 @@ export function readTail(a: Agent, wt: string, since: number): { records: any[];
   }
   // One open: where the fd really points and what it records, so a dir swapped in after the lookup is refused.
   return withFile(p, (fd, st) => {
-    if (!readlinkSync(`/proc/self/fd/${fd}`).startsWith(own) || fdCwd(fd, a.cwd) !== wt) return undefined;
+    if (!realpathSync(fdPath(fd)).startsWith(own) || fdCwd(fd, a.cwd) !== wt) return undefined;
     const from = Math.max(0, st.size - TAIL_CHUNK - 1);
     const buf = Buffer.alloc(st.size - from);
     const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));

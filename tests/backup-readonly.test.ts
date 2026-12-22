@@ -40,10 +40,13 @@ test("backup keeps the last good copy when restore could not mark the store", ()
   expect(readFileSync(`${file}.bak`)).toEqual(good);
 });
 
-test("backup of a closed store leaves no -wal or -shm beside it, and a missing destination fails cleanly", () => {
+test("backup of a closed store adds no -wal or -shm beside it, and a missing destination fails cleanly", () => {
   const file = join(root, "hub.db");
   openDb(file).close();
+  // macOS's SQLite keeps both after the last close.
+  const beside = () => [existsSync(`${file}-wal`), existsSync(`${file}-shm`)];
+  const before = beside();
   backup(file);
-  expect([existsSync(`${file}-wal`), existsSync(`${file}-shm`)]).toEqual([false, false]);
+  expect(beside()).toEqual(before);
   expect(() => backup(file, join(root, "missing", "hub.bak"))).toThrow();
 });

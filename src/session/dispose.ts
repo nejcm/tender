@@ -117,6 +117,6 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
     nested = `an unreadable path (${(e as Error).message})`;
   }
   if (nested) throw new KeptClone(wt, `may hold a nested repository: ${nested}`);
-  // rm never follows symlinks.
-  await write(io, ["rm", "-rf", "--one-file-system", "--", wt], undefined, SLOW_SECS);
+  // rm never follows symlinks. BSD's has a short flag only.
+  await write(io, ["rm", "-rf", process.platform === "darwin" ? "-x" : "--one-file-system", "--", wt], undefined, SLOW_SECS);
 }

@@ -82,7 +82,7 @@ The hub, `hub serve` or a [local hub](docs/config.md#local-hub) inside `tender r
 
 ## Status
 
-Early and used by one person. Linux only; macOS is untested. Auto-merge and the sandbox are guard rails, not guarantees: read [Auto-merge](docs/auto-merge.md) before enabling it, and protect `baseBranch` on GitHub. Bugs and ideas: open an issue.
+Early and used by one person. Linux only; [macOS](docs/setup.md#1-requirements) is partial and no session was ever run on it. Auto-merge and the sandbox are guard rails, not guarantees: read [Auto-merge](docs/auto-merge.md) before enabling it, and protect `baseBranch` on GitHub. Bugs and ideas: open an issue.
 
 ## License
 
