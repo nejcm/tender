@@ -144,10 +144,12 @@ export function redactEnv(s: string, values: string[] = []): string {
   return parts.join("");
 }
 
-// A whole path only, so `/home/ann2` and `/app/root` stay.
+// A whole path only, so `/home/ann2` and `/app/root` stay. An agent CLI can name a project's folder by its path with dashes, `-home-ann-src`; a one-part home such as `/root` names no user, and `-root` may be an option.
 function tilde(s: string, home: string) {
-  const dirs = [home, real(home)].filter((d) => d.length > 1).map((d) => d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
-  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${dirs.join("|")})(?![\w-])`, "g"), "~") : s;
+  const dirs = [home, real(home)].filter((d) => d.length > 1);
+  const paths = dirs.map((d) => String.raw`${d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\w-])`);
+  const dashed = dirs.filter((d) => d.lastIndexOf("/") > 0).map((d) => `${d.replace(/[^a-zA-Z0-9]/g, "-")}(?![a-zA-Z0-9])`);
+  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${[...paths, ...dashed].join("|")})`, "g"), "~") : s;
 }
 
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then `home` as `~`, then cut, so neither an escape code, the `~` nor the cut can split a secret from its name. */

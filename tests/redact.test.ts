@@ -638,12 +638,16 @@ test("redactEnv: each given value is redacted wherever it occurs, overlapping or
   expect(redactEnv('TOKEN="failed with FAKEVALUE\nkeep the diagnostic\nlast', ["FAKEVALUE"])).toBe("TOKEN=[redacted]\nkeep the diagnostic\nlast");
 });
 
-test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, and a longer or nested path is kept", () => {
+test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, in its dashed form too, and a longer or nested path is kept", () => {
   const f = (s: string, values?: string[]) => noteExcerpt(s, values, "/home/ann");
   expect(f("cd /home/ann && cat '/home/ann/a.txt' file:///home/ann/b")).toBe("cd ~ && cat '~/a.txt' file://~/b");
   expect(f(String.raw`{"out":"x\n/home/ann/a"}`)).toBe(String.raw`{"out":"x\n~/a"}`);
   for (const kept of ["/home/ann2/x", "/home/ann-b/x", "/mnt/home/ann/x"]) expect(f(kept)).toBe(kept);
   expect(f("open /home/ann/FAKEVALUE", ["/home/ann/FAKEVALUE"])).toBe("open [redacted]");
+  expect(f("/tmp/claude-1000/-home-ann--t3-web/a /home/ann/.claude/projects/-home-ann/b.jsonl")).toBe("/tmp/claude-1000/~--t3-web/a ~/.claude/projects/~/b.jsonl");
+  for (const kept of ["/x/-home-ann2-web", "/x/-mnt-home-ann-web"]) expect(f(kept)).toBe(kept);
+  expect(noteExcerpt("/tmp/-home-ann-b-web/a", [], "/home/ann.b")).toBe("/tmp/~-web/a");
+  expect(noteExcerpt("find -root /root/a", [], "/root")).toBe("find -root ~/a");
   expect(noteExcerpt("ls / /tmp", [], "/")).toBe("ls / /tmp");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "tender-home-")));
   try {
