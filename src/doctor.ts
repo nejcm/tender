@@ -8,12 +8,12 @@ import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, 
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus, tokenDue } from "./ui/hub";
 import { hasOwnerToken } from "./node/cli";
-import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts, sessionShim, shimGrants } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
 import { secretEnv } from "./trackers/registry";
-import { clean, GIT, quote, read, strip, SYSTEMD } from "./util";
+import { clean, findBun, GIT, quote, read, strip, SYSTEMD } from "./util";
 
 export interface Check {
   probe: string;
@@ -29,6 +29,7 @@ const PROBE = {
   env: "env shows only phantom token values; tracker secrets are absent",
   tmux: "the tmux socket gives Permission denied",
   tmp: "mktemp lands in the tmpdir; touch /tmp/x fails",
+  shim: "a session's `tender` command starts",
 };
 
 // [check, applies only with the sandbox]
@@ -115,6 +116,9 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
     { probe: PROBE.tmp, what: "touch /tmp", cmd: 'f=/tmp/tender-doctor-$$; touch "$f" && { rm -f "$f"; true; }', pass: denied },
   ];
 }
+
+// With no token file the command stops at its own error, before any hub call.
+const shimCheck = (shim: string): Check => ({ probe: PROBE.shim, what: "tender", cmd: `TENDER_SESSION=/nonexistent ${quote(shim)}`, pass: (_, out) => out.startsWith("no hub token at ") });
 
 /** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into it. */
 export const script = (cs: Check[]) =>
@@ -396,6 +400,17 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
       // Stand-in secrets, so the probe shows nono drops them whether or not the host has them.
       const env = { ...process.env, HOME: io.home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...Object.fromEntries([...secretEnv(), ...agentSecrets()].map((k) => [k, "tender-doctor"])) } as Record<string, string>;
       const auth = await Promise.all(AGENT_NAMES.map((n) => authSource(cfg, n).resolve(io, { dir: AGENTS[n].home(wt), nono: true, purpose: "probe" })));
+      let bun: string | undefined;
+      // Only a remote hub's sessions get the command.
+      if (cfg.node && !cfg.node.local)
+        try {
+          bun = findBun([cfg.workspaceRoot]);
+          mkdirSync(join(tmp, "bin"));
+          writeFileSync(join(tmp, "bin", "tender"), sessionShim(bun, tenderDir), { mode: 0o755 });
+        } catch (e) {
+          say(`sessions get no \`tender\` command: ${(e as Error).message}`);
+          ok = false;
+        }
       for (const { agent, repo, own } of nets.values()) {
         const { network, agentClis } = repo;
         const profile = `tender-${agent}`;
@@ -405,8 +420,8 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, added), agent, agentClis);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
-        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...hostChecks(hosts)];
-        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants];
+        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...(bun ? [shimCheck(join(tmp, "bin", "tender"))] : []), ...hostChecks(hosts)];
+        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants, ...(bun ? shimGrants(bun, tenderDir) : [])];
         refuseLoginGrants(io.home, grants, cfg);
         const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120 + 10 * cs.length, { env });
         const vs = verdicts(cs, res.out);

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { exitLines, noteExcerpt, paneText, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FAKE_TOKEN } from "./helpers";
 
@@ -635,4 +636,21 @@ test("redactEnv: each given value is redacted wherever it occurs, overlapping or
   expect(exitLines("top\nuse FAKEVALUE\nexit status 1\n", ["FAKEVALUE"])).toBe("use [redacted]\nexit status 1");
   expect(noteExcerpt("use FAKE\u001b[1mVALUE", ["FAKEVALUE"])).toBe("use [redacted]");
   expect(redactEnv('TOKEN="failed with FAKEVALUE\nkeep the diagnostic\nlast', ["FAKEVALUE"])).toBe("TOKEN=[redacted]\nkeep the diagnostic\nlast");
+});
+
+test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, and a longer or nested path is kept", () => {
+  const f = (s: string, values?: string[]) => noteExcerpt(s, values, "/home/ann");
+  expect(f("cd /home/ann && cat '/home/ann/a.txt' file:///home/ann/b")).toBe("cd ~ && cat '~/a.txt' file://~/b");
+  expect(f(String.raw`{"out":"x\n/home/ann/a"}`)).toBe(String.raw`{"out":"x\n~/a"}`);
+  for (const kept of ["/home/ann2/x", "/home/ann-b/x", "/mnt/home/ann/x"]) expect(f(kept)).toBe(kept);
+  expect(f("open /home/ann/FAKEVALUE", ["/home/ann/FAKEVALUE"])).toBe("open [redacted]");
+  expect(noteExcerpt("ls / /tmp", [], "/")).toBe("ls / /tmp");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tender-home-")));
+  try {
+    mkdirSync(join(dir, "real"));
+    symlinkSync(join(dir, "real"), join(dir, "link"));
+    expect(noteExcerpt(`${dir}/link/a ${dir}/real/b`, [], join(dir, "link"))).toBe("~/a ~/b");
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });

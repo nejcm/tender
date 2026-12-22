@@ -1,4 +1,4 @@
-import { excerpt, strip } from "./util";
+import { excerpt, real, strip } from "./util";
 
 const REDACTED = "[redacted]";
 
@@ -144,8 +144,14 @@ export function redactEnv(s: string, values: string[] = []): string {
   return parts.join("");
 }
 
-/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then cut, so neither an escape code nor the cut can split a secret from its name. */
-export const noteExcerpt = (s: string | undefined, values?: string[]) => excerpt(redactEnv(excerpt(s, Infinity) ?? "", values));
+// A whole path only, so `/home/ann2` and `/app/root` stay.
+function tilde(s: string, home: string) {
+  const dirs = [home, real(home)].filter((d) => d.length > 1).map((d) => d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${dirs.join("|")})(?![\w-])`, "g"), "~") : s;
+}
+
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then `home` as `~`, then cut, so neither an escape code, the `~` nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined, values?: string[], home = "") => excerpt(tilde(redactEnv(excerpt(s, Infinity) ?? "", values), home));
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 

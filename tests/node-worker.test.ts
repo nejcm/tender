@@ -19,7 +19,7 @@ import { pass } from "../src/pass";
 import { INTAKE_CMD_MS } from "../src/session/intake";
 import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
-import { TENDER_DIR } from "../src/util";
+import { findBun, TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
@@ -2087,7 +2087,7 @@ test("a remote hub's claim gets a session token file its session's tender reache
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect([s.hub, s.task]).toEqual(["http://hub", "T-1"]);
   const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
-  expect(script).toContain(`--read '${tenderFixture()}/src' --read-file '${file}' --allow-domain 'http://hub/v1/**' -- env 'TENDER_SESSION=${file}' 'PATH=${join(dir, "gh-1.tmpdir", "bin")}:'"$PATH" `);
+  expect(script).toContain(`--read-file '${findBun([])}' --read '${tenderFixture()}/src' --read-file '${file}' --allow-domain 'http://hub/v1/**' -- env 'TENDER_SESSION=${file}' 'PATH=${join(dir, "gh-1.tmpdir", "bin")}:'"$PATH" `);
   expect(script).not.toContain("export TENDER_SESSION");
   expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toStartWith("The `tender` command in this session reaches the coordination hub for gh-1 only");
   expect(readFileSync(join(dir, "gh-1.tmpdir", "bin", "tender"), "utf8")).toContain("src/node/session.ts");

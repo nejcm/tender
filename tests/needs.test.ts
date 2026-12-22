@@ -162,12 +162,15 @@ test.skipIf(!Bun.which("tmux"))("launcher: an agent that cannot start, or a laun
   mkdirSync(bin);
   writeFileSync(`${wt}.prompt.md`, "go");
   writeFileSync(join(root, "tmux.conf"), "set -g remain-on-exit on\n");
-  const tmux = (...a: string[]) => Bun.spawnSync(["tmux", "-L", `tendertest-exit-${process.pid}`, "-f", join(root, "tmux.conf"), ...a], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMUX: "" } });
+  let server = 0;
+  const tmux = (...a: string[]) => Bun.spawnSync(["tmux", "-L", `tendertest-exit-${process.pid}-${server}`, "-f", join(root, "tmux.conf"), ...a], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMUX: "" } });
+  // kill-server returns before the old server is gone, and a start on its socket would then join it and fail.
+  const start = (...a: string[]) => (server++, tmux("new-session", "-d", ...a).exitCode);
   const run = async (codex: string, at = wt) => {
     rmSync(`${at}.exit`, { force: true });
     writeFileSync(join(bin, "codex"), codex, { mode: 0o755 });
     writeFileSync(`${at}.sh`, launcher(ses(c, "codex"), at, `${wt}.prompt.md`, "u.scope", "/tender", "", [], undefined, false), { mode: 0o755 });
-    expect(tmux("new-session", "-d", "-x", "80", "-y", "20", `${at}.sh`).exitCode).toBe(0);
+    expect(start("-x", "80", "-y", "20", `${at}.sh`)).toBe(0);
     const pane = (f: string) => tmux("display", "-p", f).stdout.toString().trim();
     for (let i = 0; i < 100 && pane("#{pane_dead}") !== "1"; i++) await Bun.sleep(50);
     const status = pane("#{pane_dead_status}");
@@ -193,7 +196,7 @@ test.skipIf(!Bun.which("tmux"))("launcher: an agent that cannot start, or a laun
       rmSync(`${wt}.exit`, { force: true });
       rmSync(`${wt}.up`, { force: true });
       writeFileSync(`${wt}.sh`, launcher(ses(c, "codex"), wt, prompt, "u.scope", "/tender", "", [], undefined, systemd, undefined, { shellEnv }), { mode: 0o755 });
-      expect(tmux("new-session", "-d", `${wt}.sh`).exitCode).toBe(0);
+      expect(start(`${wt}.sh`)).toBe(0);
       for (let i = 0; i < 100 && !existsSync(`${wt}.up`); i++) await Bun.sleep(50);
       tmux("kill-server");
       await Bun.sleep(300);

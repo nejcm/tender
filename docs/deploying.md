@@ -200,7 +200,7 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 - Earlier copies: the copy a backup replaces moves to `<store>.backups/<date>T<hour>.bak`, named by the UTC hour it was made in, so a store gone wrong can go back to before that. Only the first copy of an hour is kept, so repeated backups push no older one out. The newest 24 stay, and the first of each of the newest 7 days; with `<store>.bak` that is up to 31 whole copies of the store, so leave disk for them. Restore any of them the same way.
 - Copy them off the host: a backup on the same disk is not a backup. Never copy the live store file itself: its newest writes are in its `-wal`. The store is not everything a new hub host needs; `tender hub backup` leaves these out, and all but `tender.json` are secrets, so encrypt the copy:
   - `tender.json`, and `.env` beside it (tracker keys, webhook secrets)
-  - the [App key](#github-app-for-cloud-workers), the file `hub.githubApp.key` names
+  - with `hub.githubApp`, the [App key](#github-app-for-cloud-workers), the file its `key` names
   - `<store>.codex-login.json`, with [Codex on the hub](auth.md#codex-on-the-hub). Its refresh token is replaced as it is used, so an old copy may be refused: then run `tender auth codex` again. Never let two hubs use one copy.
 
   For example with [restic](https://restic.net), which encrypts, after `restic init`, hourly from the hub host's own timer (`RESTIC_REPOSITORY` and `RESTIC_PASSWORD_FILE` set; keep that password somewhere else too):
