@@ -119,11 +119,11 @@ After a migration from schema 20, 21 or 22, a ticket's open task has no author u
 
 To go back: stop it, `git checkout <old tag>`, `bun install`, `bun tender.ts hub restore <store>.v<schema>.bak`, start it. Work since the upgrade is lost. A tag from before migrations refuses the migrated store with advice to delete it: restore the copy instead. When the schema did not change, there is no `.v<schema>.bak` and the old tag opens the store as it is; to undo the work since too, restore `<store>.before-<tag>.bak`. A runner with a hub URL and no `hub` section skips the restore, which refuses such a config: its `runner run` does not need the store, only `stats` and `watch`'s `i` view read it. To get them back, run the restore with `"hub": {}` added to `tender.json`, then remove it.
 
-Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event; see [Notifications](#notifications).
+Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question`, `ready-to-merge` and `agent-paused` event; see [Notifications](#notifications).
 
 ### Notifications
 
-`runner.notify` ([config](config.md#runner)) is an argv, never run through a shell. Each `park`, `question` and `ready-to-merge` event starts it once with the event as JSON on stdin, and an element that is exactly `{message}` becomes the event's `message`, one clean line such as `ready to merge: acme/web gh-1 Fix the login`. Put one of these in the `runner` section of `tender.json`, then run `tender runner notify-test`, which sends a sample park through it and prints whether it exited 0 or the first line of its stderr:
+`runner.notify` ([config](config.md#runner)) is an argv, never run through a shell. Each `park`, `question`, `ready-to-merge` and `agent-paused` event starts it once with the event as JSON on stdin, and an element that is exactly `{message}` becomes the event's `message`, one clean line such as `ready to merge: acme/web gh-1 Fix the login`. Put one of these in the `runner` section of `tender.json`, then run `tender runner notify-test`, which sends a sample park through it and prints whether it exited 0 or the first line of its stderr:
 
 ```json
 "notify": ["notify-send", "tender", "{message}"]

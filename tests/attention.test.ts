@@ -35,6 +35,14 @@ test("notify: park, question and ready-to-merge run the argv once with the event
   expect(logs.sort()).toEqual([expect.stringMatching(/^notify question acme\/web\/gh-1 failed: /), "notify ready-to-merge acme/web/gh-1 failed: exit 3"]);
 });
 
+test("notify: agent-paused runs the command with the agent, its end in local time and the cause", async () => {
+  const out = join(root, "paused");
+  const end = new Date(2026, 11, 23, 14, 30).getTime();
+  notifying(() => {}, { host: "box", notify: ["sh", "-c", `printf '%s\\n' "$1" > ${out}`, "sh", "{message}"] }, () => {})!("agent-paused", "acme/web", "gh-1", { agent: "claude", cause: "quota", until: end }, `claude:${end}`, { title: "Fix it" });
+  await until(() => existsSync(out) && readFileSync(out, "utf8").endsWith("\n"));
+  expect(readFileSync(out, "utf8")).toBe("claude paused until 14:30 (quota): acme/web gh-1 Fix it\n");
+});
+
 test("notify: a worker the command backgrounds is killed with its process group at the deadline", async () => {
   const pidFile = join(root, "worker.pid");
   notifying(() => {}, { host: "box", notify: ["sh", "-c", `sleep 30 & echo $! > ${pidFile}`] }, () => {}, 200)!("park", "acme/web", "gh-1");
