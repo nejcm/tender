@@ -71,6 +71,16 @@ test("the newest 24 generations and the first of each of the newest 7 days are k
   expect(left.filter((f) => f.startsWith("2026-12-10"))).toHaveLength(24);
 });
 
+test("copies named past the current hour push out no generation, and stay", () => {
+  openHubDb(file()).close();
+  mkdirSync(dir());
+  const names = (date: string) => Array.from({ length: 24 }, (_, hour) => `${date}T${String(hour).padStart(2, "0")}.bak`);
+  const future = [...names("2999-01-01"), ...names("2999-01-02")];
+  for (const n of [...names("2026-12-01"), ...names("2026-12-02"), ...future]) writeFileSync(join(dir(), n), "");
+  backup(file());
+  expect(readdirSync(dir()).sort()).toEqual(["2026-12-01T00.bak", ...names("2026-12-02"), ...future]);
+});
+
 test("a backup waits for a running one, then clears what a killed one left behind", async () => {
   openHubDb(file()).close();
   const writing = `${file()}.bak.writing`;
