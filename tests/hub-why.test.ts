@@ -14,13 +14,13 @@ import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = (o: { pace?: Pace; route?: Route; needsApp?: boolean; log?: (m: string) => void } = {}) => {
+const setup = (o: { pace?: Pace; route?: Route; log?: (m: string) => void } = {}) => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = (name: string, g: Grant = {}, by = "nejc") => join(db, T0, newAgent(db, T0, name, by, g)).token;
   const runner = agent("claude");
-  const api = hub(db, () => clock, [], o.log ?? (() => {}), undefined, undefined, () => o.pace ?? {}, o.route, undefined, undefined, o.needsApp);
+  const api = hub(db, () => clock, [], o.log ?? (() => {}), undefined, undefined, () => o.pace ?? {}, o.route);
   let n = 0;
   const call = async (token: string, method: string, url: string, body?: object) => {
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
@@ -117,7 +117,7 @@ test("the CAS-side refusals agree: backpressure, staggered and an area conflict"
   expect(reserved.codes(await reserved.why())).not.toContain("backpressure");
 });
 
-test("ticket holds agree: a needs-human label, unread labels and no GitHub App", async () => {
+test("ticket holds agree: a needs-human label and unread labels", async () => {
   const parked = ticketed(["needs-human"]);
   expect(await parked.claim(parked.runner)).toBe("paused");
   expect(parked.codes(await parked.why())).toContain("paused");
@@ -125,11 +125,6 @@ test("ticket holds agree: a needs-human label, unread labels and no GitHub App",
   const unread = ticketed(null);
   expect(await unread.claim(unread.runner)).toBe("needs_open");
   expect((await unread.why()).reasons.find((r: { code: string }) => r.code === "needs_open").text).toContain(UNREAD);
-
-  const appless = setup({ needsApp: true });
-  appless.task();
-  expect(await appless.claim(appless.runner)).toBe("not_configured");
-  expect(appless.codes(await appless.why())).toContain("not_configured");
 });
 
 test("a held, reviewed or stopped task says where it stands; unsent tracker writes always show", async () => {
@@ -299,7 +294,7 @@ test("a ref whose route throws answers not_found and is logged; a T-<n> ref neve
 });
 
 test("a reserved task shows no ticket hold: only a runner's claim gets one, and a runner is refused reserved first", async () => {
-  const h = setup({ needsApp: true });
+  const h = setup();
   h.task();
   await h.call(h.owner, "POST", "/v1/tasks/T-1/reserve");
   h.db.run("UPDATE tasks SET blocked = 'blocked by #3' WHERE id = 1");

@@ -623,7 +623,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "lost") unlogin(r);
         else await logins(r);
       }),
-    /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; a local hub with no App leaves the host's gh login. */
+    /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; a hub with no App leaves the host's gh login. */
     github: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);

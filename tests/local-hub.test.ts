@@ -1,9 +1,10 @@
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { hubFile, tx } from "../src/db";
-import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
+import { hubFile, openHubDb, tx } from "../src/db";
+import { authenticate, join as redeem, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { enqueue } from "../src/hub/outbox";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
@@ -676,21 +677,22 @@ test("hub serve with a bad hub.githubApp key exits with one line naming the key 
   expect(p.stderr.toString()).toMatch(new RegExp(`^hub\\.githubApp\\.keyFile ${key}: [^\\n]+\\n$`));
 }, 15_000);
 
-test("a hub-only host's local hub refuses a runner's claim with no GitHub App, as hub serve does, and why says so; with one it grants", async () => {
-  const at = Date.now();
-  const verdicts = async (over: object, ws: string) => {
-    const local = localHub(config({ workspaceRoot: join(root, ws), hub: { sources: [] }, ...over }), () => {}, fakeIo().io);
-    const runner = redeem(local.db, at, newAgent(local.db, at, "box-runner", "owner", { repos: ["acme/web"] })).token;
-    propose(local.db, at, 1, { repo: "acme/web", title: "Fix it" });
-    const send = async (token: string, method: string, url: string) =>
-      (await (await local.api.fetch(new Request(`http://local${url}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" } }))).json()) as { reasons: { code: string }[]; error?: string };
-    const owner = readFileSync(local.owner.tokenFile, "utf8").trim();
-    const why = (await send(owner, "GET", "/v1/why?ref=T-1")).reasons.map((r) => r.code);
-    return { why, claim: (await send(runner, "POST", "/v1/tasks/T-1/claim")).error ?? "granted" };
-  };
-  expect(await verdicts({ runner: undefined }, "hub-only")).toEqual({ why: ["not_configured"], claim: "not_configured" });
-  expect(await verdicts({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }, "hub-app")).toEqual({ why: ["claimable"], claim: "granted" });
-  expect(await verdicts({}, "solo")).toEqual({ why: ["claimable"], claim: "granted" });
+test("a store that has a human gets no second one from its local hub: the owner token and the node are that human's, `owner` first", () => {
+  const humans = (db: Database) => db.query<{ name: string }, []>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id").all().map((h) => h.name);
+  const cfg = config({ workspaceRoot: join(root, "one-human"), hub: { sources: [] } });
+  mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const db = openHubDb(hubFile(cfg));
+  ownerToken(db, Date.now(), "alice");
+  const open = () => localHub(cfg, () => {}, fakeIo().io, { node: true });
+  const holder = (local: ReturnType<typeof open>, file: string) => authenticate(local.db, Date.now, readFileSync(file, "utf8").trim());
+  const local = open();
+  expect(humans(local.db)).toEqual(["alice"]);
+  expect([holder(local, local.owner.tokenFile).identityId, holder(local, local.node.tokenFile).ownerId]).toEqual([1, 1]);
+  ownerToken(db, Date.now(), "owner");
+  writeFileSync(local.owner.tokenFile, "dead");
+  const again = open();
+  expect(humans(again.db)).toEqual(["alice", "owner"]);
+  expect(holder(again, again.owner.tokenFile).identityId).not.toBe(1);
 });
 
 test("the local-hub warning names every source, and is silent with no sources, on a hub-only host and beside a served hub", () => {

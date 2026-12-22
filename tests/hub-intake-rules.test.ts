@@ -343,8 +343,7 @@ test("a result of MAX_RESULT bytes reports through the real listener; one byte m
       const res = await fetch(`${s.url.origin}${url}`, { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": `loop${++n}`, "content-type": "application/json" }, body: JSON.stringify(body) });
       return { status: res.status, body: JSON.parse((await res.text()) || "{}") };
     };
-    // Claimed in process: a served hub with no GitHub App grants a runner no GitHub repo's task.
-    const g = (await api(db, now)(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
+    const g = (await post("/v1/claim-next", { intake: true })).body.grants[0];
     const sized = (bytes: number) => {
       const r = { findings: [{ key: "a", title: "t", body: "", facts: {} }], rechecks: [] };
       r.findings[0]!.body = "é".repeat(Math.floor((bytes - jsonBytes(r)) / 2)) + "x".repeat((bytes - jsonBytes(r)) % 2);

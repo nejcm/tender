@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { which } from "@nejcm/oncue";
-import { feedbackWarnings, keyWarnings, noneWarnings } from "./config/config";
+import { feedbackWarnings, keyWarnings, NO_APP, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
@@ -356,6 +356,7 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     else if (r.ok) say(`${a} ${authName(cfg, a)}: ${r.ok}`);
     ok &&= !r.fail;
   }
+  if (!cfg.node && !cfg.hub?.githubApp) say(NO_APP);
   for (const w of noneWarnings(cfg)) say(w);
   if (!boxed) {
     if (nono.length) say(`nono repos cannot run on macOS: tender's nono profiles are Linux-only (Landlock), use sandbox "none" (${nono.map((r) => r.key).join(", ")})`);

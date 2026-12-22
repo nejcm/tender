@@ -109,10 +109,12 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
     save(file, `${minted.token}\n`);
     return minted;
   };
-  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true }));
+  // On a `hub serve` host the store already has its human; a second one makes `agent new` ask for --owner.
+  const human = () => db.query<{ name: string }, [string]>("SELECT name FROM identities WHERE kind = 'human' ORDER BY name = ? DESC, id LIMIT 1").get(OWNER)?.name ?? OWNER;
+  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, human(), { force: true }));
   let nodeHeld: { token: string; agentId?: number } | undefined;
   try {
-    kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), OWNER) }));
+    kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), human()) }));
     nodeHeld = node ? kept(self.tokenFile, mintNode) : undefined;
   } catch (e) {
     db.close();
@@ -120,8 +122,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   }
   const old = new Set<string>();
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
-  // A hub-only host's store is the one `hub serve` runs, so its commands refuse what that hub refuses.
-  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp, undefined, judgeOf(cfg));
+  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, undefined, judgeOf(cfg));
   // A node token is a session token, dead once idle or as old as SESSION_LIFE allows; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;

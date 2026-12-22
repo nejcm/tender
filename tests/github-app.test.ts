@@ -38,12 +38,12 @@ const fakeGithub = (life = 60 * 60_000) => {
   return { calls, fetch, mints: () => calls.filter((c) => c.path.endsWith("/access_tokens")).length };
 };
 
-const setup = (app?: Omit<GithubApp, "id" | "key">, remote = false) => {
+const setup = (app?: Omit<GithubApp, "id" | "key">) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   linkHuman(db, T0, "nejc", "github", "42", "owner");
   const route: Route = (s, id) => (s === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1() } : undefined);
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app }, undefined, remote);
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app });
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
   const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>
@@ -104,7 +104,7 @@ test("a developer session's claim gets no App token, before GitHub is asked", as
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 
 const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "host") => {
-  const h = setup(app, true);
+  const h = setup(app);
   const ws = join(root, name);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), h.token);
@@ -154,22 +154,28 @@ test("a live session's App token is minted again before it expires, and not whil
   expect(readFileSync(late.file, "utf8")).toBe("ghs_2");
 });
 
-test("a remote hub with no App refuses a runner's claim of a GitHub repo's task, each pass, with no attempt and no fence", async () => {
+test("a remote hub with no App grants a runner's claim, whose session starts on the host's gh login: no token file, one left by an earlier claim removed", async () => {
   const n = node();
+  mkdirSync(n.dir, { recursive: true });
+  writeFileSync(n.file, "");
   await n.run();
-  await n.run();
-  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(0);
-  expect(n.logs.filter((l) => /not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
-  expect(n.db.query("SELECT state, attempt_id, fence FROM tasks WHERE id = 1").get()).toEqual({ state: "open", attempt_id: null, fence: 0 });
+  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(existsSync(n.file)).toBe(false);
+  n.live.wins = ["acme/web/gh-1"];
+  await n.w.tick();
+  expect(existsSync(n.file)).toBe(false);
+  expect(n.db.query("SELECT state, claimed_by FROM tasks WHERE id = 1").get()).toMatchObject({ claimed_by: n.agentId });
 });
 
 test("a refused claim is logged once per pass, however many pulls between passes it answers", async () => {
   const n = node();
+  const real = n.io.fetch;
+  n.io.fetch = ((r: Request) => (r.url.includes("/v1/claim-next") ? Promise.resolve(Response.json({ error: "paused", message: "no" }, { status: 409 })) : real(r))) as typeof fetch;
   await n.run();
   await idle(n.cfg, n.io, n.w, 0, tenderFixture());
   await idle(n.cfg, n.io, n.w, 0, tenderFixture());
   await n.run();
-  expect(n.logs.filter((l) => l.startsWith("not claimed: hub: not_configured:"))).toHaveLength(2);
+  expect(n.logs.filter((l) => l.startsWith("not claimed: hub: paused:"))).toHaveLength(2);
 });
 
 const prIo = () => {

@@ -43,7 +43,7 @@ export function claimFiles(
     const now = row(r.repo, r.ticket);
     return now?.state !== r.state || now.attempt_id !== r.attempt_id;
   };
-  // A local hub with no App leaves the session on the host's gh login; a remote one fails the start. A refusal empties the file, so nono's capture fails instead.
+  // A hub with no App leaves the session on the host's gh login; a refusal empties the file, so nono's capture fails instead.
   const mint = async (r: Row, revived = false): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
     try {
@@ -55,7 +55,7 @@ export function claimFiles(
     } catch (e) {
       if (gone(r)) return;
       expiry.delete(k);
-      if ((e as { code?: string }).code === "not_configured" && cfg.node.local) return void rmSync(appFile(r), { force: true });
+      if ((e as { code?: string }).code === "not_configured") return void rmSync(appFile(r), { force: true });
       if (!refused(e)) throw e;
       if (!revived && (await revive(r))) return mint(r, true);
       save(appFile(r), "");

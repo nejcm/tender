@@ -380,8 +380,8 @@ const skewOf = (hub: string | undefined, sent: string | null) => {
 };
 const HOUR = 3_600_000;
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, needsApp = false, logins?: HubLogins, judge?: HubJudge, version?: string) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app` (without one, runners use their own gh login), and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, logins?: HubLogins, judge?: HubJudge, version?: string) {
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -416,7 +416,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const ticketHold = (t: Task) => {
-    if (t.kind !== INTAKE_KIND && needsApp && !app && forgeOf(slug(t.repo_id)).repoToken) return new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${slug(t.repo_id)}: set hub.githubApp`);
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: its tracker failed to route it (${printable(r.error)})`);
     const hit = r?.hit;
@@ -757,8 +756,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         for (const r of (only ?? []) as string[]) inScope(c.caller, r);
         const reservedOnly = c.caller.scopes.claim === "reserved";
         const runner = c.caller.kind !== "human" && !reservedOnly;
-        // Only a session pushes: `ticketHold` passes over the session tasks of an App-less repo, and its intake runs are still granted.
-        const pushless = only?.length && (only as string[]).every((r) => runner && needsApp && !app && forgeOf(r).repoToken);
         const skip = list(c.body, "skip").map(taskId);
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
@@ -786,7 +783,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           limits.set(s, n - 1);
           if (n <= 1) full.push(s);
         }
-        if (!grants.length && pushless && (!o.kinds || o.kinds.some((k) => k !== INTAKE_KIND))) throw new HubError("not_configured", 409, `this hub has no GitHub App, so a runner cannot push to ${(only as string[]).join(", ")}: set hub.githubApp`);
         return grants.length ? { grants } : NOTHING;
       },
     },
@@ -889,7 +885,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const repo = slug(c.task.repo_id);
         const forge = forgeOf(repo);
         // First, so a node never empties its token file over a refusal when there is no App to fall back from.
-        if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; only a local hub's runner works without one, on the host's gh login");
+        if (!app || !forge.repoToken) throw new HubError("not_configured", 404, "this hub has no GitHub App; use the host's own gh login");
         const allowed = minting(c, "App token; use your own gh login");
         // Again once GitHub answered: the attempt may have lost its standing meanwhile.
         return forge.repoToken(db, app, c.at, repo, c.task).then((t) => (allowed(now()), t));

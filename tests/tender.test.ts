@@ -7,6 +7,7 @@ import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
 import { agentSecrets } from "../src/agents";
+import { NO_APP } from "../src/config/config";
 import { openDb, SCHEMA } from "../src/db";
 import { insert, storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
@@ -417,6 +418,12 @@ test("status on a hub-only host reads the store with the GitHub App's key missin
   expect(out).toContain("hub http://tender.local  0 nodes  0 areas");
 }, 20_000);
 
+test("on a hub serve host, status and task ls leave its one human alone, so agent new still needs no --owner", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
+  for (const argv of [["hub", "owner-token", "alice"], ["agent", "new", "m1"], ["status"], ["task", "ls"], ["agent", "new", "m2"]]) expect(await t.done(t.tender(...argv))).toMatchObject({ code: 0 });
+}, CLI_TIMEOUT);
+
 test("with no sources, doctor writes no store, token or lock, and fails on the gh login", async () => {
   const t = localCli();
   expect(await t.done(t.tender("runner", "doctor"))).toMatchObject({ code: 1 });
@@ -797,7 +804,7 @@ test("hub serve starts on a store at the current schema while an admin command h
   }
 }, CLI_TIMEOUT);
 
-test("hub serve checks machines against its tender version, or warns that it does not know it", async () => {
+test("hub serve checks machines against its tender version, or warns that it does not know it, and warns without a GitHub App", async () => {
   localCli();
   const free = Bun.serve({ port: 0, fetch: () => new Response() });
   const listen = `127.0.0.1:${free.port}`;
@@ -819,7 +826,7 @@ test("hub serve checks machines against its tender version, or warns that it doe
       await p.exited;
     }
   };
-  expect(await started("0.30.2", "tender 0.30.2\n")).toEqual({ err: `hub on http://${listen}/, store ${join(root, "tender.db")}, tender 0.30.2\n`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
+  expect(await started("0.30.2", `${NO_APP}\n`)).toEqual({ err: `hub on http://${listen}/, store ${join(root, "tender.db")}, tender 0.30.2\n${NO_APP}\n`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
   expect(await started("", "not refused\n")).toEqual({ err: expect.stringContaining("\nWARN tender version unknown "), health: { ok: true }, join: "join_code_invalid" });
 }, CLI_TIMEOUT);
 

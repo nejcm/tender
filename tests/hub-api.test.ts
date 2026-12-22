@@ -19,7 +19,7 @@ const setup = (route?: Route, openClaims?: number, version?: string) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, undefined, undefined, undefined, version);
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, undefined, undefined, version);
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`, tender?: string) => {
     const headers: Record<string, string> = {};
@@ -697,41 +697,22 @@ test("two claim-next calls waiting on two identities neither wake each other nor
   expect((await again).map((r) => r.status).sort()).toEqual([200, 204]);
 });
 
-test("on a served hub with no App, claim-next refuses a runner only the GitHub repos it asked for, never a human; no repos claims nothing", async () => {
-  const db = memoryDb();
-  const owner = ownerToken(db, T0, "nejc");
-  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
-  propose(db, T0, 1, { repo: "acme/web", title: "web" });
-  const call = async (token: string, body: object) => {
-    const res = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
-    return [res.status, res.status === 204 ? null : ((await res.json()) as { error?: string }).error ?? "granted"];
-  };
-  expect(await call(agent, { repos: [] })).toEqual([204, null]);
-  expect(await call(agent, { repos: ["acme/web"] })).toEqual([409, "not_configured"]);
-  expect(await call(owner, { repos: ["acme/web"] })).toEqual([200, "granted"]);
+test("a hub with no App grants a runner a GitHub repo's task; no repos claims nothing", async () => {
   const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "web" });
   expect((await h.call(h.agent, "POST", "/v1/claim-next", { repos: [] })).status).toBe(204);
+  const got = await h.call(h.agent, "POST", "/v1/claim-next", { repos: ["acme/web"] });
+  expect([got.status, got.body.grants.map((g: { task: { id: string } }) => g.task.id)]).toEqual([200, ["T-1"]]);
 });
 
-test("on a served hub with no App, a runner pulling intake claims the intake runs of its GitHub repos but never their session tasks", async () => {
-  const db = memoryDb();
-  ownerToken(db, T0, "nejc");
-  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
-  propose(db, T0, 1, { repo: "acme/web", title: "web" });
-  for (const k of ["a", "b"]) propose(db, T0, 1, { repo: "acme/web", title: k, body: "{}", kind: INTAKE_KIND, dedupeKey: `intake:judge:${k}@1`, priority: 1 });
-  const call = async (body: object) => {
-    const res = await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
-    return res.status === 200 ? ((await res.json()) as { grants: { task: { id: string } }[] }).grants.map((g) => g.task.id) : res.status === 204 ? [] : ((await res.json()) as { error: string }).error;
-  };
-  expect(await call({ max: 3, repos: ["acme/web"] })).toBe("not_configured");
-  expect(await call({ max: 3, repos: ["acme/web"], intake: true })).toEqual(["T-2", "T-3"]);
-  db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 3");
-  expect(await call({ max: 3, kinds: [INTAKE_KIND], intake: true })).toEqual(["T-3"]);
-  expect(await call({ max: 3, intake: true })).toEqual([]);
-  expect(await call({ max: 3, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true })).toEqual([]);
-  expect(await call({ max: 3, repos: ["acme/web"], intake: true })).toBe("not_configured");
+test("a runner's pull takes intake runs only when it asks for them, by its repos or kinds", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "web" });
+  for (const k of ["a", "b"]) propose(h.db, T0, 1, { repo: "acme/web", title: k, body: "{}", kind: INTAKE_KIND, dedupeKey: `intake:judge:${k}@1`, priority: 1 });
+  const pull = async (body: object) => ((await h.call(h.agent, "POST", "/v1/claim-next", { max: 3, ...body })).body?.grants ?? []).map((g: { task: { id: string } }) => g.task.id);
+  expect(await pull({ repos: ["acme/web"] })).toEqual(["T-1"]);
+  expect(await pull({ repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true })).toEqual(["T-2", "T-3"]);
+  expect(await pull({ repos: ["acme/web"], intake: true })).toEqual([]);
 });
 
 test("a runner's startup call requeues at once each of its claims it does not list; a malformed hold is 400", async () => {
