@@ -152,7 +152,7 @@ export const NODE = { hub: "http://hub", token: "file:node.token" };
 export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
 /** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
 export const raw = (over: Record<string, any> = {}) => {
-  const r: Record<string, any> = { host: "box", workspaceRoot: root, defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src()] }, runner: {} };
+  const r: Record<string, any> = { host: "box", workspaceRoot: root, reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src()] }, runner: {} };
   for (const [k, v] of Object.entries(over)) r[k] = (k === "hub" || k === "runner") && v?.constructor === Object ? { ...r[k], ...v } : v;
   return r;
 };
