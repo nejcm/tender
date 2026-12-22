@@ -206,7 +206,7 @@ function secretValues(cfg: Config, wt?: string) {
 }
 
 // The workspace and base clones may sit outside the home directory under a path that names the user or host.
-const noteDirs = (cfg: Config, io: Io): [string, string][] => [[io.home, "~"], ...Object.values(cfg.repos).map((r): [string, string] => [r.path, `<${r.key} clone>`]), [cfg.workspaceRoot, "<workspaceRoot>"]];
+const noteDirs = (cfg: Config, io: Io): [string, string][] => [[io.home, "~"], ...Object.values(cfg.repos).map((r): [string, string] => [r.path, `<${r.key} clone>`]), [cfg.workspaceRoot, "<workspaceRoot>"], [cfg.reposRoot, "<reposRoot>"]];
 
 // The launch script's pane history, agent-written as a stall note is, then its exit status.
 function exitNote(dir: string, id: string, values: string[]) {

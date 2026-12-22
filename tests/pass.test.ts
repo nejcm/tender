@@ -2378,10 +2378,10 @@ test("stall and exit notes show the home directory as ~", async () => {
   expect(calls.join("\n")).toContain("```\n~/bin/codex: not found\nexit status 127\n```");
 });
 
-test("a stall note names a workspace and a base clone outside the home directory by what they are", async () => {
-  const d = stall({ pane: `row above\nerror at ${root}/acme/web/gh-1/a.ts, objects in ${root}/src-web/.git\n`, home: "/home/ann" });
+test("a stall note names a workspace, a base clone and the repos root outside the home directory by what they are", async () => {
+  const d = stall({ pane: `row above\nerror at ${root}/acme/web/gh-1/a.ts, objects in ${root}/src-web/.git, not /srv/ann/repos/acme/api\n`, home: "/home/ann", cfg: config({ reposRoot: "/srv/ann/repos" }) });
   await d.run();
-  expect(d.calls[1]).toEndWith("```\nerror at <workspaceRoot>/acme/web/gh-1/a.ts, objects in <acme/web clone>/.git\n```");
+  expect(d.calls[1]).toEndWith("```\nerror at <workspaceRoot>/acme/web/gh-1/a.ts, objects in <acme/web clone>/.git, not <reposRoot>/acme/api\n```");
 });
 
 const URL_SECRET = "postgres://dbuser:FAKE_DB_PASS_1@db.internal:5432/app";
