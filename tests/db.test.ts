@@ -24,7 +24,7 @@ test("a new db is created at the current schema in WAL mode, and one at another 
   expect(version(again)).toBe(SCHEMA.version);
   again.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
   again.close();
-  expect(() => openDb(file())).toThrow(`${file()} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema ${SCHEMA.version + 1}), newer than this tender's schema ${SCHEMA.version}; use a tender version that reads schema ${SCHEMA.version + 1}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file()}.v${SCHEMA.version}.bak`);
+  expect(() => openDb(file())).toThrow(`${file()} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema ${SCHEMA.version + 1}), newer than this tender's schema ${SCHEMA.version}; use a tender version that reads schema ${SCHEMA.version + 1}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file()}.v${SCHEMA.version}.bak (it needs a "hub" section: add "hub": {} to a config without one)`);
   rmSync(file());
   const foreign = new Database(file());
   foreign.run("CREATE TABLE events (x)");

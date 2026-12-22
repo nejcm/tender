@@ -1195,7 +1195,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       notify();
       return Response.json(res);
     }
-    const skew = skewOf(version, req.headers.get("tender-version"));
+    // Scripts that are not tender read the run log, so it takes a call with no version.
+    const skew = req.method === "GET" && url.pathname === "/v1/runs" ? undefined : skewOf(version, req.headers.get("tender-version"));
     const text = req.method === "POST" ? await req.text() : "";
     if (req.method === "POST" && Buffer.byteLength(text) > MAX_REQUEST) throw new HubError("payload_too_large", 413, REQUEST_TOO_LARGE);
     // After the body: a slow upload must not authenticate a token by a time before it went idle.

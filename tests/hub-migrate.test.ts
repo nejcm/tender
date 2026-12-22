@@ -56,9 +56,33 @@ test("a store with clashing runner names is refused by name after its backup, an
   insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
   db.close();
   const before = read(file);
-  expect(() => migrateStore(file)).toThrow(`${file}: runner names must be unique in any case, but these clash: agent Mac (id 3) and agent mac (id 5)`);
+  expect(() => migrateStore(file)).toThrow(`${file}: runner names must be unique in any case, but these clash: agent Mac (id 3) and agent mac (id 5); rename all but one of each in the store with sqlite3 and start again; the store is unchanged, and copied to ${saved}`);
   expect(read(file)).toEqual(before);
   expect(read(saved)).toEqual(before);
+});
+
+test("a refused start tried again adds no copy, and the copy from before a hand edit is kept beside the new one", () => {
+  const edit = (sql: string) => {
+    const db = new Database(file);
+    db.run(sql);
+    db.close();
+  };
+  const db = storeV20(file);
+  insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
+  db.run("UPDATE events SET data = hex(zeroblob(1500000))");
+  db.close();
+  const untouched = read(file);
+  const copies = () => readdirSync(root).filter((f) => f.includes(".bak")).sort();
+  for (let i = 0; i < 3; i++) expect(() => migrateStore(file)).toThrow("these clash");
+  expect(copies()).toEqual(["hub.db.v20.bak"]);
+  edit("UPDATE events SET data = substr(data, 1, length(data) - 1) || '1'");
+  expect(() => migrateStore(file)).toThrow("these clash");
+  edit("UPDATE identities SET name = 'mac-2' WHERE id = 5");
+  const fixed = read(file);
+  expect(migrateStore(file)?.backup).toBe(saved);
+  expect(copies()).toEqual(["hub.db.v20.bak", "hub.db.v20.bak.1", "hub.db.v20.bak.2"]);
+  expect(read(`${saved}.1`)).toEqual(untouched);
+  expect(read(saved)).toEqual(fixed);
 });
 
 test("the hub refuses an older store it was not asked to migrate and a newer one, each with its way out", () => {

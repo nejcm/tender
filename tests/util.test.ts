@@ -82,14 +82,19 @@ test("tenderVersion is TENDER_VERSION, else the described release tag, else unkn
   expect(["0.29.1", "0.28.0-3-g6d5472a", "10.2.33", "garbage", "0.30", ""].map(minorOf)).toEqual(["0.29", "0.28", "10.2", undefined, undefined, undefined]);
 });
 
-test("tenderVersion reads its own checkout's tag, not that of a repo GIT_DIR names", () => {
+test("tenderVersion reads its own checkout's tag, whatever repo an inherited GIT_DIR or GIT_COMMON_DIR names", () => {
   const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).exitCode).toBe(0);
   git("init", "-q");
   git("commit", "-q", "--allow-empty", "-m", "x");
   git("tag", "v99.0.0");
   const script = `console.log((await import("${join(import.meta.dir, "../src/util")}")).tenderVersion())`;
   const { TENDER_VERSION: _, ...env } = process.env;
-  const r = Bun.spawnSync(["bun", "-e", script], { cwd: root, env: { ...env, GIT_DIR: join(root, ".git") } });
-  expect(r.exitCode).toBe(0);
-  expect(r.stdout.toString()).not.toContain("99.0.0");
+  const seen = (inherited: Record<string, string>) => {
+    const r = Bun.spawnSync(["bun", "-e", script], { cwd: root, env: { ...env, ...inherited } });
+    expect(r.exitCode).toBe(0);
+    return r.stdout.toString();
+  };
+  const own = seen({});
+  expect(own).not.toContain("99.0.0");
+  for (const name of ["GIT_DIR", "GIT_COMMON_DIR"]) expect(seen({ [name]: join(root, ".git") })).toBe(own);
 });

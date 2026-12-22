@@ -833,3 +833,28 @@ test("a run with a hub URL migrates this host's older store only while no hub se
   expect((await t.done(t.tender("runner", "run"))).err).toContain(`migrated from schema 20 to ${SCHEMA.version}`);
   expect(version(store)).toBe(SCHEMA.version);
 }, CLI_TIMEOUT);
+
+test("a run with a hub URL goes on past a store it cannot migrate, which it does not read", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const store = join(root, "tender.db");
+  const without = await t.done(t.tender("runner", "run"));
+  const db = storeV20(store);
+  insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
+  db.close();
+  const { code, err } = await t.done(t.tender("runner", "run"));
+  const [first, ...rest] = err.split("\n");
+  expect(first).toMatch(/^store not migrated: .*these clash.*; the run goes on, since it works its hub's tasks without this store$/);
+  expect({ code, err: rest.join("\n") }).toEqual(without);
+  expect(version(store)).toBe(20);
+}, CLI_TIMEOUT);
+
+test("hub serve, stats and intake refuse a newer store with its way back, and no stack trace", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  const db = openDb(store);
+  db.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
+  db.close();
+  for (const argv of [["hub", "serve"], ["stats"], ["intake"]])
+    expect(await t.done(t.tender(...argv))).toEqual({ code: 1, err: expect.stringMatching(/^.*tender\.json: .*tender\.db is not a tender store .* tender hub restore .*\.bak \(it needs a "hub" section.*\)\n$/) });
+}, CLI_TIMEOUT);

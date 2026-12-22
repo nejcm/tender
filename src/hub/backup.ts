@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, readSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { TASK_HEAD } from "./tasks";
@@ -55,8 +55,33 @@ function prepare(db: Database, from: string, live: { events: number; tasks: numb
   }
 }
 
-/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. With `asIs`, a store this version cannot migrate is copied too. */
-export function backup(file: string, to = `${file}.bak`, asIs = false) {
+function sameBytes(a: string, b: string) {
+  const fds = [openSync(a, "r"), openSync(b, "r")] as const;
+  const [x, y] = [Buffer.alloc(1 << 20), Buffer.alloc(1 << 20)];
+  try {
+    for (;;) {
+      const n = readSync(fds[0], x);
+      if (readSync(fds[1], y) !== n || !x.subarray(0, n).equals(y.subarray(0, n))) return false;
+      if (!n) return true;
+    }
+  } finally {
+    for (const fd of fds) closeSync(fd);
+  }
+}
+
+// `VACUUM INTO` of an unchanged store gives the same bytes, so a service that retries a refused start adds no copies.
+function setAside(old: string, next: string) {
+  if (!existsSync(old) || sameBytes(old, next)) return;
+  let n = 1;
+  while (existsSync(`${old}.${n}`)) n++;
+  renameSync(old, `${old}.${n}`);
+}
+
+/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. */
+export const backup = (file: string, to = `${file}.bak`) => copyStore(file, to);
+
+// `asIs`, for the copy before a migration: a store this version cannot migrate is copied too, and a different copy already at `to` is kept.
+function copyStore(file: string, to: string, asIs = false) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
   // A directory of this run's own (mode 700) beside `to`: no one else reads the copy while it is written, nor shares its name.
   const dir = mkdtempSync(join(dirname(to), ".backup-"));
@@ -81,6 +106,7 @@ export function backup(file: string, to = `${file}.bak`, asIs = false) {
       trial.close();
     }
     sync(tmp);
+    if (asIs) setAside(to, tmp);
     renameSync(tmp, to);
     sync(dirname(to));
     return to;
@@ -106,11 +132,13 @@ export function migratesFrom(file: string) {
 export function migrateStore(file: string) {
   const from = migratesFrom(file);
   if (from === undefined) return undefined;
-  const copy = backup(file, `${file}.v${from}.bak`, true);
+  const copy = copyStore(file, `${file}.v${from}.bak`, true);
   const db = new Database(file, { readwrite: true, create: false });
   try {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     tx(db, () => upgrade(db, SCHEMA, file));
+  } catch (e) {
+    throw new Error(`${(e as Error).message}; the store is unchanged, and copied to ${copy}`);
   } finally {
     db.close();
   }

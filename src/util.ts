@@ -69,8 +69,8 @@ let described: string | undefined;
 function describeCheckout() {
   if (described !== undefined) return described;
   try {
-    // `--git-dir`, not `-C`: an inherited GIT_DIR or a repo above an unpacked copy would answer with its own tags.
-    described = Bun.spawnSync([...GIT, "--git-dir", join(TENDER_DIR, ".git"), "describe", "--tags", "--match", "v[0-9]*"], { env: localGit(process.env), stderr: "ignore", timeout: 5000 }).stdout.toString();
+    // `--git-dir`, not `-C`, and PATH alone: a repo above an unpacked copy, or one an inherited GIT_* names, would answer with its own tags.
+    described = Bun.spawnSync([...GIT, "--git-dir", join(TENDER_DIR, ".git"), "describe", "--tags", "--match", "v[0-9]*"], { env: localGit({ PATH: process.env.PATH }), stderr: "ignore", timeout: 5000 }).stdout.toString();
   } catch {
     described = "";
   }

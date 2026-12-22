@@ -16,7 +16,7 @@ function refuseNameClashes(db: Database) {
   const clashes = db
     .query<{ who: string }, []>("SELECT group_concat(who, ' and ') AS who FROM (SELECT name, 'agent ' || name || ' (id ' || id || ')' AS who FROM identities WHERE kind = 'agent' AND pool_id IS NULL UNION ALL SELECT name, 'pool ' || name || ' (id ' || id || ')' FROM pools WHERE revoked_at IS NULL) GROUP BY lower(name) HAVING count(*) > 1 ORDER BY lower(name)")
     .all();
-  if (clashes.length) throw new Error(`runner names must be unique in any case, but these clash: ${clashes.map((c) => c.who).join("; ")}; rename all but one of each in the store with sqlite3, or delete the store to start fresh`);
+  if (clashes.length) throw new Error(`runner names must be unique in any case, but these clash: ${clashes.map((c) => c.who).join("; ")}; rename all but one of each in the store with sqlite3 and start again`);
 }
 
 export const SCHEMA: Schema = {
@@ -80,7 +80,9 @@ const MIGRATE_HINT = "; start tender hub serve or tender runner run of this vers
 const header = (db: Database) =>
   db.query<{ id: number; version: number; tables: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version, EXISTS (SELECT 1 FROM sqlite_master) AS tables").get()!;
 
-const notOurs = (file: string, schema: Schema, id: number, version: number, hint: string) => new Error(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
+/** A database file this tender does not open. */
+export class StoreRefused extends Error {}
+const notOurs = (file: string, schema: Schema, id: number, version: number, hint: string) => new StoreRefused(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
 const newerThan = (schema: Schema, version: number) => `newer than this tender's schema ${schema.version}; use a tender version that reads schema ${version}`;
 
 const behind = (schema: Schema, id: number, version: number) => id === schema.id && version >= (schema.floor ?? schema.version) && version < schema.version;
@@ -97,7 +99,7 @@ export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file"
   if (id === schema.id && version === schema.version) return true;
   if (id === 0 && version === 0 && !tables) return false;
   if (behind(schema, id, version)) throw notOurs(file, schema, id, version, MIGRATE_HINT);
-  if (schema.floor !== undefined && id === schema.id && version > schema.version) throw notOurs(file, schema, id, version, `, ${newerThan(schema, version)}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file}.v${schema.version}.bak`);
+  if (schema.floor !== undefined && id === schema.id && version > schema.version) throw notOurs(file, schema, id, version, `, ${newerThan(schema, version)}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file}.v${schema.version}.bak (it needs a "hub" section: add "hub": {} to a config without one)`);
   throw notOurs(file, schema, id, version, hint);
 }
 

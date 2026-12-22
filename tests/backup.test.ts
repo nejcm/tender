@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
 import { openNodeDb } from "../src/node/client";
@@ -51,6 +51,17 @@ test("VACUUM INTO copies the store while another process writes, and the copy ho
     db.close();
   }
 }, 20_000);
+
+test("a later backup replaces the last one and keeps no other copy", () => {
+  const db = openHubDb(file());
+  backup(file());
+  propose(db, Date.now(), 1, { repo: "acme/web", title: "later" });
+  db.close();
+  const copy = openDb(backup(file()));
+  expect(count(copy, "tasks")).toBe(1);
+  copy.close();
+  expect(readdirSync(root).filter((f) => f.includes(".bak") && !/-(wal|shm)$/.test(f))).toEqual([`${basename(file())}.bak`]);
+});
 
 test("restore drill: stop, replace the store, start; a node cursor in the backup resumes, one past it stays refused", async () => {
   let db = openHubDb(file());
