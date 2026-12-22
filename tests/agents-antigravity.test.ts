@@ -172,7 +172,7 @@ test("seed makes a fresh private .gemini when the session runs agy or is sandbox
   expect(helper.logs).toEqual([`dry: seed ${antigravityHome(join(root, "gh-5"))}/.gemini`]);
 });
 
-test("the launch and the seeded state hooks record the session's own turns, never a subagent's, and only in a real .tender/run", async () => {
+test("the seeded state hooks record the session's own turns, never a subagent's, and only in a real .tender/run", async () => {
   const wt = join(root, "it's gh-1");
   agy.seed(fakeIo().io, wt, wt, { primary: true, nono: true });
   const hooks = JSON.parse(readFileSync(join(antigravityHome(wt), ".gemini/config/hooks.json"), "utf8"))["tender-state"];
@@ -185,8 +185,8 @@ test("the launch and the seeded state hooks record the session's own turns, neve
   };
   expect(fire("PreInvocation")).toBeUndefined();
   mkdirSync(join(wt, ".tender/run"), { recursive: true });
-  Bun.spawnSync(["bash", "-c", agy.launch(quote(wt), "''", true)[0]], { cwd: root });
-  expect(lookup(wt, 0, Date.now())?.state).toBe("working");
+  expect(fire("PreInvocation", "child", { pad: "x".repeat(1 << 21) })).toBeUndefined();
+  expect(fire("PreInvocation")).toBe("working");
   expect(fire("Stop", "child")).toBe("working");
   expect(fire("Stop", "root", { fullyIdle: false })).toBe("idle");
   expect(fire("PreInvocation", "child")).toBe("idle");

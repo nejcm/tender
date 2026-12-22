@@ -190,7 +190,7 @@ const nodeHook = (command: string) => {
 const STATE_FILE = "antigravity-state.json";
 const STATE_HOOK = "tender-state";
 // agy runs a hook in the config dir, so the clone's path is absolute. A subagent's events carry its own conversationId, and the prompt can be idle while one works.
-const ROOT_EVENT = `[ "$(head -c 1048576 | grep -oE '"(rootC|c)onversationId":"[^"]*"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
+const ROOT_EVENT = `[ "$(grep -oE '"(rootC|c)onversationId":"[^"]*"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
 const record = (wt: string, state: "working" | "idle") =>
   `[ -d ${wt}/.tender/run ] && cd ${wt} && [ ! -L .tender ] && [ ! -L .tender/run ] && t=$(mktemp .tender/run/${STATE_FILE}.XXXXXX) && printf '{"state":"${state}","ts":%s000}' "$(date +%s)" > "$t" && mv -f "$t" .tender/run/${STATE_FILE}`;
 const stateHooks = (wt: string) => {
@@ -207,9 +207,8 @@ export const antigravity: Agent = {
   binary: "agy",
   optIn: true,
   isolate: true,
-  // `working` from the start: at its sign-in menu agy runs no hook, and only a `working` session is ever parked as stalled.
   // HOME goes in argv, inside the sandbox: exported before `nono run`, it would move the host's git identity and nono's own $HOME expansion. XDG dirs too, as agy reads them and the profiles pass the host's.
-  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}\n(${record(wt, "working")})`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
+  launch: (wt, prompt, nono, a = {}) => [`export CODEX_HOME=${codexHome(wt)} CLAUDE_CONFIG_DIR=${claudeHome(wt)} CLAUDE_CODE_TMPDIR=${tmpHome(wt)}`, ["env", ...envArgs(agyDirs(antigravityHome(wt))), ...(a.source === "login" ? [...envArgs(FILE_TOKENS), "agy"] : ["agy", "--settings", quote(GEMINI_MODE)]), "--dangerously-skip-permissions", "--add-dir", wt, ...(a.model ? ["--model", quote(a.model)] : []), ...(a.effort ? ["--effort", quote(a.effort)] : []), "-i", prompt]],
   store: (wt) => [geminiDir(wt), CONVERSATIONS],
   // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so state comes from its hooks alone.
   transcripts,

@@ -755,6 +755,19 @@ test("answer and message: an antigravity session gets each once its hooks report
   expect(d.keys().slice(3)).toEqual(["tmux send-keys -t %5 Escape", ...pasted(INTERRUPT_POINTER)]);
 });
 
+test("message: before an antigravity session's first hook a `!` types nothing and keeps the cursor; it goes once a hook fired, also after a long quiet call", async () => {
+  const d = deliver({ agent: "antigravity", state: liveStates(root) });
+  await d.run();
+  steer(0);
+  listed(d, [c("m1", iso(at + 1000), "op", "!stop")]);
+  await d.run();
+  expect([d.keys(), seen()]).toEqual([[], 0]);
+  utimesSync(join(root, "acme/web/gh-1"), 1, 1);
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/antigravity-state.json"), JSON.stringify({ state: "working", ts: Date.now() - 11 * 60_000 }));
+  await d.run();
+  expect(d.keys()).toEqual(["tmux send-keys -t %5 Escape", ...pasted(INTERRUPT_POINTER)]);
+});
+
 test("message: unlisted, tender's own, authorless and already-seen comments are never sent; with no feedbackAuthors none is trusted", async () => {
   const d = deliver();
   const list = [c("d", iso(at), "op"), c("e", iso(at - 1000), "op")];

@@ -2315,7 +2315,7 @@ test("a stop retried after tender auth's clear exits with no pause end and leave
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 
-function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string; home?: string } = {}) {
+function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string; home?: string } = {}) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
   const old = new Date(Date.now() - 31 * 60_000);
@@ -2323,6 +2323,7 @@ function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped
   utimesSync(`${wt}.sh`, old, old);
   const tx = claudeFile(wt, "s.jsonl");
   utimesSync(tx, old, old);
+  if (o.agent) writeFileSync(`${wt}.agent`, o.agent);
   const t = { ...ticket(1), labels: o.labels };
   const f = fakeTracker(o.inReview ? { inReview: [t] } : { inProgress: [t] });
   const { io, cmds } = fakeIo((a) =>
@@ -2482,6 +2483,25 @@ test("stall: half way a quiet working session gets exactly one resume prompt, th
   utimesSync(d.tx, half, half);
   await d.run();
   expect(keys()).toEqual([...resume, ...resume]);
+});
+
+test("stall: an antigravity session whose hooks never fired gets no resume prompt but is parked; an unknown state of another agent is neither", async () => {
+  const typed = (cmds: string[]) => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
+  const sh = join(root, "acme/web/gh-1.sh");
+  const d = stall({ agent: "antigravity" });
+  d.setState("unknown");
+  const half = new Date(Date.now() - 16 * 60_000);
+  utimesSync(sh, half, half);
+  await d.run();
+  expect([d.calls, typed(d.cmds)]).toEqual([[], []]);
+  utimesSync(sh, d.old, d.old);
+  await d.run();
+  expect(d.calls.map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 T-1: its session had"]);
+  expect(typed(d.cmds)).toEqual([]);
+  const other = stall({ agent: "codex" });
+  other.setState("unknown");
+  await other.run();
+  expect([other.calls, typed(other.cmds)]).toEqual([[], []]);
 });
 
 test("stall: a subagent transcript write is activity, even under an older main transcript than the newest; once it is quiet too, the resume prompt and park come as before", async () => {

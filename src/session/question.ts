@@ -116,6 +116,9 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
   };
 }
 
+/** No hook of `agent` has fired since launch, by its `raw` live state: its CLI may be at a sign-in menu, where any key picks an entry. */
+export const unstarted = (agent: AgentName | undefined, raw: State) => raw === "unknown" && !!(agent && AGENTS[agent].stateFile);
+
 /** The pane in `win` started by the ticket's launcher script, not pane order; none while in copy mode, where keys would run as bindings. */
 export async function agentPane(io: Io, win: string, script: string) {
   const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m?.[3] === script);
@@ -204,7 +207,7 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
 
 /** Operator comments the hub took in after `<ID>.steer`'s cursor, except those it took as an answer (deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
-export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending, busyOk = true) {
+export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending, busyOk = true) {
   const file = join(dir, `${t.id}.steer`);
   const queued = hub?.list() ?? [];
   const steering = existsSync(file);
@@ -212,6 +215,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   const cursor = steering ? readSteer(file) : 0;
   const agent = recordedAgent(dir, t.id);
   const live = await state();
+  if (live === "unknown" && unstarted(agent, await state(true))) return false;
   // A busy session can still take a `!` comment (interrupt) or, with a live inbox waiter, any message, so the comments are read first.
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && (AGENTS[agent].interrupt || AGENTS[agent].inboxWaiter)))) return false;
   const due = steering ? (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!) : [];
