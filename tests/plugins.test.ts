@@ -43,11 +43,11 @@ function setup(files: Record<string, string>, sources: object[] = [{ name: "p", 
 }
 const refused = (path: string) => loadConfig(path, true).then(() => "loaded", (e: Error) => e.message);
 // gh and nono fail fast, so doctor never reaches the network or a real sandbox.
-const cli = (argv: string[], cwd: string) => {
+const cli = (argv: string[], cwd: string, wrap: string[] = []) => {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   for (const b of ["gh", "nono"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const r = Bun.spawnSync(["bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const r = Bun.spawnSync([...wrap, "bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
@@ -151,7 +151,7 @@ trusting("trust covers the whole path: ancestors, every directory down to the en
   const shared = join(root, "shared");
   let path = setup({ "plug.ts": plugin("plug") }, undefined, join(shared, "cfg"));
   chmodSync(shared, 0o777);
-  expect(await refused(path)).toBe(`${realpathSync(shared)}: owned or writable by another user, so it could swap the plugin; run chmod go-w on it`);
+  expect(await refused(path)).toBe(`${realpathSync(shared)}: writable by another user, so it could swap the plugin; run chmod go-w on it`);
   expect(existsSync(marker())).toBe(false);
   chmodSync(shared, 0o1777);
   expect(await refused(path)).toBe("loaded");
@@ -176,6 +176,16 @@ trusting("trust covers the whole path: ancestors, every directory down to the en
   mkdirSync(join(root, "dir/trackers/plug.ts"));
   expect(await refused(path)).toBe(`${join(root, "dir/trackers/plug.ts")}: not a regular file`);
 });
+
+// A user namespace that maps only this user; the suite may already run in one.
+const NO_ROOT = ROOT_UNMAPPED ? [] : ["unshare", "--user", "--map-current-user"];
+test.skipIf(!!NO_ROOT.length && (!Bun.which("unshare") || Bun.spawnSync([...NO_ROOT, "true"]).exitCode !== 0))("a directory whose owner the user namespace does not map is refused with that reason, not a chmod", () => {
+  const { code, err } = cli(["check", "--config", setup({ "plug.ts": plugin("plug") })], root, NO_ROOT);
+  expect(code).toBe(1);
+  expect(err).toMatch(/: owned by uid 65534, neither root nor the user running tender, so it could swap the plugin; in a user namespace .* any owner not mapped into it/);
+  expect(err).not.toContain("chmod");
+  expect(existsSync(marker())).toBe(false);
+}, CLI_TIMEOUT);
 
 trusting("the tracker a plugin makes is checked at load, and a throw in its module or make names the file", async () => {
   for (const [i, [feed, why]] of ([
@@ -237,47 +247,47 @@ trusting("the trust walk checks what is imported: a folder's real entry folder, 
   path = setup({ "deep/index.ts": plugin("deep") }, [{ name: "p", tracker: "deep" }], join(root, "link"));
   symlinkSync(join(root, "ext/open/x"), join(root, "link/trackers/deep/x"));
   chmodSync(join(root, "ext/open"), 0o777);
-  expect(await refused(path)).toBe(`${realpathSync(join(root, "ext/open"))}: owned or writable by another user, so it could swap the plugin; run chmod go-w on it`);
+  expect(await refused(path)).toBe(`${realpathSync(join(root, "ext/open"))}: writable by another user, so it could swap the plugin; run chmod go-w on it`);
 
   setup({ "plug.ts": plugin("plug") }, undefined, join(root, "safe"));
   mkdirSync(join(root, "open"));
   writeFileSync(join(root, "open/tender.json"), readFileSync(join(root, "safe/tender.json")));
   symlinkSync(join(root, "safe/trackers"), join(root, "open/trackers"));
   chmodSync(join(root, "open"), 0o777);
-  expect(await refused(join(root, "open/tender.json"))).toBe(`${join(root, "open")}: owned or writable by another user, so it could swap the plugin; run chmod go-w on it`);
+  expect(await refused(join(root, "open/tender.json"))).toBe(`${join(root, "open")}: writable by another user, so it could swap the plugin; run chmod go-w on it`);
 
   path = setup({ "hop/index.ts": plugin("hop"), "hop/real.ts": "" }, [{ name: "p", tracker: "hop" }], join(root, "hop"));
   mkdirSync(join(root, "via/open"), { recursive: true });
   chmodSync(join(root, "via/open"), 0o777);
   symlinkSync(`${root}/via/open/../../hop/trackers/hop/real.ts`, join(root, "hop/trackers/hop/dep.ts"));
-  expect(await refused(path)).toContain(`${join(root, "via/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via/open")}: writable by another user`);
   rmSync(join(root, "hop/trackers/hop/dep.ts"));
   mkdirSync(join(root, "mine"));
   symlinkSync(`${root}/via/open/../../hop/trackers/hop/real.ts`, join(root, "mine/next.ts"));
   symlinkSync(join(root, "mine/next.ts"), join(root, "hop/trackers/hop/dep.ts"));
-  expect(await refused(path)).toContain(`${join(root, "via/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via/open")}: writable by another user`);
 
   path = setup({ "al/index.ts": plugin("al") }, [{ name: "p", tracker: "al" }], join(root, "al"));
   mkdirSync(join(root, "via2/open"), { recursive: true });
   chmodSync(join(root, "via2/open"), 0o777);
   symlinkSync(`${root}/via2/open/../../al/trackers/al`, join(root, "al/trackers/al/again"));
-  expect(await refused(path)).toContain(`${join(root, "via2/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via2/open")}: writable by another user`);
 
   path = setup({ "dl/index.ts": plugin("dl"), "dl/real.ts": "" }, [{ name: "p", tracker: "dl" }], join(root, "dl"));
   mkdirSync(join(root, "via3/open"), { recursive: true });
   chmodSync(join(root, "via3/open"), 0o777);
   symlinkSync(`${root}/via3/open/../..`, join(root, "up"));
   symlinkSync(join(root, "up/dl/trackers/dl/real.ts"), join(root, "dl/trackers/dl/dep.ts"));
-  expect(await refused(path)).toContain(`${join(root, "via3/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via3/open")}: writable by another user`);
   rmSync(join(root, "dl/trackers/dl/dep.ts"));
   symlinkSync(join(root, "up"), join(root, "up2"));
   symlinkSync(join(root, "up2/dl/trackers/dl/real.ts"), join(root, "dl/trackers/dl/dep.ts"));
-  expect(await refused(path)).toContain(`${join(root, "via3/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via3/open")}: writable by another user`);
   rmSync(join(root, "dl/trackers/dl/dep.ts"));
   mkdirSync(join(root, "dl/trackers/dl/sub"));
   symlinkSync(`${root}/via3/open/../../dl/trackers/dl/sub`, join(root, "upd"));
   symlinkSync(`${root}/upd/`, join(root, "dl/trackers/dl/dep"));
-  expect(await refused(path)).toContain(`${join(root, "via3/open")}: owned or writable by another user`);
+  expect(await refused(path)).toContain(`${join(root, "via3/open")}: writable by another user`);
 
   path = setup({ "dang/index.ts": plugin("dang") }, [{ name: "p", tracker: "dang" }], join(root, "dang"));
   symlinkSync(join(root, "nowhere"), join(root, "dang/trackers/dang/gone"));

@@ -176,6 +176,27 @@ test("removes a clone whose commits a rebase force-pushed off a merged PR, as Gi
   expect(await outcomes()).toEqual(["removed", ...wts.slice(1).map(unpushed)]);
 });
 
+test("a replaced head someone else pushed, which neither clone has, proves the commits under it once fetched; a head GitHub no longer has does not stop that, but alone it keeps the clone, as work beyond the head does", async () => {
+  const gone = "f".repeat(40);
+  const answers: Record<string, string[]> = {};
+  const { origin, wts, outcomes } = await fixture([1, 2, 3, 4], undefined, (x) => ({ out: JSON.stringify({ state: "MERGED", timelineItems: { nodes: answers[x.find((a) => a.startsWith("p="))!]!.map((oid) => ({ beforeCommit: { oid } })) } }) }));
+  for (const [i, wt] of wts.entries()) {
+    const branch = `agent/gh-${i + 1}`;
+    git(wt, "commit", "-q", "--allow-empty", "-m", `session ${i + 1}`);
+    git(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", `HEAD:refs/heads/${branch}`);
+    const person = join(root, `person-${i}`);
+    expect(sh("git", "clone", "-q", "-b", branch, origin, person).exitCode).toBe(0);
+    git(person, "commit", "-q", "--allow-empty", "-m", "person");
+    git(person, "push", "-q", "origin", branch);
+    const theirs = sh("git", "-C", person, "rev-parse", "HEAD").stdout.toString().trim();
+    answers[`p=${i + 1}`] = [[theirs], [theirs], [gone, theirs, gone], [gone]][i]!;
+    git(origin, "update-ref", "-d", `refs/heads/${branch}`);
+    writeFileSync(join(root, `acme/web/gh-${i + 1}.pr`), `https://github.com/acme/web/pull/${i + 1}`);
+  }
+  git(wts[1]!, "commit", "-q", "--allow-empty", "-m", "never pushed");
+  expect(await outcomes()).toEqual(["removed", unpushed(wts[1]!), "removed", unpushed(wts[3]!)]);
+});
+
 test("removes a handed-off clone despite another tool's refs, stale remote-tracking refs and an origin/main fetched past the base's; keeps local work and the session's own branch deleted unmerged; a file named HEAD or a ref that shortens to the session's tracking ref changes nothing", async () => {
   const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5, 6, 7]);
   const [wt1, wt2, wt3, wt4, wt5, wt6, wt7] = wts as [string, string, string, string, string, string, string];

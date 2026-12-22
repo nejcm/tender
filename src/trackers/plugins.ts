@@ -16,6 +16,9 @@ export const plugins = () => loaded.map(({ system, file }) => ({ system, file })
 export const pluginLines = () => loaded.map((p) => `plugin ${p.system}  ${p.file}`);
 
 const uid = () => process.getuid!();
+// 65534: the uid Linux shows for an owner the user namespace does not map.
+const foreign = (p: string, owner: number) =>
+  new Error(`${p}: owned by uid ${owner}, neither root nor the user running tender, so it could swap the plugin; ${owner === 65534 ? "in a user namespace (a sandbox or rootless container) that is any owner not mapped into it: run tender outside it, or map root in" : "chown it, or move the plugins"}`);
 const trusted = (p: string) => {
   const st = statSync(p);
   if (st.uid !== uid()) throw new Error(`${p}: not owned by the user running tender`);
@@ -31,7 +34,11 @@ const ancestors = (root: string, hops = 0) => {
     if (hops < 40 && lstatSync(p).isSymbolicLink()) ancestors(`${linked(p)}/.`, hops + 1);
     const st = statSync(p);
     const mine = (u: number) => u === 0 || u === uid();
-    if (!mine(st.uid) || (st.mode & 0o022 && !(st.mode & 0o1000 && mine(lstatSync(child).uid)))) throw new Error(`${p}: owned or writable by another user, so it could swap the plugin; run chmod go-w on it`);
+    if (!mine(st.uid)) throw foreign(p, st.uid);
+    if (!(st.mode & 0o022)) continue;
+    if (!(st.mode & 0o1000)) throw new Error(`${p}: writable by another user, so it could swap the plugin; run chmod go-w on it`);
+    const owner = lstatSync(child).uid;
+    if (!mine(owner)) throw foreign(child, owner);
   }
 };
 // A symlink's target may sit anywhere, so its whole path is checked as the plugin root's is.

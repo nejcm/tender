@@ -2315,7 +2315,7 @@ test("a stop retried after tender auth's clear exits with no pause end and leave
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
 });
 
-function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string } = {}) {
+function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string; home?: string } = {}) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
   const old = new Date(Date.now() - 31 * 60_000);
@@ -2331,6 +2331,7 @@ function stall(o: { inReview?: boolean; labels?: string[]; cfg?: Config; swapped
     : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
     : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
     : a[1] === "pr" && a[2] === "list" ? { out: o.inReview ? JSON.stringify([{ url: "https://github.com/acme/web/pull/7", state: "OPEN" }]) : "[]" } : undefined);
+  if (o.home) io.home = o.home;
   let state: State = "working";
   return {
     ...f, t, cmds, tx, old,
@@ -2375,6 +2376,12 @@ test("stall and exit notes show the home directory as ~", async () => {
   const { tr, calls } = fakeTracker({ inProgress: [ticket(2)] });
   await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
   expect(calls.join("\n")).toContain("```\n~/bin/codex: not found\nexit status 127\n```");
+});
+
+test("a stall note names a workspace, a base clone and the repos root outside the home directory by what they are", async () => {
+  const d = stall({ pane: `row above\nerror at ${root}/acme/web/gh-1/a.ts, objects in ${root}/src-web/.git, not /srv/ann/repos/acme/api\n`, home: "/home/ann", cfg: config({ reposRoot: "/srv/ann/repos" }) });
+  await d.run();
+  expect(d.calls[1]).toEndWith("```\nerror at <workspaceRoot>/acme/web/gh-1/a.ts, objects in <acme/web clone>/.git, not <reposRoot>/acme/api\n```");
 });
 
 const URL_SECRET = "postgres://dbuser:FAKE_DB_PASS_1@db.internal:5432/app";

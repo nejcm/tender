@@ -77,7 +77,8 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const known = await write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
   // A tip someone else pushed is missing here, and rev-list --ignore-missing would drop it; the clone reads the base's objects.
   const refs = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
-  if (refs.length) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...refs], undefined, SLOW_SECS);
+  const fetchBase = (what: string[]) => write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...what], undefined, SLOW_SECS);
+  if (refs.length) await fetchBase(refs);
   const tips = refs.map((k) => remote.get(k)!);
   const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => SHA.test(h));
   // A remote-tracking ref counts as pushed only while origin advertises it at the same SHA.
@@ -99,6 +100,8 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   if (pr && ahead.trim()) {
     const replaced = (await forgeOf(r.key).replacedHeads(io, r.key, pr).catch(() => [])).filter((h) => SHA.test(h));
     if (replaced.length) ahead = await git(...unpushed(replaced));
+    // One someone else pushed on top of the clone's commits may be here in no repo yet. One at a time, newest first: git fetches none when GitHub no longer has one of them.
+    for (const h of replaced.reverse()) if (ahead.trim() && (await fetchBase([h]).then(() => true, () => false))) ahead = await git(...unpushed(replaced));
   }
   if (ahead.trim()) keepIf(ahead, `${commits(ahead)} local commit${commits(ahead) === 1 ? "" : "s"} not on any remote branch${await prTips()}`);
   const checks: [string[], string][] = [

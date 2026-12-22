@@ -205,6 +205,9 @@ function secretValues(cfg: Config, wt?: string) {
   return [...new Set([...now, ...((wt && launchValues.get(wt)) || [])])];
 }
 
+// The workspace and base clones may sit outside the home directory under a path that names the user or host.
+const noteDirs = (cfg: Config, io: Io): [string, string][] => [[io.home, "~"], ...Object.values(cfg.repos).map((r): [string, string] => [r.path, `<${r.key} clone>`]), [cfg.workspaceRoot, "<workspaceRoot>"], [cfg.reposRoot, "<reposRoot>"]];
+
 // The launch script's pane history, agent-written as a stall note is, then its exit status.
 function exitNote(dir: string, id: string, values: string[]) {
   try {
@@ -271,7 +274,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), io.home);
+  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io));
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
@@ -347,7 +350,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const exited = said === undefined && composed === undefined ? exitNote(dir, t.id, values) : undefined;
         const launch = composed ?? exited;
         // exitLines took the values out already; a second pass could match inside its `[redacted]`.
-        const note = noteExcerpt(said ?? launch, exited === undefined ? values : [], io.home);
+        const note = noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io));
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));

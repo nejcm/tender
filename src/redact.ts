@@ -145,16 +145,21 @@ export function redactEnv(s: string, values: string[] = []): string {
 }
 
 // A whole path only, so `/home/ann2` and `/app/root` stay. An agent CLI can name a project's folder by its path with dashes, `-home-ann-src`; a one-part home such as `/root` names no user, and `-root` may be an option.
-function tilde(s: string, home: string) {
-  // Longest first: a symlinked home may be a prefix of its target.
-  const dirs = [home, real(home)].map((d) => d.replace(/\/+$/, "")).filter((d) => d.length > 1).sort((a, b) => b.length - a.length);
-  const paths = dirs.map((d) => String.raw`${d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\w-])`);
-  const dashed = dirs.filter((d) => d.lastIndexOf("/") > 0).map((d) => `${d.replace(/[^a-zA-Z0-9]/g, "-")}(?!\\w)`);
-  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${[...paths, ...dashed].join("|")})`, "g"), "~") : s;
+// One pass, longest first: a dashed name does not show where a directory ends, so a shorter one would match the start of a longer one.
+function hideDirs(s: string, dirs: [dir: string, label: string][]) {
+  const labels = new Map<string, string>();
+  for (const [dir, label] of dirs)
+    for (const d of [dir, real(dir)].map((p) => p.replace(/\/+$/, ""))) {
+      if (d.length < 2 || [...labels.keys()].some((p) => `${d}/`.startsWith(`${p}/`))) continue;
+      labels.set(d, label);
+      if (d.lastIndexOf("/") > 0) labels.set(d.replace(/[^a-zA-Z0-9]/g, "-"), label);
+    }
+  const names = [...labels.keys()].sort((a, b) => b.length - a.length).map((n) => (n[0] === "/" ? String.raw`${n.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\w-])` : String.raw`${n}(?!\w)`));
+  return names.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${names.join("|")})`, "g"), (n) => labels.get(n)!) : s;
 }
 
-/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then `home` as `~`, then cut, so neither an escape code, the `~` nor the cut can split a secret from its name. */
-export const noteExcerpt = (s: string | undefined, values?: string[], home = "") => excerpt(tilde(redactEnv(excerpt(s, Infinity) ?? "", values), home));
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then each of `dirs` as its label (one inside another listed before it keeps that one's), then cut, so neither an escape code, a label nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = []) => excerpt(hideDirs(redactEnv(excerpt(s, Infinity) ?? "", values), dirs));
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 

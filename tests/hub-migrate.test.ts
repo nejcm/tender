@@ -17,7 +17,8 @@ beforeEach(() => {
 });
 
 const read = (path: string) => {
-  const db = new Database(path, { readonly: true });
+  // Not read-only: macOS's SQLite refuses that for a WAL file without its -wal.
+  const db = new Database(path, { readwrite: true, create: false });
   try {
     const all = (sql: string) => db.prepare<Record<string, unknown>, []>(sql).all();
     const tables = all("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").map((t) => t.name as string);
