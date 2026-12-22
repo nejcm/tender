@@ -1,6 +1,7 @@
 tender.json
 node_modules/
 .env
+*.token
 
 .plans/
 docs/improvements.md
