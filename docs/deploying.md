@@ -2,6 +2,65 @@
 
 How to run the [hub](hub-api.md) on an always-on machine so several machines share one queue. Nothing here assumes a provider: any Linux host you can reach privately works, whether it is a VPS, a home server or a VM. Commands named below are tender's; the network and backup tools are examples, not requirements.
 
+## Scaling out
+
+For more agents at once, add workers, not hubs: any number of machines, each taking up to its own [`runner.maxConcurrent`](config.md#runner), and no two ever hold one ticket.
+
+**One hub per tracker.** Two hubs cannot see each other's claims, so both start the same ticket. On GitHub a ticket stays ready after its pickup (the ready label stays, and an assignment to the tender account itself does not count as someone else's), so a second hub takes it whenever it polls. On Linear, Jira, Plane and ClickUp a picked-up ticket leaves Todo, so only two hubs polling before either moves it collide. A runner with no `runner.hub` is [a hub of its own](config.md#local-hub); `tender runner run` logs this at start when it polls a tracker, and `tender runner doctor` prints it.
+
+- **Fixed machines** (servers, VMs, laptops) each join once with a code: [Install](#install).
+- **Pods and autoscaled containers** enroll with one shared secret: [Runner pools](#runner-pools).
+- **One machine today:** [From a local hub to a served one](#from-a-local-hub-to-a-served-one).
+
+What a growing fleet meets first:
+
+- **Claims:** a worker holds at most 8 at once on a served hub, whatever its `maxConcurrent` ([limits](hub-api.md#requests)). For more, add workers.
+- **No fairness between workers:** each pull takes the most urgent, then oldest, task it may, so a worker that asks more often gets more. [Route](#routing-tickets-to-a-runner) tickets or limit tokens to keep work apart.
+- **Pacing:** a repo at its [`maxInReview`](config.md#repos-and-defaults) starts nothing new, and `hub.limits.staggerSeconds` spaces out a planner's children, however many workers are idle.
+- **Tracker reads:** without webhooks the hub polls every 20 seconds. Each poll reads the blockers of at most 5 tasks per tracker, and a ticket waits for that read before a worker may claim it, so a large batch reaches workers over several polls.
+- **Shared budgets:** the hub's tracker account, the one [GitHub App](#github-app-for-cloud-workers) and each [model account](#agent-logins-on-a-headless-host) have rate limits that more workers use up faster.
+
+### From a local hub to a served one
+
+The machine that ran the local hub becomes the hub host, and its store, with every task and claim, becomes the served hub's. Run every machine on the same tender version: a store migrates when a newer version starts on it ([ADR 0010](adr/0010-store-migrations.md)), and the hub refuses a machine on another `major.minor` ([ADR 0011](adr/0011-version-skew.md)).
+
+If another machine's local hub polls any of the same tickets, [stop that one](#another-machine-with-a-local-hub) before anything else. Then, while the local runner still runs:
+
+1. Create the [GitHub App](#github-app-for-cloud-workers) and set `hub.githubApp` in `tender.json`; without it the served hub gives no worker a task for a GitHub repo, whatever its tracker.
+2. Give each open Linear ticket that goes to its repo by project a `repo:owner/name` label or a `repo: owner/name` description line: a served hub [does not route by project](lifecycle.md#which-repo-a-ticket-goes-to).
+
+Next, in one go, from the tender checkout. Sessions keep running meanwhile, but once their leases run out, about 15 minutes after the runner stops (3.5 for a claim still starting), the hub requeues their tasks and another runner may start the same tickets:
+
+3. `systemctl --user stop tender-run` (or end the foreground run).
+4. In `tender.json`, keep the `hub` section and `workspaceRoot` as they are: `hub serve` opens the same store. Add to `runner`: `"hub": "http://127.0.0.1:7420"` (what `hub.listen` serves) and `"token": "file:~/.config/tender/node.token"`.
+5. `bun scripts/service.ts hub`
+6. `bun tender.ts agent new <host> --force`, with the `host` of `tender.json`, then `bun tender.ts join <code>`. `--force` replaces the local hub's own token for this machine; its claims stay, and the warning about limits does not apply, as that token had none.
+7. `bun scripts/service.ts node`, then `scripts/run.sh service`.
+8. `bun tender.ts status` lists this machine as a node and its claims as before.
+
+Then:
+
+- Your name on this hub is `owner`, which the local hub made: `bun tender.ts hub owner-token owner` prints your token, and `hub link owner …` links your login. Any other name adds a second human, and `agent new` then needs `--owner`.
+- Put a [private network or TLS](#network) in front of the hub, and install the hourly [backup](#backups).
+- Add each other machine as in [Install](#install), or a [pool](#runner-pools) for pods; one that has a local hub, as [below](#another-machine-with-a-local-hub).
+
+To serve the hub from another host instead, move the store there with a [backup and restore](#backups) before step 5, never as a copy of the live file.
+
+#### Another machine with a local hub
+
+Its tasks live only in its own store and do not move. How it stops depends on what it polls:
+
+- **Any of the same tickets as the hub host** (the same GitHub repo, or the same Linear team, Jira or Plane project or ClickUp Space): stop it before the cutover, sessions included, since the hubs already collide. `accept.routedOnly` is not enough: its hub would go on polling and writing.
+  1. Note its tickets from `bun tender.ts status`. Take the ready label off each one with an open PR, so no hub starts it again; finish those PRs and tickets by hand.
+  2. `systemctl --user stop tender-run`, then end its sessions, which outlive the runner, with the `tmux kill-session` and `systemctl --user kill` commands of step 1 in [Reset](e2e.md#reset).
+  3. The other tickets start over under the remaining hub: GitHub ones are still ready, any other goes back to Todo by hand. Work not pushed stays in the clones under `workspaceRoot`.
+- **None of them:** it can finish first, before or after the cutover. Set `"accept": {"routedOnly": true}` in its `runner` section and restart `tender-run`, so it takes no new tickets (nor a feedback round, unless the ticket has a `runner:<host>` label). Once its tickets are done, `systemctl --user stop tender-run` and remove `accept`.
+
+Once it is stopped and the served hub runs:
+
+1. On the hub host, add the `hub.sources` and `repos` it lacks to `tender.json`, and those sources' keys to `.env`, then `systemctl --user restart tender-hub`: the hub reads them only at start.
+2. Join the machine as in [Install](#install): its `hub` section goes, its own `repos` stay.
+
 ## Shape
 
 - **One hub host** runs `tender hub serve`: the store (`hub.db`), the API, the lease sweeper, tracker polling, the merge gate and tracker writes. It can also be a worker.

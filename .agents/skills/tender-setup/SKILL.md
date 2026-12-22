@@ -98,4 +98,6 @@ Ask whether the user wants to allowlist any skills for `skill:<name>` ticket lab
 
 With no tracker, `tender.json` needs nothing more: a hub's `sources` default to none, and a runner of a remote hub has no `hub` section to add them to.
 
+If the user has or plans more than one machine on the same tracker, point them at "Scaling out" in `<tender>/docs/deploying.md`: all of them must share one hub, or each starts the same tickets.
+
 Then tell the user to commit `.tender/` (and `.agents/skills/verify-*/`, if written) and push it to the base branch, through a PR if the branch is protected. tender never auto-merges changes to `.tender/**`.

@@ -8,7 +8,7 @@ import { gate } from "../src/hub/gate";
 import { enqueue } from "../src/hub/outbox";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { OPEN_CLAIMS } from "../src/hub/api";
-import { localHub } from "../src/local";
+import { localHub, localHubWarnings } from "../src/local";
 import { LOCAL_HUB } from "../src/node/client";
 import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
@@ -691,6 +691,14 @@ test("a hub-only host's local hub refuses a runner's claim with no GitHub App, a
   expect(await verdicts({ runner: undefined }, "hub-only")).toEqual({ why: ["not_configured"], claim: "not_configured" });
   expect(await verdicts({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }, "hub-app")).toEqual({ why: ["claimable"], claim: "granted" });
   expect(await verdicts({}, "solo")).toEqual({ why: ["claimable"], claim: "granted" });
+});
+
+test("the local-hub warning names every source, and is silent with no sources, on a hub-only host and beside a served hub", () => {
+  const sources = [src(), src({ name: "eng", tracker: "linear", team: "ENG" })];
+  expect(localHubWarnings(config({ hub: { sources } }))).toEqual([expect.stringContaining("the only hub for web (github), eng (linear);")]);
+  expect(localHubWarnings(config({ hub: { sources: [] } }))).toEqual([]);
+  expect(localHubWarnings(config({ hub: { sources }, runner: undefined }))).toEqual([]);
+  expect(localHubWarnings(config({ hub: { sources }, runner: { hub: "http://hub", token: "file:/t" } }))).toEqual([]);
 });
 
 test("localHub defaults attribution from cfg ignoring case and forwards an explicit Policy.attribution to outbox filing", async () => {

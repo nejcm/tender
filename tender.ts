@@ -7,7 +7,7 @@ import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loa
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
-import { localHub, probeSources, runsLocal } from "./src/local";
+import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, revokeTokensOf, type Trust } from "./src/hub/auth";
@@ -859,6 +859,7 @@ async function main(argv: string[]) {
       console.error(`${path}: local hub not shown: ${said(e)}`);
     }
   })();
+  if (cmd === "run") for (const w of localHubWarnings(cfg)) log(w);
   if (hub && !shown) cfg = { ...cfg, node: hub.node };
   const viewer = cfg.node ?? hub?.owner;
   const inProc = shown && !!hub;
@@ -868,6 +869,7 @@ async function main(argv: string[]) {
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
   if (cmd === "doctor") {
     const heard: { judge?: HubJudge } = {};
+    for (const w of localHubWarnings(cfg)) console.log(w);
     return preflight(cfg, io, probeSources, console.log, heard)
       .then(async (ready) => {
         for (const l of pluginLines()) console.log(l);

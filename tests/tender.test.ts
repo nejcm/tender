@@ -481,6 +481,24 @@ test("with tracker sources and no node, a run is local: it holds the store, its 
   expect(t.gh()).not.toContain("issue list");
 }, 30_000);
 
+test("runner doctor and a local run's start each warn once that no second hub may poll its sources", async () => {
+  const t = localCli([src()], "exit 0");
+  const warning = "local hub: this machine is the only hub for web (github); a second machine on the same tracker must join it (runner.hub), or both will work the same tickets";
+  const doctor = t.tender("runner", "doctor");
+  expect((await new Response(doctor.stdout).text()).split(warning)).toHaveLength(2);
+  const run = t.tender("runner", "run");
+  try {
+    for (let i = 0; !existsSync(join(root, NODE_DB)); i++) {
+      if (i > 1000) throw new Error(`no local hub: ${await t.done(run)}`);
+      await Bun.sleep(10);
+    }
+  } finally {
+    run.kill("SIGKILL");
+    await run.exited;
+  }
+  expect((await new Response(run.stdout).text()).split(warning)).toHaveLength(2);
+}, 30_000);
+
 test("with no sources, task, asks and msg work the local hub through the CLI, and a run's start follows its feed into node.db", async () => {
   const t = localCli();
   const out = async (...argv: string[]) => {
