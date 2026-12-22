@@ -15,7 +15,7 @@ import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -303,7 +303,13 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         let pr = await forgeOf(key).findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
-        if (!pr && !parked && !t.round)
+        let held = false;
+        if (!parked && (!pr || t.round) && wins.has(winName(key, t.id)))
+          await step(io, `comments ${t.id}`, async () => {
+            held = true;
+            held = await commentsBeforePr(t.id, dir, () => state(dir, t.id), (after) => worker.comments(key, t.id, after));
+          });
+        if (!pr && !parked && !t.round && !held)
           await step(io, `open pr ${t.id}`, async () => {
             try {
               pr = await openPr(cfg.repos[key]!, w, io, dir, () => worker.fresh(key, t.id));
@@ -316,7 +322,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker, secretNames(cfg)));
         // A feedback round ends when the agent writes pr.md again, after its push.
         const round = !!t.round && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
-        if (pr && !round) {
+        if (pr && !round && !held) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));

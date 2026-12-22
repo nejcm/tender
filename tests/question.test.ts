@@ -10,7 +10,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { ticketInbox } from "../src/node/registry";
 import { RESUME } from "../src/pass";
-import { agentPane, answerFrame, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
+import { agentPane, answerFrame, EARLY_PR_POINTER, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
 import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
@@ -909,6 +909,39 @@ test("message: a `!` comment on an idle session is a plain message, with no Esca
   expect(d.cmds.filter((c) => c.startsWith("sleep"))).toEqual([]);
 });
 
+const prFile = () => join(root, "acme/web/gh-1/.tender/run/pr.md");
+
+test("message: a comment still undelivered when the session writes pr.md goes first; the PR opens only from the file written after it", async () => {
+  const pull = "https://github.com/acme/web/pull/9";
+  const d = deliver({ respond: (a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 9, html_url: pull }) } : undefined) });
+  const opened = () => d.cmds.filter((x) => x.includes("head=agent/gh-1")).length;
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "Name it pocketbook.csv")]);
+  writeFileSync(prFile(), "feat: export\n");
+  d.setState("working");
+  await d.run();
+  expect([opened(), d.keys(), existsSync(prFile())]).toEqual([0, [], true]);
+  d.setState("idle");
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toContain("Name it pocketbook.csv");
+  expect([opened(), d.keys(), existsSync(prFile())]).toEqual([0, pasted(EARLY_PR_POINTER), false]);
+  await d.run();
+  expect(opened()).toBe(0);
+  writeFileSync(prFile(), "feat: export as pocketbook.csv\n");
+  await d.run();
+  expect([opened(), d.calls.at(-1)]).toEqual([1, `review gh-1 PR: ${pull}`]);
+});
+
+test("message: a session whose state shows nothing can be delivered does not hold its PR back", async () => {
+  const d = deliver({ respond: (a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 9, html_url: "https://github.com/acme/web/pull/9" }) } : undefined) });
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "do A")]);
+  writeFileSync(prFile(), "feat: export\n");
+  d.setState("unknown");
+  await d.run();
+  expect(d.calls.at(-1)).toBe("review gh-1 PR: https://github.com/acme/web/pull/9");
+});
+
 test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no read, Escape or inbox write; an idle one still gets its messages", async () => {
   let pr = false;
   const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
@@ -923,6 +956,10 @@ test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no r
   d.setState("idle");
   await d.run();
   expect([d.reads, d.keys(), readFileSync(inbox(), "utf8"), seen()]).toEqual([[0], [], `${MESSAGE_POINTER}\n`, seqOf(d, "m1")]);
+  writeFileSync(prFile(), "fix: the review\n");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt"), c("m2", iso(at + 2000), "op", "and B")]);
+  await d.run();
+  expect([d.calls.filter((x) => x.startsWith("review")).length, readFileSync(inbox(), "utf8"), existsSync(prFile())]).toEqual([0, `${EARLY_PR_POINTER}\n`, false]);
 });
 
 test("message: a comment starting with an image embed, or any `!` on an ended session, interrupts nothing", async () => {

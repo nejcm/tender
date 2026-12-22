@@ -16,6 +16,7 @@ const OWN = /^\s*tender:\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
 export const INTERRUPT_POINTER = "The operator interrupted you with a comment on the ticket: read .tender/run/message.md";
+export const EARLY_PR_POINTER = "The operator commented on the ticket before your PR was opened: read .tender/run/message.md, push what it changes, then write .tender/run/pr.md again";
 export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
 const INTERRUPT_PAUSE_MS = 300;
 
@@ -206,8 +207,18 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
 /** Hub task messages waiting for a session's next prompt, as `<hub-message>` envelopes. */
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
 
+type Comments = (after: number) => Promise<TicketComment[]>;
+const undelivered = async (comments: Comments, cursor: number) => (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!);
+
+/** The session wrote its PR file with operator comments still undelivered, and its state shows they can be delivered. */
+export async function commentsBeforePr(id: string, dir: string, state: () => Promise<State>, comments: Comments) {
+  const file = join(dir, `${id}.steer`);
+  if (!existsSync(file) || !existsSync(join(dir, id, ".tender", "run", "pr.md"))) return false;
+  return !["ended", "unknown"].includes(await state()) && (await undelivered(comments, readSteer(file))).length > 0;
+}
+
 /** Operator comments the hub took in after `<ID>.steer`'s cursor, except those it took as an answer (deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
-export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending, busyOk = true) {
+export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: Comments, hub?: Pending, busyOk = true) {
   const file = join(dir, `${t.id}.steer`);
   const queued = hub?.list() ?? [];
   const steering = existsSync(file);
@@ -218,7 +229,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   if (live === "unknown" && unstarted(agent, await state(true))) return false;
   // A busy session can still take a `!` comment (interrupt) or, with a live inbox waiter, any message, so the comments are read first.
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && (AGENTS[agent].interrupt || AGENTS[agent].inboxWaiter)))) return false;
-  const due = steering ? (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!) : [];
+  const due = steering ? await undelivered(comments, cursor) : [];
   if (!due.length && !queued.length) return false;
   const script = `${join(dir, t.id)}.sh`;
   const key = live !== "idle" && due.some((c) => /^\s*!(?!\[)/.test(c.body)) ? agent && AGENTS[agent].interrupt : undefined;
@@ -231,6 +242,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   if (due.length) put(io, file, JSON.stringify({ seq: due.at(-1)!.seq }));
   if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);
   const wt = join(dir, t.id);
+  const early = due.length > 0 && existsSync(join(wt, ".tender", "run", "pr.md"));
   io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
     if (!io.dry) writeRun(wt, "message.md", due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
@@ -239,7 +251,9 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
       await write(io, ["tmux", "send-keys", "-t", target!, key]);
       await (io.sleep ?? Bun.sleep)(INTERRUPT_PAUSE_MS);
     }
-    await nudge(io, t.id, wt, key ? target! : pane, key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
+    await nudge(io, t.id, wt, key ? target! : pane, early ? EARLY_PR_POINTER : key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
+    // Last: without the line, no one would write the file again.
+    if (early && !io.dry) removeRun(wt, "pr.md");
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }
