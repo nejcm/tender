@@ -21,6 +21,9 @@ scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (
 scripts/run.sh                # preflight (tender runner doctor), then poll in the foreground
 ```
 
+Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
+Reply on the ticket to approve the plan or ask for changes; [First run](docs/setup.md#5-first-run) says whose replies count and how to answer from the terminal.
+
 Details in [docs/setup.md](docs/setup.md).
 
 > [!WARNING]

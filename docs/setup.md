@@ -38,7 +38,7 @@ Idempotent, never overwrites real files. It first checks for the tools, the `gh`
 
 **None:** the default. With no sources, add work with `bun tender.ts task new <owner/repo> <title>` and `tender runner run` works it on a [local hub](config.md#local-hub); skip to [Config](#4-config).
 
-**GitHub:** create the labels `agent`, `in-progress`, `in-review`, `ready-to-merge`, `needs-human` and `tender` in each repo (`scripts/setup.sh` creates them for the repos you pass it); tender acts as the hub host's `gh` login. See [GitHub](trackers/github.md).
+**GitHub:** create the labels `agent`, `in-progress`, `in-review`, `ready-to-merge`, `needs-human` and `tender`, and the [task type](config.md#profile) labels `type:planned`, `type:bug` and `type:docs`, in each repo (`scripts/setup.sh --github` creates them for the repos you pass it, and leaves a type label that already exists as it is); tender acts as the hub host's `gh` login. See [GitHub](trackers/github.md).
 
 **Linear:** make a dedicated tender user, put its personal API key in `.env` as `LINEAR_API_KEY` (gitignored, loaded by Bun from the working directory; `scripts/setup.sh` writes it from `.env.example` with the key commented out), create the ungrouped labels `agent` and `needs-human` in the team or workspace, and make sure the team has `Todo`, `In Progress`, `In Review` and `Done` states (or set your names in the config). See [Linear](trackers/linear.md).
 
@@ -72,6 +72,9 @@ scripts/run.sh
 ```
 
 With `--github` or `--linear`, the local hub turns each labeled issue into a hub task, and `run` works it the same way (see [Local hub](config.md#local-hub)).
+
+Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
+Reply on the ticket from an account in the repo's `feedbackAuthors` (or one [`hub link`](config.md#cli) maps to you; Jira, Plane and ClickUp count only those), or run `bun tender.ts asks` and then `bun tender.ts asks answer <id> "<answer>"`: ask for changes or ask a question to get the plan again; any other reply approves it.
 
 ```bash
 tmux attach -t tender
