@@ -69,7 +69,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
   const git = cloneGit(io, r, wt, tenderDir, secrets, ["-c", "status.showUntrackedFiles=all"]);
   // Pushed means reachable from the real remote (its HEAD, the branch, the PR head) or the base's refs, never the clone's own refs/remotes.
-  const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "");
+  const pr = forgeOf(r.key).numberOf(existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8").trim() : "");
   const prHead = pr && forgeOf(r.key).headRef(pr);
   const branch = await baseBranch(io, r);
   const advertised = await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
@@ -90,18 +90,22 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const commits = (out: string) => out.trim().split("\n").length;
   const prTips = async () => (prHead && remote.has(prHead) ? ` (PR #${pr}: head ${remote.get(prHead)!.slice(0, 7)}, clone tip ${(await git("rev-parse", "HEAD")).trim().slice(0, 7)})` : "");
   const unpushed = (gone: string[] = []) => ["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...gone, ...unverified, "--glob=refs/remotes/*", "--"];
+  const keepIf = (out: string, why: string) => {
+    if (out.trim()) throw new KeptClone(wt, why);
+  };
+  keepIf(await git("status", "--porcelain", "--ignore-submodules=none"), "uncommitted or untracked changes");
+  let ahead = await git(...unpushed());
   // A rebase force-pushed elsewhere leaves the clone on the PR's old head: GitHub's own record that it had that head is the proof, never the clone's reflog.
-  const replaced = pr && (await git(...unpushed())).trim() ? (await forgeOf(r.key).replacedHeads(io, r.key, pr).catch(() => [])).filter((h) => SHA.test(h)) : [];
-  const checks: [string[], (out: string) => string | Promise<string>][] = [
-    [["status", "--porcelain", "--ignore-submodules=none"], () => "uncommitted or untracked changes"],
-    [unpushed(replaced), async (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch${await prTips()}`],
-    [["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], () => "local tags, stash, notes or replace refs"],
-    [["refs", "verify"], () => "refs that fail git refs verify"],
-  ];
-  for (const [c, why] of checks) {
-    const out = await git(...c);
-    if (out.trim()) throw new KeptClone(wt, await why(out));
+  if (pr && ahead.trim()) {
+    const replaced = (await forgeOf(r.key).replacedHeads(io, r.key, pr).catch(() => [])).filter((h) => SHA.test(h));
+    if (replaced.length) ahead = await git(...unpushed(replaced));
   }
+  if (ahead.trim()) keepIf(ahead, `${commits(ahead)} local commit${commits(ahead) === 1 ? "" : "s"} not on any remote branch${await prTips()}`);
+  const checks: [string[], string][] = [
+    [["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], "local tags, stash, notes or replace refs"],
+    [["refs", "verify"], "refs that fail git refs verify"],
+  ];
+  for (const [c, why] of checks) keepIf(await git(...c), why);
   // Last before rm, so a repo created during the git checks is still seen.
   let nested: string | undefined;
   try {

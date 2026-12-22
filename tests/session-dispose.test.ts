@@ -162,7 +162,7 @@ test("removes a clone whose commits a person built on before the PR merged and i
 test("removes a clone whose commits a rebase force-pushed off a merged PR, as GitHub records them; keeps one with work beyond them, with an unmerged PR or a failed lookup, or whose own reflog alone says pushed", async () => {
   const pushedOff = (state: string, ...oids: (string | null)[]) => ({ out: JSON.stringify({ state, timelineItems: { nodes: oids.map((oid) => ({ beforeCommit: oid && { oid } })) } }) });
   const answers: Record<string, { code?: number; out?: string }> = {};
-  const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5], undefined, (x) => answers[x.find((a) => a.startsWith("p="))!]!);
+  const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5, 6], undefined, (x) => answers[x.find((a) => a.startsWith("p="))!]!);
   const tips = wts.map((wt, i) => {
     const branch = `refs/heads/agent/gh-${i + 1}`;
     git(wt, "commit", "-q", "--allow-empty", "-m", `session ${i + 1}`);
@@ -172,7 +172,7 @@ test("removes a clone whose commits a rebase force-pushed off a merged PR, as Gi
     return sh("git", "-C", wt, "rev-parse", "HEAD").stdout.toString().trim();
   });
   git(wts[1]!, "commit", "-q", "--allow-empty", "-m", "never pushed");
-  Object.assign(answers, { "p=1": pushedOff("MERGED", null, "f".repeat(40), tips[0]!), "p=2": pushedOff("MERGED", tips[1]!), "p=3": pushedOff("CLOSED", tips[2]!), "p=4": { code: 1 }, "p=5": pushedOff("MERGED") });
+  Object.assign(answers, { "p=1": pushedOff("MERGED", null, "f".repeat(40), tips[0]!), "p=2": pushedOff("MERGED", tips[1]!), "p=3": pushedOff("CLOSED", tips[2]!), "p=4": { code: 1 }, "p=5": pushedOff("MERGED"), "p=6": pushedOff("MERGED", "--all") });
   expect(await outcomes()).toEqual(["removed", ...wts.slice(1).map(unpushed)]);
 });
 

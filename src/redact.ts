@@ -146,9 +146,10 @@ export function redactEnv(s: string, values: string[] = []): string {
 
 // A whole path only, so `/home/ann2` and `/app/root` stay. An agent CLI can name a project's folder by its path with dashes, `-home-ann-src`; a one-part home such as `/root` names no user, and `-root` may be an option.
 function tilde(s: string, home: string) {
-  const dirs = [home, real(home)].filter((d) => d.length > 1);
+  // Longest first: a symlinked home may be a prefix of its target.
+  const dirs = [home, real(home)].map((d) => d.replace(/\/+$/, "")).filter((d) => d.length > 1).sort((a, b) => b.length - a.length);
   const paths = dirs.map((d) => String.raw`${d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\w-])`);
-  const dashed = dirs.filter((d) => d.lastIndexOf("/") > 0).map((d) => `${d.replace(/[^a-zA-Z0-9]/g, "-")}(?![a-zA-Z0-9])`);
+  const dashed = dirs.filter((d) => d.lastIndexOf("/") > 0).map((d) => `${d.replace(/[^a-zA-Z0-9]/g, "-")}(?!\\w)`);
   return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${[...paths, ...dashed].join("|")})`, "g"), "~") : s;
 }
 

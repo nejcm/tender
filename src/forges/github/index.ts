@@ -141,7 +141,7 @@ async function replacedHeads(io: Io, repo: string, n: string): Promise<string[]>
   const query = "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){state timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{...on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}";
   const pr = JSON.parse(await read(io, ["gh", "api", "graphql", "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-F", `p=${n}`, "--jq", ".data.repository.pullRequest"]));
   // GitHub gives no commit for a head it has since deleted.
-  return pr?.state === "MERGED" ? pr.timelineItems.nodes.flatMap((e: any) => e.beforeCommit?.oid ?? []) : [];
+  return pr?.state === "MERGED" ? pr.timelineItems.nodes.flatMap((e: any) => e?.beforeCommit?.oid ?? []) : [];
 }
 
 // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge).

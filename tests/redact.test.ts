@@ -658,3 +658,14 @@ test("noteExcerpt: the home directory, by either name of a linked one, becomes ~
     rmSync(dir, { recursive: true });
   }
 });
+
+test("noteExcerpt's home: a symlink that prefixes its target, a trailing slash, and an underscore after the dashed form", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "home-")));
+  mkdirSync(join(dir, "ann-corp"));
+  symlinkSync(join(dir, "ann-corp"), join(dir, "ann"));
+  const dashed = join(dir, "ann-corp").replace(/[^a-zA-Z0-9]/g, "-");
+  expect(noteExcerpt(`x ${dashed}-src`, [], join(dir, "ann"))).toBe("x ~-src");
+  expect(noteExcerpt("x -home-ann-src -home-ann_backup", [], "/home/ann/")).toBe("x ~-src -home-ann_backup");
+  expect(noteExcerpt("find -root--foo", [], "/root/")).toBe("find -root--foo");
+  rmSync(dir, { recursive: true, force: true });
+});
