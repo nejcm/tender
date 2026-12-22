@@ -1,13 +1,13 @@
 # ADR 0009: one binary, one config, enforced layering
 
-tender is one repo and one binary with role subcommands, configured by one `tender.json` whose role sections are strict. `tests/boundary.test.ts` enforces which modules each role may import. Stores have no migrations: a schema change bumps the store's version, and an old store must be deleted.
+tender is one repo and one binary with role subcommands, configured by one `tender.json` whose role sections are strict. `tests/boundary.test.ts` enforces which modules each role may import. `node.db` has no migrations: a schema change bumps its version, and an old file must be deleted. The tender store migrates; see [ADR 0010](0010-store-migrations.md).
 
 ## Why
 
 - Separate repos would have to version the shared types, store and protocol, which buys nothing while tender is in alpha.
 - One file keeps solo use, where hub and runner run together, to one config, and a key a role does not read is an error that names it instead of being silently ignored.
 - The role split erodes without a check.
-- While nobody runs a hub, rebuilding a store is cheaper than migration code.
+- `node.db` is one machine's own state, never the only copy of a task, so deleting it is cheaper than migration code.
 
 ## Options considered
 

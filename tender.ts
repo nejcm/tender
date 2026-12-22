@@ -12,7 +12,7 @@ import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
-import { backup, restore } from "./src/hub/backup";
+import { backup, migratesFrom, migrateStore, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
@@ -209,6 +209,31 @@ export const hubStore = (file: string) => ({
 
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
+
+const adminHeld = (store: string) => `a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${store}.admin.lock; let it finish first`;
+
+function migrateAtStart(store: string, holdsStore: boolean) {
+  const held: number[] = [];
+  const take = (lock: string) => {
+    const fd = lockFd(lock);
+    if (fd !== undefined) held.push(fd);
+    return fd !== undefined;
+  };
+  try {
+    if (!existsSync(store)) return;
+    // A runner with a hub URL does not hold the store; a hub serve on this host, perhaps of the older version, may be using it.
+    if (!holdsStore && !take(`${store}.lock`)) return;
+    if (migratesFrom(store) === undefined) return;
+    if (!take(`${store}.admin.lock`)) throw new Error(adminHeld(store));
+    const done = migrateStore(store);
+    if (done) console.error(`${store} migrated from schema ${done.from} to ${done.to}; the store as it was is ${done.backup}`);
+  } catch (e) {
+    console.error(`store not migrated: ${(e as Error).message}`);
+    process.exit(1);
+  } finally {
+    for (const fd of held) closeSync(fd);
+  }
+}
 
 // Some trackers cap a label at 50 characters.
 const routeHint = (name: string) => `; route tickets here with runner:${name}${`runner:${name}`.length > 50 ? ` (warning: that label is over 50 characters, more than some trackers allow)` : ""}`;
@@ -607,6 +632,7 @@ async function main(argv: string[]) {
       console.error(`another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
       process.exit(1);
     }
+    migrateAtStart(hubDb, true);
     const db = openHubDb(hubDb);
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
     let ws: Watch[];
@@ -632,7 +658,7 @@ async function main(argv: string[]) {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.lock`)) throw new Error(`hub serve or a local tender runner run holds ${hubDb}.lock; stop it first`);
-      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(`a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${hubDb}.admin.lock; let it finish first`);
+      if (!holdLock(`${hubDb}.admin.lock`)) throw new Error(adminHeld(hubDb));
       for (const [what, lock] of [["runner run", ".lock"], ["prs", ".prs.lock"], ["runner open or runner resume", ".pass.lock"]]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
@@ -787,6 +813,7 @@ async function main(argv: string[]) {
     console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to its URL and runner.token, then tender join, to work its tasks`);
     process.exit(1);
   }
+  if (cmd === "run") migrateAtStart(hubDb, local);
   const restoring = () => {
     console.error(`hub restore is replacing ${hubDb}; run this again after it`);
     process.exit(1);

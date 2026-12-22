@@ -24,7 +24,7 @@ test("a new db is created at the current schema in WAL mode, and one at another 
   expect(version(again)).toBe(SCHEMA.version);
   again.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
   again.close();
-  expect(() => openDb(file())).toThrow(`${file()} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema ${SCHEMA.version + 1}); delete it`);
+  expect(() => openDb(file())).toThrow(`${file()} is not a tender store of this tender version (application_id ${SCHEMA.id}, schema ${SCHEMA.version + 1}), newer than this tender's schema ${SCHEMA.version}; use a tender version that reads schema ${SCHEMA.version + 1}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file()}.v${SCHEMA.version}.bak`);
   rmSync(file());
   const foreign = new Database(file());
   foreign.run("CREATE TABLE events (x)");
@@ -55,6 +55,15 @@ test("a node store at schema 1, from before its kept lease deadline, is refused"
   db.run("PRAGMA user_version = 1");
   db.close();
   expect(() => openNodeDb(node)).toThrow("(application_id 1953394532, schema 1); delete it");
+});
+
+test("a node store of a newer schema is refused with the delete hint, as it has no migrations or backup", () => {
+  const node = join(root, NODE_DB);
+  const db = openNodeDb(node);
+  const newer = version(db) + 1;
+  db.run(`PRAGMA user_version = ${newer}`);
+  db.close();
+  expect(() => openNodeDb(node)).toThrow(`(application_id 1953394532, schema ${newer}); delete it`);
 });
 
 test("a hub store and a node store refuse to open as each other", () => {

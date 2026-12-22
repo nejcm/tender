@@ -74,30 +74,46 @@ const BUSY_MS = 250;
 export const HUB_BUSY_MS = 5000;
 
 const DELETE_HINT = "; delete it and its -wal and -shm to start fresh";
+const MIGRATE_HINT = "; start tender hub serve or tender runner run of this version: it backs the store up and migrates it";
 
 // One statement, so one snapshot: a store another process creates meanwhile is seen empty or whole. `temp.` keeps a same-named table from answering.
 const header = (db: Database) =>
   db.query<{ id: number; version: number; tables: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version, EXISTS (SELECT 1 FROM sqlite_master) AS tables").get()!;
 
 const notOurs = (file: string, schema: Schema, id: number, version: number, hint: string) => new Error(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
+const newerThan = (schema: Schema, version: number) => `newer than this tender's schema ${schema.version}; use a tender version that reads schema ${version}`;
+
+const behind = (schema: Schema, id: number, version: number) => id === schema.id && version >= (schema.floor ?? schema.version) && version < schema.version;
+
+/** The schema `upgrade` would bring a tender store up from; undefined when it is current, empty or a file `upgrade` refuses. */
+export function upgradesFrom(db: Database) {
+  const { id, version } = header(db);
+  return behind(SCHEMA, id, version) ? version : undefined;
+}
 
 /** Whether `db` is a `schema` store at its version; false for a still-empty file, and throws for any other. */
 export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file", hint = "") {
   const { id, version, tables } = header(db);
   if (id === schema.id && version === schema.version) return true;
   if (id === 0 && version === 0 && !tables) return false;
+  if (behind(schema, id, version)) throw notOurs(file, schema, id, version, MIGRATE_HINT);
+  if (schema.floor !== undefined && id === schema.id && version > schema.version) throw notOurs(file, schema, id, version, `, ${newerThan(schema, version)}, or put back its backup from before the upgrade, if there is one: tender hub restore ${file}.v${schema.version}.bak`);
   throw notOurs(file, schema, id, version, hint);
 }
 
 /** Inside the caller's transaction, brings a `schema` store at `floor` or later to its version and returns the version it was at; throws for any other file. */
-export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file") {
+export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file", hint = DELETE_HINT) {
   if (!db.inTransaction) throw new Error(`${file} upgraded outside a transaction`);
   const { id, version } = header(db);
   const { floor = schema.version, migrations = [] } = schema;
-  if (id !== schema.id || version < floor) throw notOurs(file, schema, id, version, DELETE_HINT);
-  if (version > schema.version) throw new Error(`${file} is a ${schema.name} at schema ${version}, newer than this tender's schema ${schema.version}; use a tender version that reads schema ${version}`);
+  if (id !== schema.id || version < floor) throw notOurs(file, schema, id, version, hint);
+  if (version > schema.version) throw new Error(`${file} is a ${schema.name} at schema ${version}, ${newerThan(schema, version)}`);
   migrations.slice(version - floor).forEach((migrate, i) => {
-    migrate(db);
+    try {
+      migrate(db);
+    } catch (e) {
+      throw new Error(`${file}: ${(e as Error).message}`);
+    }
     db.run(`PRAGMA user_version = ${version + i + 1}`);
   });
   return version;
