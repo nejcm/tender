@@ -278,6 +278,10 @@ const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0 AND json_extract(
 export const heldFindings = (db: Database, at: number) =>
   db.query<{ id: number; task_id: number; adapter_id: string; payload: string; repo: string }, [number]>(`SELECT id, task_id, adapter_id, payload, (SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = outbox.task_id) AS repo FROM outbox WHERE ${HELD} AND next_try_at > ? ORDER BY id`).all(at);
 
+/** Whether `repo` has a finding to file that its tracker does not show yet: due, decided or retried, not held for triage at `at`. */
+export const filing = (db: Database, at: number, repo: string) =>
+  db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ? AND o.op = 'file' AND o.done_at IS NULL AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?)`).get(repo, at) !== null;
+
 /** Makes the held findings `ids` due at `at`, in the caller's transaction, to be filed as new. */
 export const release = (db: Database, at: number, ids: number[]) => {
   for (const id of ids) db.run(`UPDATE outbox SET next_try_at = ?1 WHERE id = ?2 AND ${HELD} AND next_try_at > ?1`, [at, id]);
