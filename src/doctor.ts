@@ -8,7 +8,7 @@ import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, 
 import { covers, netProfile, tmpHome } from "./agents/agent";
 import { hubStatus, tokenDue } from "./ui/hub";
 import { hasOwnerToken } from "./node/cli";
-import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts, sessionShim, shimGrants } from "./session/launcher";
+import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, PTY_BOX, PTY_GRANTS, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts, sessionShim, shimGrants } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
@@ -423,10 +423,13 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...(bun ? [shimCheck(join(tmp, "bin", "tender"))] : []), ...hostChecks(hosts)];
         const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants, ...(bun ? shimGrants(bun, tenderDir) : [])];
         refuseLoginGrants(io.home, grants, cfg);
-        const res = await io.run([...nonoRun(path, tenderDir, grants), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120 + 10 * cs.length, { env });
+        const runsIsolated = isolationReason(agent, agentClis);
+        const pty = runsIsolated !== undefined && (await io.run([...PTY_BOX, "true"], wt, 10)).code === 0;
+        const res = await io.run([...(pty ? PTY_BOX : []), ...nonoRun(path, tenderDir, [...grants, ...(pty ? PTY_GRANTS : [])]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120 + 10 * cs.length, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}${own.length ? `, hosts of ${own.join(", ")}` : ""}):`);
         for (const v of vs) say([`  ${v.status}  ${v.probe}`, ...v.failed, ...v.skipped].join("\n        "));
+        if (runsIsolated && !pty) say(`  WARN  no pty namespace (\`unshare\` with a devpts mount failed), so ${runsIsolated} cannot run shell commands in these sessions`);
         // Each probe captures its own stderr, so this is nono's error or startsCheck's line (stand-in env, the profile's allowlist).
         const err = res.err.trim().split("\n");
         if (res.code !== 0) say(`  nono exited ${res.code}: ${err.findLast((l) => l.includes(STARTS_FAILED)) ?? err.at(-1)}`);

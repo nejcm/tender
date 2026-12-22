@@ -81,6 +81,11 @@ export function isolationReason(agent: AgentName, clis: string[]) {
   return helper && `its agentClis helper ${helper}`;
 }
 
+/** Runs a command with a pty namespace of its own: the CLI of an `isolate` agent runs every shell command on a pty, and the host's `/dev/pts` would show a session your other terminals. */
+export const PTY_BOX = ["unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "bash", "-c", 'mount -t devpts -o newinstance,ptmxmode=0666,mode=620 devpts /dev/pts && mount --bind /dev/pts/ptmx /dev/ptmx && exec setpriv --inh-caps=-all --ambient-caps=-all "$@"', "tender-pty"];
+/** Only ever inside `PTY_BOX`. */
+export const PTY_GRANTS: [string, string][] = [["--allow", "/dev/pts"], ["--allow-file", "/dev/ptmx"]];
+
 const realPath = (p: string): string => {
   try {
     return realpathSync(p);
@@ -242,12 +247,16 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
   const hubGrants: [string, string][] = hub ? [...shimGrants(bun, tenderDir), ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
   const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...exeGrant, ...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
+  const ownPty = nono && !!isolationReason(l.agent, l.agentClis);
+  // Both or neither, so a host that cannot make the namespace never grants its own terminals.
+  const pty = ownPty ? `pty=(${PTY_BOX.map(quote).join(" ")}) ptys=(${PTY_GRANTS.flat().map(quote).join(" ")})\n"\${pty[@]}" true 2>/dev/null || pty=() ptys=()\n` : "";
+  const boxed = ownPty ? ['"${pty[@]}"', ...wrap.slice(0, -1), '"${ptys[@]}"', "--"] : wrap;
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, { ...l, clone: wt, source: auth?.source });
   // A private XDG cache by default: the host's ~/.cache stays out of the sandbox unless a repo's agentClis grants a dir in it.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
@@ -267,7 +276,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt)}; exit $s`), "tender-session"];
-  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}exec ${[...scope, ...exitWriter, ...wrap, ...shim, ...command].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
 }
 
 /** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */

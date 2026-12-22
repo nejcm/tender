@@ -234,7 +234,8 @@ test("doctor: the same network mode with and without an inherited agy helper nee
   const cfg = config({ defaults: { sandbox: "nono", agentClis: ["agy"] }, repos: ["acme/web", { name: "acme/api", agentClis: [] }] });
   const profiles: boolean[] = [];
   const { io } = fakeIo((a) => {
-    if (a[0] !== "nono") return;
+    if (!a.includes("nono")) return;
+    a = a.slice(a.indexOf("nono"));
     profiles.push(!!JSON.parse(readFileSync(a[4]!, "utf8")).linux.isolate);
     const dir = join(root, scratch()[0]!, "wt.tmpdir");
     return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, dir)].join("\t")).join("\n") };
@@ -672,8 +673,12 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   const key = fakeApiKey("antigravity");
   const runs: string[][] = [];
   const profiles: any[] = [];
+  let boxed = true;
   const { io } = fakeIo((a) => {
-    if (a[0] !== "nono") return;
+    if (a[0] === "unshare" && a.at(-1) === "true") return { code: boxed ? 0 : 1 };
+    if (a.includes("nono")) expect([a[0], a.includes("/dev/pts")]).toEqual(boxed ? ["unshare", true] : ["nono", false]);
+    else return;
+    a = a.slice(a.indexOf("nono"));
     runs.push(a);
     profiles.push(JSON.parse(readFileSync(a[4]!, "utf8")));
     return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir"))].join("\t")).join("\n") };
@@ -691,6 +696,11 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   expect(lines).toContain("tender-antigravity (network curated, isolated):");
   expect(lines.some((l) => l.startsWith("  PASS  reads of the Antigravity API-key file and login store are denied"))).toBe(true);
   expect(lines).toContain("  PASS  Antigravity reaches generativelanguage.googleapis.com");
+  const noPty = (l: string) => l.startsWith("  WARN  no pty namespace");
+  expect(lines.some(noPty)).toBe(false);
+  boxed = false;
+  expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(lines.some(noPty)).toBe(true);
 });
 
 test("doctor probes the Antigravity login store and its token file for read denial in every agent's sandbox, and reaches the Google login hosts only in Antigravity's on the login source", () => {

@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { AGENT_NAMES, AGENTS, agentSecrets, authTodos, optedIn } from "../src/agents";
+import { type AgentName, AGENT_NAMES, AGENTS, agentSecrets, authTodos, optedIn } from "../src/agents";
 import { writeAuthFiles } from "../src/agents/agent";
 import { antigravityHome } from "../src/agents/antigravity";
 import { parseRepoConfig, type Entry } from "../src/config/repo-config";
@@ -11,7 +11,7 @@ import { SPECS } from "../src/intake-protocol";
 import { serviceJob } from "../src/service";
 import { agentLogins } from "../src/ui/status";
 import { runJudge } from "../src/session/intake";
-import { dropLogins, isolated, launcher, nonoAuthProfile, refuseLoginGrants, resume, scopeUnit, start } from "../src/session/launcher";
+import { dropLogins, isolated, launcher, nonoAuthProfile, PTY_BOX, refuseLoginGrants, resume, scopeUnit, start } from "../src/session/launcher";
 import { TENDER_DIR } from "../src/util";
 import { config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
@@ -126,6 +126,25 @@ test("a nono launcher runs env HOME=<sidecar> agy inside the sandbox, after the 
   expect(s.indexOf(env)).toBeLessThan(s.indexOf("nono run "));
   expect(s.slice(0, s.indexOf("nono run "))).not.toMatch(/(^|\s)HOME=/);
   expect(s).toContain("unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\n");
+});
+
+test("an isolated session gets a pty namespace and the grants for it together, or neither", () => {
+  const c = config();
+  const script = (o: { agent: AgentName; agentClis?: string[]; sandbox?: "nono" | "none" }) => launcher({ ...web(c), ...o }, "/ws/a", "/p", scopeUnit(c, "acme/web", "a"), "/tender", "/b/bun");
+  expect(script({ agent: "claude" })).not.toContain("/dev/pts");
+  expect(script({ agent: "antigravity", sandbox: "none" })).not.toContain("/dev/pts");
+  expect(script({ agent: "claude", agentClis: ["agy"] })).toContain("/dev/pts");
+  const s = script({ agent: "antigravity" });
+  expect(s).toMatch(/ tender-session "\$\{pty\[@\]\}" nono run .* "\$\{ptys\[@\]\}" -- env HOME=/);
+  const setup = s.slice(s.indexOf("\npty=("), s.indexOf("\nexec "));
+  const run = (unshare: string) => Bun.spawnSync(["bash", "-c", `unshare() { ${unshare}; }${setup}\necho "\${#pty[@]} \${ptys[*]}"`]).stdout.toString();
+  expect(run("true")).toBe(`${PTY_BOX.length} --allow /dev/pts --allow-file /dev/ptmx\n`);
+  expect(run("false")).toBe("0 \n");
+});
+
+test.skipIf(Bun.spawnSync(["bash", "-c", '"$@"', "_", ...PTY_BOX, "true"]).exitCode !== 0 || !Bun.which("script"))("the pty namespace opens ptys, shows none of the host's and leaves no capability", () => {
+  const r = Bun.spawnSync([...PTY_BOX, "script", "-qc", "tty; ls -x /dev/pts; grep CapEff /proc/self/status", "/dev/null"], { stdin: "ignore" });
+  expect(r.stdout.toString().split(/\s+/).filter(Boolean)).toEqual(["/dev/pts/0", "0", "ptmx", "CapEff:", "0000000000000000"]);
 });
 
 test("seed makes a fresh private .gemini when the session runs agy or is sandboxed, and only logs under dry run", () => {
