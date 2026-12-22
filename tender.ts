@@ -847,7 +847,7 @@ async function main(argv: string[]) {
   };
   if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
   const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
-  const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio, !shown) });
+  const start = () => localHub(cfg, log, hio, { node: !shown, view: shown, ...hubPolicy(cfg, hio, !shown) });
   // status and watch still show the worktrees when the local hub cannot open.
   const hub = !local ? undefined : !shown ? opened(path, start) : (() => {
     let admin: number | undefined;

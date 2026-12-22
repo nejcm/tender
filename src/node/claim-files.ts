@@ -43,8 +43,8 @@ export function claimFiles(
     const now = row(r.repo, r.ticket);
     return now?.state !== r.state || now.attempt_id !== r.attempt_id;
   };
-  // A hub with no App leaves the session on the host's gh login; a refusal empties the file, so nono's capture fails instead.
-  const mint = async (r: Row, revived = false): Promise<string | undefined> => {
+  // A hub with no App starts a session on the host's gh login, but never moves a running one onto it; a refusal empties the file, so nono's capture fails instead.
+  const mint = async (r: Row, start = true, revived = false): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
     try {
       const got = await post(at(r, "github-token"), hold(r));
@@ -55,9 +55,12 @@ export function claimFiles(
     } catch (e) {
       if (gone(r)) return;
       expiry.delete(k);
-      if ((e as { code?: string }).code === "not_configured") return void rmSync(appFile(r), { force: true });
+      if ((e as { code?: string }).code === "not_configured") {
+        if (!start) throw new Error("the hub has no GitHub App any more, so this session's pushes fail once its token expires");
+        return void rmSync(appFile(r), { force: true });
+      }
       if (!refused(e)) throw e;
-      if (!revived && (await revive(r))) return mint(r, true);
+      if (!revived && (await revive(r))) return mint(r, start, true);
       save(appFile(r), "");
       throw e;
     }
@@ -133,7 +136,7 @@ export function claimFiles(
     const r = row(repo, ticket);
     if (r?.state !== "held" || due(r)) throw new Error(`${repo}/${ticket}: no live claim of this node to push with`);
     if (!minted(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
-    await mint(r).catch((e) => io.log(`github token ${r.task}: not refreshed: ${(e as Error).message}`));
+    await mint(r, false).catch((e) => once(io, `github token ${r.task}: not refreshed: ${(e as Error).message}`));
   };
   return { appFile, expiry, fresh, logins, mint, minted, seat, unlogin, unloginLater, unmint, unseat };
 }

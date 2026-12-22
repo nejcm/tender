@@ -17,6 +17,7 @@ import type { Config, Io, Session } from "./types";
 import { save } from "./util";
 
 const OWNER = "owner";
+const VIEW = { repos: ["*"], actions: ["status:read", "presence:read", "tasks:read"] };
 
 /** Doctor's tracker check: each source's tracker read as the hub's first poll reads it. */
 export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) {
@@ -78,8 +79,8 @@ type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hu
 
 const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
-/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
-export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app, attribution }: Policy & { node?: boolean; now?: () => number } = {}) {
+/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. On a hub-only host with several owners it mints no owner token: it throws, or with `view` (`status`, `watch`) uses a read-only one. */
+export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, view = false, now = Date.now, areasOf, pace, app, attribution }: Policy & { node?: boolean; view?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
   const tio: Io = { ...io, event: (...a) => event(...a) };
   const ws = watches(cfg, tio, projectMap(cfg, tio));
@@ -89,7 +90,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   mkdirSync(dirname(hubFile(cfg)), { recursive: true });
   const db = openHubDb(hubFile(cfg));
   event = hubEvents(db, cfg.host, log);
-  const owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token"), local: true as const };
+  let owner = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "owner.token"), local: true as const };
   const self = { hub: LOCAL_HUB, tokenFile: join(cfg.workspaceRoot, "node.token"), local: true as const };
   const holder = (token: string | undefined) => {
     try {
@@ -98,23 +99,36 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
       return undefined;
     }
   };
-  const kept = (file: string, mint: () => { token: string; agentId?: number }) => {
+  const live = (file: string) => {
     let token: string | undefined;
     try {
       token = readFileSync(file, "utf8").trim();
     } catch {}
     const agentId = holder(token);
-    if (agentId !== undefined) return { token: token!, agentId };
+    return agentId === undefined ? undefined : { token: token!, agentId };
+  };
+  const kept = (file: string, mint: () => { token: string; agentId?: number }) => {
+    const found = live(file);
+    if (found) return found;
     const minted = mint();
     save(file, `${minted.token}\n`);
     return minted;
   };
-  // On a `hub serve` host the store already has its human; a second one makes `agent new` ask for --owner.
-  const human = () => db.query<{ name: string }, [string]>("SELECT name FROM identities WHERE kind = 'human' ORDER BY name = ? DESC, id LIMIT 1").get(OWNER)?.name ?? OWNER;
+  // The human who owns this host's agent, whose name no other owner's agent may take, else the first; a second human would make `agent new` ask for --owner.
+  const human = () => db.query<{ name: string }, [string]>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id = (SELECT owner_id FROM identities WHERE kind = 'agent' AND pool_id IS NULL AND lower(name) = lower(?)) DESC, id LIMIT 1").get(cfg.host)?.name ?? OWNER;
+  const ownerless = () => {
+    const names = db.query<{ name: string }, []>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id").all().map((h) => h.name);
+    if (cfg.runner || names.length < 2) return false;
+    if (!view) throw new Error(`this hub has several owners (${names.join(", ")}), so a command here cannot tell which one you are: use a tender.json whose dev.hub names this hub and dev.token holds your token from \`tender hub owner-token <name>\``);
+    return true;
+  };
   const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, human(), { force: true }));
   let nodeHeld: { token: string; agentId?: number } | undefined;
   try {
-    kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), human()) }));
+    if (!live(owner.tokenFile) && ownerless()) {
+      owner = { ...owner, tokenFile: join(cfg.workspaceRoot, "view.token") };
+      kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), human(), VIEW) }));
+    } else kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), human()) }));
     nodeHeld = node ? kept(self.tokenFile, mintNode) : undefined;
   } catch (e) {
     db.close();

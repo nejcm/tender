@@ -13,7 +13,7 @@ A runner joins with a pool enrollment secret and swaps it for its own revocable 
 
 ## Options considered
 
-- **One shared push login on pods.** A runner with a lapsed lease could still push.
+- **The host's own push login as the only way.** A session whose runner's lease lapsed could still push until it is stopped, so the App stays the choice for pods; the login is what a hub without one uses.
 - **Sessions calling the hub with the runner's token.** A session could act as its runner.
 - **A longer idle limit for laptops only.** A worker off for over a day would still need a human.
 - **90 days in all.** Cuts off a thief sooner, for about four re-joins per machine per year.

@@ -117,7 +117,7 @@ Spend cap for agent runs: ____
 | Tracker: Jira | Untested unless a test account exists | Pickup to PR | States To Do → In Progress → In Review | | |
 | Tracker: ClickUp | Untested unless a test account exists | Pickup to PR | `in review` status ([ClickUp](trackers/clickup.md)) | | |
 | Tracker: Plane | Untested unless a test account exists | Pickup to PR | `In Review` state ([Plane](trackers/plane.md)) | | |
-| Hub API and feed | `hub serve` and a node | `tender feed` | Events stream ([Feed](hub-api.md#feed)); `task new` and joins are enough, so this needs no App | | |
+| Hub API and feed | `hub serve` and a node | `tender feed` | Events stream ([Feed](hub-api.md#feed)); `task new` and joins are enough | | |
 | Messages | Live session | `tender msg <task> status <body>` | Delivered to the session ([Task messages](hub-api.md#task-messages)); on a local hub through `.tender/run/message.md` at the runner's next pass, not at once | | |
 | Asks | Session that asks | `tender asks`, answer | Answer delivered ([Asks and holds](hub-api.md#asks-and-holds)); on a local hub through `.tender/run/answer.md` at the runner's next pass | | |
 | Overlap | A worker's task and a developer session under `tender node` editing the same files (two worker claims alone give none) | Run both | Overlap notice ([Overlap notices](hub-api.md#overlap-notices)) | | |

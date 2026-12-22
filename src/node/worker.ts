@@ -614,12 +614,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
-    /** Mints the claim's session token into `<ID>.hubtoken` and fetches its hub-held agent logins, or removes them, before a resume builds its session. */
+    /** Mints the claim's session token into `<ID>.hubtoken` and its App token into `<ID>.ghtoken`, and fetches its hub-held agent logins, or removes them, before a resume builds its session. */
     seated: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
         if (!r) return unseat({ repo, ticket }), unlogin({ repo, ticket });
         await seat(r);
+        // A `none` lane's script is built from this file, so one emptied, or left from before the hub dropped its App, is settled first.
+        if (r.state === "held") await mint(r).catch((e) => { if (!refused(e)) throw e; });
         if (r.state === "lost") unlogin(r);
         else await logins(r);
       }),

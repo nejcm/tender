@@ -192,7 +192,7 @@ Optional: without it workers push and open PRs with their own host's `gh` login 
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
 5. For the `Co-authored-by` trailer, which only `commitAuthor: "agent"` repos get, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
-Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` and restarting `hub serve` puts workers back on their own `gh` login.
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` and restarting `hub serve` puts the sessions workers start or resume from then on back on their own `gh` login; one already running keeps its App token, and its pushes fail once that expires.
 
 ## Backups
 

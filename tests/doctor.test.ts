@@ -83,7 +83,7 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
 test("doctor: any repo on sandbox none prints the none warning once, on macOS a host with a nono repo names its nono repos and fails; each prints the manual checks that still apply and probes nothing", async () => {
   const mixed = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
   const failed = 'nono repos cannot run on macOS: tender\'s nono profiles are Linux-only (Landlock), use sandbox "none" (acme/web)';
-  for (const [cfg, platform, ok, macNono] of [[config({ defaults: { sandbox: "none" } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux", true, undefined], [config({ defaults: { sandbox: "none" } }), "darwin", true, undefined], [config(), "darwin", false, failed], [mixed, "darwin", false, failed]] as const) {
+  for (const [cfg, platform, ok, macNono] of [[config({ defaults: { sandbox: "none" } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, hub: { sources: [src()], githubApp: { id: 1, key: "file:app.pem" } } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" } }), "darwin", true, undefined], [config(), "darwin", false, failed], [mixed, "darwin", false, failed]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
     expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(ok);
@@ -91,7 +91,7 @@ test("doctor: any repo on sandbox none prints the none warning once, on macOS a 
     const repos = Object.values(cfg.repos);
     expect(warned.length > 0).toBe(repos.some((r) => r.sandbox === "none"));
     for (const w of warned) expect(lines.filter((l) => l === w).length).toBe(1);
-    expect(lines.filter((l) => l === NO_APP).length).toBe(cfg.node ? 0 : 1);
+    expect(lines.filter((l) => l === NO_APP).length).toBe(cfg.node || cfg.hub?.githubApp ? 0 : 1);
     expect(lines.filter((l) => l.startsWith("nono repos"))).toEqual(macNono ? [macNono] : []);
     expect(lines.join("\n")).toContain("git push -u origin");
     expect(lines.join("\n")).not.toContain("skills load");

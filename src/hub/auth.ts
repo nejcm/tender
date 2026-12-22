@@ -76,11 +76,11 @@ export function createIdentity(db: Database, at: number, kind: Kind, name: strin
   });
 }
 
-/** Local bootstrap on the hub host: a new token for the human `name`, created if missing. */
-export function ownerToken(db: Database, at: number, name: string) {
+/** Local bootstrap on the hub host: a new token for the human `name`, created if missing, scoped by `scopes`. */
+export function ownerToken(db: Database, at: number, name: string, scopes: Scopes = ALL) {
   return tx(db, () => {
     const id = named(db, "human", name, null) ?? createIdentity(db, at, "human", name);
-    const t = issue(db, at, id, OWNER_LIFE);
+    const t = issue(db, at, id, OWNER_LIFE, null, scopes);
     append(db, { at, actorId: id, kind: "token.issued", subjectType: "identity", subjectId: id, payload: { token_id: t.id } });
     return t.token;
   });
