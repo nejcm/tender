@@ -184,24 +184,22 @@ test("findings that alone overflow the prompt are filed as new at once, with no 
   expect([t.f.calls, t.asks(), budget.left]).toEqual([[], [], 10]);
 });
 
-test("a decided row that drain claimed meanwhile gets no triage event or log", async () => {
-  const s = setup({ reply: () => ({ decisions: [d(1, "skip", "5")] }) });
+test("a repo has one ask open at a time, and none in a pass that files its findings as new, so the next ask lists those issues", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "new")] }) });
   await s.post("A");
-  await s.session(13)("B");
-  const list = s.f.tr.listRecent!;
-  let pass = 1;
-  s.f.tr.listRecent = async (t) => {
-    if (t.id === "gh-12" && pass === 1) throw new Error("gh: 502");
-    if (t.id === "gh-12") s.db.run("UPDATE outbox SET attempts = 1 WHERE id = 2");
-    return list(t);
-  };
-  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 1);
-  await runAsks(s.cfg, s.io, s.db, T0 + 1, s.call);
-  pass = 2;
-  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 2);
-  expect(s.events()).toEqual([]);
-  expect(s.logs.filter((l) => l.startsWith("triage T-2: finding"))).toEqual([]);
-  expect(s.files()[1]!.outcome).toBeNull();
+  await s.session(13)("A again");
+  const pass = (at: number) => triage(s.cfg, s.io, s.db, { left: 10 }, s.route, at);
+  const asked = () => s.asks().map((a) => JSON.parse(a.body).rows);
+  await pass(T0 + 1);
+  await pass(T0 + 2);
+  expect(asked()).toEqual([[1]]);
+  await runAsks(s.cfg, s.io, s.db, T0 + 2, s.call);
+  await pass(T0 + 3);
+  expect(asked()).toEqual([[1]]);
+  expect(s.logs).toContain("triage T-2: waits for the next run, after the findings ahead of it in acme/web");
+  await s.send(T0 + 3);
+  await pass(T0 + 4);
+  expect(asked()).toEqual([[1], [2]]);
 });
 
 test("a finding whose hold runs out is filed as new without the judge, and a late answer changes nothing", async () => {
@@ -230,6 +228,7 @@ test("triage asks within maxPerRun on a full intake pass, and an ask in flight c
   expect(s.asks().length).toBe(1);
   await runAsks(s.cfg, s.io, s.db, T0 + 2, s.call);
   await pass(T0 + 3);
+  await pass(T0 + 4);
   expect(s.asks().map((a) => [a.state, JSON.parse(a.body).rows])).toEqual([["done", [1]], ["open", [2]]]);
   expect(s.files().map((r) => JSON.parse(r.payload).batch)).toEqual([s.asks()[0]!.id, undefined]);
 });
