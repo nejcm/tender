@@ -670,7 +670,14 @@ test("noteExcerpt's home: a symlink that prefixes its target, a trailing slash, 
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("noteExcerpt's directories: each becomes its label in order, dashed too, and a label's $ is literal", () => {
+test("noteExcerpt's directories: each becomes its label, dashed too, and a label's $ is literal", () => {
   const dirs: [string, string][] = [["/home/ann", "~"], ["/data/ann/ws", "<ws>"], ["/data/ann/src", "$&"]];
   expect(noteExcerpt("/home/ann/a /data/ann/ws/acme/b /tmp/claude-1000/-data-ann-ws-acme/c /data/ann/src/d /data/ann/ws2", [], dirs)).toBe("~/a <ws>/acme/b /tmp/claude-1000/<ws>-acme/c $&/d /data/ann/ws2");
+});
+
+test("noteExcerpt's directories: the longest one that matches wins whatever the order, and one inside another that is listed first stays under that one's label", () => {
+  const dirs: [string, string][] = [["/home/ann", "~"], ["/srv/r/acme/web", "<web>"], ["/srv/r/acme/web-api", "<api>"], ["/home/ann-corp-secret/ws", "<ws>"], ["/home/ann/src/x", "<x>"], ["/srv/r", "<repos>"]];
+  expect(noteExcerpt("/tmp/-home-ann-corp-secret-ws-acme/a /home/ann-corp-secret/ws/b", [], dirs)).toBe("/tmp/<ws>-acme/a <ws>/b");
+  expect(noteExcerpt("/tmp/-srv-r-acme-web-api/a /tmp/-srv-r-acme-web-src/b /srv/r/acme/web-api /srv/r/acme/web /srv/r/acme/old", [], dirs)).toBe("/tmp/<api>/a /tmp/<web>-src/b <api> <web> <repos>/acme/old");
+  expect(noteExcerpt("/home/ann/src/x/a /tmp/-home-ann-src-x/b", [], dirs)).toBe("~/src/x/a /tmp/~-src-x/b");
 });
