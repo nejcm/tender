@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { rmTree } from "../src/session/dispose";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { exitLines } from "../src/redact";
@@ -118,11 +119,11 @@ test("done: a session's services are taken down before its clone goes; a failed 
   const x = fakeIo((a) => (a[0] === "docker" ? { code: down, err: "no daemon" } : undefined));
   await pass(config(), x.io, () => tr, tenderFixture());
   expect(x.cmds).toContain("docker compose -p p5 down -v");
-  expect(x.cmds).not.toContain(`rm -rf --one-file-system -- ${dir}/gh-5`);
+  expect(x.cmds).not.toContain(rmTree(`${dir}/gh-5`).join(" "));
   expect(x.logs.some((l) => l.includes("acme/web/gh-5: services not taken down, so everything is kept: docker compose down: no daemon"))).toBe(true);
   down = 0;
   await pass(config(), x.io, () => tr, tenderFixture());
-  expect(x.cmds).toContain(`rm -rf --one-file-system -- ${dir}/gh-5`);
+  expect(x.cmds).toContain(rmTree(`${dir}/gh-5`).join(" "));
   expect(existsSync(join(dir, "gh-5.compose"))).toBe(false);
 });
 

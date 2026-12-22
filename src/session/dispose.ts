@@ -9,6 +9,9 @@ const SCAN_CAP = 100_000;
 const REFLOG_CAP = 500;
 const SHA = /^[0-9a-f]{40,64}$/;
 
+/** Deletes `dir` without following symlinks or leaving its filesystem; macOS's own rm, as a GNU one earlier on PATH refuses `-x`. */
+export const rmTree = (dir: string, platform = process.platform) => (platform === "darwin" ? ["/bin/rm", "-rf", "-x", "--", dir] : ["rm", "-rf", "--one-file-system", "--", dir]);
+
 export class KeptClone extends Kept {
   constructor(wt: string, readonly reason: string) {
     super(`${wt}: keeping clone, ${reason}`);
@@ -117,6 +120,5 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
     nested = `an unreadable path (${(e as Error).message})`;
   }
   if (nested) throw new KeptClone(wt, `may hold a nested repository: ${nested}`);
-  // rm never follows symlinks. BSD's has a short flag only.
-  await write(io, ["rm", "-rf", process.platform === "darwin" ? "-x" : "--one-file-system", "--", wt], undefined, SLOW_SECS);
+  await write(io, rmTree(wt), undefined, SLOW_SECS);
 }

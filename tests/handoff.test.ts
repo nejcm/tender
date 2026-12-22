@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { rmTree } from "../src/session/dispose";
 import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
@@ -154,7 +155,7 @@ test("a handed-off ticket is parked: no ended-without-PR comment or stall check;
   await pass(config(), io, () => tr, tenderFixture());
   expect(calls).toEqual(["review gh-3 PR: https://pr/3"]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
-  expect(cmds).toContain(`rm -rf --one-file-system -- ${root}/acme/web/gh-2`);
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
   expect(existsSync(join(root, "acme/web/gh-2.handoff"))).toBe(false);
 });
 

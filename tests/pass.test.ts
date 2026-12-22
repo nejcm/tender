@@ -16,6 +16,7 @@ import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAge
 import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { linkExternal } from "../src/hub/auth";
+import { rmTree } from "../src/session/dispose";
 import { lastFailure } from "../src/ui/tail";
 import { openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
@@ -1457,7 +1458,7 @@ test("parked: no ended-without-PR comment, and a done parked ticket is still cle
   expect(calls).toEqual([]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
   expect(cmds).toContain("tmux kill-window -t @0");
-  expect(cmds).toContain(`rm -rf --one-file-system -- ${root}/acme/web/gh-2`);
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
   expect(existsSync(join(root, "acme/web/gh-2.source"))).toBe(false);
 });
 
@@ -1472,7 +1473,7 @@ test("cleanup treats a window already closed by the scope kill as gone, but fail
   expect(existsSync(join(root, "acme/web/gh-2"))).toBe(true);
   err = "can't find window: @0";
   await pass(config(), io, () => tr, tenderFixture());
-  expect(cmds).toContain(`rm -rf --one-file-system -- ${root}/acme/web/gh-2`);
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
   expect(logs.filter((l) => l.includes("failed"))).toHaveLength(1);
 });
 
@@ -1593,7 +1594,7 @@ test("deleted: stops the session and removes the clone through the done checks, 
   await pass(c, io, () => tr, tenderFixture());
   expect(cmds).toContain("tmux kill-window -t @0");
   for (const id of ["gh-1", "gh-2"]) expect(cmds).toContain(`systemctl --user kill --signal=KILL ${unit(id)}`);
-  expect(cmds.filter((x) => x.startsWith("rm "))).toEqual([`rm -rf --one-file-system -- ${join(root, "acme/web/gh-1")}`]);
+  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x))).toEqual([rmTree(join(root, "acme/web/gh-1")).join(" ")]);
   for (const f of ["gh-1.sh", "gh-1.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
   for (const f of ["gh-2", "gh-2.sh", "gh-2.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(true);
   expect(logs.some((l) => l.includes("acme/web/gh-2: keeping clone, 1 local commit not on any remote branch"))).toBe(true);

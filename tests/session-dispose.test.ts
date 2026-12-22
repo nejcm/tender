@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkFeedbackClone, dispose, KeptClone } from "../src/session/dispose";
+import { checkFeedbackClone, dispose, KeptClone, rmTree } from "../src/session/dispose";
 import { cloneSession, secretNames } from "../src/session/launcher";
 import type { Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
@@ -17,6 +17,11 @@ const real = (x: string[], env?: Record<string, string>) => {
   const r = shEnv(env, ...argv);
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
+
+test("rmTree stays on one filesystem with each platform's own flag, and on macOS runs the system rm", () => {
+  expect(rmTree("/ws/a", "linux")).toEqual(["rm", "-rf", "--one-file-system", "--", "/ws/a"]);
+  expect(rmTree("/ws/a", "darwin")).toEqual(["/bin/rm", "-rf", "-x", "--", "/ws/a"]);
+});
 
 // Session clones made the launcher's way from a base clone of a local origin; `hook` sees every command first.
 async function fixture(ids: number[], hook: (x: string[], env?: Record<string, string>) => unknown = () => undefined, gh: (x: string[]) => { code?: number; out?: string } = () => ({ out: "null" })) {
