@@ -88,9 +88,11 @@ const HOURS = 24;
 const DAYS = 7;
 const GENERATION = /^(\d{4}-\d\d-\d\d)T\d\d\.bak$/;
 
-// Counted by name, not age, so a hub that made none for weeks keeps its old ones.
-function expired(names: string[]) {
-  const generations = names.filter((n) => GENERATION.test(n)).sort();
+const generationAt = (at: Date) => `${at.toISOString().slice(0, 13)}.bak`;
+
+// Counted by name, not age, so a hub that made none for weeks keeps its old ones. Names past `now`, from a clock that ran ahead, neither count nor go: they would push out every new one.
+function expired(names: string[], now: Date) {
+  const generations = names.filter((n) => GENERATION.test(n) && n <= generationAt(now)).sort();
   const firstOfDay = new Map(generations.toReversed().map((n) => [GENERATION.exec(n)![1]!, n]));
   const keep = new Set([...generations.slice(-HOURS), ...[...firstOfDay.values()].slice(0, DAYS)]);
   return generations.filter((n) => !keep.has(n));
@@ -101,7 +103,7 @@ function keepGeneration(latest: string, dir: string) {
   const made = statSync(latest, { throwIfNoEntry: false })?.mtime;
   if (!made) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const generation = join(dir, `${made.toISOString().slice(0, 13)}.bak`);
+  const generation = join(dir, generationAt(made));
   try {
     linkSync(latest, generation);
   } catch (e) {
@@ -133,7 +135,7 @@ export function backup(file: string, to = `${file}.bak`) {
   try {
     if (!flock(lock, false, 60)) throw new Error(`another backup into ${dirname(to)} is still running after a minute`);
     copyStore(file, to, () => keepGeneration(to, dir));
-    if (existsSync(dir)) for (const n of expired(readdirSync(dir))) rmSync(join(dir, n), { force: true });
+    if (existsSync(dir)) for (const n of expired(readdirSync(dir), new Date())) rmSync(join(dir, n), { force: true });
   } finally {
     closeSync(lock);
   }

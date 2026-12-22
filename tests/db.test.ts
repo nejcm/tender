@@ -187,3 +187,23 @@ test("a file whose tables mimic the header pragmas is not taken for a store", ()
   expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
   left.close();
 });
+
+test("every way to open a store refuses a SQLite with the WAL-reset bug", () => {
+  openDb(file()).close();
+  const script = `
+    Object.defineProperty(process, "platform", { value: "linux" });
+    const { Database } = await import("bun:sqlite");
+    const query = Database.prototype.query;
+    Database.prototype.query = function (sql) { return sql.includes("sqlite_version()") ? { get: () => ({ v: "3.51.2" }) } : query.call(this, sql); };
+    const { openDb, openExisting } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))});
+    for (const open of [openDb, openExisting]) {
+      try {
+        open(${JSON.stringify(file())}).close();
+        console.log(open.name + " opened it");
+      } catch (e) {
+        console.log(e.message.slice(0, 23));
+      }
+    }`;
+  const run = Bun.spawnSync([process.execPath, "-e", script]);
+  expect([run.stdout.toString(), run.stderr.toString()]).toEqual(["SQLite 3.51.2 has a bug\n".repeat(2), ""]);
+});
