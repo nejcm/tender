@@ -99,7 +99,7 @@ Limits (answers, messages and PR feedback alike):
 - An open question costs one hub `GET /v1/asks` per poll until answered.
 - Messages cost one hub comments call per poll (more when over 500 comments are new, a page each) for each in-progress Claude or Codex session with a cursor and no PR, busy or `idle`, so a `!` comment is seen; none for an Antigravity session unless it is `idle`, and none while a feedback round runs unless it is `idle`.
 - A start costs one hub comments read ([history](#restarts)); none per poll.
-- Antigravity gets no answers or messages (its state is never `idle`), no stall park and no provider-error stop, so a session that is blocked, refused by the provider or hung keeps its window and its runner slot until a person acts, and a ticket of the shipped `planned` type with `agent: antigravity` waits forever at its plan-approval question. Use another agent for `planned` types. None of this has been run against a real `agy`.
+- Antigravity gets no answers or messages (its state is never `idle`), no stall park and no provider-error stop, so a session that is blocked, refused by the provider or hung keeps its window and its runner slot until a person acts, and a ticket of the shipped `planned` type with `agent: antigravity` waits forever at its plan-approval question. Use another agent for `planned` types. Seen with a real `agy` 1.6.2 (Dec 2026): its question was posted on the ticket, the reply was not delivered and the session kept its window; a provider error or a hang was not tried.
 
 ### Restarts
 
