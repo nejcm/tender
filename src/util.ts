@@ -217,6 +217,16 @@ export const mtime = (p: string) => {
   }
 };
 
+/** Last write (ms) to the regular file `.tender/run/<file>`, never through a symlink. */
+export function runMtime(wt: string, file: string) {
+  try {
+    const st = inRun(wt, (d) => lstatSync(`${d}/${file}`));
+    return st.isFile() ? st.mtimeMs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function remove(io: Io, path: string) {
   if (!existsSync(path)) return;
   io.log(`${io.dry ? "dry: " : ""}rm ${path}`);
