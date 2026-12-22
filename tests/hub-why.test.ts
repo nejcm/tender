@@ -139,6 +139,8 @@ test("a held, reviewed or stopped task says where it stands; unsent tracker writ
   expect(review.reasons[1].text).toContain("https://github.com/acme/web/pull/7");
 
   h.task("Two");
+  h.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  expect((await h.why()).reasons.find((r: { code: string }) => r.code === "needs_open").text).toBe("auto-merge waits for T-2 (open) to merge first: it needs it, or its older PR changes the same files");
   await h.call(h.owner, "POST", "/v1/tasks/T-2/cancel");
   expect((await h.why("T-2")).reasons.at(-1)).toEqual({ code: "stopped", text: expect.stringMatching(/^canceled by nejc at .*; it is closed for good/) });
   const unsent = h.codes(await h.why()).filter((c) => c === "outbox").length;

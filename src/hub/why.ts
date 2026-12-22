@@ -61,10 +61,13 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
 const lastEvent = (db: Database, taskId: number, kinds: string[]) =>
   db.query<{ at: string; data: string | null; actor: string | null }, [number, string]>("SELECT e.at, e.data, i.name AS actor FROM events e LEFT JOIN identities i ON i.id = e.actor_id WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind IN (SELECT value FROM json_each(?)) ORDER BY e.id DESC LIMIT 1").get(taskId, JSON.stringify(kinds));
 
+const unmet = (db: Database, id: number) =>
+  db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(id).map((n) => `T-${n.id} (${n.state})`).join(", ");
+
 function queued(db: Database, at: number, t: Task, deps: WhyDeps) {
   const out: Reason[] = [];
-  const needs = db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id);
-  if (needs.length) out.push({ code: "needs_open", text: `T-${t.id} needs ${needs.map((n) => `T-${n.id} (${n.state})`).join(", ")} to be done, failed or canceled first` });
+  const needs = unmet(db, t.id);
+  if (needs) out.push({ code: "needs_open", text: `T-${t.id} needs ${needs} to be done, failed or canceled first` });
   if (t.kind === INTAKE_KIND) out.push({ code: "intake_runner", text: `T-${t.id} is an intake run; only a runner that asks claim-next for intake claims it` });
   const route = t.reserved_for === null ? routeOf(db, t) : undefined;
   if (route?.names.length && !route.names.some((n) => db.query(RUNNER_NAMED).get(n)))
@@ -95,6 +98,8 @@ function reviewing(db: Database, t: Task) {
   const pr = db.query<{ pr: string | null }, [number, number | null]>(LAST_REVIEW).get(t.id, t.attempt_id)?.pr;
   const waits = t.kind === PLANNER ? "waits for its child tasks to close" : `${t.state === "verifying" ? "the gate sent a merge for" : "waits on the gate and PR review of"} ${pr ?? "its PR"}`;
   const out: Reason[] = [{ code: t.state, text: waits }];
+  const needs = unmet(db, t.id);
+  if (needs) out.push({ code: "needs_open", text: `auto-merge waits for ${needs} to merge first: it needs it, or its older PR changes the same files` });
   const back = lastEvent(db, t.id, ["task.bounced"]);
   if (back) out.push({ code: "gate", text: `the gate last sent it back at ${back.at}: ${(JSON.parse(back.data ?? "{}") as { reason?: string }).reason ?? "no reason"}` });
   const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as { rounds?: number; capped?: boolean; foreign?: string }) : undefined;

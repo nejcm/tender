@@ -538,7 +538,7 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
     : a[1] === "api" && a[2] === "--paginate" ? { out: files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])]!.map((f) => JSON.stringify(file(f))).join("\n") }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
-  const f = fakeTracker({ inReview: tickets });
+  const f = fakeTracker({ inReview: tickets, readyToMerge: true });
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
   const route = (system: string, id: string) => tickets.map((t) => ({ tracker: f.tr, ticket: t })).find((x) => system === "github" && x.ticket.externalId === id);
   return {
@@ -556,6 +556,7 @@ test("two PRs in review that change a path in common get one needs link, older P
   expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
   expect(h.linked()).toEqual([{ by: "gate", needs: "T-2", paths: ["src/a.ts"] }]);
   expect(findTask(h.db, "T-1")!.state).toBe("in_review");
+  expect(h.db.query<{ note: string }, []>("SELECT json_extract(payload, '$.note') AS note FROM outbox WHERE op = 'to_ready'").all().map((o) => o.note)).toEqual(["ready to merge: https://github.com/acme/web/pull/8; auto-merge waits for T-2 to merge first"]);
   await h.round();
   await h.round();
   expect([h.needs(), h.linked().length, h.merges()]).toEqual([[[1, 2]], 1, ["7", "8"]]);

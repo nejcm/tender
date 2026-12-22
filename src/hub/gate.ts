@@ -118,7 +118,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   // Fresh files when a merge is near, so a push since the round's first read is judged too.
   const off = hub.scope(pr.files);
   if (off) d = { merge: false, reason: off };
-  else if (d.merge === true && hub.wait) d = { merge: "wait", reason: hub.wait };
+  else if (d.merge === true && hub.wait) d = { merge: "wait", reason: (pr.waits = hub.wait) };
   // Held, never bounced: the session cannot fix a check its base fails too.
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
@@ -233,7 +233,7 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
     const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
     return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true }) ? (["review", { pr: pr.url, why }] as const) : undefined;
   }
-  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
+  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.waits ? `; auto-merge ${pr.waits}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
 }
 
 const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
