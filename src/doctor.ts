@@ -314,7 +314,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
+/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable first-run checklist probes in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), then the manual ones; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
@@ -353,6 +353,13 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
     if (nono.length) say(`nono repos cannot run on macOS: tender's nono profiles are Linux-only (Landlock), use sandbox "none" (${nono.map((r) => r.key).join(", ")})`);
     ok &&= !nono.length;
   } else {
+    const box = cliCopies(cfg, io.home, path, "nono").copies.find((c) => !c.skip)?.exe;
+    const said = box ? await io.run([box, "--version"], undefined, 30, { max: 64 * 1024 }).catch(() => undefined) : undefined;
+    const version = said?.code === 0 ? semver(said.out) : undefined;
+    if (version && older(version, [0, 83, 0])) {
+      say(`nono ${version.join(".")} (${box}) failed: before 0.83.0 a session can reach host sockets (GHSA-vwvh-p2j9-535r); update it with its package manager, or scripts/install-nono.sh <dir>`);
+      ok = false;
+    }
     const nets = new Map<string, { agent: AgentName; repo: Repo; own: string[] }>();
     for (const r of nono) {
       const c = await configOf(io, r, say);

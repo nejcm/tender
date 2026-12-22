@@ -121,6 +121,24 @@ export function newAgent(db: Database, at: number, name: string, owner?: string,
   });
 }
 
+// The agent outside a pool, or the human, called `name`; an agent's name is unique hub-wide in any case, so it needs no owner.
+const holderOf = (db: Database, kind: "human" | "agent", name: string) =>
+  db.query<{ id: number; owner_id: number | null }, [string, string]>("SELECT id, owner_id FROM identities WHERE kind = ?1 AND pool_id IS NULL AND (name = ?2 OR (kind = 'agent' AND lower(name) = lower(?2)))").get(kind, name);
+
+/** Local bootstrap on the hub host: revokes every token of the agent or human `name`, and an agent's unused join codes; returns how many live tokens that ended, not counting its claims' session tokens. The identity stays, so it can be given a new token. */
+export function revokeTokensOf(db: Database, at: number, kind: "human" | "agent", name: string) {
+  return tx(db, () => {
+    const holder = holderOf(db, kind, name);
+    if (!holder) throw new HubError("not_found", 404, `no ${kind === "human" ? "owner" : "agent"} ${name}`);
+    const live = db.query<{ id: number }, [number, number]>("SELECT id FROM tokens WHERE identity_id = ?1 AND attempt_id IS NULL AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2").all(holder.id, at);
+    for (const t of live) revokeToken(db, at, holder.owner_id ?? holder.id, t.id);
+    // Left unrevoked, a claim's session token would work again once a new token of the identity renews the claim.
+    db.run("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND attempt_id IS NOT NULL AND revoked_at IS NULL", [holder.id, at]);
+    db.run("UPDATE join_codes SET expires_at = ?2 WHERE agent_id = ?1 AND used_at IS NULL AND expires_at > ?2", [holder.id, at]);
+    return live.length;
+  });
+}
+
 /** Trades a join code for a session token of its agent; refused while the agent has a live session, unless the code was minted with `force`. */
 export function join(db: Database, at: number, code: string) {
   return tx(db, () => {

@@ -168,6 +168,9 @@ export function put(io: Io, path: string, data: string, mode = 0o644) {
   renameSync(`${path}.tmp`, path);
 }
 
+/** Kernel flock on open file `fd`, released when the process holding it dies or closes the fd; false if another holds it, for `wait` seconds. */
+export const flock = (fd: number, shared = false, wait = 0) => Bun.spawnSync(["flock", ...(wait ? ["-w", `${wait}`] : ["-n"]), ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
+
 /** Runs `fn` holding `<workspaceRoot>/.pass.lock`, waiting for any holder, so a poll, `open` and `resume` never interleave. */
 export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: () => Promise<T>): Promise<T> {
   const file = join(cfg.workspaceRoot, ".pass.lock");

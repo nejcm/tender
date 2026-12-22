@@ -10,7 +10,7 @@ import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
 import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
-import { linkHuman, newAgent, ownerToken, type Trust } from "./src/hub/auth";
+import { linkHuman, newAgent, ownerToken, revokeTokensOf, type Trust } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, migratesFrom, migrateStore, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
@@ -18,7 +18,7 @@ import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
-import { asks, feed, flock, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
+import { asks, feed, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
@@ -49,7 +49,7 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
+import { COMPILED, dur, flock, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -245,6 +245,18 @@ function migrateAtStart(store: string, holdsStore: boolean) {
 // Some trackers cap a label at 50 characters.
 const routeHint = (name: string) => `; route tickets here with runner:${name}${`runner:${name}`.length > 50 ? ` (warning: that label is over 50 characters, more than some trackers allow)` : ""}`;
 
+const revoked = (n: number, whose: string) => `${n} live token${n === 1 ? "" : "s"} of ${whose} revoked`;
+
+function agentCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, owner: string | undefined, argv: string[], opts: Record<string, string>) {
+  if (sub === "revoke") return revoked(revokeTokensOf(db, at, "agent", name), `agent ${name}`);
+  const force = argv.includes("--force");
+  const interactive = argv.includes("--interactive");
+  const [repos, kinds, labels] = ["--repos", "--kinds", "--labels"].map((f) => opts[f]?.split(","));
+  console.log(newAgent(db, at, name, owner, { force, interactive, repos, kinds, labels }));
+  const unlimited = force && !interactive && !repos && !kinds && !labels;
+  return `join code for agent ${name}; works once, for one hour${interactive ? "" : routeHint(name)}${unlimited ? `\nWARN this code's token has no limits: if agent ${name} was made with --interactive, --repos, --kinds or --labels, do not use it; run this again with those flags` : ""}`;
+}
+
 function poolCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, instance: string | undefined, owner: string | undefined, opts: Record<string, string>) {
   if (sub === "new") {
     console.log(newPool(db, at, name, owner, { max: Number(opts["--max"]), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
@@ -277,8 +289,9 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   prs [--dry-run]
   stats [--days 90] [--by type] [--json]
   check [path] [--config tender.json]
-  hub serve | owner-token <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
+  hub serve | owner-token <name> | revoke-owner <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
+  agent revoke <name>
   pool new <name> --max <n> [--owner <name>] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
   pool ls
   pool revoke <name> [<instance>]
@@ -316,6 +329,7 @@ export const CMD_FLAGS: Record<string, string[]> = {
   check: [],
   hub: [],
   agent: ["--owner", "--force", "--interactive", "--repos", "--kinds", "--labels"],
+  "agent revoke": [],
   pool: [],
   "pool new": ["--owner", "--max", "--repos", "--kinds", "--labels"],
   join: ["--hub", "--pool"],
@@ -344,8 +358,8 @@ const TASK = ["<task>"];
 export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   runner: { run: [], tail: ["<ID>"], open: ["<ID>"], resume: ["<ID>"], doctor: [], "notify-test": [] },
   auth: Object.fromEntries(AGENT_NAMES.map((n) => [n, []])),
-  hub: { serve: [], "owner-token": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
-  agent: { new: ["<name>"] },
+  hub: { serve: [], "owner-token": ["<name>"], "revoke-owner": ["<name>"], link: ["<name>", "<tracker>", "<user>", "<trust>"], backup: [], restore: ["<file>"] },
+  agent: { new: ["<name>"], revoke: ["<name>"] },
   pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
   hook: { ...Object.fromEntries(AGENT_NAMES.map((n) => [n, []])), install: ["<cli>"] },
@@ -691,7 +705,9 @@ async function main(argv: string[]) {
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
         else if (cmd === "pool") note = poolCommand(db, Date.now(), id!, name!, rest[1], owner, opts);
-        else console.log(cmd === "hub" ? ownerToken(db, Date.now(), name!) : newAgent(db, Date.now(), name!, owner, { force: argv.includes("--force"), interactive: argv.includes("--interactive"), repos: opts["--repos"]?.split(","), kinds: opts["--kinds"]?.split(","), labels: opts["--labels"]?.split(",") }));
+        else if (cmd === "agent") note = agentCommand(db, Date.now(), id!, name!, owner, argv, opts);
+        else if (id === "revoke-owner") note = revoked(revokeTokensOf(db, Date.now(), "human", name!), `owner ${name}`);
+        else console.log(ownerToken(db, Date.now(), name!));
       } finally {
         db.close();
       }
@@ -699,8 +715,8 @@ async function main(argv: string[]) {
       console.error((e as Error).message);
       process.exit(1);
     }
-    if (cmd === "pool") return note && console.error(note);
-    return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : cmd === "hub" ? `owner token for ${name}; shown once` : `join code for agent ${name}; works once, for one hour${argv.includes("--interactive") ? "" : routeHint(name!)}`);
+    if (cmd !== "hub" || id === "revoke-owner") return note && console.error(note);
+    return console.error(id === "link" ? `${rest[1]} user ${rest[2]}${user === rest[2] ? "" : ` (id ${user})`} is ${name}, trust ${rest[3]}` : `owner token for ${name}; shown once`);
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "why" || cmd === "private" || cmd === "share") {
     const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg" || cmd === "why");

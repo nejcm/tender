@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { openExisting, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { TASK_HEAD } from "./tasks";
 import { ID_GAP } from "../protocol";
-
+import { flock } from "../util";
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
@@ -77,7 +77,7 @@ function setAside(old: string, next: string) {
   renameSync(old, `${old}.${n}`);
 }
 
-// A start killed while it copies leaves a whole store behind; the next one, alone on the store, takes the same name and clears it.
+// A start or backup killed while it copies leaves a whole store behind; the next one, alone at it, takes the same name and clears it.
 function emptied(dir: string) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { mode: 0o700 });
@@ -96,32 +96,54 @@ function expired(names: string[]) {
   return generations.filter((n) => !keep.has(n));
 }
 
-// The first backup of an hour keeps its place, so backups in quick succession push no older one out. A link, not a rename: `latest` never goes missing, and of two backups at once neither overwrites a generation.
+// The first backup of an hour keeps its place, so backups in quick succession push no older one out. A link, not a rename: `latest` never goes missing.
 function keepGeneration(latest: string, dir: string) {
   const made = statSync(latest, { throwIfNoEntry: false })?.mtime;
   if (!made) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const generation = join(dir, `${made.toISOString().slice(0, 13)}.bak`);
   try {
-    linkSync(latest, join(dir, `${made.toISOString().slice(0, 13)}.bak`));
+    linkSync(latest, generation);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    // Not every filesystem has hard links, and `dir` may be a link to another one.
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") copyGeneration(latest, generation);
   }
   sync(dir);
+}
+
+function copyGeneration(latest: string, generation: string) {
+  if (existsSync(generation)) return;
+  const tmp = emptied(join(dirname(generation), "writing"));
+  try {
+    const copy = join(tmp, "store");
+    copyFileSync(latest, copy);
+    chmodSync(copy, 0o600);
+    sync(copy);
+    renameSync(copy, generation);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 /** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing, and keeps the copy it replaces in `<file>.backups`; returns `to`. The store is only read. */
 export function backup(file: string, to = `${file}.bak`) {
   const dir = `${file}.backups`;
-  copyStore(file, to, () => keepGeneration(to, dir));
-  if (existsSync(dir)) for (const n of expired(readdirSync(dir))) rmSync(join(dir, n), { force: true });
+  if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
+  const lock = openSync(dirname(to), "r");
+  try {
+    if (!flock(lock, false, 60)) throw new Error(`another backup into ${dirname(to)} is still running after a minute`);
+    copyStore(file, to, () => keepGeneration(to, dir));
+    if (existsSync(dir)) for (const n of expired(readdirSync(dir))) rmSync(join(dir, n), { force: true });
+  } finally {
+    closeSync(lock);
+  }
   return to;
 }
 
 // `keepOld(copy)` runs once the new copy is whole and checked, before it replaces `to`. `asIs`, for the copy before a migration: a store this version cannot migrate is copied too.
 function copyStore(file: string, to: string, keepOld: (copy: string) => void, asIs = false) {
-  if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
-  // A private directory (mode 700) beside `to`: no one else reads the copy while it is written. `hub backup` takes no lock, so each of its runs needs a name of its own.
-  const dir = asIs ? emptied(`${to}.partial`) : mkdtempSync(join(dirname(to), ".backup-"));
+  // A private directory (mode 700) beside `to`: no one else reads the copy while it is written.
+  const dir = emptied(`${to}.${asIs ? "partial" : "writing"}`);
   const tmp = join(dir, "store");
   let db: Database | undefined;
   try {

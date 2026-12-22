@@ -5,7 +5,8 @@ import { join as path } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { hub } from "../src/hub/api";
 import { hubFile, memoryDb, openHubDb } from "../src/db";
-import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
+import { claim, propose, renew } from "../src/hub/tasks";
 import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
 import { CLI_TIMEOUT, fakeIo, raw, root, useTempRoot, refusal } from "./helpers";
@@ -268,6 +269,79 @@ test("agent new and pool new print the runner: label that routes to them, warn p
   expect(await cli("agent", "new", "a".repeat(43))).toBe(`0 join code for agent ${"a".repeat(43)}; works once, for one hour; route tickets here with runner:${"a".repeat(43)}`);
   expect(await cli("pool", "new", long, "--max", "1")).toBe(`0 pool secret for ${long}; shown once; enrolls up to 1 live runners; route tickets here with runner:${long} (warning: that label is over 50 characters, more than some trackers allow)`);
   expect(await cli("pool", "new", "Alice-1", "--max", "1")).toBe("1 runner name Alice-1 is taken by another agent or pool on this hub; runner names are unique in any case");
+}, CLI_TIMEOUT);
+
+const tenderCli = async (...args: string[]) => {
+  const p = Bun.spawn(["bun", path(import.meta.dir, "../tender.ts"), ...args, "--config", path(root, "tender.json")], { stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  return { code, out: out.trim(), err: err.trim() };
+};
+
+test("agent new --force that names no limit warns that the token has none; one that names a limit, or a first agent new, does not", async () => {
+  writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
+  await tenderCli("hub", "owner-token", "alice");
+  const warned = async (...args: string[]) => (await tenderCli("agent", "new", "laptop", ...args)).err.split("\n").slice(1);
+  expect(await warned()).toEqual([]);
+  expect(await warned("--force")).toEqual(["WARN this code's token has no limits: if agent laptop was made with --interactive, --repos, --kinds or --labels, do not use it; run this again with those flags"]);
+  for (const limit of [["--interactive"], ["--repos", "acme/web"], ["--kinds", "work"], ["--labels", "gpu"]]) expect(await warned("--force", ...limit)).toEqual([]);
+}, CLI_TIMEOUT);
+
+test("agent revoke ends an agent's token, its claims' session tokens and its unused join code, and nobody else's; agent new lets it back in", () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const laptop = join(db, T0, newAgent(db, T0, "laptop"));
+  const other = join(db, T0, newAgent(db, T0, "other")).token;
+  const { tokenId } = authenticate(db, T0, laptop.token);
+  db.run("INSERT INTO attempts (id, task_id, fence, agent_id, token_id, started_at) VALUES (7, 3, 2, ?, ?, ?)", [laptop.agentId, tokenId, T0]);
+  const session = issue(db, T0, laptop.agentId, SESSION_LIFE, null, ALL, 7).token;
+  expect(authenticate(db, T0, session).bound?.attemptId).toBe(7);
+  const unused = newAgent(db, T0, "laptop", undefined, { force: true });
+
+  expect(revokeTokensOf(db, T0, "agent", "Laptop")).toBe(1);
+  for (const token of [laptop.token, session]) expect(refusal(() => authenticate(db, T0, token))).toBe("401 token_revoked");
+  expect(refusal(() => join(db, T0, unused))).toBe("401 join_code_invalid");
+  expect([authenticate(db, T0, other).kind, authenticate(db, T0, owner).kind]).toEqual(["agent", "human"]);
+  expect(revokeTokensOf(db, T0, "agent", "laptop")).toBe(0);
+  expect(join(db, T0, newAgent(db, T0, "laptop")).agentId).toBe(laptop.agentId);
+});
+
+test("a session token from before a revoke stays dead after its agent or owner gets a new token and renews the claim", () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const rejoin = { agent: () => join(db, T0, newAgent(db, T0, "worker")).token, human: () => ownerToken(db, T0, "nejc") };
+  for (const [kind, name, first] of [["agent", "worker", rejoin.agent()], ["human", "nejc", owner]] as const) {
+    const before = authenticate(db, T0, first);
+    const { task } = propose(db, T0, 1, { repo: "acme/web", title: `for the ${kind}` });
+    const held = claim(db, T0, before.identityId, task.id);
+    const hold = { taskId: task.id, attemptId: held.attemptId, fence: held.fence };
+    renew(db, T0, before.identityId, hold, before.tokenId);
+    const session = issue(db, T0, before.identityId, SESSION_LIFE, null, ALL, held.attemptId).token;
+    expect(authenticate(db, T0, session).bound).toEqual(hold);
+
+    expect(revokeTokensOf(db, T0, kind, name)).toBe(1);
+    const after = authenticate(db, T0, rejoin[kind]());
+    renew(db, T0, after.identityId, hold, after.tokenId);
+    expect(refusal(() => authenticate(db, T0, session))).toBe("401 token_revoked");
+  }
+});
+
+test("agent revoke and hub revoke-owner work from the CLI, each on its own kind of name", async () => {
+  writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
+  const said = async (...args: string[]) => {
+    const { code, out, err } = await tenderCli(...args);
+    return `${code} ${out}${err}`;
+  };
+  const tokens = [await tenderCli("hub", "owner-token", "alice"), await tenderCli("hub", "owner-token", "alice")].map((r) => r.out);
+  await tenderCli("agent", "new", "laptop");
+  await tenderCli("pool", "new", "cloud", "--max", "1");
+  expect(await said("agent", "revoke", "laptop")).toBe("0 0 live tokens of agent laptop revoked");
+  expect(await said("agent", "revoke", "alice")).toBe("1 no agent alice");
+  expect(await said("agent", "revoke", "cloud")).toBe("1 no agent cloud");
+  expect(await said("hub", "revoke-owner", "laptop")).toBe("1 no owner laptop");
+  expect(await said("hub", "revoke-owner", "alice")).toBe("0 2 live tokens of owner alice revoked");
+  const db = openHubDb(path(root, "tender.db"));
+  for (const token of tokens) expect(refusal(() => authenticate(db, Date.now(), token))).toBe("401 token_revoked");
+  db.close();
 }, CLI_TIMEOUT);
 
 test("a join from a machine on another minor is refused before its code is used", async () => {

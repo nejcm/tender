@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup, restore } from "../src/hub/backup";
@@ -68,4 +69,39 @@ test("the newest 24 generations and the first of each of the newest 7 days are k
   const left = readdirSync(dir()).sort();
   expect(left.filter((f) => !f.startsWith("2026-12-10"))).toEqual(["2026-12-01-before-cleanup.bak", "2026-12-04T00.bak", "2026-12-05T00.bak", "2026-12-06T00.bak", "2026-12-07T00.bak", "2026-12-08T00.bak", "2026-12-09T00.bak"]);
   expect(left.filter((f) => f.startsWith("2026-12-10"))).toHaveLength(24);
+});
+
+test("a backup waits for a running one, then clears what a killed one left behind", async () => {
+  openHubDb(file()).close();
+  const writing = `${file()}.bak.writing`;
+  mkdirSync(writing);
+  writeFileSync(join(writing, "store"), "being written");
+  const seen = join(root, "seen");
+  const other = Bun.spawn(["flock", root, "sh", "-c", `echo locked; sleep 0.5; cat '${writing}/store' >'${seen}'`], { stdout: "pipe" });
+  await other.stdout.getReader().read();
+  backup(file());
+  expect(readFileSync(seen, "utf8")).toBe("being written");
+  expect(readdirSync(root).filter((f) => f.startsWith("hub.db.bak"))).toEqual(["hub.db.bak"]);
+});
+
+const SHM = "/dev/shm";
+const otherDisk = () => statSync(SHM, { throwIfNoEntry: false })?.dev;
+test.skipIf([undefined, statSync(tmpdir()).dev].includes(otherDisk()))("where no hard link can be made, the last backup is copied into its generation, once an hour", () => {
+  const far = mkdtempSync(join(SHM, "tender-"));
+  try {
+    symlinkSync(far, dir());
+    const db = openHubDb(file());
+    propose(db, Date.now(), 1, { repo: "acme/web", title: "good" });
+    backupAt("2026-12-22T10:05:00Z");
+    db.run("DELETE FROM tasks");
+    db.close();
+    backupAt("2026-12-22T10:35:00Z");
+    backup(file());
+    expect(readdirSync(far)).toEqual(["2026-12-22T10.bak"]);
+    expect(mode(join(far, "2026-12-22T10.bak"))).toBe("600");
+    restore(join(dir(), "2026-12-22T10.bak"), file());
+    expect(tasks()).toEqual(["good"]);
+  } finally {
+    rmSync(far, { recursive: true, force: true });
+  }
 });

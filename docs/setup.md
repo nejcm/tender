@@ -24,7 +24,7 @@ Linux, or macOS without the sandbox (see below). On `PATH`: `bun` (CI runs 1.4.4
 scripts/install-nono.sh ~/.local/bin   # one pinned release, its checksum verified; run it again to replace an older nono
 ```
 
-Use nono 0.83.0 or later: before it, a session can race its way to the host's [Unix sockets](sandbox.md).
+Use nono 0.83.0 or later: before it, a session can race its way to the host's [Unix sockets](sandbox.md). `scripts/setup.sh` keeps a nono you already have; `tender runner doctor`, which it runs last, fails on an older one.
 
 ## 2. Agent config dirs and logins
 
@@ -110,7 +110,7 @@ A runner runs the checkout it was started from, and its prompts, profile and san
 5. `bun tender.ts runner doctor`.
 6. `systemctl --user start tender-run`; when the store's schema changed, its log names the copy. If the start is refused, the log says why and the store is as it was; a runner with a hub URL logs `store not migrated: …` and starts anyway.
 
-A hub and every machine that uses it must run the same minor version (`0.28.x`), so move them together: a machine on another one gets `hub: version_skew: …` on every call ([rules](hub-api.md#requests)). Its running sessions go on, but it starts nothing and renews nothing: restart it on the hub's tag before their leases run out, about 15 minutes after the last renew (3.5 for a claim still starting), or they are stopped and their tasks requeued. Refused calls do not count as use, so the machine stops showing as seen and its token expires after a day: a pool runner then enrolls again at its next start, any other machine needs a new join code (`tender agent new <name>`). Keep the hub on a tag too: on a later commit it still counts as the tag before, and v0.28.0 and older send no version, so a hub just past v0.28.0 refuses even machines on it. The version is the checkout's release tag, so run `git fetch --tags` where a machine reports an older version than it has checked out, and build `dist/tender` again after moving its checkout.
+A hub and every machine that uses it must run the same minor version (`0.28.x`), so move them together: a machine on another one gets `hub: version_skew: …` on every call ([rules](hub-api.md#requests)). Its running sessions go on, but it starts nothing and renews nothing: restart it on the hub's tag before their leases run out, about 15 minutes after the last renew (3.5 for a claim still starting), or they are stopped and their tasks requeued. Refused calls do not count as use, so the machine stops showing as seen and its token expires after a day: a pool runner then enrolls again at its next start, any other machine needs a new join code (`tender agent new <name>`, with the limits it was made with). Keep the hub on a tag too: on a later commit it still counts as the tag before, and v0.28.0 and older send no version, so a hub just past v0.28.0 refuses even machines on it. The version is the checkout's release tag, so run `git fetch --tags` where a machine reports an older version than it has checked out, and build `dist/tender` again after moving its checkout.
 
 After a migration from schema 20, 21 or 22, a ticket's open task has no author until the hub next reads that ticket from its tracker, so a runner with [`accept.from: "owner"`](config.md#runner) passes over it until then.
 
