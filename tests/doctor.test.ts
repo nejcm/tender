@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
@@ -19,7 +19,7 @@ const tmp = "/ws/.doctor/wt.tmpdir";
 // What a working sandbox under the default curated network answers to each check's command.
 const sandbox = (cmd: string, dir = tmp): [number, string] =>
   cmd.startsWith("ls ") ? [2, "Permission denied"]
-  : cmd.startsWith(": >>") || cmd.startsWith("head -c0") ? [1, "Permission denied"]
+  : cmd.startsWith(": >>") || cmd.startsWith(": <>") || cmd.startsWith("head -c0") ? [1, "Permission denied"]
   : cmd.includes("compgen") ? [0, "GIT_CONFIG_KEY_0 GIT_CONFIG_KEY_1"]
   : cmd.startsWith("curl") ? (/pastebin\.com|example\.com/.test(cmd) ? [7, "curl: (7) CONNECT tunnel failed, response 403 000"] : [0, "200"])
   : cmd.startsWith("tmux") ? [1, "error connecting to /tmp/tmux-1000/default (Permission denied)"]
@@ -165,7 +165,7 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   expect([...runs.at(-1)!.at(-1)!.matchAll(/curl .* https:\/\/([\w.]+)\//g)].map((m) => m[1])).toEqual(["api.openai.com", "bun.sh", "example.com"]);
   expect(runs.every((a) => a[4]!.startsWith(join(root, ".doctor-")))).toBe(true);
   expect(runs[0]!.some((x) => /\/\.doctor-\w+\/base\/\.git\/objects$/.test(x))).toBe(true);
-  expect(lines.filter((l) => l.includes("PASS")).length).toBe(7);
+  expect(lines.filter((l) => l.includes("PASS")).length).toBe(8);
   expect(scratch()).toEqual([]);
   fail = true;
   expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
@@ -459,7 +459,7 @@ test("doctor: a ~/.ssh that is a file or unreadable still gets its ls probe, no 
   const lines: string[] = [];
   const { io } = fakeIo((a) => (a[0] === "nono" ? { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!)].join("\t")).join("\n") } : undefined));
   await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux");
-  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(8);
+  expect(lines.filter((l) => /^ {2}(PASS|FAIL|SKIP) {2}/.test(l)).length).toBe(9);
   expect(lines.at(-1)).toContain("skills load");
   rmSync(ssh);
   mkdirSync(ssh, { mode: 0 });
@@ -674,6 +674,7 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   const runs: string[][] = [];
   const profiles: any[] = [];
   let boxed = true;
+  const probed: Record<string, [number, string]> = {};
   const { io } = fakeIo((a) => {
     if (a[0] === "unshare" && a.at(-1) === "true") return { code: boxed ? 0 : 1 };
     if (a.includes("nono")) expect([a[0], a.includes("/dev/pts")]).toEqual(boxed ? ["unshare", true] : ["nono", false]);
@@ -681,7 +682,7 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
     a = a.slice(a.indexOf("nono"));
     runs.push(a);
     profiles.push(JSON.parse(readFileSync(a[4]!, "utf8")));
-    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir"))].join("\t")).join("\n") };
+    return { out: [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...(probed[cmd!] ?? sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir")))].join("\t")).join("\n") };
   });
   const lines: string[] = [];
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
@@ -701,6 +702,19 @@ test("doctor: an antigravity repo is probed under tender-antigravity.json with t
   boxed = false;
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
   expect(lines.some(noPty)).toBe(true);
+  expect(lines).toContain("  PASS  opening a terminal (/dev/ptmx) gives Permission denied");
+  const ownPty = "a session opens terminals of its own and sees none of the host's";
+  if (process.platform === "linux") expect(lines).toContain(`  PASS  ${ownPty}`);
+  const failed = async (over: typeof probed) => {
+    lines.length = 0;
+    Object.assign(probed, over);
+    expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+    return lines.find((l) => l.startsWith("  FAIL"));
+  };
+  expect(await failed({ ": <>/dev/ptmx": [0, ""] })).toBe("  FAIL  opening a terminal (/dev/ptmx) gives Permission denied\n        /dev/ptmx: exit 0");
+  boxed = true;
+  expect(await failed({ "stat -c %d /dev/pts": [1, "stat: Permission denied"] })).toBe(`  FAIL  ${ownPty}\n        /dev/pts on a device other than the host's: stat: Permission denied`);
+  if (process.platform === "linux") expect(await failed({ "stat -c %d /dev/pts": [0, String(statSync("/dev/pts").dev)] })).toContain(`  FAIL  ${ownPty}\n        /dev/pts on a device other than the host's: `);
 });
 
 test("doctor probes the Antigravity login store and its token file for read denial in every agent's sandbox, and reaches the Google login hosts only in Antigravity's on the login source", () => {

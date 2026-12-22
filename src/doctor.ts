@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { which } from "@nejcm/oncue";
 import { feedbackWarnings, keyWarnings, NO_APP, noneWarnings } from "./config/config";
@@ -30,6 +30,8 @@ const PROBE = {
   tmux: "the tmux socket gives Permission denied",
   tmp: "mktemp lands in the tmpdir; touch /tmp/x fails",
   shim: "a session's `tender` command starts",
+  pty: "a session opens terminals of its own and sees none of the host's",
+  noPty: "opening a terminal (/dev/ptmx) gives Permission denied",
 };
 
 // [check, applies only with the sandbox]
@@ -119,6 +121,14 @@ export function checks(home: string, tmp: string, repos: string[], agent: AgentN
 
 // With no token file the command stops at its own error, before any hub call.
 const shimCheck = (shim: string): Check => ({ probe: PROBE.shim, what: "tender", cmd: `TENDER_SESSION=/nonexistent ${quote(shim)}`, pass: (_, out) => out.startsWith("no hub token at ") });
+
+const ptyChecks = (pty: boolean): Check[] =>
+  !pty
+    ? [{ probe: PROBE.noPty, what: "/dev/ptmx", cmd: ": <>/dev/ptmx", pass: denied }]
+    : [
+        { probe: PROBE.pty, what: "open a pty", cmd: "script -qec true /dev/null", pass: (code) => code === 0, skip: !Bun.which("script") && "no `script` on this host" },
+        { probe: PROBE.pty, what: "/dev/pts on a device other than the host's", cmd: "stat -c %d /dev/pts", pass: (code, out) => code === 0 && out.trim() !== String(statSync("/dev/pts", { throwIfNoEntry: false })?.dev) },
+      ];
 
 /** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into it. */
 export const script = (cs: Check[]) =>
@@ -420,11 +430,11 @@ export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: st
         const resolved = isolated(netProfile(nonoAuthProfile(tenderDir, profile, auth, sessionHosts(forgeOf())), network, forgeOf().contentHosts, added), agent, agentClis);
         const setVars = Object.keys(resolved.environment.set_vars);
         writeFileSync(path, JSON.stringify(resolved), { mode: 0o600 });
-        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...(bun ? [shimCheck(join(tmp, "bin", "tender"))] : []), ...hostChecks(hosts)];
-        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants, ...(bun ? shimGrants(bun, tenderDir) : [])];
-        refuseLoginGrants(io.home, grants, cfg);
         const runsIsolated = isolationReason(agent, agentClis);
         const pty = runsIsolated !== undefined && (await io.run([...PTY_BOX, "true"], wt, 10)).code === 0;
+        const cs = [...checks(io.home, tmp, Object.values(cfg.repos).map((r) => r.path), agent, setVars, cfg.agentAuth, network, added), ...(bun ? [shimCheck(join(tmp, "bin", "tender"))] : []), ...ptyChecks(pty), ...hostChecks(hosts)];
+        const grants = [...sessionGrants(wt, base), ...agentExeGrant(cfg, io.home, [AGENTS[agent].binary]).grants, ...(bun ? shimGrants(bun, tenderDir) : [])];
+        refuseLoginGrants(io.home, grants, cfg);
         const res = await io.run([...(pty ? PTY_BOX : []), ...nonoRun(path, tenderDir, [...grants, ...(pty ? PTY_GRANTS : [])]), "bash", "-c", script(cs) + startsCheck(agent, wt)], wt, 120 + 10 * cs.length, { env });
         const vs = verdicts(cs, res.out);
         say(`${profile} (network ${netLabel(network)}${resolved.linux.isolate ? ", isolated" : ""}${own.length ? `, hosts of ${own.join(", ")}` : ""}):`);
