@@ -373,8 +373,10 @@ const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact
 const skewOf = (hub: string | undefined, sent: string | null) => {
   const minor = hub && minorOf(hub);
   if (!minor || (sent && minorOf(sent) === minor)) return undefined;
+  const tag = hub.split("-")[0];
+  const past = hub === tag ? "" : `; if it is on v${tag} already, the hub is past that release: restart the hub on a release tag`;
   const machine = sent ? `runs tender ${clean(sent, 40)}` : "sent no tender version";
-  return new HubError("version_skew", 409, `this machine ${machine}, the hub runs ${hub}; on this machine, git fetch --tags, check out v${hub.split("-")[0]} and restart tender`, { hub, min: minor, max: minor });
+  return new HubError("version_skew", 409, `this machine ${machine}, the hub runs ${hub}; on this machine, git fetch --tags, check out v${tag} and restart tender${past}`, { hub, min: minor, max: minor });
 };
 const HOUR = 3_600_000;
 

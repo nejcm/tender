@@ -46,9 +46,18 @@ test("a backup that cannot be written stops the migration with the store untouch
   storeV20(file).close();
   mkdirSync(saved);
   const before = readFileSync(file);
-  expect(() => migrateStore(file)).toThrow();
+  expect(() => migrateStore(file)).toThrow(`${file} is unchanged: it could not be copied to ${saved}: `);
   expect(readFileSync(file)).toEqual(before);
-  expect(readdirSync(root).filter((f) => f.startsWith(".backup-"))).toEqual([]);
+  expect(readdirSync(root).filter((f) => f.includes(".bak"))).toEqual(["hub.db.v20.bak"]);
+});
+
+test("the next start clears what a start killed while it copied left behind", () => {
+  storeV20(file).close();
+  mkdirSync(`${saved}.partial`);
+  for (const f of ["store", "store-journal"]) writeFileSync(join(`${saved}.partial`, f), "half a copy");
+  expect(migrateStore(file)?.backup).toBe(saved);
+  expect(read(saved)).toMatchObject({ version: 20, integrity: "ok" });
+  expect(readdirSync(root).filter((f) => f.includes(".bak"))).toEqual(["hub.db.v20.bak"]);
 });
 
 test("a store with clashing runner names is refused by name after its backup, and stays at its schema", () => {

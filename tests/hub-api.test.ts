@@ -1181,9 +1181,9 @@ test("a hub that knows its version refuses a machine on another minor, or that n
   expect((await h.call("nope", "GET", "/v1/tasks", undefined, undefined, "0.29.9")).body.error).toBe("token_invalid");
 });
 
-test("a hub past its release tag names that tag; one without a version checks nothing", async () => {
+test("a hub past its release tag names that tag and what to do on it; one without a version checks nothing", async () => {
   const past = setup(undefined, undefined, "0.30.2-3-gabc");
-  expect((await past.call(past.agent, "GET", "/v1/tasks", undefined, undefined, "0.29.0")).body.message).toContain("check out v0.30.2 and");
+  expect((await past.call(past.agent, "GET", "/v1/tasks", undefined, undefined, "0.29.0")).body.message).toEndWith("check out v0.30.2 and restart tender; if it is on v0.30.2 already, the hub is past that release: restart the hub on a release tag");
   const unknown = setup();
   expect((await unknown.call(unknown.agent, "GET", "/v1/tasks", undefined, undefined, "0.1.0")).status).toBe(200);
   expect((await unknown.call(undefined, "GET", "/v1/health")).body).toEqual({ ok: true });

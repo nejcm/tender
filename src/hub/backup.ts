@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdtempSync, openSync, readSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { HUB_BUSY_MS, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { TASK_HEAD } from "./tasks";
@@ -77,14 +77,21 @@ function setAside(old: string, next: string) {
   renameSync(old, `${old}.${n}`);
 }
 
+// A start killed while it copies leaves a whole store behind; the next one, alone on the store, takes the same name and clears it.
+function emptied(dir: string) {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { mode: 0o700 });
+  return dir;
+}
+
 /** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. */
 export const backup = (file: string, to = `${file}.bak`) => copyStore(file, to);
 
 // `asIs`, for the copy before a migration: a store this version cannot migrate is copied too, and a different copy already at `to` is kept.
 function copyStore(file: string, to: string, asIs = false) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
-  // A directory of this run's own (mode 700) beside `to`: no one else reads the copy while it is written, nor shares its name.
-  const dir = mkdtempSync(join(dirname(to), ".backup-"));
+  // A private directory (mode 700) beside `to`: no one else reads the copy while it is written. `hub backup` takes no lock, so each of its runs needs a name of its own.
+  const dir = asIs ? emptied(`${to}.partial`) : mkdtempSync(join(dirname(to), ".backup-"));
   const tmp = join(dir, "store");
   let db: Database | undefined;
   try {
@@ -132,7 +139,12 @@ export function migratesFrom(file: string) {
 export function migrateStore(file: string) {
   const from = migratesFrom(file);
   if (from === undefined) return undefined;
-  const copy = copyStore(file, `${file}.v${from}.bak`, true);
+  const copy = `${file}.v${from}.bak`;
+  try {
+    copyStore(file, copy, true);
+  } catch (e) {
+    throw new Error(`${file} is unchanged: it could not be copied to ${copy}: ${(e as Error).message}`);
+  }
   const db = new Database(file, { readwrite: true, create: false });
   try {
     db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
