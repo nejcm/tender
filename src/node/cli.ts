@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
-import { clean, quote, retryAfter, save, tenderVersion } from "../util";
+import { clean, flock, quote, retryAfter, save, tenderVersion } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller; `session`: inside a live agent session, where a human token refuses hub writes.
@@ -154,9 +154,6 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
     closeSync(lock);
   }
 }
-
-/** Kernel flock on open file `fd`, released when the process holding it dies or closes the fd; false if another holds it. */
-export const flock = (fd: number, shared = false) => Bun.spawnSync(["flock", "-n", ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
 
 /** A token file's lock in the user's state dir, named by the token's real path (a symlink's target's, as join refuses a symlink), which a run holds and every join of that token takes, whatever config names it; the token may sit on a read-only mount. */
 export const tokenLock = (tokenFile: string) => {

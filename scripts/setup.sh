@@ -53,7 +53,8 @@ for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock 
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 [ "$(uname)" = Darwin ] || bun -e 'import { landlockAbi, landlockProblem } from "./src/session/needs"; const abi = landlockAbi(); console.log(landlockProblem(abi) ? `WARN: ${landlockProblem(abi)}` : `ok   Landlock ABI ${abi}`)'
 
-[ -e .env ] || { cp .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp)"; }
+[ -e .env ] || { install -m 600 .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp)"; }
+[ -z "$(find -L .env -perm -040 -o -perm -004)" ] || echo "WARN: other users can read .env and its keys; run: chmod 600 .env"
 if [ ! -e tender.json ]; then
   login=$(gh api user --jq .login 2>/dev/null) || login=
   bun -e '
@@ -75,10 +76,7 @@ for c in $clis; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; try { const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" ")); } catch (e) { console.error(`FAILED: tender.json: ${(e as Error).message}`); process.exit(1); }') " || { echo "fix tender.json, then run setup again"; exit 1; }
 case $sandboxes in
   *" nono "*)
-    if ! command -v nono >/dev/null; then
-      echo "install nono -> ~/.local/bin"
-      curl -fsSL https://nono.sh/install.sh | NONO_INSTALL_DIR="$HOME/.local/bin" sh
-    fi
+    command -v nono >/dev/null || scripts/install-nono.sh "$HOME/.local/bin"
     for f in nono/tender-*.json; do nono profile validate "$f" >/dev/null && echo "ok   $f"; done ;;
 esac
 

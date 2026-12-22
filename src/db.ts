@@ -121,6 +121,32 @@ export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file"
   return version;
 }
 
+const MIN_SQLITE = "3.51.3";
+
+/** A check to run before opening a store: it throws on a SQLite with the WAL-reset bug, and on macOS, where bun has no other to use, only warns, once. */
+export function sqliteCheck(version: string, platform: string, warn: (line: string) => void = console.error) {
+  const old = Bun.semver.order(version, MIN_SQLITE) < 0;
+  const bug = `SQLite ${version} has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug)`;
+  let warned = false;
+  return () => {
+    if (!old || warned) return;
+    if (platform !== "darwin") throw new Error(`${bug}; tender needs ${MIN_SQLITE} or later: update bun to 1.3.14 or later`);
+    warned = true;
+    warn(`WARN ${bug}; ${MIN_SQLITE} fixes it: bun uses the one macOS ships, so update macOS`);
+  };
+}
+
+function sqliteVersion() {
+  const db = new Database(":memory:");
+  try {
+    return db.query<{ v: string }, []>("SELECT sqlite_version() AS v").get()!.v;
+  } finally {
+    db.close();
+  }
+}
+
+const checkSqlite = sqliteCheck(sqliteVersion(), process.platform);
+
 // Reading the schema or switching to WAL fails at once, without the busy timeout, while another process opens the same new file.
 function retryBusy<T>(f: () => T): T {
   for (let tries = 1; ; tries++) {
@@ -140,6 +166,7 @@ function walMode(db: Database) {
 
 /** Opens `file` in WAL mode, creating `schema` in a new file. */
 export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) {
+  checkSqlite();
   // Private to its owner: SQLite gives -wal and -shm the main file's mode.
   if (file !== ":memory:" && !existsSync(file)) closeSync(openSync(file, "a", 0o600));
   const db = new Database(file, { create: true });
@@ -147,7 +174,12 @@ export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) 
     db.run(`PRAGMA busy_timeout = ${busyMs}`);
     // A file this tender did not make, or at another version, is refused before WAL mode rewrites its header.
     const ours = retryBusy(() => isStore(db, schema, file, DELETE_HINT));
+    // Before WAL mode, which writes the first page: SQLite ignores a change after that.
+    if (!ours) retryBusy(() => db.run("PRAGMA auto_vacuum = INCREMENTAL"));
     retryBusy(() => walMode(db));
+    // Bun's default, stated so a Bun change cannot lose committed writes at a power cut.
+    db.run("PRAGMA synchronous = FULL");
+    db.run(`PRAGMA journal_size_limit = ${64 << 20}`);
     if (ours) return db;
     // IMMEDIATE: a second process creating the same new file waits, then finds it made.
     db.run(`PRAGMA busy_timeout = ${Math.max(busyMs, HUB_BUSY_MS)}`);
@@ -166,6 +198,14 @@ function create(db: Database, schema: Schema = SCHEMA, file = ":memory:", hint =
   for (const sql of schema.sql) db.run(sql);
   db.run(`PRAGMA application_id = ${schema.id}`);
   db.run(`PRAGMA user_version = ${schema.version}`);
+}
+
+/** Opens the hub store `file` as it is, at any schema; throws when it is missing. */
+export function openExisting(file: string) {
+  checkSqlite();
+  const db = new Database(file, { readwrite: true, create: false });
+  db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
+  return db;
 }
 
 /** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */

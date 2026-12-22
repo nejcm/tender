@@ -171,6 +171,25 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   expect(scratch()).toEqual([]);
 });
 
+test("doctor: fails a nono older than 0.83.0, which lets a session reach host sockets, by its path and version", async () => {
+  const nono = join(onPath("nono"), "nono");
+  const cfg = config();
+  const failures = async (version: string, code = 0) => {
+    const { io } = fakeIo((a) => {
+      if (a[0] === nono) return { code, out: `nono ${version}\n` };
+      if (a[0] !== "nono") return;
+      const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => [i, ...sandbox(cmd!, join(root, scratch()[0]!, "wt.tmpdir"))].join("\t"));
+      return { out: lines.join("\n") };
+    });
+    const lines: string[] = [];
+    const ok = await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux");
+    return { ok, lines: lines.filter((l) => l.startsWith("nono ")) };
+  };
+  expect(await failures("0.82.9")).toEqual({ ok: false, lines: [`nono 0.82.9 (${nono}) failed: before 0.83.0 a session can reach host sockets (GHSA-vwvh-p2j9-535r); update it with its package manager, or scripts/install-nono.sh <dir>`] });
+  expect(await failures("0.83.0")).toEqual({ ok: true, lines: [] });
+  expect(await failures("0.82.9", 1)).toEqual({ ok: true, lines: [] });
+});
+
 test("doctor: names the MCP servers the Codex session template loads whatever a repo's mcp, its agent or its sandbox", async () => {
   mkdirSync(join(root, ".codex-tender"));
   writeFileSync(join(root, ".codex-tender/config.toml"), '[mcp_servers.node_repl]\ncommand = "node"\n');

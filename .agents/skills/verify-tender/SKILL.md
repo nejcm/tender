@@ -23,7 +23,7 @@ The test suite already covers the in-process hub on `memoryDb()`, `fakeIo` and `
 
 ## Allowed checks
 
-Run each with `HOME=<scratch>/home`, `XDG_CONFIG_HOME=<scratch>/config` and `GIT_CONFIG_GLOBAL=<scratch>/gitconfig`, so nothing reads or writes the real home; with `XDG_CONFIG_HOME` set in the environment, `HOME` alone leaves git's global config real.
+Run each with `HOME=<scratch>/home`, `XDG_CONFIG_HOME=<scratch>/config`, `XDG_STATE_HOME=<scratch>/state` and `GIT_CONFIG_GLOBAL=<scratch>/gitconfig`, so nothing reads or writes the real home; with `XDG_CONFIG_HOME` set in the environment, `HOME` alone leaves git's global config real.
 
 1. **Hub and node over loopback:** `bun scripts/soak.ts --minutes 3`. It compiles `dist/tender`, then runs its `hub serve` and `node` on 127.0.0.1 in a temp dir with an offline `gh` stub and no tracker, drives task cycles through the HTTP API, and prints a JSON verdict. Judge a short run by `crash`, `caughtUp`, `load.errors` and `node.disorder`; its memory trend over 3 minutes is noise, so `ok: false` from memory alone is not a failure. Use it for changes to the hub API, node protocol, leases, claims, feed delivery or `hub serve`/`node` startup.
 2. **CLI on a scratch config:** write `<scratch>/tender.json` (and a scratch repo with `.tender/config.yaml` when the change is repo config), then run `bun tender.ts check <scratch>/repo --config <scratch>/tender.json` (keys in `docs/config.md`; it needs a `hub`, `runner` or `dev` section and a `sandbox`), or without `--config` to check only the repo's `.tender/`, plus `--help` and bad-argument runs of the changed commands. Cover the happy path and the error the diff targets; quote exit codes and stderr. Use it for config loading, validation, CLI flags and messages.
