@@ -104,7 +104,7 @@ On Linux with a user manager `tender` starts the tmux server in its own scope (`
 A runner runs the checkout it was started from, and its prompts, profile and sandbox files come from there, so merges to `main` change nothing until you move it. Keep it on a tag (`git checkout <tag>`, detached) in its own clone, apart from the clone you develop in. The first `runner run` or `hub serve` of the new tag [migrates the store](config.md#cli), after copying it to `<store>.v<schema>.bak`. To move it:
 
 1. `git fetch --tags`, then read `git log <current>..<tag>` for config or store changes.
-2. With a `hub` section, `bun tender.ts hub backup` (writes `<store>.bak` and keeps [earlier copies](deploying.md#backups); `bun scripts/service.ts backup` installs an hourly timer for it).
+2. With a `hub` section, `bun tender.ts hub backup` (writes `<store>.bak` and keeps [earlier copies](deploying.md#backups); `bun scripts/service.ts backup` installs an hourly timer for it). Then `cp <store>.bak <store>.before-<tag>.bak`: the next hourly backups replace `<store>.bak` and may not keep this copy, and no backup touches one of that name. Delete it once you no longer need to go back.
 3. `systemctl --user stop tender-run`; sessions in their own scope (above) keep running, so finish the next steps before their leases run out, about 15 minutes after the stop (3.5 for a claim still starting): after that the hub requeues their tasks, and another runner may start the same tickets.
 4. `git checkout <tag>` and `bun install`.
 5. `bun tender.ts runner doctor`.
@@ -114,7 +114,7 @@ A hub and every machine that uses it must run the same minor version (`0.28.x`),
 
 After a migration from schema 20, 21 or 22, a ticket's open task has no author until the hub next reads that ticket from its tracker, so a runner with [`accept.from: "owner"`](config.md#runner) passes over it until then.
 
-To go back: stop it, `git checkout <old tag>`, `bun install`, `bun tender.ts hub restore <store>.v<schema>.bak`, start it. Work since the upgrade is lost. A tag from before migrations refuses the migrated store with advice to delete it: restore the copy instead. A runner with a hub URL and no `hub` section skips the restore, which refuses such a config: its `runner run` does not need the store, only `stats` and `watch`'s `i` view read it. To get them back, run the restore with `"hub": {}` added to `tender.json`, then remove it.
+To go back: stop it, `git checkout <old tag>`, `bun install`, `bun tender.ts hub restore <store>.v<schema>.bak`, start it. Work since the upgrade is lost. A tag from before migrations refuses the migrated store with advice to delete it: restore the copy instead. When the schema did not change, there is no `.v<schema>.bak` and the old tag opens the store as it is; to undo the work since too, restore `<store>.before-<tag>.bak`. A runner with a hub URL and no `hub` section skips the restore, which refuses such a config: its `runner run` does not need the store, only `stats` and `watch`'s `i` view read it. To get them back, run the restore with `"hub": {}` added to `tender.json`, then remove it.
 
 Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attempts and tokens. `runner.notify` in `tender.json` runs a command per `park`, `question` and `ready-to-merge` event; see [Notifications](#notifications).
 
