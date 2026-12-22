@@ -169,7 +169,7 @@ const failureDetail = (f: Failure, now: number) => {
   return `${f.cause}: ${FAILURE_DETAIL[f.cause]}${until}`;
 };
 
-const AUTH_EXPIRY_WARN_MS = 14 * 86_400_000;
+export const AUTH_EXPIRY_WARN_MS = 14 * 86_400_000;
 
 function authUnhealthy(x: AuthState, now: number): "bad" | "warn" | undefined {
   if (x.status === "broken") return "bad";

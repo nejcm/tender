@@ -6,7 +6,7 @@ import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
 import { AGENTS, AGENT_NAMES, agentSecrets, MIN_VERSIONS, authName, authSource, type AgentName, DEFAULT_AGENT, hearHub } from "./agents";
 import { covers, netProfile, tmpHome } from "./agents/agent";
-import { hubStatus } from "./ui/hub";
+import { hubStatus, tokenDue } from "./ui/hub";
 import { hasOwnerToken } from "./node/cli";
 import { agentExeGrant, cloned, plantedExe, takesIntake, isolated, isolationReason, nonoAuthProfile, nonoRun, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/launcher";
 import type { Config, Io, Repo, RepoConfig } from "./types";
@@ -284,11 +284,19 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   const ro: Io = { ...io, dry: true, event: undefined };
   const quiet = { ...ro, log: () => {} };
   for (const w of feedbackWarnings(cfg)) say(w);
+  const held = `${cfg.runner ? "runner.token" : "dev.token"} (${cfg.node?.tokenFile})`;
   if (cfg.node && hasOwnerToken(cfg.node))
-    say(`WARN ${cfg.runner ? "runner.token" : "dev.token"} (${cfg.node.tokenFile}): holds a human owner token (tdo_…); live agent sessions cannot write directly with it — use \`tender agent new\` and \`tender join\` for a node token`);
+    say(`WARN ${held}: holds a human owner token (tdo_…); live agent sessions cannot write directly with it — use \`tender agent new\` and \`tender join\` for a node token`);
   const hub = cfg.node && (await hubStatus(ro, cfg.node));
   if (hub && "error" in hub) fail(`hub ${cfg.node!.hub} failed: ${hub.error}`);
-  else if (hub) hearHub(hub.logins);
+  else if (hub) {
+    hearHub(hub.logins);
+    const due = tokenDue(hub, hub.token_expires_at, Date.now());
+    const renew = hasOwnerToken(cfg.node!)
+      ? "`tender hub owner-token <name>` and save the token it prints in that file"
+      : "`tender agent new <name> --force` with every --interactive, --repos, --kinds and --labels the agent was made with (left out, the new token is not limited by them); here, stop `tender runner run` if it runs, then `tender join <code>`";
+    if (due) say(`WARN ${held}: expires ${due}; on the hub host, run ${renew}`);
+  }
   await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {

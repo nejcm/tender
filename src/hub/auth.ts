@@ -38,7 +38,7 @@ export class Limited extends HubError {
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 export const OWNER_LIFE = { idle: 90 * DAY, ttl: 365 * DAY };
-export const SESSION_LIFE = { idle: DAY, ttl: 30 * DAY };
+export const SESSION_LIFE = { idle: 30 * DAY, ttl: 365 * DAY };
 export const JOIN_TTL = HOUR;
 export const ALL: Scopes = { repos: ["*"], actions: ["*"] };
 export const NAME = /^[A-Za-z0-9][\w.-]{0,63}$/;
