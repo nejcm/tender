@@ -639,21 +639,21 @@ test("redactEnv: each given value is redacted wherever it occurs, overlapping or
 });
 
 test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, in its dashed form too, and a longer or nested path is kept", () => {
-  const f = (s: string, values?: string[]) => noteExcerpt(s, values, "/home/ann");
+  const f = (s: string, values?: string[]) => noteExcerpt(s, values, [["/home/ann", "~"]]);
   expect(f("cd /home/ann && cat '/home/ann/a.txt' file:///home/ann/b")).toBe("cd ~ && cat '~/a.txt' file://~/b");
   expect(f(String.raw`{"out":"x\n/home/ann/a"}`)).toBe(String.raw`{"out":"x\n~/a"}`);
   for (const kept of ["/home/ann2/x", "/home/ann-b/x", "/mnt/home/ann/x"]) expect(f(kept)).toBe(kept);
   expect(f("open /home/ann/FAKEVALUE", ["/home/ann/FAKEVALUE"])).toBe("open [redacted]");
   expect(f("/tmp/claude-1000/-home-ann--t3-web/a /home/ann/.claude/projects/-home-ann/b.jsonl")).toBe("/tmp/claude-1000/~--t3-web/a ~/.claude/projects/~/b.jsonl");
   for (const kept of ["/x/-home-ann2-web", "/x/-mnt-home-ann-web"]) expect(f(kept)).toBe(kept);
-  expect(noteExcerpt("/tmp/-home-ann-b-web/a", [], "/home/ann.b")).toBe("/tmp/~-web/a");
-  expect(noteExcerpt("find -root /root/a", [], "/root")).toBe("find -root ~/a");
-  expect(noteExcerpt("ls / /tmp", [], "/")).toBe("ls / /tmp");
+  expect(noteExcerpt("/tmp/-home-ann-b-web/a", [], [["/home/ann.b", "~"]])).toBe("/tmp/~-web/a");
+  expect(noteExcerpt("find -root /root/a", [], [["/root", "~"]])).toBe("find -root ~/a");
+  expect(noteExcerpt("ls / /tmp", [], [["/", "~"]])).toBe("ls / /tmp");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "tender-home-")));
   try {
     mkdirSync(join(dir, "real"));
     symlinkSync(join(dir, "real"), join(dir, "link"));
-    expect(noteExcerpt(`${dir}/link/a ${dir}/real/b`, [], join(dir, "link"))).toBe("~/a ~/b");
+    expect(noteExcerpt(`${dir}/link/a ${dir}/real/b`, [], [[join(dir, "link"), "~"]])).toBe("~/a ~/b");
   } finally {
     rmSync(dir, { recursive: true });
   }
@@ -664,8 +664,13 @@ test("noteExcerpt's home: a symlink that prefixes its target, a trailing slash, 
   mkdirSync(join(dir, "ann-corp"));
   symlinkSync(join(dir, "ann-corp"), join(dir, "ann"));
   const dashed = join(dir, "ann-corp").replace(/[^a-zA-Z0-9]/g, "-");
-  expect(noteExcerpt(`x ${dashed}-src`, [], join(dir, "ann"))).toBe("x ~-src");
-  expect(noteExcerpt("x -home-ann-src -home-ann_backup", [], "/home/ann/")).toBe("x ~-src -home-ann_backup");
-  expect(noteExcerpt("find -root--foo", [], "/root/")).toBe("find -root--foo");
+  expect(noteExcerpt(`x ${dashed}-src`, [], [[join(dir, "ann"), "~"]])).toBe("x ~-src");
+  expect(noteExcerpt("x -home-ann-src -home-ann_backup", [], [["/home/ann/", "~"]])).toBe("x ~-src -home-ann_backup");
+  expect(noteExcerpt("find -root--foo", [], [["/root/", "~"]])).toBe("find -root--foo");
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("noteExcerpt's directories: each becomes its label in order, dashed too, and a label's $ is literal", () => {
+  const dirs: [string, string][] = [["/home/ann", "~"], ["/data/ann/ws", "<ws>"], ["/data/ann/src", "$&"]];
+  expect(noteExcerpt("/home/ann/a /data/ann/ws/acme/b /tmp/claude-1000/-data-ann-ws-acme/c /data/ann/src/d /data/ann/ws2", [], dirs)).toBe("~/a <ws>/acme/b /tmp/claude-1000/<ws>-acme/c $&/d /data/ann/ws2");
 });

@@ -145,16 +145,16 @@ export function redactEnv(s: string, values: string[] = []): string {
 }
 
 // A whole path only, so `/home/ann2` and `/app/root` stay. An agent CLI can name a project's folder by its path with dashes, `-home-ann-src`; a one-part home such as `/root` names no user, and `-root` may be an option.
-function tilde(s: string, home: string) {
-  // Longest first: a symlinked home may be a prefix of its target.
-  const dirs = [home, real(home)].map((d) => d.replace(/\/+$/, "")).filter((d) => d.length > 1).sort((a, b) => b.length - a.length);
+function hideDir(s: string, dir: string, label: string) {
+  // Longest first: a symlinked directory may be a prefix of its target.
+  const dirs = [dir, real(dir)].map((d) => d.replace(/\/+$/, "")).filter((d) => d.length > 1).sort((a, b) => b.length - a.length);
   const paths = dirs.map((d) => String.raw`${d.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(?![\w-])`);
   const dashed = dirs.filter((d) => d.lastIndexOf("/") > 0).map((d) => `${d.replace(/[^a-zA-Z0-9]/g, "-")}(?!\\w)`);
-  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${[...paths, ...dashed].join("|")})`, "g"), "~") : s;
+  return dirs.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${[...paths, ...dashed].join("|")})`, "g"), () => label) : s;
 }
 
-/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then `home` as `~`, then cut, so neither an escape code, the `~` nor the cut can split a secret from its name. */
-export const noteExcerpt = (s: string | undefined, values?: string[], home = "") => excerpt(tilde(redactEnv(excerpt(s, Infinity) ?? "", values), home));
+/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then each of `dirs` as its label, in order, then cut, so neither an escape code, a label nor the cut can split a secret from its name. */
+export const noteExcerpt = (s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = []) => excerpt(dirs.reduce((t, [dir, label]) => hideDir(t, dir, label), redactEnv(excerpt(s, Infinity) ?? "", values)));
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
