@@ -52,7 +52,7 @@ test("VACUUM INTO copies the store while another process writes, and the copy ho
   }
 }, 20_000);
 
-test("a later backup replaces the last one and keeps no other copy", () => {
+test("a later backup replaces the last one and leaves no other file beside the store but the generations", () => {
   const db = openHubDb(file());
   backup(file());
   propose(db, Date.now(), 1, { repo: "acme/web", title: "later" });

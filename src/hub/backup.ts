@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { HUB_BUSY_MS, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
+import { openExisting, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { TASK_HEAD } from "./tasks";
 import { ID_GAP } from "../protocol";
 
@@ -84,11 +84,41 @@ function emptied(dir: string) {
   return dir;
 }
 
-/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing; returns `to`. The store is only read. */
-export const backup = (file: string, to = `${file}.bak`) => copyStore(file, to);
+const HOURS = 24;
+const DAYS = 7;
+const GENERATION = /^(\d{4}-\d\d-\d\d)T\d\d\.bak$/;
 
-// `asIs`, for the copy before a migration: a store this version cannot migrate is copied too, and a different copy already at `to` is kept.
-function copyStore(file: string, to: string, asIs = false) {
+// Counted by name, not age, so a hub that made none for weeks keeps its old ones.
+function expired(names: string[]) {
+  const generations = names.filter((n) => GENERATION.test(n)).sort();
+  const firstOfDay = new Map(generations.toReversed().map((n) => [GENERATION.exec(n)![1]!, n]));
+  const keep = new Set([...generations.slice(-HOURS), ...[...firstOfDay.values()].slice(0, DAYS)]);
+  return generations.filter((n) => !keep.has(n));
+}
+
+// The first backup of an hour keeps its place, so backups in quick succession push no older one out. A link, not a rename: `latest` never goes missing, and of two backups at once neither overwrites a generation.
+function keepGeneration(latest: string, dir: string) {
+  const made = statSync(latest, { throwIfNoEntry: false })?.mtime;
+  if (!made) return;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    linkSync(latest, join(dir, `${made.toISOString().slice(0, 13)}.bak`));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  sync(dir);
+}
+
+/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing, and keeps the copy it replaces in `<file>.backups`; returns `to`. The store is only read. */
+export function backup(file: string, to = `${file}.bak`) {
+  const dir = `${file}.backups`;
+  copyStore(file, to, () => keepGeneration(to, dir));
+  if (existsSync(dir)) for (const n of expired(readdirSync(dir))) rmSync(join(dir, n), { force: true });
+  return to;
+}
+
+// `keepOld(copy)` runs once the new copy is whole and checked, before it replaces `to`. `asIs`, for the copy before a migration: a store this version cannot migrate is copied too.
+function copyStore(file: string, to: string, keepOld: (copy: string) => void, asIs = false) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
   // A private directory (mode 700) beside `to`: no one else reads the copy while it is written. `hub backup` takes no lock, so each of its runs needs a name of its own.
   const dir = asIs ? emptied(`${to}.partial`) : mkdtempSync(join(dirname(to), ".backup-"));
@@ -96,8 +126,7 @@ function copyStore(file: string, to: string, asIs = false) {
   let db: Database | undefined;
   try {
     // Read-write but never written: closing the last connection checkpoints and removes the -wal and -shm a read-only one would leave.
-    db = new Database(file, { readwrite: true, create: false });
-    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
+    db = openExisting(file);
     db.run("VACUUM INTO ?", [tmp]);
     chmodSync(tmp, 0o600);
     // A dry run of restore, rolled back: the copy keeps its version.
@@ -113,7 +142,7 @@ function copyStore(file: string, to: string, asIs = false) {
       trial.close();
     }
     sync(tmp);
-    if (asIs) setAside(to, tmp);
+    keepOld(tmp);
     renameSync(tmp, to);
     sync(dirname(to));
     return to;
@@ -126,9 +155,8 @@ function copyStore(file: string, to: string, asIs = false) {
 /** The schema `migrateStore` would migrate the store `file` from; undefined when it is missing, empty, current, or a file `openDb` refuses. */
 export function migratesFrom(file: string) {
   if (!existsSync(file)) return undefined;
-  const db = new Database(file, { readwrite: true, create: false });
+  const db = openExisting(file);
   try {
-    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     return upgradesFrom(db);
   } finally {
     db.close();
@@ -141,13 +169,12 @@ export function migrateStore(file: string) {
   if (from === undefined) return undefined;
   const copy = `${file}.v${from}.bak`;
   try {
-    copyStore(file, copy, true);
+    copyStore(file, copy, (next) => setAside(copy, next), true);
   } catch (e) {
     throw new Error(`${file} is unchanged: it could not be copied to ${copy}: ${(e as Error).message}`);
   }
-  const db = new Database(file, { readwrite: true, create: false });
+  const db = openExisting(file);
   try {
-    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
     tx(db, () => upgrade(db, SCHEMA, file));
   } catch (e) {
     throw new Error(`${(e as Error).message}; the store is unchanged, and copied to ${copy}`);

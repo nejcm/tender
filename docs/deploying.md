@@ -134,8 +134,31 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 ## Backups
 
 - `bun scripts/service.ts backup` installs an hourly `tender hub backup`, which writes `<store>.bak` with `VACUUM INTO` while the hub serves.
-- Copy `<store>.bak` off the host on a schedule with any tool (rsync, restic, object storage). A backup on the same disk is not a backup.
+- Earlier copies: the copy a backup replaces moves to `<store>.backups/<date>T<hour>.bak`, named by the UTC hour it was made in, so a store gone wrong can go back to before that. Only the first copy of an hour is kept, so repeated backups push no older one out. The newest 24 stay, and the first of each of the newest 7 days; with `<store>.bak` that is up to 31 whole copies of the store, so leave disk for them. Restore any of them the same way.
+- Copy them off the host: a backup on the same disk is not a backup. Never copy the live store file itself: its newest writes are in its `-wal`. The store is not everything a new hub host needs; `tender hub backup` leaves these out, and all but `tender.json` are secrets, so encrypt the copy:
+  - `tender.json`, and `.env` beside it (tracker keys, webhook secrets)
+  - the [App key](#github-app-for-cloud-workers), the file `hub.githubApp.key` names
+  - `<store>.codex-login.json`, with [Codex on the hub](auth.md#codex-on-the-hub). Its refresh token is replaced as it is used, so an old copy may be refused: then run `tender auth codex` again. Never let two hubs use one copy.
+
+  For example with [restic](https://restic.net), which encrypts, after `restic init`, hourly from the hub host's own timer (`RESTIC_REPOSITORY` and `RESTIC_PASSWORD_FILE` set; keep that password somewhere else too):
+
+  ```bash
+  cd ~/tender   # the hub's checkout; the store here is the default one
+  restic backup ~/.tender/ws/tender.db.bak ~/.tender/ws/tender.db.backups ~/.tender/ws/tender.db.codex-login.json tender.json .env /etc/tender/app.pem
+  restic forget --keep-hourly 24 --keep-daily 7 --keep-weekly 8 --prune
+  ```
+
+  Leave out the files this hub does not have.
 - Restore: stop `tender-hub` and, on the hub host, `tender runner run` (with its sessions), intake, `prs` and any `watch` or `status` reading a local hub; `tender hub restore <file>` refuses while any command on [the lock list](config.md#cli) holds its lock, and the admin commands there refuse while a restore runs. Then start them again. Work after the backup is lost. A node that saw newer events gets `cursor_unknown`, logs it, clears its cursor and resumes from its token's read position in the backup, passing over the events it already delivered. Ticket comments the hub took in after the backup are taken in again under new ids, so a live session may get them twice. The restore marker lands past the newest id of the backup, of the store it replaces and of the clock (in milliseconds), so restoring the same backup twice never reuses an id.
+- Tokens after a restore: the store is back as it was at the backup, tokens included.
+  - Before you start the hub, revoke again what was revoked since the backup, as it works again. For a pool or an instance: `tender pool revoke <name> [<instance>]` (one that first enrolled after the backup gets `no instance`: revoke it once it has enrolled again). No command revokes any other token, such as an owner's or the one a `--force` join replaced, so with the hub still stopped revoke every token of that agent or owner in the store (`sqlite3`, here on the default store), then give it a new one as below:
+
+    ```bash
+    sqlite3 ~/.tender/ws/tender.db "UPDATE tokens SET revoked_at = unixepoch() * 1000 WHERE revoked_at IS NULL AND identity_id IN (SELECT id FROM identities WHERE name = '<name>' AND pool_id IS NULL)"
+    ```
+  - A runner or laptop that joined since the backup is refused with `token_invalid` (`tender runner run` exits 3), and so is every one of them if the backup is over a day old, as a token lasts a day unused. Start the hub, then on its host run `tender agent new <name> --force` with the flags the agent was made with: `--interactive` for a laptop, and any `--owner`, `--repos`, `--kinds` and `--labels`. Left out, the new token is not limited by them. On the machine, `tender join <code>` and start it again.
+  - A pool instance enrolls again at its next start. If its pool was made since the backup, make it again with `tender pool new` and the same flags, and give its runners the new secret; if the backup brought back an older pool of that name, `tender pool revoke <name>` first.
+  - An owner token made since the backup: `tender hub owner-token <name>` prints a new one.
 - Upgrade: the first `hub serve` of a tag with a new store schema copies the store to `<store>.v<schema>.bak`, then [migrates it](config.md#cli); stop the hub host's other tender commands first, as for a restore. That copy is on the same disk too, and the hourly backup never overwrites it. An older backup restores on the new tag, migrated; a newer one is refused on an old tag. See [Upgrading](setup.md#upgrading) for the way back.
 - Run one restore drill on the real host before you rely on it.
 

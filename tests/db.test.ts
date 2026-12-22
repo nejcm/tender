@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { openDb, recorder, SCHEMA } from "../src/db";
+import { openDb, recorder, SCHEMA, sqliteCheck } from "../src/db";
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { root, useTempRoot } from "./helpers";
 
@@ -33,6 +33,38 @@ test("a new db is created at the current schema in WAL mode, and one at another 
   const left = new Database(file());
   expect(left.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!.journal_mode).toBe("delete");
   left.close();
+});
+
+const settings = (db: Database) => ["synchronous", "auto_vacuum", "journal_size_limit"].map((p) => db.query<[number], []>(`PRAGMA ${p}`).values()[0]![0]);
+
+test("a store syncs every commit, vacuums incrementally and caps its journal; one made without auto-vacuum still opens", () => {
+  openDb(file()).close();
+  let db = openDb(file());
+  expect(settings(db)).toEqual([2, 2, 67_108_864]);
+  db.run("INSERT INTO events (at, host, repo, ticket, kind) VALUES ('t', 'box', 'acme/web', 'gh-1', 'start')");
+  for (const sql of ["PRAGMA journal_mode = DELETE", "PRAGMA auto_vacuum = NONE", "VACUUM"]) db.run(sql);
+  db.close();
+  db = openDb(file());
+  expect(settings(db)).toEqual([2, 0, 67_108_864]);
+  expect(count(db)).toBe(1);
+  db.close();
+});
+
+test("a SQLite before 3.51.3 is refused on Linux with what to update", () => {
+  const check = (version: string) => sqliteCheck(version, "linux");
+  expect(check("3.51.2")).toThrow("SQLite 3.51.2 has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug); tender needs 3.51.3 or later: update bun to 1.3.14 or later");
+  expect(check("3.9.0")).toThrow("SQLite 3.9.0 has a bug");
+  expect(check("3.51.3")).not.toThrow();
+  expect(check("3.100.0")).not.toThrow();
+});
+
+test("a SQLite before 3.51.3 on macOS is warned about once and used", () => {
+  const lines: string[] = [];
+  const check = sqliteCheck("3.51.0", "darwin", (line) => lines.push(line));
+  check();
+  check();
+  sqliteCheck("3.51.3", "darwin", (line) => lines.push(line))();
+  expect(lines).toEqual(["WARN SQLite 3.51.0 has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug); 3.51.3 fixes it: bun uses the one macOS ships, so update macOS"]);
 });
 
 test("a store at schema 1, from before the pause flag, is refused", () => {
