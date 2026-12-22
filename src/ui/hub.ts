@@ -2,8 +2,8 @@ import type { HubStatus } from "../protocol";
 import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
-import { clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
-import { authWord } from "./status";
+import { AUTH_EXPIRY_WARN_MS, clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
+import { authWord, iso } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };
 type Inbox = { items: Wire[]; next: number | null };
@@ -117,12 +117,19 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
   return lines.slice(0, h);
 }
 
+/** The date a hub token ends when that is 14 days off or less; undefined on a `local` hub, which mints its own again. */
+export const tokenDue = (h: HubStatus & { local?: true }, at: number | undefined, now: number) => (!h.local && at !== undefined && at - now <= AUTH_EXPIRY_WARN_MS ? iso(at)?.split("T")[0] : undefined);
+
 /** `status`'s hub lines: a summary, then each node, area, open ask and overlap, then the team's sessions and claims, its runners being the nodes. */
 export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | { error: string }) {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
+  const expiry = (at?: number) => {
+    const due = tokenDue(h, at, now);
+    return due ? `  token expires ${due}` : "";
+  };
   return [
-    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}`,
-    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.accept?.from === "owner" ? "  owner's tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${authLine(n.auth)}`),
+    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}${expiry(h.token_expires_at)}`,
+    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.accept?.from === "owner" ? "  owner's tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${expiry(n.token_expires_at)}${authLine(n.auth)}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),

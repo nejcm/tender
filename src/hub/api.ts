@@ -26,7 +26,7 @@ import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, type RunEvent, runs } from "./runs";
-import { inbox, status } from "./status";
+import { inbox, status, tokenEnd } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
@@ -1042,7 +1042,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "status:read",
       run: (c) => {
         // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
-        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
+        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");

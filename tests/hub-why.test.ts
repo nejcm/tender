@@ -341,6 +341,22 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   expect((await h.why("T-5")).reasons.find((r: { code: string }) => r.code === "in_review").text).toBe("waits for its child tasks to close");
 });
 
+test("an unreserved task counts only runners heard from in the last 15 minutes; a reserved one waits for its owner's machine", async () => {
+  const h = setup();
+  h.agent("laptop", { interactive: true });
+  h.task();
+  h.task("Mine", { reservedFor: 1 });
+  h.step(15 * 60_000 - 1);
+  expect(h.codes(await h.why("T-1"))).toEqual(["claimable"]);
+  h.step(1);
+  const silent = await h.why("T-1");
+  expect(silent.reasons).toEqual([{ code: "no_runner", text: "every runner that may claim T-1 in acme/web has been silent for over 15 minutes" }]);
+  expect(silent.runners.map((r: { name: string }) => r.name)).toEqual(["claude", "laptop"]);
+  expect(h.codes(await h.why("T-2"))).toEqual(["claimable"]);
+  await h.call(h.runner, "POST", "/v1/renew", { holds: [] });
+  expect(h.codes(await h.why("T-1"))).toEqual(["claimable"]);
+});
+
 test("a routed-only runner shows routed_only for unrouted work and intake runs, none for work routed to it, until a renew sends no accept", async () => {
   const h = setup();
   const bob = h.agent("bob-1");

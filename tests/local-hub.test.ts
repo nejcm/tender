@@ -324,7 +324,7 @@ test("tender task without a run mints only the owner token, so it never revokes 
 test("the node token survives past SESSION_LIFE: the route re-mints it, and a caller holding the old one (the feed) gets the new one", async () => {
   const h = single();
   const old = readFileSync(h.local.node.tokenFile, "utf8").trim();
-  h.clock.at += SESSION_LIFE.ttl + 1;
+  h.clock.at += SESSION_LIFE.idle + 1;
   expect(() => authenticate(h.local.db, h.clock.at, old)).toThrow("token unknown or expired");
   const io = { fetch: h.local.route((() => Promise.reject(new Error("no network"))) as unknown as typeof fetch) };
   expect(await call(io, h.local.node, "GET", "/v1/feed?wait=0", undefined, old)).toHaveProperty("events");

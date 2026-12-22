@@ -126,6 +126,45 @@ test("idle expiry, absolute expiry and revocation each stop a token", () => {
   expect(refusal(() => authenticate(db, T0, disabled))).toBe("401 token_revoked");
 });
 
+test("a joined token, worker or interactive, outlasts days unused, and ends after 30 days unused or 365 days in all", () => {
+  const DAY = 86_400_000;
+  for (const interactive of [false, true]) {
+    const db = memoryDb();
+    ownerToken(db, T0, "nejc");
+    const joined = (name: string) => join(db, T0, newAgent(db, T0, name, "nejc", { interactive })).token;
+    const [weekend, daily] = [joined("weekend"), joined("daily")];
+    expect(refusal(() => authenticate(db, T0 + 3 * DAY, weekend))).toBe("accepted");
+    expect(refusal(() => authenticate(db, T0 + 33 * DAY - 1, weekend, false))).toBe("accepted");
+    expect(refusal(() => authenticate(db, T0 + 33 * DAY, weekend))).toBe("401 token_invalid");
+    for (let day = 1; day < 365; day++) authenticate(db, T0 + day * DAY, daily);
+    expect(refusal(() => authenticate(db, T0 + 365 * DAY - 1, daily))).toBe("accepted");
+    expect(refusal(() => authenticate(db, T0 + 365 * DAY, daily))).toBe("401 token_invalid");
+  }
+});
+
+test("a revoked, replaced or expired token stays refused after more calls, a wider re-join and a hub restart, its scopes unchanged", () => {
+  const DAY = 86_400_000;
+  const file = path(root, "tender.db");
+  let db = openHubDb(file);
+  ownerToken(db, T0, "nejc");
+  const names = ["revoked", "replaced", "expired"];
+  const tokens = names.map((name) => join(db, T0, newAgent(db, T0, name, "nejc", { interactive: true, repos: ["acme/web"] })).token);
+  revokeTokensOf(db, T0, "agent", "revoked");
+  const at = T0 + 30 * DAY;
+  const refused = () => tokens.map((t) => refusal(() => authenticate(db, at, t)));
+  const scopes = () => db.query<{ scopes: string }, [number]>("SELECT scopes FROM tokens WHERE created_at = ? AND session_key IS NOT NULL").all(T0).map((r) => JSON.parse(r.scopes));
+  join(db, T0 + 1, newAgent(db, T0, "replaced", "nejc", { force: true }));
+  const codes = ["401 token_revoked", "401 token_replaced", "401 token_invalid"];
+  expect([refused(), refused()]).toEqual([codes, codes]);
+  for (const name of names) join(db, at, newAgent(db, at, name, "nejc", { force: true }));
+  expect(refused()).toEqual(codes);
+  db.close();
+  db = openHubDb(file);
+  expect(refused()).toEqual(codes);
+  expect(scopes()).toEqual(Array(3).fill({ repos: ["acme/web"], actions: ["*"], claim: "reserved" }));
+  db.close();
+});
+
 test("a tracker user's trust is other until mapped", () => {
   const db = memoryDb();
   const nejc = createIdentity(db, T0, "human", "nejc");

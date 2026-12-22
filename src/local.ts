@@ -116,7 +116,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
   // A hub-only host's store is the one `hub serve` runs, so its commands refuse what that hub refuses.
   const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp, undefined, judgeOf(cfg));
-  // A node token is a session token, dead after SESSION_LIFE; a long run re-mints it, and callers holding an old one (the feed) get the new one.
+  // A node token is a session token, dead once idle or as old as SESSION_LIFE allows; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;
     if (holder(nodeHeld.token) === undefined) {

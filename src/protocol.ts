@@ -55,11 +55,12 @@ export type HubLoginState = { status: "ok" } | { status: "broken"; reason: strin
 export type HubJudge = { agent: string; repos: string[] };
 /** `GET /v1/status`. */
 export type HubStatus = {
-  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState>; accept?: Accept }[];
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
   logins?: Record<string, HubLoginState>;
   judge?: HubJudge;
+  token_expires_at?: number;
 };

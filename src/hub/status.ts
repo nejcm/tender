@@ -21,16 +21,16 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; `auth`: each agent's credential state the runner last reported; `accept`: what it last said it takes; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos. */
+/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; `auth`: each agent's credential state the runner last reported; `accept`: what it last said it takes; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos; `token_expires_at`, on the caller's and its owned agents' nodes outside a pool, is when their token ends if left unused. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
-    .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number; auth: string | null; accept: string | null }, [number, string, number, number, number]>(
-      `SELECT i.id, i.name, o.name AS owner, p.name AS pool, i.auth, i.accept, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.identity_id = i.id AND p.last_seen_at > ?4 AND ${VISIBLE}) AS sessions, ?3 IN (i.id, i.owner_id) AS mine FROM identities i LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+    .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number; auth: string | null; accept: string | null; token_expires_at: number | null }, [number, string, number, number, number]>(
+      `SELECT i.id, i.name, o.name AS owner, p.name AS pool, i.auth, i.accept, (SELECT max(last_used_at) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL) AS last_seen_at, (SELECT count(*) FROM presence p LEFT JOIN tasks t ON t.id = p.task_id WHERE p.identity_id = i.id AND p.last_seen_at > ?4 AND ${VISIBLE}) AS sessions, ?3 IN (i.id, i.owner_id) AS mine, iif(?3 IN (i.id, i.owner_id) AND i.pool_id IS NULL, (SELECT max(min(idle_expires_at, expires_at)) FROM tokens WHERE identity_id = i.id AND attempt_id IS NULL AND revoked_at IS NULL AND idle_expires_at > ?5 AND expires_at > ?5), NULL) AS token_expires_at FROM identities i LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
        WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?5")}) AND (?3 IN (i.id, i.owner_id) OR EXISTS (SELECT 1 FROM tokens t, json_each(t.scopes, '$.repos') r WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?5 AND t.expires_at > ?5 AND (?1 OR r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))) ORDER BY i.name, o.name`,
     )
     .all(...scope, c.identityId, at - STALE_MS, at)
-    .map(({ auth, accept, ...n }) => ({ ...n, following: following.has(n.id), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }) }));
+    .map(({ auth, accept, token_expires_at, ...n }) => ({ ...n, following: following.has(n.id), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }), ...(token_expires_at !== null && { token_expires_at }) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
       "SELECT r.slug AS repo, 'T-' || a.task_id AS task, i.name AS holder, a.paths, a.mode, a.source, a.expires_at FROM areas a JOIN repos r ON r.id = a.repo_id LEFT JOIN attempts t ON a.holder_type = 'attempt' AND t.id = a.holder_id LEFT JOIN identities i ON i.id = iif(a.holder_type = 'attempt', t.agent_id, a.holder_id) WHERE a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 500",
@@ -43,6 +43,9 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
   return { nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
 }
 
+/** When the caller's own token ends if left unused (ms); undefined for a pool instance's or a claim's session token, which are replaced without a human. */
+export const tokenEnd = (db: Database, c: Pick<Caller, "tokenId">) =>
+  db.query<{ at: number }, [number]>("SELECT min(t.idle_expires_at, t.expires_at) AS at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.id = ? AND t.attempt_id IS NULL AND i.pool_id IS NULL").get(c.tokenId)?.at;
 
 export const INBOX_PAGE = 50;
 export const MENTION_DAYS = 7;

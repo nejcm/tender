@@ -3,7 +3,7 @@ import { memoryDb } from "../src/db";
 import { observe } from "../src/hub/areas";
 import { ask } from "../src/hub/asks";
 import { hub } from "../src/hub/api";
-import { authenticate, issue, join, newAgent, ownerToken, SESSION_LIFE } from "../src/hub/auth";
+import { authenticate, issue, join, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE } from "../src/hub/auth";
 import { notifyOwners, trackerWrite } from "../src/hub/outbox";
 import { enroll, newPool } from "../src/hub/pools";
 import { report } from "../src/hub/presence";
@@ -48,7 +48,7 @@ test("status: every node in the caller's repos, active areas, open asks and unse
   const all = { repos: ["*"], actions: ["*"] };
   const s = status(h.db, T0 + MIN, { identityId: h.ownerId, scopes: all }, new Set([h.agentId]));
   expect(s.nodes).toEqual([
-    { name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 1, following: true },
+    { name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 1, following: true, token_expires_at: T0 + 30 * 24 * 60 * MIN },
     { name: "spare", owner: "nejc", pool: null, last_seen_at: null, sessions: 0, following: false },
     { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false },
     { name: "webonly", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false },
@@ -63,7 +63,7 @@ test("status: every node in the caller's repos, active areas, open asks and unse
   expect(s.outbox).toBe(2);
 
   const later = status(h.db, T0 + 10 * MIN, { identityId: h.agentId, scopes: { repos: ["acme/api"], actions: ["*"] } }, new Set());
-  expect(later).toEqual({ nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
+  expect(later).toEqual({ nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false, token_expires_at: T0 + 30 * 24 * 60 * MIN }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
 });
 
 test("status shows what a runner last said it accepts, in its node row and line, until a renew sends no accept", async () => {
@@ -153,6 +153,56 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   expect(hubChip(down, palette({ NO_COLOR: "1" })).map((x) => x.t)).toEqual([" hub ✕ (check hub; r retry) "]);
   expect(hubChip(down, palette({ NO_COLOR: "1" }), true).map((x) => x.t)).toEqual([" hub ✕ (r retry) "]);
   expect(hubChip(undefined, palette({}))).toEqual([]);
+});
+
+test("status warns of a token's end from 14 days before it: an owner for their own machines, a machine for itself, nobody for another's, nor on a local hub", async () => {
+  const DAY = 86_400_000;
+  const db = memoryDb();
+  let clock = T0;
+  const nejc = ownerToken(db, T0, "nejc");
+  const ana = ownerToken(db, T0, "ana");
+  const { token: box, agentId } = join(db, T0, newAgent(db, T0, "box", "nejc"));
+  const api = hub(db, () => clock);
+  const view = async (token: string, local = false) => {
+    const node = { hub: "http://hub.test", tokenFile: `${root}/view.token` };
+    await Bun.write(node.tokenFile, token);
+    const s = await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node, local);
+    return hubLines(node.hub, s, clock).map((l) => /token expires \S+/.exec(l)?.[0] ?? "-");
+  };
+
+  clock = T0 + 16 * DAY - 1;
+  expect(await view(nejc)).toEqual(["-", "-"]);
+  clock = T0 + 16 * DAY;
+  expect(await view(nejc)).toEqual(["-", "token expires 2026-12-01"]);
+  expect(await view(nejc, true)).toEqual(["-", "-"]);
+  expect(await view(ana)).toEqual(["-", "-"]);
+  expect(JSON.stringify(status(db, clock, authenticate(db, clock, ana), new Set()))).not.toContain("token_expires_at");
+
+  db.run("UPDATE tokens SET expires_at = ? WHERE identity_id = ?", [clock + 14 * DAY + 1, agentId]);
+  expect(await view(box)).toEqual(["-", "-"]);
+  clock += 1;
+  expect(await view(box)).toEqual(["token expires 2026-12-01", "token expires 2026-12-01"]);
+});
+
+test("status gives a machine's own token end while a claim's session token of it ends later, and none for a pool instance or a revoked, idle or aged-out token", async () => {
+  const DAY = 86_400_000;
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const pod = enroll(db, T0, newPool(db, T0, "pods", undefined, { max: 1 }), "pod-1").token;
+  const { agentId } = join(db, T0, newAgent(db, T0, "box"));
+  const { attemptId } = claim(db, T0, agentId, propose(db, T0, agentId, { repo: "acme/web", title: "Fix it" }).task.id);
+  issue(db, T0, agentId, { idle: 30 * DAY, ttl: 30 * DAY }, null, { repos: ["*"], actions: ["*"] }, attemptId);
+  db.run("UPDATE tokens SET expires_at = ? WHERE identity_id = ? AND attempt_id IS NULL", [T0 + 10 * DAY, agentId]);
+  const joined = (name: string) => join(db, T0, newAgent(db, T0, name, "nejc")).agentId;
+  joined("revoked");
+  revokeTokensOf(db, T0, "agent", "revoked");
+  db.run("UPDATE tokens SET idle_expires_at = ? WHERE identity_id = ?", [T0 + 1, joined("idle")]);
+  db.run("UPDATE tokens SET expires_at = ? WHERE identity_id = ?", [T0 + 1, joined("aged")]);
+  const get = async (token: string) => (await hub(db, () => T0 + MIN).fetch(new Request("http://hub.test/v1/status", { headers: { authorization: `Bearer ${token}` } }))).json();
+  expect(JSON.stringify(await get(pod))).not.toContain("token_expires_at");
+  const seen = await get(owner);
+  expect(seen.token_expires_at).toBe(T0 + MIN + 90 * DAY);
+  expect(seen.nodes.map((n: { name: string; token_expires_at?: number }) => [n.name, n.token_expires_at])).toEqual([["aged", undefined], ["box", T0 + 10 * DAY], ["idle", undefined], ["pod-1", undefined], ["revoked", undefined]]);
 });
 
 test("status shows the hub's judge to a token that can claim work, its repos cut to the token's", async () => {

@@ -539,6 +539,26 @@ test("preflight fails on a hub of another tender minor and prints the hub's refu
   expect(out).toContain("hub http://hub failed: hub: version_skew: the hub runs 0.31.0");
 });
 
+test("preflight warns without failing within 14 days of the hub token's end, with the command that renews its kind", async () => {
+  const tokenFile = join(root, "hub.token");
+  const warned = async (left: number | undefined, token = "tdr_x", over: object = { runner: undefined, repos: [], dev: { hub: "http://hub", token: `file:${tokenFile}` } }) => {
+    writeFileSync(tokenFile, token);
+    const { io } = fakeIo();
+    const end = left === undefined ? undefined : Date.now() + left;
+    io.fetch = (async () => Response.json({ nodes: [], areas: [], asks: [], outbox: 0, token_expires_at: end })) as any;
+    const out: string[] = [];
+    expect(await preflight(config({ hub: undefined, ...over }), io, async () => {}, (m) => out.push(m))).toBe(true);
+    return out.filter((l) => l.includes(": expires ")).map((l) => l.replace(/\d{4}-\d\d-\d\d/, (d) => (d === new Date(end!).toISOString().slice(0, 10) ? "<date>" : d)));
+  };
+  const [DAY, MIN] = [86_400_000, 60_000];
+  expect(await warned(undefined)).toEqual([]);
+  expect(await warned(14 * DAY + MIN)).toEqual([]);
+  const rejoin = "expires <date>; on the hub host, run `tender agent new <name> --force` with every --interactive, --repos, --kinds and --labels the agent was made with (left out, the new token is not limited by them); here, stop `tender runner run` if it runs, then `tender join <code>`";
+  expect(await warned(14 * DAY - MIN)).toEqual([`WARN dev.token (${tokenFile}): ${rejoin}`]);
+  expect(await warned(DAY, "tdr_x", { runner: { hub: "http://hub", token: `file:${tokenFile}` } })).toEqual([`WARN runner.token (${tokenFile}): ${rejoin}`]);
+  expect(await warned(DAY, "tdo_x")).toEqual([`WARN dev.token (${tokenFile}): expires <date>; on the hub host, run \`tender hub owner-token <name>\` and save the token it prints in that file`]);
+});
+
 test("preflight warns without failing when runner.token or dev.token holds a tdo_ owner token", async () => {
   const run = async (over: object, token: string) => {
     const tokenFile = join(root, `${crypto.randomUUID()}.token`);
