@@ -28,6 +28,7 @@ const headline = (kind: EventKind, data: object | undefined) => {
 export function notifyEvent(kind: EventKind, host: string, repo: string, ticket: string, data?: object, about: NotifyAbout = {}, at = new Date()): NotifyEvent {
   const title = line(about.title ?? "", 120);
   const pr = line(about.pr ?? "", 2048);
+  const question = line(about.question ?? "", 160);
   return {
     kind,
     host,
@@ -36,7 +37,7 @@ export function notifyEvent(kind: EventKind, host: string, repo: string, ticket:
     title,
     url: line(about.url ?? "", 2048),
     ...(pr && { pr }),
-    message: line([`${headline(kind, data)}:`, repo, ticket, title].filter(Boolean).join(" "), 300),
+    message: line([`${headline(kind, data)}:`, repo, ticket, title].filter(Boolean).join(" "), 300) + (question && ` - ${question}`),
     at: at.toISOString(),
     data: data ?? null,
   };
@@ -118,7 +119,8 @@ export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify
       if (merged.has(key)) return;
       merged.add(key);
     }
-    const fail = (why: string) => log(`notify ${kind} ${repo}/${ticket} failed: ${why}`);
+    // A command may echo its arguments to stderr, and a question's text never reaches the log.
+    const fail = (why: string) => log(`notify ${kind} ${repo}/${ticket} failed: ${about?.question ? why.replace(/^(exit \d+): .*/s, "$1 (stderr not logged: it may hold the question)") : why}`);
     try {
       void sendNotify(argv, notifyEvent(kind, cfg.host, repo, ticket, data, about), timeout).then((why) => why && fail(why));
     } catch (e) {

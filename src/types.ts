@@ -182,14 +182,16 @@ export interface Config {
   notify?: string[];
   /** The kinds `notify` runs for; unset, the default ones. */
   notifyOn?: EventKind[];
+  /** Whether a question's alert shows its first line. */
+  notifyQuestion?: true;
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
   /** The host's MCP servers, which a repo's `mcp` picks by name. */
   mcpServers: Record<string, McpServer>;
 }
 
-/** What a notification says about the event's ticket: untrusted tracker text, cleaned by `notify`. */
-export type NotifyAbout = { title?: string; url?: string; pr?: string };
+/** What a notification says about the event's ticket: untrusted tracker text, cleaned by `notify`; `question` is agent text its sender redacted. */
+export type NotifyAbout = { title?: string; url?: string; pr?: string; question?: string };
 
 export interface Ticket {
   id: string;

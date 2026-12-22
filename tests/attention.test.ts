@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { openDb, recorder } from "../src/db";
 import { notifyEvent, notifying, notifyTest } from "../src/notify";
 import { card, detail, palette, sortRows } from "../src/ui/dash-view";
 import { label, rows, table } from "../src/ui/status";
 import { ticketTree, treeLive } from "../src/ui/tree";
 import type { EventKind } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, statusRow, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -64,6 +65,28 @@ test("notify: only the kinds on the list run the command, and one merge recorded
   await until(() => lines().length === 4);
   await Bun.sleep(100);
   expect(lines()).toEqual(["merged: acme/web gh-1", "merged: acme/web gh-1", "ready to merge: acme/web gh-1", "ready to merge: acme/web gh-1"]);
+});
+
+test.each([true, false])("notify: with notifyQuestion %p, the command gets the question's redacted first line or no text; the store and the log get none", async (on) => {
+  worktree("gh-1");
+  const out = join(root, "asked");
+  const db = join(root, "events.db");
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const cfg = config({ runner: { notifyQuestion: on, notify: ["sh", "-c", `cat > ${out}; echo "$1" >&2; exit 3`, "sh", "{message}"] } });
+  io.event = notifying(recorder(db, "box", io.log), cfg, io.log);
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
+  // The token starts before the 160-character cut and ends after it.
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/question.md"), `Which ${"x".repeat(140)} ${FAKE_TOKEN} DB?\nSecond line`);
+  await pass(cfg, io, () => f.tr, tenderFixture());
+  await until(() => logs.some((l) => l.includes("notify question")));
+  const got = readFileSync(out, "utf8");
+  expect(JSON.parse(got).message).toBe(`question: acme/web gh-1 Fix thing 1${on ? ` - Which ${"x".repeat(140)} [redacted] DB` : ""}`);
+  expect(got).not.toContain(FAKE_TOKEN.slice(0, 8));
+  expect(got).not.toContain("Second line");
+  expect(logs.filter((l) => l.includes("notify question"))).toEqual([`notify question acme/web/gh-1 failed: exit 3${on ? " (stderr not logged: it may hold the question)" : ": question: acme/web gh-1 Fix thing 1"}`]);
+  expect(logs.join("\n")).not.toContain("Which");
+  expect(openDb(db).query("SELECT data FROM events WHERE kind = 'question'").all()).toEqual([{ data: expect.stringMatching(/^\{"round":\d+\}$/) }]);
 });
 
 test("notify: a worker the command backgrounds is killed with its process group at the deadline", async () => {

@@ -161,6 +161,9 @@ function hideDirs(s: string, dirs: [dir: string, label: string][]) {
 /** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then each of `dirs` as its label (one inside another listed before it keeps that one's), then cut, so neither an escape code, a label nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = []) => excerpt(hideDirs(redactEnv(excerpt(s, Infinity) ?? "", values), dirs));
 
+/** The first line of `s` that has text, redacted before any cut; `excerpt` strips it first, as an invisible character inside a token hides its shape. */
+export const redactedFirstLine = (s: string, values: string[]) => redact(redactEnv(excerpt(s, Infinity) ?? "", values)).split("\n").find((l) => l.trim());
+
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
 // nono 0.81.0's capability banner, before the agent starts; `--silent` would also hide its failure diagnostics (exit 127's unreadable binary dir).

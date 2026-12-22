@@ -90,6 +90,13 @@ test("config: runner.notifyOn takes the default kinds and merged; an unknown kin
   for (const notifyOn of [["stall"], "merged", [1]]) expect(() => config({ runner: { notifyOn } })).toThrow(`runner.notifyOn: array of ${all.join(", ")}`);
 });
 
+test("config: runner.notifyQuestion is off unless true", () => {
+  expect(config().notifyQuestion).toBeUndefined();
+  expect(config({ runner: { notifyQuestion: false } }).notifyQuestion).toBeUndefined();
+  expect(config({ runner: { notifyQuestion: true } }).notifyQuestion).toBe(true);
+  expect(() => config({ runner: { notifyQuestion: "yes" } })).toThrow("runner.notifyQuestion: true or false");
+});
+
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
   const err = (over: object) => {
     try {

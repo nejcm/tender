@@ -22,7 +22,7 @@ import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
-import { exitLines, noteExcerpt, paneText } from "./redact";
+import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -345,7 +345,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (win) {
           let sent = false;
           if (!parked) await step(io, `stall ${t.id}`, async () => void (sent = (await checkStall(cfg, s, w, tr, io, dir, win, state, about)) === true));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about, cfg.notifyQuestion && ((q) => redactedFirstLine(q, secretValues(cfg, join(dir, t.id))))));
           // The inbox holds one line: a message waits a pass behind a resume prompt, an answer behind either.
           if (sent) return;
           const unit = scopeUnit(cfg, key, t.id);

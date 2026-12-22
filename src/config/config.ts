@@ -99,7 +99,7 @@ export const noneWarnings = (cfg: Config) => {
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "auth", "accept"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "auth", "accept"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
@@ -445,6 +445,7 @@ export function parseConfig(raw: any, base: string): Config {
   check(notify === undefined || (Array.isArray(notify) && notify.length > 0 && notify.every(str)), "runner.notify: non-empty array of non-empty strings, the command's argv");
   const notifyOn = run?.notifyOn;
   check(notifyOn === undefined || (Array.isArray(notifyOn) && notifyOn.every((k: unknown) => (NOTIFY_KINDS as readonly unknown[]).includes(k))), `runner.notifyOn: array of ${NOTIFY_KINDS.join(", ")}`);
+  check(run?.notifyQuestion === undefined || typeof run.notifyQuestion === "boolean", "runner.notifyQuestion: true or false");
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
@@ -456,6 +457,7 @@ export function parseConfig(raw: any, base: string): Config {
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),
     ...(notifyOn && { notifyOn }),
+    ...(run?.notifyQuestion && { notifyQuestion: true as const }),
     ...(sshAliases && { sshAliases }),
     mcpServers,
   };

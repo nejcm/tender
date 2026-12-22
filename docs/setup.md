@@ -123,7 +123,7 @@ Never delete `tender.db` or `hub.db`: the store is the only copy of tasks, attem
 
 ### Notifications
 
-`runner.notify` ([config](config.md#runner)) is an argv, never run through a shell. Each `park`, `question`, `ready-to-merge` and `agent-paused` event (or the kinds you list in `runner.notifyOn`, which also takes `merged`) starts it once with the event as JSON on stdin, and an element that is exactly `{message}` becomes the event's `message`, one clean line such as `ready to merge: acme/web gh-1 Fix the login`. Put one of these in the `runner` section of `tender.json`, then run `tender runner notify-test`, which sends a sample park through it and prints whether it exited 0 or the first line of its stderr:
+`runner.notify` ([config](config.md#runner)) is an argv, never run through a shell. Each `park`, `question`, `ready-to-merge` and `agent-paused` event (or the kinds you list in `runner.notifyOn`, which also takes `merged`) starts it once with the event as JSON on stdin (a question's text only with [`runner.notifyQuestion`](config.md#runner) on), and an element that is exactly `{message}` becomes the event's `message`, one clean line such as `ready to merge: acme/web gh-1 Fix the login`. Put one of these in the `runner` section of `tender.json`, then run `tender runner notify-test`, which sends a sample park through it and prints whether it exited 0 or the first line of its stderr:
 
 ```json
 "notify": ["notify-send", "tender", "{message}"]
