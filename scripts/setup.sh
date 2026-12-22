@@ -26,6 +26,10 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
+for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
+gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
+[ -d node_modules/@nejcm/oncue ] || { echo "MISSING: node_modules (run: bun install)"; exit 1; }
+
 mkdir -p ~/.claude-tender ~/.codex-tender ~/.tender/ws ~/.tender/repos
 mkdir -p -m 700 ~/.antigravity-tender
 link ~/.claude/CLAUDE.md ~/.claude-tender/CLAUDE.md
@@ -49,8 +53,6 @@ else
 fi
 scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
-for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
-gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 [ "$(uname)" = Darwin ] || bun -e 'import { landlockAbi, landlockProblem } from "./src/session/needs"; const abi = landlockAbi(); console.log(landlockProblem(abi) ? `WARN: ${landlockProblem(abi)}` : `ok   Landlock ABI ${abi}`)'
 
 [ -e .env ] || { install -m 600 .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp)"; }
