@@ -40,6 +40,12 @@ export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void
 
 export const runsLocal = (cfg: Config) => !cfg.node;
 
+/** What `runner run` and `runner doctor` say of a runner whose local hub polls trackers: no other hub may. */
+export const localHubWarnings = (cfg: Config) =>
+  cfg.runner && runsLocal(cfg) && cfg.sources.length
+    ? [`local hub: this machine is the only hub for ${cfg.sources.map((s) => `${s.name} (${s.tracker})`).join(", ")}; a second machine on the same tracker must join it (runner.hub), or both will work the same tickets`]
+    : [];
+
 /** Each repo's `tracker.<system>` block from its `.tender/` at its freshly fetched base commit; any repo unread fails it all. */
 export function projectTargets(cfg: Config, io: Io, system: string, sessions = new Map<string, Promise<Session | undefined>>()) {
   // Settled before failing, so no clone outlives the map and races a start.
