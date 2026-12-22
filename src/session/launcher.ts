@@ -260,7 +260,9 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, { ...l, clone: wt, source: auth?.source });
   // A private XDG cache by default: the host's ~/.cache stays out of the sandbox unless a repo's agentClis grants a dir in it.
   const forgeEnv = Object.entries(forgeOf().sessionEnv(wt, nono)).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
-  const box = `unset ${agentSecrets().join(" ")}\nexport ${forgeEnv && `${forgeEnv} `}XDG_CACHE_HOME=${quote(join(tmp, "cache"))} NPM_CONFIG_CACHE=${quote(join(tmp, "cache", "npm"))}\n`;
+  // Without it nono asks which denied paths to grant once the agent exits, so the window of a dead session never closes.
+  const quiet = nono ? "NONO_NO_SAVE_PROMPT=1 " : "";
+  const box = `unset ${agentSecrets().join(" ")}\nexport ${quiet}${forgeEnv && `${forgeEnv} `}XDG_CACHE_HOME=${quote(join(tmp, "cache"))} NPM_CONFIG_CACHE=${quote(join(tmp, "cache", "npm"))}\n`;
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
   const expand = !systemd ? "" : `expand=--expand-environment=no; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];

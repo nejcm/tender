@@ -164,7 +164,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' NPM_CONFIG_CACHE='/ws/web/gh-1.tmpdir/cache/npm'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\nexport NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' NPM_CONFIG_CACHE='/ws/web/gh-1.tmpdir/cache/npm'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
@@ -207,7 +207,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
-export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
+export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
 `;
   const unset = box.slice(0, box.indexOf("\n") + 1);
   const cache = String.raw`export XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
