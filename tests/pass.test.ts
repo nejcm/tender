@@ -1967,7 +1967,7 @@ test("stall: a park the tracker refuses stays queued on the hub and is sent on i
   let down = true;
   d.tr.park = async (t, go) => (down ? Promise.reject(new Error("tracker down")) : park(t, go));
   await d.run();
-  expect(d.calls).toEqual(["comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
+  expect(d.calls).toEqual(["comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
   expect(d.db.query<{ op: string }, []>("SELECT op FROM outbox WHERE done_at IS NULL").all()).toEqual([{ op: "park" }]);
   down = false;
   d.db.run("UPDATE outbox SET next_try_at = 0");
@@ -2346,7 +2346,7 @@ function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?:
 test("stall: a quiet working session is parked through the hub, which comments once with the launcher pane's last lines; it is never killed", async () => {
   const d = stall();
   await d.run();
-  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
+  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
   expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -J -p -t %5 -S -20"]);
   expect(d.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'stall'").all().map((e) => JSON.parse(e.data))).toEqual([{ quietMinutes: 31 }]);
   expect(d.cmds.filter((c) => /kill|send-keys|paste-buffer|worktree remove/.test(c))).toEqual([]);
@@ -2429,7 +2429,7 @@ test("stall: a capture that starts inside a key block drops its body through the
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {
   const d = stall({ swapped: true });
   await d.run();
-  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked"]);
+  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue"]);
   expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual([]);
 });
 

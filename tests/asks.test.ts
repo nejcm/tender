@@ -359,7 +359,7 @@ test("each owner alert queues one tracker comment that mentions the owner, never
   await drain(h.db, () => T0 + 100 * 3_600_000, () => ({ tracker: tr.tr, ticket: t1() }), () => {});
   const said = tr.calls.filter((c) => c.startsWith("comment gh-1 @nejc ")).map((c) => c.split("\n")[0]);
   expect(said).toEqual([
-    "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked",
+    "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked; remove the park label (`needs-human` by default) to let it continue",
     "comment gh-1 @nejc T-1: its session ended without a PR or a report; it was requeued for another try",
     "comment gh-1 @nejc T-1: it ran out of retries (last end: failed), so it stays blocked until `tender task reopen T-1`",
     "comment gh-1 @nejc T-1: a tracker write (comment) failed 5 times and is still retried: no configured tracker for github:acme/web#1",
