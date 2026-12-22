@@ -19,6 +19,7 @@ import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPa
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
+import { isOpen, nextChange } from "./start-window";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
@@ -138,6 +139,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   if (wins.has(winName(key, t.id))) return `${key}/${t.id} has a window open`;
   if (handedOff(repoDir(cfg, key), t.id)) return `${key}/${t.id} is handed off`;
   if (running() >= cfg.maxConcurrent || running(key) >= (r.maxConcurrent ?? Infinity) || (!g.task.feedback && ((reviewing.get(key) ?? 0) >= (r.maxInReview ?? Infinity) || [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity)))) return `${key} is at its cap`;
+  if (!g.task.feedback && !isOpen(cfg.startWindow, Date.now())) return "outside the start window";
   const owner = sourceOf(repoDir(cfg, key), t.id);
   if (owner !== undefined && owner !== s.name) return `${key}/${t.id} belongs to source ${JSON.stringify(owner)}`;
   // Uncached: a transfer must stop new clones and starts at once, not after the listing cache expires.
@@ -506,8 +508,9 @@ async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Ma
   if (!open.length) return intake && keys.length ? { max: free, repos: keys, kinds: [INTAKE_KIND], intake } : undefined;
   const repos = intake ? keys : open;
   const limits = Object.fromEntries(repos.flatMap((k) => (!open.includes(k) ? [[k, 0]] : cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
-  // A feedback round's ticket is already in review, so a repo at its review cap still takes rounds.
-  const reviewFull = open.filter((k) => hostFull || (reviewing.get(k) ?? 0) >= (cfg.repos[k]!.maxInReview ?? Infinity));
+  const closed = !isOpen(cfg.startWindow, Date.now());
+  // A feedback round's ticket is already in review, so a repo at its review cap or outside the start window still takes rounds.
+  const reviewFull = open.filter((k) => closed || hostFull || (reviewing.get(k) ?? 0) >= (cfg.repos[k]!.maxInReview ?? Infinity));
   return { max: free, repos, ...(Object.keys(limits).length && { limits }), ...(reviewFull.length && { review_full: reviewFull }), intake };
 }
 
@@ -566,6 +569,8 @@ const native = (cfg: Config, io: Io, worker: Worker): Native => {
 
 /** Between passes: waits up to `wait` s on the hub for work while this host has a free slot, and starts what it grants inside `locked`. */
 export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, tenderDir = TENDER_DIR, locked: (f: () => Promise<void>) => Promise<void> = (f) => f()) {
+  // Ends at the window's next edge: the hub keeps the request, so a longer wait would claim by the old answer.
+  if (cfg.startWindow) wait = Math.min(wait, Math.max(1, (nextChange(cfg.startWindow, Date.now()) - Date.now()) / 1000));
   const until = Date.now() + wait * 1000;
   // A new tracker each time: its listing is cached, and the in-review count must be read after the wait.
   const slots = async () => {
