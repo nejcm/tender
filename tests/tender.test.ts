@@ -824,6 +824,8 @@ test("hub serve checks machines against its tender version, or warns that it doe
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
   // A git that knows no tag, as in a clone made without them.
   writeFileSync(join(root, "bin", "git"), "#!/bin/sh\nexit 128\n", { mode: 0o755 });
+  // A failed lookup would log a line that races the health request.
+  writeFileSync(join(root, "bin", "gh"), `#!/bin/sh\necho '{"nameWithOwner":"acme/web"}'\n`, { mode: 0o755 });
   const started = async (version: string, last: string) => {
     const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "hub", "serve", "--config", join(root, "tender.json")], { env: { ...process.env, TENDER_VERSION: version, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stderr: "pipe" });
     try {

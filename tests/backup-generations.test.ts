@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup, restore } from "../src/hub/backup";
 import { propose } from "../src/hub/tasks";
-import { root, useTempRoot } from "./helpers";
+import { IN_NONO, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -96,7 +96,7 @@ test("a backup waits for a running one, then clears what a killed one left behin
 
 const SHM = "/dev/shm";
 const otherDisk = () => statSync(SHM, { throwIfNoEntry: false })?.dev;
-test.skipIf([undefined, statSync(tmpdir()).dev].includes(otherDisk()))("where no hard link can be made, the last backup is copied into its generation, once an hour", () => {
+test.skipIf(IN_NONO || [undefined, statSync(tmpdir()).dev].includes(otherDisk()))("where no hard link can be made, the last backup is copied into its generation, once an hour", () => {
   const far = mkdtempSync(join(SHM, "tender-"));
   try {
     symlinkSync(far, dir());

@@ -14,7 +14,7 @@ import { TENDER_DIR } from "../src/util";
 import * as warnings from "../src/warnings";
 import { SNAPSHOT_MAX, WARNINGS, warningsSnapshot } from "../src/warnings";
 import { check, spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, root, useTempRoot } from "./helpers";
+import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -214,7 +214,7 @@ console.log(JSON.stringify({ key: "w", title: "Read warnings", body: "ok", facts
 const realIo = () => ({ run: spawnRun, fetch: (() => Promise.reject(new Error("no fetch"))) as unknown as typeof fetch, dry: false, log: () => {}, home: homedir() });
 
 for (const sandbox of ["none", "nono"] as const)
-  test.skipIf(sandbox === "nono" && (process.platform !== "linux" || !Bun.which("nono")))(`a real script reads $TENDER_WARNINGS (sandbox ${sandbox})`, async () => {
+  test.skipIf(sandbox === "nono" && (IN_NONO || process.platform !== "linux" || !Bun.which("nono")))(`a real script reads $TENDER_WARNINGS (sandbox ${sandbox})`, async () => {
     const cfg = config({ defaults: { sandbox }, hub: { intake: { rules: [{ name: "live", repo: "acme/web", run: makeScript("reader.ts", reader), inputs: ["warnings"] }] } } });
     seed(cfg, [{ at: T0 - HOUR }, { at: T0 - 2 * HOUR }]);
     const snap = JSON.stringify(snapshotOf(cfg, T0));

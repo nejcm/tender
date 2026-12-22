@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { globKey, globRe, main } from "../intake/contract";
 import { globRe as tenderGlobRe } from "../src/review/merge";
 import { parseCollect, parseRecheck } from "../src/intake-protocol";
+import { ROOT_UNMAPPED } from "./helpers";
 
 const SCRIPT = join(import.meta.dir, "../intake/contract.ts");
 const NO_PARSER = "/nonexistent/repo-config.ts";
@@ -153,7 +154,7 @@ test("with TENDER_CONFIG, the config check and its recheck use the repo's profil
   }
 });
 
-test("only --config loads the tracker plugins beside its tender.json; TENDER_CONFIG, which a checkout's .env can set, loads none", async () => {
+test.skipIf(ROOT_UNMAPPED)("only --config loads the tracker plugins beside its tender.json; TENDER_CONFIG, which a checkout's .env can set, loads none", async () => {
   const host = join(dir, "..", `${dir.split("/").at(-1)}-host`);
   const marker = join(host, "imported");
   mkdirSync(join(host, "trackers"), { recursive: true });

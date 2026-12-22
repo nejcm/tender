@@ -18,11 +18,12 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { CLI_TIMEOUT, fakeIo, raw, root, src, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
 
+const trusting = test.skipIf(ROOT_UNMAPPED);
 const TENDER = resolve(import.meta.dir, "../tender.ts");
 const marker = () => join(root, "imported");
 const TRACKER = `{ describe: () => "plug", closed: async () => undefined, claim: async () => {}, toReview: async () => {}, done: async () => {}, park: async () => {}, parked: async () => false, comment: async () => {}, comments: async () => [], view: async () => ({ title: "", body: "", labels: [], open: true }) %FEED% }`;
@@ -50,7 +51,7 @@ const cli = (argv: string[], cwd: string) => {
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
-test("a source's tracker plugin loads from the trackers dir beside a --config file, as a .ts, .js or folder", async () => {
+trusting("a source's tracker plugin loads from the trackers dir beside a --config file, as a .ts, .js or folder", async () => {
   const path = setup({ "plug.ts": plugin("plug"), "plugjs.js": plugin("plugjs"), "plugdir/index.ts": plugin("plugdir"), "unused.ts": 'throw new Error("unused")' }, ["plug", "plugjs", "plugdir"].map((t) => ({ name: t, tracker: t })));
   const cfg = await loadConfig(path, true);
   expect(cfg.sources.map((s) => s.tracker)).toEqual(["plug", "plugjs", "plugdir"]);
@@ -69,7 +70,7 @@ test("without plugins, as for a tender.json found in the cwd, nothing is importe
   expect(existsSync(marker())).toBe(false);
 });
 
-test("the CLI imports plugins for --config and the user config, never for a cwd tender.json, and bare check imports none; check --config and doctor list them", () => {
+trusting("the CLI imports plugins for --config and the user config, never for a cwd tender.json, and bare check imports none; check --config and doctor list them", () => {
   const cwd = join(root, "cwd");
   setup({ "plug.ts": plugin("plug") }, undefined, cwd);
   const st = cli(["status"], cwd);
@@ -90,7 +91,7 @@ test("the CLI imports plugins for --config and the user config, never for a cwd 
   expect(doc.out).toContain(`plugin plug  ${file}`);
 }, CLI_TIMEOUT);
 
-test("each refusal fails config load with the file named, and the trust checks run before any import", async () => {
+trusting("each refusal fails config load with the file named, and the trust checks run before any import", async () => {
   const name = (f: string) => join(root, "cfg/trackers", f);
   let path = setup({ "plug.ts": plugin("plug") });
   chmodSync(name("plug.ts"), 0o664);
@@ -146,7 +147,7 @@ test("generated hooks and services keep a config found in the cwd without plugin
   expect(existsSync(marker())).toBe(false);
 }, CLI_TIMEOUT);
 
-test("trust covers the whole path: ancestors, every directory down to the entry, and everything in a folder plugin", async () => {
+trusting("trust covers the whole path: ancestors, every directory down to the entry, and everything in a folder plugin", async () => {
   const shared = join(root, "shared");
   let path = setup({ "plug.ts": plugin("plug") }, undefined, join(shared, "cfg"));
   chmodSync(shared, 0o777);
@@ -176,7 +177,7 @@ test("trust covers the whole path: ancestors, every directory down to the entry,
   expect(await refused(path)).toBe(`${join(root, "dir/trackers/plug.ts")}: not a regular file`);
 });
 
-test("the tracker a plugin makes is checked at load, and a throw in its module or make names the file", async () => {
+trusting("the tracker a plugin makes is checked at load, and a throw in its module or make names the file", async () => {
   for (const [i, [feed, why]] of ([
     [', changes: async () => ({ tickets: [], comments: [], cursor: "c" }), closed: undefined', "the tracker's closed must be a function"],
     [", webhook: async () => ({}), verifyWebhook: true", "the tracker's verifyWebhook must be a function"],
@@ -193,12 +194,12 @@ test("the tracker a plugin makes is checked at load, and a throw in its module o
   expect(await refused(path)).toContain("sources[0] (p).bogus: not a plug source key");
 });
 
-test("a repo-native plugin leaves the hub's github.prs watch in place", async () => {
+trusting("a repo-native plugin leaves the hub's github.prs watch in place", async () => {
   const path = setup({ "plug.ts": plugin("plug", ", repoNative: true") });
   expect(watches(await loadConfig(path, true), fakeIo().io).map((w) => w.adapter)).toEqual(["p", "github.prs"]);
 });
 
-test("a plugin's pr and the PRs its changes return are ignored: PRs reach the hub only through the forge", async () => {
+trusting("a plugin's pr and the PRs its changes return are ignored: PRs reach the hub only through the forge", async () => {
   const old = ', changes: async () => ({ tickets: [], comments: [], prs: [{ repo: "acme/web", url: "https://github.com/acme/web/pull/9", state: "open", branch: "12-fix" }], cursor: "c" }), pr: async () => { throw new Error("pr called"); }';
   const ws = watches(await loadConfig(setup({ "plug.ts": plugin("plug", "", old) }), true), fakeIo().io);
   const db = memoryDb();
@@ -212,7 +213,7 @@ test("a plugin's pr and the PRs its changes return are ignored: PRs reach the hu
   expect(logs).toEqual([]);
 });
 
-test("a plugin name works as a CLI and hub ref system, and names the hub cannot take are refused", async () => {
+trusting("a plugin name works as a CLI and hub ref system, and names the hub cannot take are refused", async () => {
   for (const name of ["1tracker", "pr"]) {
     const path = setup({ [`${name}.ts`]: plugin(name) }, [{ name: "p", tracker: name }], join(root, `n-${name}`));
     expect(await refused(path)).toContain(`${name}: a tracker plugin name is [a-z0-9-] starting with a letter`);
@@ -225,7 +226,7 @@ test("a plugin name works as a CLI and hub ref system, and names the hub cannot 
   expect(findTask(db, "plug-2:EXT-12")?.id).toBe(t.id);
 });
 
-test("the trust walk checks what is imported: a folder's real entry folder, symlink targets' paths, and the config dir above a symlinked trackers/", async () => {
+trusting("the trust walk checks what is imported: a folder's real entry folder, symlink targets' paths, and the config dir above a symlinked trackers/", async () => {
   let path = setup({ "sib/index.ts": `import "./dep.ts";\n${plugin("alias")}`, "sib/dep.ts": "" }, [{ name: "p", tracker: "alias" }], join(root, "sib"));
   mkdirSync(join(root, "sib/trackers/alias"));
   symlinkSync(join(root, "sib/trackers/sib/index.ts"), join(root, "sib/trackers/alias/index.ts"));
@@ -285,19 +286,19 @@ test("the trust walk checks what is imported: a folder's real entry folder, syml
   expect(existsSync(marker())).toBe(false);
 });
 
-test("a class instance or a frozen object is a valid plugin export, registered as is", async () => {
+trusting("a class instance or a frozen object is a valid plugin export, registered as is", async () => {
   const cls = `class P { apiVersion = 1; system = "plug"; secretEnv = []; parse() { return {}; } make() { return (${TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })')}); } ticket() {} ownsId() { return false; } label(t) { return t.id; } }\nexport default new P();\n`;
   expect(await refused(setup({ "plug.ts": cls }))).toBe("loaded");
   const frozen = plugin("plug").replace("export default {", "export default Object.freeze({").replace(" };\n", " });\n");
   expect(await refused(setup({ "plug.ts": frozen }, undefined, join(root, "frozen")))).toBe("loaded");
 });
 
-test("a single-file plugin is not taken for a folder one: a config dir path with /index. in it, and a plugin named index", async () => {
+trusting("a single-file plugin is not taken for a folder one: a config dir path with /index. in it, and a plugin named index", async () => {
   expect(await refused(setup({ "plug.ts": plugin("plug") }, undefined, join(root, "index.d/cfg")))).toBe("loaded");
   expect(await refused(setup({ "index.ts": plugin("index") }, [{ name: "p", tracker: "index" }], join(root, "named")))).toBe("loaded");
 });
 
-test("a plugin's parse and make failures name its file, whatever they throw, and the hub's own tracker is checked too", async () => {
+trusting("a plugin's parse and make failures name its file, whatever they throw, and the hub's own tracker is checked too", async () => {
   const file = (d: string) => realpathSync(join(root, d, "trackers/plug.ts"));
   let path = setup({ "plug.ts": plugin("plug", ', parse: () => { throw new Error("parse boom"); }') }, undefined, join(root, "parse"));
   expect(await refused(path)).toContain(`${file("parse")}: parse boom`);
@@ -311,7 +312,7 @@ test("a plugin's parse and make failures name its file, whatever they throw, and
   expect(() => watches(cfg, fakeIo().io)).toThrow("source p: the tracker's webhook and verifyWebhook must both be set or both be absent");
 });
 
-test("an export getter that throws, at validation or registration, and a thrown Error whose message is not a string, name the plugin file", async () => {
+trusting("an export getter that throws, at validation or registration, and a thrown Error whose message is not a string, name the plugin file", async () => {
   const file = (d: string) => realpathSync(join(root, d, "trackers/plug.ts"));
   let path = setup({ "plug.ts": plugin("plug", ', get secretEnv() { throw new Error("getter boom"); }') }, undefined, join(root, "getter"));
   expect(await refused(path)).toBe(`${file("getter")}: getter boom`);
@@ -332,7 +333,7 @@ test("a plugin cannot take a built-in's name, the reserved tender included", asy
   expect(adapter("github")?.repoNative).toBe(true);
 });
 
-test("a plugin's secretEnv is reserved for intake rules, unset in session launchers and probed by doctor", async () => {
+trusting("a plugin's secretEnv is reserved for intake rules, unset in session launchers and probed by doctor", async () => {
   await loadConfig(setup({ "plug.ts": plugin("plug") }), true);
   expect(secretEnv()).toContain("FIXTURE_TOKEN");
   const text = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [FIXTURE_TOKEN]\n";
@@ -344,7 +345,7 @@ test("a plugin's secretEnv is reserved for intake rules, unset in session launch
   expect(secretEnv()).not.toContain("FIXTURE_TOKEN");
 });
 
-test("hub serve refuses a source whose tracker has neither changes nor webhook, and feeds a webhook-only one", async () => {
+trusting("hub serve refuses a source whose tracker has neither changes nor webhook, and feeds a webhook-only one", async () => {
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "plug.ts": plugin("plug", "", ""), "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "p", tracker: "plug" }, { name: "h", tracker: "hooked" }], undefined, { hub: { listen: "127.0.0.1:1" } });
   const cfg = await loadConfig(path, true);
@@ -360,7 +361,7 @@ test("hub serve refuses a source whose tracker has neither changes nor webhook, 
   expect(run.err).toContain(`${path}: source p: tracker plug has neither changes nor webhook`);
 }, CLI_TIMEOUT);
 
-test("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
+trusting("a local hub refuses a source whose tracker has neither changes nor webhook, as hub serve does, before creating its store", () => {
   const ws = join(root, "local-ws");
   const path = setup({ "plug.ts": plugin("plug", "", "") }, undefined, undefined, { workspaceRoot: ws });
   for (const argv of [["runner", "run"], ["task", "ls"]]) {
@@ -370,7 +371,7 @@ test("a local hub refuses a source whose tracker has neither changes nor webhook
   expect([existsSync(join(ws, "tender.db")), existsSync(join(ws, "owner.token"))]).toEqual([false, false]);
 }, CLI_TIMEOUT);
 
-test("a local hub, and doctor for one, refuse a webhook-only source, which it has no listener for, before creating its store", async () => {
+trusting("a local hub, and doctor for one, refuse a webhook-only source, which it has no listener for, before creating its store", async () => {
   const ws = join(root, "hook-ws");
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: ws });
@@ -395,7 +396,7 @@ test("a local hub, and doctor for one, refuse a webhook-only source, which it ha
   }
 }, 20_000);
 
-test("status and watch --plain still print the worktrees, naming each source by its tracker, once the local hub's tracker setup failed", async () => {
+trusting("status and watch --plain still print the worktrees, naming each source by its tracker, once the local hub's tracker setup failed", async () => {
   const live = `, make: (s, { io }) => { if (!io.dry) throw new Error("no live key"); return ${TRACKER.replace("%FEED%", ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })')}; }`;
   const path = setup({ "keyed.ts": plugin("keyed", live) }, [{ name: "k", tracker: "keyed" }], undefined, { workspaceRoot: join(root, "keyed-ws") });
   const r = cli(["status", "--config", path], root);
@@ -411,7 +412,7 @@ test("status and watch --plain still print the worktrees, naming each source by 
   }
 }, 20_000);
 
-test("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
+trusting("doctor passes a webhook-only source on a hub-only host, which hub serve listens for", async () => {
   const webhookOnly = ", verifyWebhook: async () => true, webhook: async () => ({ delivery: 'd', changes: async () => ({ tickets: [], comments: [] }) })";
   const path = setup({ "hooked.ts": plugin("hooked", "", webhookOnly) }, [{ name: "h", tracker: "hooked" }], undefined, { workspaceRoot: join(root, "hub-ws"), runner: undefined });
   const said: string[] = [];
@@ -420,14 +421,14 @@ test("doctor passes a webhook-only source on a hub-only host, which hub serve li
 });
 
 // The config check makes the tracker once; the second make is the local hub's.
-test("a local hub whose tracker throws a non-Error at setup still exits with the config path and what it threw", () => {
+trusting("a local hub whose tracker throws a non-Error at setup still exits with the config path and what it threw", () => {
   const ws = join(root, "throw-ws");
   const path = setup({ "plug.ts": plugin("plug", `, make: (() => { let made = 0; return () => { if (made++) throw "plain boom"; return ${TRACKER.replace("%FEED%", "")}; }; })()`) }, undefined, undefined, { workspaceRoot: ws });
   const r = cli(["task", "ls", "--config", path], root);
   expect([r.code, r.err.trim()]).toEqual([1, `${path}: plain boom`]);
 }, CLI_TIMEOUT);
 
-test("--ticket is checked after config load, so a key only a plugin takes is accepted", async () => {
+trusting("--ticket is checked after config load, so a key only a plugin takes is accepted", async () => {
   expect(parseArgs(["task", "new", "acme/web", "Fix it", "--ticket", "plug_1"])).toMatchObject({ opts: { "--ticket": "plug_1" } });
   const sent: unknown[] = [];
   const io = { fetch: (async (r: Request) => (sent.push((await r.json()).ticket), Response.json({ task: {} }))) as unknown as typeof fetch };
@@ -442,7 +443,7 @@ test("--ticket is checked after config load, so a key only a plugin takes is acc
   expect(sent).toEqual(["plug_1"]);
 });
 
-test("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review through the hub with no core change", async () => {
+trusting("the example plugin, copied beside a --config file, takes a ticket ready → in progress → in review through the hub with no core change", async () => {
   const tickets = join(root, "tickets");
   mkdirSync(tickets);
   writeFileSync(join(tickets, "7.json"), JSON.stringify({ title: "Fix it", body: "b", repo: "acme/web", status: "todo", labels: ["agent"] }));

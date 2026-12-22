@@ -9,7 +9,7 @@ import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
 import { check } from "../tender";
-import { BARE, config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { BARE, config, fakeIo, IN_NONO, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -154,7 +154,7 @@ test("check: needs fail on a kernel without Landlock TCP rules, without docker c
   expect(run(3, false)).toEqual([false, `${root}/.tender: needs cannot run on this host:\n  Landlock ABI 3: port grants need ABI 4 or newer (Linux 6.7+)\n  \`docker compose\` is not installed, and a compose file is declared`]);
 });
 
-test.skipIf(!Bun.which("tmux"))("launcher: an agent that cannot start, or a launch that exits before it, leaves its pane lines and status in a private <ID>.exit; one that starts keeps the pane as its terminal, and a hang-up leaves none", async () => {
+test.skipIf(IN_NONO || !Bun.which("tmux"))("launcher: an agent that cannot start, or a launch that exits before it, leaves its pane lines and status in a private <ID>.exit; one that starts keeps the pane as its terminal, and a hang-up leaves none", async () => {
   const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const wt = join(root, "acme/web/gh-1");
   const bin = join(root, "bin");

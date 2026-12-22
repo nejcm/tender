@@ -6,7 +6,7 @@ import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection }
 import { createTestRenderer } from "@opentui/core/testing";
 import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
 import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
-import { statusRow as row } from "./helpers";
+import { IN_NONO, statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
 
@@ -149,7 +149,7 @@ test("watch picks the dashboard only on a TTY without --plain, and falls back wh
   expect(calls).toEqual(["dash", "plain", "plain", "dash", "tender: dashboard unavailable (no native lib), using plain output", "plain"]);
 });
 
-test.skipIf(!Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a tmux pty", async () => {
+test.skipIf(IN_NONO || !Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a tmux pty", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tenderd-"));
   const repo = join(import.meta.dir, "..");
   const tmux = (...a: string[]) => Bun.spawnSync(["tmux", "-L", `tendertest-${process.pid}`, ...a], { env: { ...process.env, TMUX: "" } });

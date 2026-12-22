@@ -228,7 +228,7 @@ test("observed paths: a held worker clone is read under the tender-check profile
     if (at.includes("diff --name-only")) return at.includes("/w/big") ? { out: "lib/c.ts\0" } : { code: 128 };
     if (at.includes("/w/big")) return { out: files(150, (i) => (i % 2 ? "a" : "b")) };
     if (at.includes("/w/huge")) return { out: files(150, (i) => `d${i}`) };
-    return { out: at.includes("gh-1") ? " M src/x.ts\0?? new/\0" : "M  y.md\0" };
+    return { out: at.includes("acme/web/gh-1") ? " M src/x.ts\0?? new/\0" : "M  y.md\0" };
   });
   const seen = await observe(cfg, f.io, d);
   expect(seen).toEqual([

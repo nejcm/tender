@@ -10,7 +10,7 @@ const install = (to: string, stubs: Record<string, string>) => {
   const bin = join(root, "bin");
   mkdirSync(bin);
   for (const [name, body] of Object.entries(stubs)) writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  const { exitCode, stderr } = Bun.spawnSync([script, to], { env: { PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "pipe" });
+  const { exitCode, stderr } = Bun.spawnSync([script, to], { env: { PATH: `${bin}:${process.env.PATH}`, TMPDIR: root }, stdout: "ignore", stderr: "pipe" });
   return { exitCode, stderr: stderr.toString() };
 };
 
