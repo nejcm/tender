@@ -79,7 +79,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const refs = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
   if (refs.length) await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...refs], undefined, SLOW_SECS);
   const tips = refs.map((k) => remote.get(k)!);
-  const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => /^[0-9a-f]{40,64}$/.test(h));
+  const pushed = [...new Set([...tips, ...known.split("\n")])].filter((h) => SHA.test(h));
   // A remote-tracking ref counts as pushed only while origin advertises it at the same SHA.
   const tracking = (await git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes")).split("\n").filter(Boolean).map((l) => l.split(" "));
   const own = tracking.find(([, ref]) => ref === `refs/remotes/origin/${agentBranch(id)}`)?.[0];
@@ -89,9 +89,12 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   // A fresh clone has no tags (--revision, tagOpt=--no-tags), so any tag, stash, note or replace ref is the session's own.
   const commits = (out: string) => out.trim().split("\n").length;
   const prTips = async () => (prHead && remote.has(prHead) ? ` (PR #${pr}: head ${remote.get(prHead)!.slice(0, 7)}, clone tip ${(await git("rev-parse", "HEAD")).trim().slice(0, 7)})` : "");
+  const unpushed = (gone: string[] = []) => ["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...gone, ...unverified, "--glob=refs/remotes/*", "--"];
+  // A rebase force-pushed elsewhere leaves the clone on the PR's old head: GitHub's own record that it had that head is the proof, never the clone's reflog.
+  const replaced = pr && (await git(...unpushed())).trim() ? (await forgeOf(r.key).replacedHeads(io, r.key, pr).catch(() => [])).filter((h) => SHA.test(h)) : [];
   const checks: [string[], (out: string) => string | Promise<string>][] = [
     [["status", "--porcelain", "--ignore-submodules=none"], () => "uncommitted or untracked changes"],
-    [["rev-list", "--ignore-missing", "HEAD", "--branches", ...(own ? [own] : []), "--not", ...pushed, ...unverified, "--glob=refs/remotes/*", "--"], async (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch${await prTips()}`],
+    [unpushed(replaced), async (o) => `${commits(o)} local commit${commits(o) === 1 ? "" : "s"} not on any remote branch${await prTips()}`],
     [["for-each-ref", "--format=%(refname)", "refs/tags", "refs/stash", "refs/notes", "refs/replace"], () => "local tags, stash, notes or replace refs"],
     [["refs", "verify"], () => "refs that fail git refs verify"],
   ];
