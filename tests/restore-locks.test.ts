@@ -48,5 +48,5 @@ test("tender intake locks the store, not its workspace: two workspaces on one hu
   const [a, b] = [cfg("a"), cfg("b")];
   await holding(join(root, "a", ".intake.lock"), false, async () => expect((await tender(b, "intake")).code).toBe(0));
   await holding(`${store}.intake.lock`, false, async () => expect(await tender(a, "intake")).toEqual({ code: 1, err: `another tender intake holds ${store}.intake.lock\n` }));
-  await holding(`${store}.admin.lock`, false, async () => expect(await tender(b, "intake")).toEqual({ code: 1, err: `hub restore is replacing ${store}; run this again after it\n` }));
+  await holding(`${store}.admin.lock`, false, async () => expect(await tender(b, "intake")).toEqual({ code: 1, err: `hub restore is replacing ${store}, or a starting hub serve or runner run is migrating it; run this again after it\n` }));
 }, CLI_TIMEOUT);

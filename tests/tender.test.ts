@@ -779,6 +779,32 @@ test("hub serve starts on a store at the current schema while an admin command h
   }
 }, CLI_TIMEOUT);
 
+test("hub serve checks machines against its tender version, or warns that it does not know it", async () => {
+  localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  // A git that knows no tag, as in a clone made without them.
+  writeFileSync(join(root, "bin", "git"), "#!/bin/sh\nexit 128\n", { mode: 0o755 });
+  const started = async (version: string, last: string) => {
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "hub", "serve", "--config", join(root, "tender.json")], { env: { ...process.env, TENDER_VERSION: version, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stderr: "pipe" });
+    try {
+      let err = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of p.stderr) if ((err += decoder.decode(chunk, { stream: true })).includes(last)) break;
+      const health = await (await fetch(`http://${listen}/v1/health`)).json();
+      const join = await fetch(`http://${listen}/v1/join`, { method: "POST", body: JSON.stringify({ code: "nope" }) });
+      return { err, health, join: ((await join.json()) as { error: string }).error };
+    } finally {
+      p.kill("SIGKILL");
+      await p.exited;
+    }
+  };
+  expect(await started("0.30.2", "tender 0.30.2\n")).toEqual({ err: `hub on http://${listen}/, store ${join(root, "tender.db")}, tender 0.30.2\n`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
+  expect(await started("", "not refused\n")).toEqual({ err: expect.stringContaining("\nWARN tender version unknown "), health: { ok: true }, join: "join_code_invalid" });
+}, CLI_TIMEOUT);
+
 test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {
   const t = localCli();
   const store = join(root, "tender.db");
@@ -806,4 +832,29 @@ test("a run with a hub URL migrates this host's older store only while no hub se
   }
   expect((await t.done(t.tender("runner", "run"))).err).toContain(`migrated from schema 20 to ${SCHEMA.version}`);
   expect(version(store)).toBe(SCHEMA.version);
+}, CLI_TIMEOUT);
+
+test("a run with a hub URL goes on past a store it cannot migrate, which it does not read", async () => {
+  const t = localCli();
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const store = join(root, "tender.db");
+  const without = await t.done(t.tender("runner", "run"));
+  const db = storeV20(store);
+  insert(db, "identities", { id: 5, kind: "agent", name: "mac", owner_id: 2, created_at: 0 });
+  db.close();
+  const { code, err } = await t.done(t.tender("runner", "run"));
+  const [first, ...rest] = err.split("\n");
+  expect(first).toMatch(/^store not migrated: .*these clash.*; the run goes on, since it works its hub's tasks without this store$/);
+  expect({ code, err: rest.join("\n") }).toEqual(without);
+  expect(version(store)).toBe(20);
+}, CLI_TIMEOUT);
+
+test("hub serve, stats and intake refuse a newer store with its way back, and no stack trace", async () => {
+  const t = localCli();
+  const store = join(root, "tender.db");
+  const db = openDb(store);
+  db.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
+  db.close();
+  for (const argv of [["hub", "serve"], ["stats"], ["intake"]])
+    expect(await t.done(t.tender(...argv))).toEqual({ code: 1, err: expect.stringMatching(/^.*tender\.json: .*tender\.db is not a tender store .* tender hub restore .*\.bak \(it needs a "hub" section.*\)\n$/) });
 }, CLI_TIMEOUT);

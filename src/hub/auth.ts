@@ -19,6 +19,7 @@ export class HubError extends Error {
     readonly code: string,
     readonly status: number,
     message: string,
+    readonly extra?: object,
   ) {
     super(message);
   }

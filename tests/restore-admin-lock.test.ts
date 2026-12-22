@@ -35,7 +35,7 @@ test("hub restore and the store's admin writes, and open or resume, never overla
     expect(await tender("hub", "restore", `${store}.bak`)).toEqual({ code: 1, err: `a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${store}.admin.lock; let it finish first\n` });
   });
   await holding(`${store}.admin.lock`, false, async () => {
-    expect(await tender("hub", "owner-token", "nejc")).toEqual({ code: 1, err: `hub restore is replacing ${store}; run this again after it\n` });
+    expect(await tender("hub", "owner-token", "nejc")).toEqual({ code: 1, err: `hub restore is replacing ${store}, or a starting hub serve or runner run is migrating it; run this again after it\n` });
   });
   const pass = join(root, ".pass.lock");
   await holding(pass, false, async () => {

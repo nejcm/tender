@@ -319,3 +319,43 @@ test("a pool name and an agent name outside a pool share one hub-wide namespace,
   const secret = newPool(db, T0, "pods", "bob", { max: 2 });
   expect(refusal(() => enroll(db, T0, secret, "alice-1"))).toBe("accepted");
 });
+
+test("an enroll from a machine on another minor enrolls nothing and leaves the instance's token live", async () => {
+  const { db, secret } = setup();
+  const live = enroll(db, T0, secret, "pod-a");
+  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const enrollAs = async (version: string, name: string) => {
+    const res = await api.fetch(new Request("http://hub/v1/enroll", { method: "POST", headers: { "tender-version": version }, body: JSON.stringify({ secret, name }) }));
+    return `${res.status} ${((await res.json()) as { error?: string }).error}`;
+  };
+  expect([await enrollAs("0.29.9", "pod-a"), await enrollAs("0.29.9", "pod-b")]).toEqual(["409 version_skew", "409 version_skew"]);
+  expect(refusal(() => authenticate(db, T0, live.token))).toBe("accepted");
+  expect(pools(db, T0)[0]!.instances.map((i) => i.name)).toEqual(["pod-a"]);
+  expect(await enrollAs("0.30.0", "pod-a")).toBe("200 undefined");
+  expect(refusal(() => authenticate(db, T0, live.token))).toBe("401 token_replaced");
+});
+
+test("a runner that keeps calling on another minor loses its orphaned task and its pool slot as a silent one does", async () => {
+  let clock = T0;
+  const { db, secret } = setup(1);
+  const old = enroll(db, T0, secret, "pod-a");
+  const t = propose(db, T0, 1, { repo: "acme/web", title: "x", kind: "code" }).task.id;
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const post = async (version: string, path: string, body: object) => {
+    const res = await api.fetch(new Request(`http://hub/v1/${path}`, { method: "POST", headers: { authorization: `Bearer ${old.token}`, "tender-version": version, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return (await res.json()) as { error?: string; attempt_id: number; fence: number };
+  };
+  const c = await post("0.30.2", `tasks/T-${t}/claim`, {});
+  await post("0.30.2", `tasks/T-${t}/report`, { attempt_id: c.attempt_id, fence: c.fence, outcome: "working" });
+  const renew = async () => (await post("0.29.9", "renew", { holds: [] })).error;
+  const requeued: number[] = [];
+  for (; clock < T0 + GONE; clock += 60_000) {
+    expect(await renew()).toBe("version_skew");
+    requeued.push(...sweep(db, clock).requeued);
+  }
+  expect(requeued).toEqual([]);
+  expect(refusal(() => enroll(db, clock - 1, secret, "pod-b"))).toBe("409 pool_full");
+  expect(await renew()).toBe("version_skew");
+  expect(sweep(db, clock).requeued).toEqual([t]);
+  expect(refusal(() => enroll(db, clock, secret, "pod-b"))).toBe("accepted");
+});

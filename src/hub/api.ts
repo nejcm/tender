@@ -30,7 +30,7 @@ import { inbox, status } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
+import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -369,11 +369,19 @@ const decode = (s: string) => {
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 // Kept in the idempotency table: a message may echo the refused input.
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message) });
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message), ...e.extra });
+const skewOf = (hub: string | undefined, sent: string | null) => {
+  const minor = hub && minorOf(hub);
+  if (!minor || (sent && minorOf(sent) === minor)) return undefined;
+  const tag = hub.split("-")[0];
+  const past = hub === tag ? "" : `; if it is on v${tag} already, the hub is past that release: restart the hub on a release tag`;
+  const machine = sent ? `runs tender ${clean(sent, 40)}` : "sent no tender version";
+  return new HubError("version_skew", 409, `this machine ${machine}, the hub runs ${hub}; on this machine, git fetch --tags, check out v${tag} and restart tender${past}`, { hub, min: minor, max: minor });
+};
 const HOUR = 3_600_000;
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, needsApp = false, logins?: HubLogins, judge?: HubJudge) {
+/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app`, which with `needsApp` (a served hub, whose runners have no shared gh login) a runner's claim of a GitHub repo's task requires, and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, needsApp = false, logins?: HubLogins, judge?: HubJudge, version?: string) {
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -1180,7 +1188,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
 
   const handle = async (req: Request) => {
     const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true });
+    if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true, version });
     const system = req.method === "POST" ? /^\/v1\/hooks\/([^/]+)$/.exec(url.pathname)?.[1] : undefined;
     if (system !== undefined) {
       const ws = watches.filter((x) => x.system === system && x.tracker.webhook);
@@ -1189,6 +1197,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       notify();
       return Response.json(res);
     }
+    // Scripts that are not tender read the run log, so it takes a call with no version.
+    const skew = req.method === "GET" && url.pathname === "/v1/runs" ? undefined : skewOf(version, req.headers.get("tender-version"));
     const text = req.method === "POST" ? await req.text() : "";
     if (req.method === "POST" && Buffer.byteLength(text) > MAX_REQUEST) throw new HubError("payload_too_large", 413, REQUEST_TOO_LARGE);
     // After the body: a slow upload must not authenticate a token by a time before it went idle.
@@ -1201,6 +1211,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       }
     };
     if (req.method === "POST" && (url.pathname === "/v1/join" || url.pathname === "/v1/enroll")) {
+      if (skew) throw skew;
       // Exempt from Idempotency-Key: a stored replay would keep the token in clear; a code works once anyway, and enrolling again only replaces the instance's token.
       const b = body();
       const joined = url.pathname === "/v1/join" ? join(db, at, str(b, "code")) : enroll(db, at, str(b, "secret"), str(b, "name"));
@@ -1208,12 +1219,16 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       return Response.json({ token: joined.token, agent_id: joined.agentId });
     }
     const m = match(req.method, url.pathname);
-    if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     // A task read with ?presence=0 (`tender prs`) leaves the caller's heartbeat and idle window as they were; a holder's fenced read (`attempt_id`) and every other route ignore it.
     // A session token is not its runner: it leaves the runner's heartbeat alone.
-    const caller = authenticate(db, now, bearer, req.method === "GET" && m.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id") ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
+    // Nor does a skewed call count: it renews nothing, and a heartbeat would keep the runner's lapsed claims from requeuing and its pool slot taken.
+    const silent = skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
+    const caller = authenticate(db, now, bearer, silent ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
+    if (skew && !caller.bound) throw skew;
+    // After the version check: a route only a newer tender knows is that machine's skew, not a 404.
+    if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
     const keys = caller.bound && SESSION_ROUTES.get(`${m.route.method} ${m.route.path}`);
     if (keys === undefined) throw new HubError("scope_denied", 403, `a session token cannot call ${m.route.method} ${m.route.path}`);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);

@@ -14,17 +14,18 @@ import { FAKE_TOKEN, fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = (route?: Route, openClaims?: number) => {
+const setup = (route?: Route, openClaims?: number, version?: string) => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true });
+  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, undefined, undefined, undefined, version);
   let n = 0;
-  const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`) => {
+  const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`, tender?: string) => {
     const headers: Record<string, string> = {};
     if (token) headers.authorization = `Bearer ${token}`;
     if (method === "POST" && key) headers["idempotency-key"] = key;
+    if (tender !== undefined) headers["tender-version"] = tender;
     const res = await api.fetch(new Request(`http://hub${url}`, { method, headers, body: body && JSON.stringify(body) }));
     // GET /v1/runs answers JSON lines, none here.
     return { status: res.status, body: JSON.parse((await res.text()) || "{}"), retryAfter: res.headers.get("retry-after") };
@@ -836,13 +837,13 @@ test("a token that goes idle while its request body arrives is refused, its idle
   expect(h.count("tasks")).toBe(0);
 });
 
-const sessionSetup = async () => {
-  const h = setup();
+const sessionSetup = async (version?: string) => {
+  const h = setup(undefined, undefined, version);
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
   propose(h.db, T0, 1, { repo: "acme/web", title: "Other" });
-  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {}, undefined, version)).body;
   const held = { attempt_id: c.attempt_id, fence: c.fence };
-  const minted = await h.call(h.agent, "POST", "/v1/tasks/T-1/session-token", held);
+  const minted = await h.call(h.agent, "POST", "/v1/tasks/T-1/session-token", held, undefined, version);
   return { ...h, held, bound: { attemptId: c.attempt_id as number, fence: c.fence as number }, minted, s: minted.body.token as string };
 };
 
@@ -1165,4 +1166,64 @@ test("claimable=1 hides a task routed to another runner from a worker, not from 
   expect(await listed(h.agent, "claimed")).toEqual([`T-${routed}`]);
   h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [routed]);
   expect(await listed(h.agent, "in_review")).toEqual([`T-${routed}`]);
+});
+
+test("a hub that knows its version refuses a machine on another minor, or that names none, on every route but the run log", async () => {
+  const h = setup(undefined, undefined, "0.30.2");
+  const as = (version?: string, method = "GET", url = "/v1/tasks") => h.call(h.agent, method, url, undefined, undefined, version);
+  for (const v of ["0.30.0", "0.30.2", "0.30.9-4-gabc"]) expect((await as(v)).status).toBe(200);
+  for (const v of ["0.29.9", "0.31.0", "1.30.0", "garbage"])
+    expect(await as(v)).toMatchObject({ status: 409, body: { error: "version_skew", message: `this machine runs tender ${v}, the hub runs 0.30.2; on this machine, git fetch --tags, check out v0.30.2 and restart tender`, hub: "0.30.2", min: "0.30", max: "0.30" } });
+  expect((await as()).body).toMatchObject({ error: "version_skew", message: expect.stringContaining("sent no tender version, the hub runs 0.30.2"), hub: "0.30.2", min: "0.30", max: "0.30" });
+  for (const { method, path } of h.api.routes.filter((r) => r.path !== "/v1/runs")) expect(`${path} ${(await as("0.29.9", method, path.replace(":id", "T-1"))).body.error}`).toBe(`${path} version_skew`);
+  expect((await as("0.31.0", "POST", "/v1/newer")).body.error).toBe("version_skew");
+  expect((await as("0.30.0", "POST", "/v1/newer")).body.error).toBe("not_found");
+  expect((await h.call("nope", "GET", "/v1/tasks", undefined, undefined, "0.29.9")).body.error).toBe("token_invalid");
+});
+
+test("a hub past its release tag names that tag and what to do on it; one without a version checks nothing", async () => {
+  const past = setup(undefined, undefined, "0.30.2-3-gabc");
+  expect((await past.call(past.agent, "GET", "/v1/tasks", undefined, undefined, "0.29.0")).body.message).toEndWith("check out v0.30.2 and restart tender; if it is on v0.30.2 already, the hub is past that release: restart the hub on a release tag");
+  const unknown = setup();
+  expect((await unknown.call(unknown.agent, "GET", "/v1/tasks", undefined, undefined, "0.1.0")).status).toBe(200);
+  expect((await unknown.call(undefined, "GET", "/v1/health")).body).toEqual({ ok: true });
+});
+
+test("health names the hub's version, and neither it nor a webhook is ever refused for skew", async () => {
+  const h = setup(undefined, undefined, "0.30.2");
+  expect(await h.call(undefined, "GET", "/v1/health", undefined, undefined, "0.29.0")).toMatchObject({ status: 200, body: { ok: true, version: "0.30.2" } });
+  expect((await h.call(undefined, "POST", "/v1/hooks/github", {}, null, "0.29.0")).body).toEqual({ error: "not_found", message: "no webhook for github" });
+});
+
+test("the run log answers a caller of any version or none, and counts it as seen like any other call", async () => {
+  const h = setup(undefined, undefined, "0.30.2");
+  const { identityId, tokenId } = authenticate(h.db, T0, h.owner);
+  const touched = () => h.db.query("SELECT t.last_used_at, i.last_seen_at FROM tokens t, identities i WHERE t.id = ? AND i.id = ?").get(tokenId, identityId);
+  for (const v of [undefined, "0.29.9", "garbage"]) {
+    const at = h.step(120_000);
+    expect(await h.call(h.owner, "GET", "/v1/runs?schema=1", undefined, undefined, v)).toMatchObject({ status: 200, body: {} });
+    expect(touched()).toEqual({ last_used_at: at, last_seen_at: at });
+  }
+  expect((await h.call("nope", "GET", "/v1/runs")).body.error).toBe("token_invalid");
+  expect((await h.call(h.owner, "POST", "/v1/runs", {})).body.error).toBe("version_skew");
+});
+
+test("a skewed write changes nothing, the token's idle window and the caller's last-seen time included, and its key runs once the version is right", async () => {
+  const h = setup(undefined, undefined, "0.30.2");
+  const token = () => h.db.query("SELECT t.*, i.last_seen_at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.id = ?").get(id);
+  const id = authenticate(h.db, T0, h.agent).tokenId;
+  const before = token();
+  const events = h.count("events");
+  h.step(1000);
+  const send = (version: string) => h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it" }, "same", version);
+  expect((await send("0.29.9")).body.error).toBe("version_skew");
+  expect([h.count("events"), h.count("idempotency"), h.count("tasks")]).toEqual([events, 0, 0]);
+  expect(token()).toEqual(before);
+  expect(await send("0.30.0")).toMatchObject({ status: 200, body: { result: "created" } });
+});
+
+test("a session token needs no version", async () => {
+  const h = await sessionSetup("0.30.2");
+  expect((await h.call(h.s, "GET", "/v1/tasks/T-1")).status).toBe(200);
+  expect((await h.call(h.s, "POST", "/v1/tasks/T-1/messages", { kind: "status", body: "on it" }, undefined, "0.29.0")).status).toBe(200);
 });

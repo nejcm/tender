@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
-import { events, hubFile, openHubDb } from "./src/db";
+import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
 import { localHub, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
@@ -49,7 +49,7 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR } from "./src/util";
+import { COMPILED, dur, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -65,6 +65,11 @@ const opened = <T>(path: string, f: () => T): T => {
     console.error(`${path}: ${said(e)}`);
     process.exit(1);
   }
+};
+const refusedStore = (path: string) => (e: unknown): never => {
+  if (!(e instanceof StoreRefused)) throw e;
+  console.error(`${path}: ${e.message}`);
+  process.exit(1);
 };
 
 // A runner's agent and forge logins, read here; a `hub` source shows only as the hub's answer says.
@@ -212,6 +217,8 @@ export const holdLock = (file: string, shared = false) => lockFd(file, shared) !
 
 const adminHeld = (store: string) => `a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${store}.admin.lock; let it finish first`;
 
+const adminRefused = (store: string) => `hub restore is replacing ${store}, or a starting hub serve or runner run is migrating it; run this again after it`;
+
 function migrateAtStart(store: string, holdsStore: boolean) {
   const held: number[] = [];
   const take = (lock: string) => {
@@ -228,8 +235,8 @@ function migrateAtStart(store: string, holdsStore: boolean) {
     const done = migrateStore(store);
     if (done) console.error(`${store} migrated from schema ${done.from} to ${done.to}; the store as it was is ${done.backup}`);
   } catch (e) {
-    console.error(`store not migrated: ${(e as Error).message}`);
-    process.exit(1);
+    console.error(`store not migrated: ${(e as Error).message}${holdsStore ? "" : "; the run goes on, since it works its hub's tasks without this store"}`);
+    if (holdsStore) process.exit(1);
   } finally {
     for (const fd of held) closeSync(fd);
   }
@@ -633,7 +640,7 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     migrateAtStart(hubDb, true);
-    const db = openHubDb(hubDb);
+    const db = opened(path, () => openHubDb(hubDb));
     const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
     let ws: Watch[];
     try {
@@ -646,12 +653,15 @@ async function main(argv: string[]) {
     const { areasOf, pace, app, attribution } = hubPolicy(cfg, io);
     const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
     const logins = hubLogins(hubDb, brokers, io, lockFd);
-    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg), attribution);
+    const version = tenderVersion();
+    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, route, ws, (stopped) => gate(db, Date.now, cfg, io, route, stopped), cfg.hub!.gateMs, areasOf, cfg.hub!.hopLimit, cfg.hub!.mention, pace, app, io, logins, judgeOf(cfg), attribution, version);
     let asked = false;
     // A second signal does not wait for the loops' running work.
     const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
-    return console.error(`hub on ${served.url}, store ${hubDb}`);
+    console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
+    if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
+    return;
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
@@ -676,7 +686,7 @@ async function main(argv: string[]) {
       const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
       if (id === "link") user = await linkUser(io, rest[1]!, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
-      if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(`hub restore is replacing ${hubDb}; run this again after it`);
+      if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(adminRefused(hubDb));
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
@@ -695,7 +705,7 @@ async function main(argv: string[]) {
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "why" || cmd === "private" || cmd === "share") {
     const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg" || cmd === "why");
     if (local && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      console.error(adminRefused(hubDb));
       process.exit(1);
     }
     const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() };
@@ -815,7 +825,7 @@ async function main(argv: string[]) {
   }
   if (cmd === "run") migrateAtStart(hubDb, local);
   const restoring = () => {
-    console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+    console.error(adminRefused(hubDb));
     process.exit(1);
   };
   if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
@@ -856,7 +866,7 @@ async function main(argv: string[]) {
       );
   }
   if (cmd === "stats") {
-    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" });
+    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" }).catch(refusedStore(path));
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
@@ -916,12 +926,12 @@ async function main(argv: string[]) {
       process.exit(1);
     }
     if (!io.dry && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      console.error(adminRefused(hubDb));
       process.exit(1);
     }
     for (const key of intakeRepos(cfg))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) });
+    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) }).catch(refusedStore(path));
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");
@@ -931,7 +941,7 @@ async function main(argv: string[]) {
     }
     const own = !io.dry && runsLocal(cfg);
     if (own && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(`hub restore is replacing ${hubDb}; run this again after it`);
+      console.error(adminRefused(hubDb));
       process.exit(1);
     }
     // The owner token on a local hub, so prs never re-mints the node token a run holds.

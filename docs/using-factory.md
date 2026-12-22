@@ -70,7 +70,7 @@ intake:
 
 ## Weekly analytics
 
-`agent-analytics --runs-log <file>` reads the factory's run-log format, schema 1: one NDJSON line per finished run with `schema`, `finished_at`, and optionally `repo`, `merged`, `parked` and `cost_usd`. tender's [`GET /v1/runs`](hub-api.md#run-log) with `schema=1` answers exactly that: the same lines with `"schema": 1` first. The token needs `runs:read`.
+`agent-analytics --runs-log <file>` reads the factory's run-log format, schema 1: one NDJSON line per finished run with `schema`, `finished_at`, and optionally `repo`, `merged`, `parked` and `cost_usd`. tender's [`GET /v1/runs`](hub-api.md#run-log) with `schema=1` answers exactly that: the same lines with `"schema": 1` first. The token needs `runs:read` and should be the script's own, [not a runner's](hub-api.md#run-log).
 
 ```bash
 curl -fsS -G -d since=2026-11-23 -H "Authorization: Bearer $TENDER_HUB_TOKEN" 'http://127.0.0.1:7420/v1/runs?schema=1' > runs.jsonl

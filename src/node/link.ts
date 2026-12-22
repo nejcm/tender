@@ -23,6 +23,8 @@ type Pending = { branch: string; repo: string; key: string; paths: string[]; min
 // The refusals that mean the claim is no longer this session's, as for a worker.
 const LOST = ["fence_stale", "forbidden", "not_found"];
 const lost = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
+// The refusals that end a branch's link; a `version_skew` ends with this machine's upgrade, so its link stays in flight.
+const settled = (e: unknown) => fatal(e) && (e as { code?: string }).code !== "version_skew";
 
 /** The repo's `share` in `<top>/.tender/config.yaml`: `ticket-branch` when unset, `explicit` when unreadable or invalid. */
 export function repoShare(top: string): Share {
@@ -144,7 +146,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   try {
     r = await send("/v1/tasks/propose", { repo, title: branch, ticket, for: "me", ...(p.paths.length && { paths: p.paths }) }, "propose");
   } catch (e) {
-    if (!fatal(e)) throw e;
+    if (!settled(e)) throw e;
     io.log(`${who}: branch ${branch} links no task: ${(e as Error).message}`);
     return record(null);
   }
@@ -168,7 +170,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
       if (record(t.id, hold)) return;
       return void (await post(io, node, at(t.id, "release"), { attempt_id: hold.attempt_id, fence: hold.fence, reason: "session went private or took another task" }).catch((e) => lost(e) || io.log(`${who}: ${t.id} not released: ${(e as Error).message}`)));
     } catch (e) {
-      if (!fatal(e)) throw e;
+      if (!settled(e)) throw e;
       if ((e as { code?: string }).code === "paused") return paused();
       io.log(`${who}: ${t.id} linked, not claimed: ${(e as Error).message}`);
     }
