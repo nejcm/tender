@@ -19,14 +19,14 @@ const real = (x: string[], env?: Record<string, string>) => {
 };
 
 // Session clones made the launcher's way from a base clone of a local origin; `hook` sees every command first.
-async function fixture(ids: number[], hook: (x: string[], env?: Record<string, string>) => unknown = () => undefined) {
+async function fixture(ids: number[], hook: (x: string[], env?: Record<string, string>) => unknown = () => undefined, gh: (x: string[]) => { code?: number; out?: string } = () => ({ out: "null" })) {
   const origin = join(root, "origin.git");
   const base = join(root, "src-web");
   expect(sh("git", "init", "-q", "--bare", "-b", "main", origin).exitCode).toBe(0);
   expect(sh("git", "clone", "-q", origin, base).exitCode).toBe(0);
   git(base, "commit", "-q", "--allow-empty", "-m", "i");
   git(base, "push", "-q", "origin", "HEAD:main");
-  const { io } = fakeIo((x, o) => (hook(x, o?.env), real(x, o?.env)));
+  const { io } = fakeIo((x, o) => (hook(x, o?.env), x[0] === "gh" ? gh(x) : real(x, o?.env)));
   const c = config({ repos: [{ name: "acme/web", path: base, baseBranch: "main" }] });
   const r = web(c);
   const dir = join(root, "acme/web");
@@ -157,6 +157,23 @@ test("removes a clone whose commits a person built on before the PR merged and i
   writeFileSync(join(root, "acme/web/gh-3.pr"), "https://github.com/acme/web/pull/10");
   const short = (dir: string) => sh("git", "-C", dir, "rev-parse", "--short=7", "HEAD").stdout.toString().trim();
   expect(await outcomes()).toEqual(["removed", kept(wts[1]!, `1 local commit not on any remote branch (PR #9: head ${short(person)}, clone tip ${short(wts[1]!)})`), unpushed(wts[2]!)]);
+});
+
+test("removes a clone whose commits a rebase force-pushed off a merged PR, as GitHub records them; keeps one with work beyond them, with an unmerged PR or a failed lookup, or whose own reflog alone says pushed", async () => {
+  const pushedOff = (state: string, ...oids: (string | null)[]) => ({ out: JSON.stringify({ state, timelineItems: { nodes: oids.map((oid) => ({ beforeCommit: oid && { oid } })) } }) });
+  const answers: Record<string, { code?: number; out?: string }> = {};
+  const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5, 6], undefined, (x) => answers[x.find((a) => a.startsWith("p="))!]!);
+  const tips = wts.map((wt, i) => {
+    const branch = `refs/heads/agent/gh-${i + 1}`;
+    git(wt, "commit", "-q", "--allow-empty", "-m", `session ${i + 1}`);
+    git(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", `HEAD:${branch}`);
+    git(origin, "update-ref", "-d", branch);
+    writeFileSync(join(root, `acme/web/gh-${i + 1}.pr`), `https://github.com/acme/web/pull/${i + 1}`);
+    return sh("git", "-C", wt, "rev-parse", "HEAD").stdout.toString().trim();
+  });
+  git(wts[1]!, "commit", "-q", "--allow-empty", "-m", "never pushed");
+  Object.assign(answers, { "p=1": pushedOff("MERGED", null, "f".repeat(40), tips[0]!), "p=2": pushedOff("MERGED", tips[1]!), "p=3": pushedOff("CLOSED", tips[2]!), "p=4": { code: 1 }, "p=5": pushedOff("MERGED"), "p=6": pushedOff("MERGED", "--all") });
+  expect(await outcomes()).toEqual(["removed", ...wts.slice(1).map(unpushed)]);
 });
 
 test("removes a handed-off clone despite another tool's refs, stale remote-tracking refs and an origin/main fetched past the base's; keeps local work and the session's own branch deleted unmerged; a file named HEAD or a ref that shortens to the session's tracking ref changes nothing", async () => {

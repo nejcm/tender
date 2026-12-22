@@ -87,6 +87,8 @@ export interface Forge {
   prState(io: Io, repo: string, n: string): Promise<Pick<Pr, "state">>;
   prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
+  /** The heads force-pushes replaced on PR `n`, so each was on the remote once; none unless the PR merged. */
+  replacedHeads(io: Io, repo: string, n: string): Promise<string[]>;
   prFiles(io: Io, repo: string, n: string): Promise<PrFile[]>;
   /** The `base...head` compare diff, cut at `max` + 1 bytes so an oversized one shows; a failed read under that throws. */
   diff(io: Io, repo: string, base: string, head: string, max: number): Promise<string>;

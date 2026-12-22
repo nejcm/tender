@@ -14,6 +14,8 @@ mkdirSync(join(process.env.XDG_RUNTIME_DIR, "systemd"));
 writeFileSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"), "");
 // Git in a temp dir must not find a repo above it, such as a home dir under version control with TMPDIR inside it.
 process.env.GIT_CEILING_DIRECTORIES = tmpdir();
+// A tender session's profile passes git config this way; tests check which of it reaches a child.
+for (const k of Object.keys(process.env)) if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)) delete process.env[k];
 // A fixed version, so no test depends on the tags of the clone it runs in.
 process.env.TENDER_VERSION = "0.30.2";
 // Bun.spawn without `env` hands children the launch-time env, not this one.

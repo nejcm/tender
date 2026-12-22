@@ -13,7 +13,7 @@ import { plane, type PlaneSource } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, src, two, useTempRoot } from "./helpers";
+import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -384,7 +384,7 @@ test("making a tracker reads none of its getters", () => {
   }
 });
 
-describe("files example plugin, loaded from beside a --config file", () => {
+describe.skipIf(ROOT_UNMAPPED)("files example plugin, loaded from beside a --config file", () => {
   let cfg: Config;
   let prev: string | undefined;
   const tickets = () => join(root, "tickets");

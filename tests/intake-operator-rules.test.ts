@@ -15,7 +15,7 @@ import type { Line } from "../src/ui/dash-view";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -713,7 +713,7 @@ test("sandbox: operator script runs in an empty scratch dir (no repo clone), cop
   expect(unboxed.runs[0]!.exeMode! & 0o222).toBe(0);
 });
 
-test.skipIf(process.platform !== "linux" || !Bun.which("nono"))("sandbox (live nono): real executable bun script runs read-only in a scratch dir with no clone and cannot read host sibling files", async () => {
+test.skipIf(IN_NONO || process.platform !== "linux" || !Bun.which("nono"))("sandbox (live nono): real executable bun script runs read-only in a scratch dir with no clone and cannot read host sibling files", async () => {
   const hostDir = join(root, "host-scripts");
   mkdirSync(hostDir, { recursive: true });
   const sibling = join(hostDir, "secret.txt");

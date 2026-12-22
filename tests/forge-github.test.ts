@@ -151,6 +151,18 @@ test("base failures: every page of the base head's checks, and a head with no ro
   expect(await forgeOf().baseFailures(io, "acme/web", "main")).toEqual(new Set());
 });
 
+test("replaced heads: what force-pushes took off a merged PR, without those GitHub deleted; none for an open or unreadable one", async () => {
+  const events = { nodes: [{ beforeCommit: { oid: "a1" } }, { beforeCommit: null }, { beforeCommit: { oid: "b2" } }] };
+  let out = JSON.stringify({ state: "MERGED", timelineItems: events });
+  const { io, cmds } = fakeIo((a) => (a[2] === "graphql" ? { out } : undefined));
+  expect(await forgeOf().replacedHeads(io, "acme/web", "7")).toEqual(["a1", "b2"]);
+  expect(cmds[0]).toContain("-f o=acme -f n=web -F p=7 --jq .data.repository.pullRequest");
+  out = JSON.stringify({ state: "OPEN", timelineItems: events });
+  expect(await forgeOf().replacedHeads(io, "acme/web", "7")).toEqual([]);
+  out = "null";
+  expect(await forgeOf().replacedHeads(io, "acme/web", "7")).toEqual([]);
+});
+
 test("gitAuth: tender's own git drops a host credential helper and asks gh, which reads GH_TOKEN or the machine login", () => {
   const dir = mkdtempSync(join(tmpdir(), "tender-gitauth-"));
   try {

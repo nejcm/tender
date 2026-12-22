@@ -14,7 +14,7 @@ import type { FailureCause } from "../src/protocol";
 import type { Ticket, TicketComment } from "../src/types";
 import { refRouter } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
-import { config, fakeIo, fakeTracker, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, requiredOnly, root, ROOT_UNMAPPED, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -940,7 +940,7 @@ test("a phase whose create may have landed ends unconfirmed, not unsupported, wh
   expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed", "task.sync_failed", "alert.sync_failed"]);
 });
 
-test("a plugin tracker's create counts as maybe sent before the call, so a lost answer ends unconfirmed even when it never calls go", async () => {
+test.skipIf(ROOT_UNMAPPED)("a plugin tracker's create counts as maybe sent before the call, so a lost answer ends unconfirmed even when it never calls go", async () => {
   const dir = path(root, "trackers");
   mkdirSync(dir, { recursive: true });
   writeFileSync(path(dir, "plug.ts"), 'export default { apiVersion: 1, system: "plug", parse: () => ({}), make: () => ({}), ticket: () => undefined, ownsId: () => false, label: (t) => t.id, secretEnv: [] };\n');

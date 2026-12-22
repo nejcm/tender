@@ -1,7 +1,7 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach, expect } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,6 +39,11 @@ import { call } from "../src/node/cli";
 import type { Grant } from "../src/node/tender";
 import { pass, worktreeIds } from "../src/pass";
 import type { liveStates } from "../src/session/question";
+
+// Inside a nono sandbox, such as a tender session's: no nested nono, tmux socket, pty or /dev/shm.
+export const IN_NONO = !!process.env.NONO_CAP_FILE;
+// A user namespace that maps no root, as nono's `linux.isolate` makes, shows `/` as nobody's, so the plugin trust walk rightly refuses every path.
+export const ROOT_UNMAPPED = ![0, process.getuid!()].includes(statSync("/").uid);
 
 export let root: string;
 /** `codex features list` stdout from Codex 0.174. */
