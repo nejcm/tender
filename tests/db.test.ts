@@ -106,11 +106,15 @@ test("a hub store and a node store refuse to open as each other", () => {
   expect(() => openNodeDb(file())).toThrow("is not a node store");
 });
 
+// On macOS tender warns once per process about the system SQLite.
+const stderrOf = async (p: { stderr: ReadableStream }) => (await new Response(p.stderr).text()).replace(/^WARN SQLite .*\n/, "");
+
 test("processes opening and polling new files while they are created see each one empty or whole, never foreign", async () => {
   const n = 60;
   const at = (i: number) => join(root, `s${i}.db`);
   const loop = (body: string) => `const { isStore, openDb } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))}); const { Database } = await import("bun:sqlite"); const { existsSync } = await import("node:fs"); for (let i = 0; i < ${n}; i++) { const f = ${JSON.stringify(root)} + "/s" + i + ".db"; while (!existsSync(f)) Bun.sleepSync(1); ${body} }`;
-  const poll = loop(`const db = new Database(f, { readonly: true }); db.run("PRAGMA busy_timeout = 5000"); try { while (!isStore(db)); } finally { db.close(); }`);
+  // macOS's SQLite cannot open a WAL file read-only until its -wal exists, a moment after the header says WAL.
+  const poll = loop(`const db = new Database(f, { readonly: true }); db.run("PRAGMA busy_timeout = 5000"); for (;;) try { if (isStore(db)) break; } catch (e) { if (e.code !== "SQLITE_CANTOPEN") throw e; } db.close();`);
   const readers = [poll, poll, poll, loop("openDb(f).close();"), loop("openDb(f).close();")].map((script) => Bun.spawn(["bun", "-e", script], { stderr: "pipe" }));
   const open: Database[] = [];
   for (let i = 0; i < n; i++) {
@@ -120,7 +124,7 @@ test("processes opening and polling new files while they are created see each on
   }
   const codes = await Promise.all(readers.map((p) => p.exited));
   for (const db of open) db.close();
-  expect(await Promise.all(readers.map((p) => new Response(p.stderr).text()))).toEqual(["", "", "", "", ""]);
+  expect(await Promise.all(readers.map((p) => stderrOf(p)))).toEqual(["", "", "", "", ""]);
   expect(codes).toEqual([0, 0, 0, 0, 0]);
 });
 
@@ -128,7 +132,7 @@ test("two processes create and write at once while a reader reads", async () => 
   const script = (n: number) => `const { recorder } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))}); const e = recorder(${JSON.stringify(file())}, "p${n}", (m) => { console.error(m); process.exit(1); }); for (let i = 0; i < 200; i++) e("start", "acme/web", "gh-" + i);`;
   const procs = [1, 2].map((n) => Bun.spawn(["bun", "-e", script(n)], { stderr: "pipe" }));
   const codes = await Promise.all(procs.map((p) => p.exited));
-  expect(await Promise.all(procs.map((p) => new Response(p.stderr).text()))).toEqual(["", ""]);
+  expect(await Promise.all(procs.map((p) => stderrOf(p)))).toEqual(["", ""]);
   expect(codes).toEqual([0, 0]);
   const writer = openDb(file());
   const reader = new Database(file(), { readonly: true });
