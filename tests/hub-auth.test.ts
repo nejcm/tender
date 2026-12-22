@@ -387,7 +387,7 @@ test("a join from a machine on another minor is refused before its code is used"
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   const code = newAgent(db, T0, "claude");
-  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
   const joinAs = async (version?: string) => {
     const res = await api.fetch(new Request("http://hub/v1/join", { method: "POST", headers: version ? { "tender-version": version } : {}, body: JSON.stringify({ code }) }));
     return { status: res.status, body: await res.json() };

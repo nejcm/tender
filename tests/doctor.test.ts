@@ -11,7 +11,7 @@ import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
 import type { HubJudge } from "../src/protocol";
 import { spawnRun } from "../tender";
-import { noneWarnings } from "../src/config/config";
+import { NO_APP, noneWarnings } from "../src/config/config";
 
 useTempRoot();
 
@@ -83,7 +83,7 @@ test("doctor: the probe script's lines parse back through real bash; unsandboxed
 test("doctor: any repo on sandbox none prints the none warning once, on macOS a host with a nono repo names its nono repos and fails; each prints the manual checks that still apply and probes nothing", async () => {
   const mixed = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), sandbox: "none" }] });
   const failed = 'nono repos cannot run on macOS: tender\'s nono profiles are Linux-only (Landlock), use sandbox "none" (acme/web)';
-  for (const [cfg, platform, ok, macNono] of [[config({ defaults: { sandbox: "none" } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux", true, undefined], [config({ defaults: { sandbox: "none" } }), "darwin", true, undefined], [config(), "darwin", false, failed], [mixed, "darwin", false, failed]] as const) {
+  for (const [cfg, platform, ok, macNono] of [[config({ defaults: { sandbox: "none" } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, ...BARE }), "linux", true, undefined], [config({ defaults: { sandbox: "none" }, hub: { sources: [src()], githubApp: { id: 1, key: "file:app.pem" } } }), "linux", true, undefined], [config({ defaults: { sandbox: "none" } }), "darwin", true, undefined], [config(), "darwin", false, failed], [mixed, "darwin", false, failed]] as const) {
     const { io, cmds } = fakeIo();
     const lines: string[] = [];
     expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), platform)).toBe(ok);
@@ -91,6 +91,7 @@ test("doctor: any repo on sandbox none prints the none warning once, on macOS a 
     const repos = Object.values(cfg.repos);
     expect(warned.length > 0).toBe(repos.some((r) => r.sandbox === "none"));
     for (const w of warned) expect(lines.filter((l) => l === w).length).toBe(1);
+    expect(lines.filter((l) => l === NO_APP).length).toBe(cfg.node || cfg.hub?.githubApp ? 0 : 1);
     expect(lines.filter((l) => l.startsWith("nono repos"))).toEqual(macNono ? [macNono] : []);
     expect(lines.join("\n")).toContain("git push -u origin");
     expect(lines.join("\n")).not.toContain("skills load");
@@ -152,7 +153,7 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   });
   const lines: string[] = [];
   expect(await doctor(config(), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
-  expect(lines[0]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender runner doctor after the first poll");
+  expect(lines[1]).toBe("agent for acme/web unknown until its base clone exists; probed as claude: rerun tender runner doctor after the first poll");
   expect(lines.filter((l) => l.startsWith("  SKIP  ssh keys")).length).toBe(1);
   mkdirSync(join(root, "src-web"));
   lines.length = 0;
@@ -247,7 +248,7 @@ test("doctor: probes each network mode the agent's repos use, labelled with it, 
   expect(allows.map((a) => a.includes("bun.sh"))).toEqual([false, false, true, true]);
   expect(allows.map((a) => a.includes("raw.githubusercontent.com"))).toEqual([false, false, true, true]);
   expect(lines.filter((l) => l.startsWith("  PASS  network"))).toEqual(["  PASS  network open: example.com reaches, pastebin.com (deny list) is refused", "  PASS  network closed: example.com is refused", "  PASS  network [*.com]: example.com is reached", "  PASS  network curated: bun.sh reaches, example.com is refused"]);
-  expect(lines.filter((l) => l.startsWith("WARN"))).toEqual([]);
+  expect(lines.filter((l) => l.startsWith("WARN"))).toEqual([NO_APP]);
   expect(lines.filter((l) => l.includes("private-repo warning skipped"))).toEqual([
     'acme/web: network "open" with intake rules: private-repo warning skipped, the remote\'s visibility is not cached',
     'acme/site: network "open" with feedbackAuthors octocat: private-repo warning skipped, the remote\'s visibility is not cached',

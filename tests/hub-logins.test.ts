@@ -115,7 +115,7 @@ function routeSetup(withLogin = true, login = stored(T0 + 5 * DAY), answer?: () 
   const store = join(root, "hub.db");
   if (withLogin) writeFileSync(loginFile(store, "codex"), login, { mode: 0o600 });
   const o = openai(() => T0, answer);
-  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd));
+  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, hubLogins(store, { codex: codexBroker }, { fetch: o.fetch, log: () => {} }, lockFd));
   ownerToken(db, T0, "nejc");
   const agent = redeem(db, T0, newAgent(db, T0, "a")).token;
   propose(db, T0, 1, { repo: "acme/web", title: "Fix it" });
@@ -210,7 +210,7 @@ test("a runner with the hub source writes the claim's login beside the clone bef
   a.restart();
   const store = join(root, "hub.db");
   writeFileSync(loginFile(store, "codex"), stored(T0 + 5 * DAY), { mode: 0o600 });
-  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
+  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
   const fetch0 = a.io.fetch;
   a.io.fetch = ((r: Request) => (new URL(r.url).pathname.endsWith("/agent-token") ? logins.fetch(r) : fetch0(r))) as typeof fetch;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
@@ -296,7 +296,7 @@ function hubRunner(withLogin = true) {
   a.restart();
   const store = join(root, "hub.db");
   if (withLogin) writeFileSync(loginFile(store, "codex"), stored(Date.now() + 5 * DAY), { mode: 0o600 });
-  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, true, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
+  const logins = hub(h.db, h.now, [], () => {}, undefined, undefined, undefined, undefined, fakeApp(), undefined, hubLogins(store, { codex: codexBroker }, { fetch: openai(h.now).fetch, log: () => {} }, lockFd));
   const fetch0 = a.io.fetch;
   const asked: string[] = [];
   const on = { ask: () => {} };

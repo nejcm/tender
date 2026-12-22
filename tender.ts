@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, originRepo, parseConfig, validRepo } from "./src/config/config";
+import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig, validRepo } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
@@ -675,6 +675,7 @@ async function main(argv: string[]) {
     for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
     console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
     if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
+    if (!app) console.error(NO_APP);
     return;
   }
   if (cmd === "hub" && (id === "backup" || id === "restore")) {

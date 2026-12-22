@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { hubFile, tx } from "../src/db";
-import { authenticate, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
+import { hubFile, openHubDb, tx } from "../src/db";
+import { authenticate, join as redeem, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { enqueue } from "../src/hub/outbox";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
@@ -676,21 +676,45 @@ test("hub serve with a bad hub.githubApp key exits with one line naming the key 
   expect(p.stderr.toString()).toMatch(new RegExp(`^hub\\.githubApp\\.keyFile ${key}: [^\\n]+\\n$`));
 }, 15_000);
 
-test("a hub-only host's local hub refuses a runner's claim with no GitHub App, as hub serve does, and why says so; with one it grants", async () => {
-  const at = Date.now();
-  const verdicts = async (over: object, ws: string) => {
-    const local = localHub(config({ workspaceRoot: join(root, ws), hub: { sources: [] }, ...over }), () => {}, fakeIo().io);
-    const runner = redeem(local.db, at, newAgent(local.db, at, "box-runner", "owner", { repos: ["acme/web"] })).token;
-    propose(local.db, at, 1, { repo: "acme/web", title: "Fix it" });
-    const send = async (token: string, method: string, url: string) =>
-      (await (await local.api.fetch(new Request(`http://local${url}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" } }))).json()) as { reasons: { code: string }[]; error?: string };
-    const owner = readFileSync(local.owner.tokenFile, "utf8").trim();
-    const why = (await send(owner, "GET", "/v1/why?ref=T-1")).reasons.map((r) => r.code);
-    return { why, claim: (await send(runner, "POST", "/v1/tasks/T-1/claim")).error ?? "granted" };
-  };
-  expect(await verdicts({ runner: undefined }, "hub-only")).toEqual({ why: ["not_configured"], claim: "not_configured" });
-  expect(await verdicts({ runner: undefined, hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }, "hub-app")).toEqual({ why: ["claimable"], claim: "granted" });
-  expect(await verdicts({}, "solo")).toEqual({ why: ["claimable"], claim: "granted" });
+const seeded = (name: string, humans: string[], over: object = {}) => {
+  const cfg = config({ workspaceRoot: join(root, name), hub: { sources: [] }, ...over });
+  mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const db = openHubDb(hubFile(cfg));
+  for (const h of humans) ownerToken(db, Date.now(), h);
+  const named = () => db.query<{ name: string }, []>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id").all().map((h) => h.name);
+  const holder = (file: string) => authenticate(db, Date.now, readFileSync(join(cfg.workspaceRoot, file), "utf8").trim(), false);
+  return { cfg, db, named, holder };
+};
+
+test("a store that has a human gets no second one from its local hub, whose tokens stay that human's when an `owner` is added later", () => {
+  const { cfg, db, named, holder } = seeded("one-human", ["alice"]);
+  const open = () => localHub(cfg, () => {}, fakeIo().io, { node: true });
+  open();
+  expect([named(), holder("owner.token").identityId, holder("node.token").ownerId]).toEqual([["alice"], 1, 1]);
+  ownerToken(db, Date.now(), "owner");
+  for (const f of ["owner.token", "node.token"]) writeFileSync(join(cfg.workspaceRoot, f), "dead");
+  open();
+  expect([named(), holder("owner.token").identityId, holder("node.token").ownerId]).toEqual([["alice", "owner"], 1, 1]);
+});
+
+test("a local hub's tokens are its host agent's owner's, not the first human's", () => {
+  const { cfg, db, holder } = seeded("second-human", ["alice", "bob"]);
+  newAgent(db, Date.now(), cfg.host.toUpperCase(), "bob");
+  localHub(cfg, () => {}, fakeIo().io, { node: true });
+  expect([holder("owner.token").identityId, holder("node.token").ownerId]).toEqual([2, 2]);
+});
+
+test("a hub-only host with several owners mints no token and refuses, while a live owner.token still serves", () => {
+  const { cfg, db } = seeded("several", ["alice", "bob"], { runner: undefined });
+  const open = () => localHub(cfg, () => {}, fakeIo().io);
+  const tokens = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM tokens").get()!.n;
+  expect(open).toThrow("several owners (alice, bob)");
+  expect([tokens(), readdirSync(cfg.workspaceRoot).filter((f) => f.endsWith(".token"))]).toEqual([2, []]);
+  writeFileSync(join(cfg.workspaceRoot, "owner.token"), ownerToken(db, Date.now(), "bob"));
+  open();
+  revokeTokensOf(db, Date.now(), "human", "bob");
+  expect(open).toThrow("several owners");
+  expect(tokens()).toBe(3);
 });
 
 test("the local-hub warning names every source, and is silent with no sources, on a hub-only host and beside a served hub", () => {

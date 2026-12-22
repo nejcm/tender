@@ -72,6 +72,8 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJ
     ];
   });
 };
+/** What `hub serve` logs at start, and `runner doctor` prints on a local hub, when no GitHub App limits a session's pushes to its repo. */
+export const NO_APP = `WARN no hub.githubApp: sessions push with the runner host's own GitHub login, so a session's git push can reach every repo and branch that login can write (sandbox "none": git's credential helper or SSH keys, which may be another account than your gh login, or none)`;
 /** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
 export const noneWarnings = (cfg: Config) => {
   const repos = Object.values(cfg.repos);
@@ -90,7 +92,6 @@ export const noneWarnings = (cfg: Config) => {
   return [
     `WARN sandbox "none" (${bare.join(", ")}): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held.join(", ")} included`,
     'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust',
-    ...(cfg.hub && !remote && !cfg.hub.githubApp ? [`WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`] : []),
     'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there',
     ...(boxed.length ? [`WARN sandbox "none": its sessions can read the clones and secrets files of this host's nono repos (${boxed.join(", ")})`] : []),
   ];

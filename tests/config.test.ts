@@ -64,16 +64,15 @@ test("sandbox none loads on any host shape and any runner.maxConcurrent; other s
   for (const sandbox of ["vm", "None", ""]) expect(() => config({ defaults: { sandbox }, runner: { maxConcurrent: 2 } })).toThrow('defaults.sandbox: "nono" | "none" (here or in defaults)');
 });
 
-test("noneWarnings: empty without a none repo; names the none repos and what this host holds, adds the gh-login line on a local hub without an App and the nono repos on a mixed host", () => {
+test("noneWarnings: empty without a none repo; names the none repos and what this host holds and the nono repos on a mixed host", () => {
   expect(noneWarnings(config())).toEqual([]);
   const reach = (held: string) => `WARN sandbox "none" (acme/web): sessions, intake scripts and the judge run as you with no sandbox: they can read and write what your user can, ${held}every .env key (intake rule secrets included), other sessions' <ID>.ghtoken, your gh login included`;
   const store = "the hub store with owner.token and node.token, ";
   const trust = 'WARN sandbox "none": the PR gate and feedback trust are advisory there: with your gh login and any owner token this host holds, a session can comment, answer and act as owner as you; ticket, PR comment and feedback authors can steer it, so keep branch protection on and feedbackAuthors and ready labels to people you trust';
   const ignored = 'WARN sandbox "none": network, agentClis and intake rules\' network and loopback are ignored there';
-  const gh = `WARN sandbox "none" on a local hub without hub.githubApp: sessions push and open PRs with this host's own git and gh credentials (git's credential helper or SSH keys, which may be another account than your gh login, or none), not a token tender scopes to the repo`;
   const hubStore = "the hub store, ";
   const token = "this runner's hub token file (runner.token), ";
-  expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, gh, ignored]);
+  expect(noneWarnings(config({ defaults: { sandbox: "none" } }))).toEqual([reach(store), trust, ignored]);
   expect(noneWarnings(config({ defaults: { sandbox: "none" }, ...BARE }))).toEqual([reach(token), trust, ignored]);
   expect(noneWarnings(config({ defaults: { sandbox: "none" }, runner: NODE }))).toEqual([reach(hubStore + token), trust, ignored]);
   const key = join(root, "app.pem");

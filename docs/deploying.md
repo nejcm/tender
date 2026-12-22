@@ -18,7 +18,7 @@ What a growing fleet meets first:
 - **No fairness between workers:** each pull takes the most urgent, then oldest, task it may, so a worker that asks more often gets more. [Route](#routing-tickets-to-a-runner) tickets or limit tokens to keep work apart.
 - **Pacing:** a repo at its [`maxInReview`](config.md#repos-and-defaults) starts nothing new, and `hub.limits.staggerSeconds` spaces out a planner's children, however many workers are idle.
 - **Tracker reads:** without webhooks the hub polls every 20 seconds. Each poll reads the blockers of at most 5 tasks per tracker, and a ticket waits for that read before a worker may claim it, so a large batch reaches workers over several polls.
-- **Shared budgets:** the hub's tracker account, the one [GitHub App](#github-app-for-cloud-workers) and each [model account](#agent-logins-on-a-headless-host) have rate limits that more workers use up faster.
+- **Shared budgets:** the hub's tracker account, the GitHub account or [App](#github-app-for-cloud-workers) the runners push with and each [model account](#agent-logins-on-a-headless-host) have rate limits that more workers use up faster.
 
 ### From a local hub to a served one
 
@@ -26,7 +26,7 @@ The machine that ran the local hub becomes the hub host, and its store, with eve
 
 If another machine's local hub polls any of the same tickets, [stop that one](#another-machine-with-a-local-hub) before anything else. Then, while the local runner still runs:
 
-1. Create the [GitHub App](#github-app-for-cloud-workers) and set `hub.githubApp` in `tender.json`; without it the served hub gives no worker a task for a GitHub repo, whatever its tracker.
+1. Optional: create the [GitHub App](#github-app-for-cloud-workers) and set `hub.githubApp` in `tender.json`; without it each worker pushes with its own `gh` login.
 2. Give each open Linear ticket that goes to its repo by project a `repo:owner/name` label or a `repo: owner/name` description line: a served hub [does not route by project](lifecycle.md#which-repo-a-ticket-goes-to).
 
 Next, in one go, from the tender checkout. Sessions keep running meanwhile, but once their leases run out, about 15 minutes after the runner stops (3.5 for a claim still starting), the hub requeues their tasks and another runner may start the same tickets:
@@ -74,7 +74,7 @@ Once it is stopped and the served hub runs:
 - Always on, with a clock in sync (leases and token expiry are time-based).
 - Disk for one clone per live ticket plus the agent's build output; size it for `maxConcurrent` clones of your largest repo.
 - The hub host needs `gh` and the tracker credentials: its gate merges PRs and closes tickets.
-- A runner host, a pod included, needs a `gh` login (`gh auth status`) that can read its repos and add labels: it clones and fetches the base, looks up repos and PRs, runs `runner doctor` and cleanup, and labels its PRs `tender` with it. With `hub.githubApp`, pushes and PR creation use the claim's App token instead, so that login needs only Contents and Metadata read and Pull requests read and write (for the label); without it, the login also pushes and opens PRs, so it needs Contents write too. Give each machine or cluster its own credential: a fine-grained or bot-account `GH_TOKEN` with access to its repos, or `gh auth login` on a single host; never a person's login on a shared fleet. For an HTTPS `github.com` origin, tender's own `git fetch` and `ls-remote` ignore any credential helper in the host's git config for that host and authenticate through `gh auth git-credential`, so a pod with only `GH_TOKEN` needs no `gh auth setup-git` for them (an SSH origin still uses the host's SSH keys); on a `sandbox: "none"` repo without `hub.githubApp`, though, the session's own `git push` and tender's WIP push use the host's git config, so such a pod needs a git credential helper, e.g. `gh auth setup-git`; `runner doctor` checks each existing base clone with one `git ls-remote`.
+- A runner host, a pod included, needs a `gh` login (`gh auth status`) that can read its repos and add labels: it clones and fetches the base, looks up repos and PRs, runs `runner doctor` and cleanup, and labels its PRs `tender` with it. With `hub.githubApp`, pushes and PR creation use the claim's App token instead, so that login needs only Contents and Metadata read and Pull requests read and write (for the label); without it, the login also pushes and opens PRs, so it needs Contents write too, and a session's `git push` can reach every repo and branch it can write. Runners may share one GitHub account or use one each: tender finds PRs by repo and `agent/<ID>` branch, never by author. A session can comment as that account, so keep it out of `feedbackAuthors`. Give each machine or cluster its own credential: a fine-grained or bot-account `GH_TOKEN` with access to its repos, or `gh auth login` on a single host; never a person's login on a shared fleet. For an HTTPS `github.com` origin, tender's own `git fetch` and `ls-remote` ignore any credential helper in the host's git config for that host and authenticate through `gh auth git-credential`, so a pod with only `GH_TOKEN` needs no `gh auth setup-git` for them (an SSH origin still uses the host's SSH keys); on a `sandbox: "none"` repo without `hub.githubApp`, though, the session's own `git push` and tender's WIP push use the host's git config, so such a pod needs a git credential helper, e.g. `gh auth setup-git`; `runner doctor` checks each existing base clone with one `git ls-remote`.
 - Outbound HTTPS to GitHub (and Linear, Jira, ClickUp or your Plane, if used) and to the agents' model APIs.
 
 ## Network
@@ -178,7 +178,7 @@ For the default sources, on the host over SSH: `tender auth claude` stores a `cl
 
 ## GitHub App for cloud workers
 
-Required for workers: without it the hub refuses a worker's `claim-next` for GitHub repos (`not claimed: hub: not_configured …`, logged once each pass), so it never starts one. It still grants their [intake runs](intake.md#runs), which push nothing; the refusal comes only when a pull that could select a session task has none to grant. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
+Optional: without it workers push and open PRs with their own host's `gh` login ([host requirements](#host-requirements)), so a session's `git push` can reach every repo and branch that login can write; `hub serve` logs one `WARN no hub.githubApp: …` line at start. With it, each claim gets a one-hour token for its repo alone, and pushes and PRs come from the App ([how sessions use it](sandbox.md)).
 
 1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
 2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).
@@ -192,7 +192,7 @@ Required for workers: without it the hub refuses a worker's `claim-next` for Git
    `hub serve` reads and parses the key at start and refuses to start with a bad one.
 5. For the `Co-authored-by` trailer, which only `commitAuthor: "agent"` repos get, link each developer's GitHub login: `tender hub link <name> github <login> <trust>` (see [CLI](config.md#cli)). Unlinked developers get no trailer.
 
-Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` stops workers from starting sessions; only a [local hub](config.md#local-hub) run, with no `runner.hub`, keeps the host's `gh` login.
+Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) as author. The App token cannot push changes under `.github/workflows` (no `workflows` permission). Removing `hub.githubApp` and restarting `hub serve` puts the sessions workers start or resume from then on back on their own `gh` login; one already running keeps its App token, and its pushes fail once that expires.
 
 ## Backups
 
@@ -227,7 +227,7 @@ The hub is a single instance on a local SQLite file: no failover, and recovery i
 
 ## Verify a deployment
 
-1. `tender status` on each machine lists every node, with `last_seen_at` recent.
+1. `tender status` on each machine lists every node, with `last_seen_at` recent (on a hub-only host with several owners, only through a config whose [`dev.hub`](config.md#local-hub) names the hub).
 2. A ready ticket on a throwaway repo goes through pickup, PR, review feedback, Ready to merge and done (see [Lifecycle](lifecycle.md)), with auto-merge `off` or `shadow`.
 3. Stop one worker's network for 10 minutes: its claims lapse and are requeued, and the worker resumes from its cursor when it is back.
 4. Run the restore drill.

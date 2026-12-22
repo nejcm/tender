@@ -78,7 +78,7 @@ type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hu
 
 const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
-/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. */
+/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. On a hub-only host with several owners it mints no owner token and throws. */
 export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app, attribution }: Policy & { node?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
   const tio: Io = { ...io, event: (...a) => event(...a) };
@@ -109,10 +109,17 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
     save(file, `${minted.token}\n`);
     return minted;
   };
-  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, OWNER, { force: true }));
+  // The human who owns this host's agent, whose name no other owner's agent may take, else the first; a second human would make `agent new` ask for --owner.
+  const human = () => db.query<{ name: string }, [string]>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id = (SELECT owner_id FROM identities WHERE kind = 'agent' AND pool_id IS NULL AND lower(name) = lower(?)) DESC, id LIMIT 1").get(cfg.host)?.name ?? OWNER;
+  const mintOwner = () => {
+    const names = db.query<{ name: string }, []>("SELECT name FROM identities WHERE kind = 'human' ORDER BY id").all().map((h) => h.name);
+    if (!cfg.runner && names.length > 1) throw new Error(`this hub has several owners (${names.join(", ")}), so a command here cannot tell which one you are: use a tender.json whose dev.hub names this hub and dev.token holds your token from \`tender hub owner-token <name>\``);
+    return { token: ownerToken(db, now(), human()) };
+  };
+  const mintNode = () => redeem(db, now(), newAgent(db, now(), cfg.host, human(), { force: true }));
   let nodeHeld: { token: string; agentId?: number } | undefined;
   try {
-    kept(owner.tokenFile, () => ({ token: ownerToken(db, now(), OWNER) }));
+    kept(owner.tokenFile, mintOwner);
     nodeHeld = node ? kept(self.tokenFile, mintNode) : undefined;
   } catch (e) {
     db.close();
@@ -120,8 +127,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   }
   const old = new Set<string>();
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
-  // A hub-only host's store is the one `hub serve` runs, so its commands refuse what that hub refuses.
-  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, !cfg.runner && !cfg.hub?.githubApp, undefined, judgeOf(cfg));
+  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, undefined, judgeOf(cfg));
   // A node token is a session token, dead once idle or as old as SESSION_LIFE allows; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;

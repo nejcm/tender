@@ -10,11 +10,12 @@ import { join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth
 import type { GithubApp } from "../src/forges/github/app";
 import { readBlockers } from "../src/hub/intake";
 import type { Route } from "../src/hub/outbox";
-import { claim, propose, release } from "../src/hub/tasks";
+import { cancel, claim, propose, release } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { APP_REFRESH_MS } from "../src/node/claim-files";
 import { worker } from "../src/node/worker";
 import { idle, pass } from "../src/pass";
+import { resume } from "../src/session/launcher";
 import type { Ticket } from "../src/types";
 import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, tenderFixture } from "./helpers";
 
@@ -38,12 +39,12 @@ const fakeGithub = (life = 60 * 60_000) => {
   return { calls, fetch, mints: () => calls.filter((c) => c.path.endsWith("/access_tokens")).length };
 };
 
-const setup = (app?: Omit<GithubApp, "id" | "key">, remote = false) => {
+const setup = (app?: Omit<GithubApp, "id" | "key">) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   linkHuman(db, T0, "nejc", "github", "42", "owner");
   const route: Route = (s, id) => (s === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1() } : undefined);
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app }, undefined, remote);
+  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app });
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
   const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>
@@ -103,12 +104,12 @@ test("a developer session's claim gets no App token, before GitHub is asked", as
 
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 
-const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "host") => {
-  const h = setup(app, true);
+const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "host", sandbox = "nono") => {
+  const h = setup(app);
   const ws = join(root, name);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "token"), h.token);
-  const cfg = config({ workspaceRoot: ws, defaults: { sandbox: "nono", commitAuthor }, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
+  const cfg = config({ workspaceRoot: ws, defaults: { sandbox, commitAuthor }, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[] };
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
@@ -154,22 +155,81 @@ test("a live session's App token is minted again before it expires, and not whil
   expect(readFileSync(late.file, "utf8")).toBe("ghs_2");
 });
 
-test("a remote hub with no App refuses a runner's claim of a GitHub repo's task, each pass, with no attempt and no fence", async () => {
+test("a remote hub with no App grants a runner's claim, whose session starts on the host's gh login: no token file, one left by an earlier claim removed", async () => {
   const n = node();
+  mkdirSync(n.dir, { recursive: true });
+  writeFileSync(n.file, "");
   await n.run();
+  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(existsSync(n.file)).toBe(false);
+  n.live.wins = ["acme/web/gh-1"];
+  await n.w.tick();
+  expect(existsSync(n.file)).toBe(false);
+  expect(n.db.query("SELECT state, claimed_by FROM tasks WHERE id = 1").get()).toMatchObject({ claimed_by: n.agentId });
+});
+
+// The hub as restarted without `hub.githubApp`.
+const dropApp = (n: ReturnType<typeof node>) => {
+  const real = n.io.fetch;
+  n.io.fetch = ((r: Request) => (r.url.endsWith("/github-token") ? Promise.resolve(Response.json({ error: "not_configured", message: "no App" }, { status: 404 })) : real(r))) as typeof fetch;
+};
+
+test("a hub that loses its App never moves a running session to the host's gh login: its token file stays, and the failed refresh is logged once", async () => {
+  const n = node({ fetch: fakeGithub(APP_REFRESH_MS - 60_000).fetch });
   await n.run();
-  expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(0);
-  expect(n.logs.filter((l) => /not claimed: .*has no GitHub App/.test(l))).toHaveLength(2);
-  expect(n.db.query("SELECT state, attempt_id, fence FROM tasks WHERE id = 1").get()).toEqual({ state: "open", attempt_id: null, fence: 0 });
+  n.live.wins = ["acme/web/gh-1"];
+  dropApp(n);
+  await n.w.tick();
+  await n.w.fresh("acme/web", "gh-1");
+  expect(readFileSync(n.file, "utf8")).toBe("ghs_1");
+  expect(n.logs.filter((l) => l.includes("no GitHub App any more"))).toHaveLength(1);
+});
+
+const resuming = (n: ReturnType<typeof node>) => resume(n.cfg, n.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => n.w.resumed("acme/web", "gh-1", open), () => n.w.seated("acme/web", "gh-1"));
+
+test("a resume mints one App token, a lapsed lease revived on the way, and one whose claim was canceled opens no session and marks the claim lost, on either sandbox", async () => {
+  for (const sandbox of ["nono", "none"]) {
+    const start = async (name: string) => {
+      const gh = fakeGithub();
+      const n = node({ fetch: gh.fetch }, `${sandbox}-${name}`, "host", sandbox);
+      await n.run();
+      writeFileSync(join(n.dir, "gh-1.handoff"), "claude\n");
+      return { gh, n, starts: () => n.cmds.filter((c) => c.startsWith("tmux new-window")).length };
+    };
+    const lapsed = await start("lapsed");
+    lapsed.n.db.run("UPDATE tasks SET lease_expires_at = ?", [Date.now() - 1]);
+    await resuming(lapsed.n);
+    expect([lapsed.starts(), lapsed.gh.mints(), readFileSync(lapsed.n.file, "utf8")]).toEqual([2, 2, "ghs_2"]);
+
+    const gone = await start("gone");
+    cancel(gone.n.db, Date.now(), 1, gone.n.task.id);
+    await expect(resuming(gone.n)).rejects.toThrow("hub claim no longer holds");
+    expect([gone.starts(), gone.n.w.mine("acme/web", "gh-1"), readFileSync(gone.n.file, "utf8")]).toEqual([1, false, ""]);
+  }
+});
+
+test("a resume on sandbox none settles the App token before it builds the session's script: an emptied file is minted again, and one from a hub that lost its App is dropped", async () => {
+  for (const [name, lost] of [["emptied", false], ["lost", true]] as const) {
+    const n = node({ fetch: fakeGithub().fetch }, name, "host", "none");
+    await n.run();
+    writeFileSync(join(n.dir, "gh-1.handoff"), "claude\n");
+    if (lost) dropApp(n);
+    else writeFileSync(n.file, "");
+    await resuming(n);
+    expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(2);
+    expect([existsSync(n.file), readFileSync(join(n.dir, "gh-1.sh"), "utf8").includes("GIT_CONFIG_COUNT")]).toEqual([!lost, !lost]);
+  }
 });
 
 test("a refused claim is logged once per pass, however many pulls between passes it answers", async () => {
   const n = node();
+  const real = n.io.fetch;
+  n.io.fetch = ((r: Request) => (r.url.includes("/v1/claim-next") ? Promise.resolve(Response.json({ error: "paused", message: "no" }, { status: 409 })) : real(r))) as typeof fetch;
   await n.run();
   await idle(n.cfg, n.io, n.w, 0, tenderFixture());
   await idle(n.cfg, n.io, n.w, 0, tenderFixture());
   await n.run();
-  expect(n.logs.filter((l) => l.startsWith("not claimed: hub: not_configured:"))).toHaveLength(2);
+  expect(n.logs.filter((l) => l.startsWith("not claimed: hub: paused:"))).toHaveLength(2);
 });
 
 const prIo = () => {
