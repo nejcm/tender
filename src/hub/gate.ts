@@ -118,11 +118,12 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   // Fresh files when a merge is near, so a push since the round's first read is judged too.
   const off = hub.scope(pr.files);
   if (off) d = { merge: false, reason: off };
-  else if (d.merge === true && hub.wait) d = { merge: "wait", reason: (pr.waits = hub.wait) };
+  else if (d.merge === true && hub.wait) d = { merge: "wait", reason: hub.wait };
   // Held, never bounced: the session cannot fix a check its base fails too.
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
   const mode = prMode(r, pr.files);
+  if (d.reason === hub.wait && mode !== "shadow") pr.waits = hub.wait;
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
   const seen = held && !marker.every(other);

@@ -520,7 +520,7 @@ test("the gate re-reads a PR's files before it merges, so a push after the round
 });
 
 // Two tasks in review: T-1 on PR 8 and T-2 on the older PR 7, each green and changing `files[n]`, with `over[n]` in its view.
-const pair = (files: Record<number, string[]>, over: Record<number, object> = {}) => {
+const pair = (files: Record<number, string[]>, over: Record<number, object> = {}, autoMerge = "all") => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   const pr = (id: number) => (id === 1 ? 8 : 7);
@@ -539,13 +539,14 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const f = fakeTracker({ inReview: tickets, readyToMerge: true });
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] });
   const route = (system: string, id: string) => tickets.map((t) => ({ tracker: f.tr, ticket: t })).find((x) => system === "github" && x.ticket.externalId === id);
   return {
     db,
     round: () => gate(db, () => T0, cfg, io, route),
     merges: () => cmds.filter((c) => c.startsWith("gh pr merge")).map((c) => c.split(" ")[3]),
     needs: () => db.query("SELECT task_id, needs_task_id FROM task_needs").values(),
+    ready: () => db.query<{ note: string }, []>("SELECT json_extract(payload, '$.note') AS note FROM outbox WHERE op = 'to_ready' ORDER BY id").all().map((o) => o.note),
     linked: () => db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.needs'").all().map((e) => JSON.parse(e.data)),
   };
 };
@@ -556,7 +557,7 @@ test("two PRs in review that change a path in common get one needs link, older P
   expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
   expect(h.linked()).toEqual([{ by: "gate", needs: "T-2", paths: ["src/a.ts"] }]);
   expect(findTask(h.db, "T-1")!.state).toBe("in_review");
-  expect(h.db.query<{ note: string }, []>("SELECT json_extract(payload, '$.note') AS note FROM outbox WHERE op = 'to_ready'").all().map((o) => o.note)).toEqual(["ready to merge: https://github.com/acme/web/pull/8; auto-merge waits for T-2 to merge first"]);
+  expect(h.ready()).toEqual(["ready to merge: https://github.com/acme/web/pull/8; auto-merge waits for T-2 to merge first"]);
   await h.round();
   await h.round();
   expect([h.needs(), h.linked().length, h.merges()]).toEqual([[[1, 2]], 1, ["7", "8"]]);
@@ -565,6 +566,13 @@ test("two PRs in review that change a path in common get one needs link, older P
   const apart = pair({ 7: ["src/a.ts"], 8: ["src/b.ts"] });
   await apart.round();
   expect([apart.needs(), apart.merges()]).toEqual([[], ["8", "7"]]);
+});
+
+test("under shadow, which merges nothing, ready to merge names no auto-merge wait", async () => {
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, {}, "shadow");
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+  expect(h.ready().sort()).toEqual([7, 8].map((n) => `ready to merge: https://github.com/acme/web/pull/${n}`));
 });
 
 test("a needs link alone counts as a step, and only the attempt's own open PR orders another", async () => {

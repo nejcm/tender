@@ -98,8 +98,8 @@ function reviewing(db: Database, t: Task) {
   const pr = db.query<{ pr: string | null }, [number, number | null]>(LAST_REVIEW).get(t.id, t.attempt_id)?.pr;
   const waits = t.kind === PLANNER ? "waits for its child tasks to close" : `${t.state === "verifying" ? "the gate sent a merge for" : "waits on the gate and PR review of"} ${pr ?? "its PR"}`;
   const out: Reason[] = [{ code: t.state, text: waits }];
-  const needs = unmet(db, t.id);
-  if (needs) out.push({ code: "needs_open", text: `auto-merge waits for ${needs} to merge first: it needs it, or its older PR changes the same files` });
+  const needs = t.kind === PLANNER ? "" : unmet(db, t.id);
+  if (needs) out.push({ code: "needs_open", text: `not auto-merged before ${needs} closes: it needs it, or its older PR changes the same files` });
   const back = lastEvent(db, t.id, ["task.bounced"]);
   if (back) out.push({ code: "gate", text: `the gate last sent it back at ${back.at}: ${(JSON.parse(back.data ?? "{}") as { reason?: string }).reason ?? "no reason"}` });
   const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as { rounds?: number; capped?: boolean; foreign?: string }) : undefined;
