@@ -228,6 +228,9 @@ export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtok
 /** The `tender` the session runs instead of the host's: the hub commands of `src/node/session.ts` with the claim's session token. */
 export const sessionShim = (bun: string, tenderDir: string) => `#!/bin/sh\nexec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/node/session.ts"))} "$@"\n`;
 
+/** The nono grants `sessionShim` needs: its bun, and only tender's sources, as its directory may hold the runner's token, config and .env. */
+export const shimGrants = (bun: string, tenderDir: string): [string, string][] => [["--read-file", bun], ["--read", join(tenderDir, "src")]];
+
 // nono enforces this path for https but not the port, nor any path over plain http.
 const hubRule = (url: string) => {
   const u = new URL(url);
@@ -243,8 +246,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
-  // Only tender's sources: its directory may hold the runner's token, config and .env.
-  const hubGrants: [string, string][] = hub ? [["--read", join(tenderDir, "src")], ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
+  const hubGrants: [string, string][] = hub ? [...shimGrants(bun, tenderDir), ["--read-file", hub.file], ["--allow-domain", hubRule(hub.url)]] : [];
   const wrap = nono ? nonoRun(auth?.profile ?? `tender-${l.agent}`, tenderDir, [...exeGrant, ...sessionGrants(wt, l.path, ports), ...hubGrants], quote) : [];
   const [env, cmd] = AGENTS[l.agent].launch(quote(wt), prompt, nono, { ...l, clone: wt, source: auth?.source });
   // A private XDG cache by default: the host's ~/.cache stays out of the sandbox unless a repo's agentClis grants a dir in it.

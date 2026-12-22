@@ -6,7 +6,7 @@ import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
 import { BARE, baseSha, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
-import { TENDER_DIR } from "../src/util";
+import { findBun, TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
 import type { HubJudge } from "../src/protocol";
@@ -170,6 +170,34 @@ test("doctor: probes each nono profile in use in a throwaway .doctor-* dir, remo
   fail = true;
   expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(false);
   expect(scratch()).toEqual([]);
+});
+
+test("doctor: on a remote hub, runs a session's own `tender` command in the probe sandbox with the session's grants, and fails when it cannot start", async () => {
+  const runs: string[][] = [];
+  let answer: string[] | undefined;
+  const { io } = fakeIo((a) => {
+    if (a[0] !== "nono") return;
+    runs.push(a);
+    const [dir] = scratch();
+    const lines = [...a.at(-1)!.matchAll(/^t (\d+) '(.*)'$/gm)].map(([, i, cmd]) => {
+      if (!cmd!.includes("TENDER_SESSION")) return [i, ...sandbox(cmd!, join(root, dir!, "wt.tmpdir"))].join("\t");
+      // The host can run the shim, so this is the real command's answer.
+      const r = Bun.spawnSync(["bash", "-c", cmd!.replaceAll("'\\''", "'")]);
+      return [i, ...(answer ?? [r.exitCode, r.stderr.toString().trim()])].join("\t");
+    });
+    return { out: lines.join("\n") };
+  });
+  const lines: string[] = [];
+  const verdict = "a session's `tender` command starts";
+  expect(await doctor(config(BARE), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
+  expect(lines).toContain(`  PASS  ${verdict}`);
+  expect(runs[0]!.join(" ")).toContain(`--read-file ${findBun([])} --read ${TENDER_DIR}/src `);
+  answer = ["126", "tender: line 2: /opt/bun: Permission denied"];
+  expect(await doctor(config(BARE), io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
+  expect(lines).toContain(`  FAIL  ${verdict}\n        tender: ${answer[1]}`);
+  runs.length = 0;
+  expect(await doctor(config(), io, TENDER_DIR, () => {}, "linux")).toBe(true);
+  expect(runs[0]!.join(" ")).not.toContain("TENDER_SESSION");
 });
 
 test("doctor: fails a nono older than 0.83.0, which lets a session reach host sockets, by its path and version", async () => {
