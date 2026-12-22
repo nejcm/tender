@@ -155,6 +155,13 @@ test("merged: the gate's event carries the ticket's title and URL and the PR, fo
   expect(d.abouts.merged).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
 });
 
+test("merged: tender's own merge carries the same", async () => {
+  const d = gateRig({ autoMerge: "all" });
+  await d.round();
+  expect(d.cmds.some((c) => c.startsWith("gh pr merge"))).toBe(true);
+  expect(d.abouts.merged).toEqual({ title: "Ticket gh-1", url: "https://x/1", pr: d.url });
+});
+
 test("ready to merge: the event names the ticket URL a poll stored over the one its route derives", async () => {
   const d = gateRig({ readyToMerge: true });
   d.db.run("UPDATE external_refs SET url = 'https://github.com/acme/web/issues/1' WHERE kind = 'ticket'");

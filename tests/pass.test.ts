@@ -2293,9 +2293,13 @@ test("a provider error with assistant text or a tool call after it is not the se
 
 test.each([
   ["quota", E.claudeQuota, true],
+  ["auth", E.claudeAuth, true],
   ["network", E.live.claudeNetwork, false],
 ] as const)("a session dead of %s, its exit refused over three passes, records at most one agent-paused, with its ticket", async (cause, line, alerts) => {
   failingSession("claude", [line]);
+  // A rejected login pauses only when its token predates the session.
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  utimesSync(join(root, ".claude-tender/oauth-token"), hourAgo, hourAgo);
   const cfg = config();
   const { tr, wire } = fakeTracker({ inProgress: [ticket(1)] });
   wire.cut = (r, go) => (new URL(r.url).pathname.endsWith("/exited") ? Promise.reject(new Error("connection refused")) : go());
@@ -2304,7 +2308,7 @@ test.each([
   io.event = (kind, ...rest) => void (kind === "agent-paused" && seen.push(rest));
   for (let i = 0; i < 3; i++) await pass(cfg, io, () => tr, tenderFixture(), async () => "idle");
   expect(logs.filter((l) => l === `[tender] stop gh-1: claude ${cause}`)).toHaveLength(3);
-  const until = authState(cfg, { home: root }, "claude").until!;
+  const until = pauseAgent(cfg, io, "claude", cause, undefined, Date.now())!;
   expect(seen).toEqual(alerts ? [["acme/web", "gh-1", { agent: "claude", cause, until }, `claude:${until}`, { title: "Fix thing 1", url: "https://x/1" }]] : []);
 });
 
