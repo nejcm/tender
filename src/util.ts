@@ -190,8 +190,8 @@ export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: (
 }
 
 /** A path to what open `fd` holds, wherever its name points by now: through `/proc`, or macOS's volfs, which names a file by device and inode. */
-export const fdPath = (fd: number) => {
-  if (process.platform !== "darwin") return `/proc/self/fd/${fd}`;
+export const fdPath = (fd: number, platform = process.platform) => {
+  if (platform !== "darwin") return `/proc/self/fd/${fd}`;
   const { dev, ino } = fstatSync(fd);
   return `/.vol/${dev}/${ino}`;
 };

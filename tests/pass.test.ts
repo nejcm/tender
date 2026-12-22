@@ -2889,7 +2889,9 @@ test("only a nono session with a codex on PATH is told to run a helper codex wit
     await pass(config({ defaults: { sandbox }, ...over }), io, () => tr, tenderFixture());
     return readFileSync(join(root, `acme/web/gh-${n}.prompt.md`), "utf8");
   };
-  expect(await prompt("nono", 1, {}, "codex")).toContain("run a helper\n`codex` with `-s danger-full-access`");
+  const told = await prompt("nono", 1, {}, "codex");
+  expect(told).toContain("run a helper\n`codex` with `-s danger-full-access`");
+  expect(told).toContain("and with `</dev/null`, as it otherwise waits for input");
   for (const p of [await prompt("nono", 2, {}), await prompt("none", 3, BARE, "codex")]) {
     expect(p).not.toContain("helper\n`codex`");
     expect(p).not.toContain("{{sandbox}}");

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, dur, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
+import { defang, dur, fdPath, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -20,6 +20,13 @@ test("writeRun / removeRun: write, overwrite and remove a file in .tender/run", 
   writeRun(root, "answer.md", "again");
   expect(readRun(root, "answer.md", 100)).toBe("again");
   expect(existsSync(join(root, "elsewhere"))).toBe(false);
+});
+
+test("fdPath names an open file through /proc, on macOS by its device and inode", () => {
+  const fd = openSync(root, "r");
+  const { dev, ino } = statSync(root);
+  expect([fdPath(fd, "linux"), fdPath(fd, "darwin")]).toEqual([`/proc/self/fd/${fd}`, `/.vol/${dev}/${ino}`]);
+  closeSync(fd);
 });
 
 test("writeRun / removeRun refuse a symlinked .tender, .tender/run or target; a hard-linked target is replaced, not written through", () => {

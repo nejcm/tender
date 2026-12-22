@@ -93,7 +93,8 @@ test("github adapter: phases become sub-issues that are never picked up as work"
   const c = config();
   const issues: { number: number; title: string; body: string; url: string; labels: string[]; open: boolean; parent?: string }[] = [{ number: 1, title: "t", body: "", url: "u", labels: ["agent", "in-progress"], open: true }];
   let prs = "[]";
-  const { io, cmds } = fakeIo((a) => {
+  let stuck = false;
+  const { io, cmds, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-1"]);
     if (a[1] === "pr") return { out: prs };
     const v = (k: string) => a.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
@@ -105,6 +106,7 @@ test("github adapter: phases become sub-issues that are never picked up as work"
     if (a[1] === "api") return { out: JSON.stringify(issues.filter((x) => a[2] === `repos/acme/web/issues/${x.parent}/sub_issues?per_page=100`)) };
     const i = issues.find((x) => String(x.number) === a[3]);
     if (a[2] === "edit") {
+      if (stuck && a.includes("--remove-label")) return { code: 1, err: "HTTP 502" };
       if (a.includes("--add-label")) i!.labels.push(a[a.indexOf("--add-label") + 1]!);
       i!.labels = i!.labels.filter((x) => !a.includes("--remove-label") || x !== a[a.indexOf("--remove-label") + 1]);
     }
@@ -131,6 +133,10 @@ test("github adapter: phases become sub-issues that are never picked up as work"
   await post(phases(true));
   expect(cmds.slice(at).filter((x) => /issue (create|edit|close)|createIssue/.test(x))).toEqual(["gh issue close 3 --repo acme/web", "gh issue edit 3 --repo acme/web --remove-label in-progress"]);
   expect(issues[2]!.labels).toEqual([]);
+  stuck = true;
+  await tr.setPhase!(t, "2", "done");
+  expect([issues[1]!.open, issues[1]!.labels]).toEqual([false, ["in-progress"]]);
+  expect(logs.at(-1)).toMatch(/^gh-1: in-progress label not removed from #2: .*HTTP 502/s);
 });
 
 test("priority: Linear field and GitHub priority:* labels map to one rank", () => {

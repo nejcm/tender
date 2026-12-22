@@ -46,6 +46,7 @@ test("backup of a closed store adds no -wal or -shm beside it, and a missing des
   // macOS's SQLite keeps both after the last close.
   const beside = () => [existsSync(`${file}-wal`), existsSync(`${file}-shm`)];
   const before = beside();
+  if (process.platform !== "darwin") expect(before).toEqual([false, false]);
   backup(file);
   expect(beside()).toEqual(before);
   expect(() => backup(file, join(root, "missing", "hub.bak"))).toThrow();
