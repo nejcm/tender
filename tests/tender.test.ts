@@ -425,12 +425,14 @@ test("on a hub serve host, status and task ls leave its one human alone, so agen
   for (const argv of [["hub", "owner-token", "alice"], ["agent", "new", "m1"], ["status"], ["task", "ls"], ["agent", "new", "m2"]]) expect(await t.done(t.tender(...argv))).toMatchObject({ code: 0 });
 }, CLI_TIMEOUT);
 
-test("on a hub serve host with several owners, status shows the hub and task refuses, naming dev.hub", async () => {
+test("on a hub serve host with several owners, status lists the worktrees without the hub and task refuses, naming dev.hub", async () => {
   const t = localCli();
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ runner: undefined, hub: { sources: [] } })));
   for (const name of ["alice", "bob"]) await t.done(t.tender("hub", "owner-token", name));
+  mkdirSync(join(root, "acme", "web", "gh-1", ".git"), { recursive: true });
   const p = t.tender("status");
-  expect([await new Response(p.stdout).text(), await p.exited]).toEqual([expect.stringContaining("hub http://tender.local  0 nodes  0 areas"), 0]);
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  expect([code, err, out]).toEqual([0, expect.stringMatching(/local hub not shown: this hub has several owners \(alice, bob\)/), expect.stringMatching(/^gh-1 +acme\/web /m)]);
   expect(await t.done(t.tender("task", "ls"))).toEqual({ code: 1, err: expect.stringMatching(/several owners \(alice, bob\).*dev\.hub.*dev\.token/) });
 }, CLI_TIMEOUT);
 

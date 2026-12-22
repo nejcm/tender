@@ -606,22 +606,23 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (!r || r.state === "lost") return false;
         const got = await send("GET", fenced(r));
         const task: HubTask = got.task;
-        if (same(r, task) && r.state === "held") {
-          // Before the check, so the mint's round trips never eat into the launch margin; a refusal is left for the check to lose.
-          await mint(r).catch((e) => { if (!refused(e)) throw e; });
-          return confirmed(r, open, "resume");
-        }
+        if (same(r, task) && r.state === "held") return confirmed(r, open, "resume");
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
-    /** Mints the claim's session token into `<ID>.hubtoken` and its App token into `<ID>.ghtoken`, and fetches its hub-held agent logins, or removes them, before a resume builds its session. */
+    /** Mints the claim's session token into `<ID>.hubtoken` and its App token into `<ID>.ghtoken`, and fetches its hub-held agent logins, or removes them, before a resume builds its session; throws once the hub refuses the claim, which is then lost. */
     seated: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
         if (!r) return unseat({ repo, ticket }), unlogin({ repo, ticket });
         await seat(r);
         // A `none` lane's script is built from this file, so one emptied, or left from before the hub dropped its App, is settled first.
-        if (r.state === "held") await mint(r).catch((e) => { if (!refused(e)) throw e; });
+        if (r.state === "held")
+          await mint(r).catch(async (e) => {
+            if (!refused(e)) throw e;
+            await lose(r, `no longer held at resume: ${(e as Error).message}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
+            throw new Error(`${ticket}: its hub claim no longer holds or is unconfirmed, so no session started`);
+          });
         if (r.state === "lost") unlogin(r);
         else await logins(r);
       }),

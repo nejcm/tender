@@ -704,19 +704,17 @@ test("a local hub's tokens are its host agent's owner's, not the first human's",
   expect([holder("owner.token").identityId, holder("node.token").ownerId]).toEqual([2, 2]);
 });
 
-test("a hub-only host with several owners mints no owner token: it refuses, status and watch get a read-only one, and a live owner.token still serves", async () => {
-  const { cfg, db, holder } = seeded("several", ["alice", "bob"], { runner: undefined });
-  const file = join(cfg.workspaceRoot, "owner.token");
-  expect(() => localHub(cfg, () => {}, fakeIo().io)).toThrow("several owners (alice, bob)");
-  const local = localHub(cfg, () => {}, fakeIo().io, { view: true });
-  expect([existsSync(file), local.owner.tokenFile]).toEqual([false, join(cfg.workspaceRoot, "view.token")]);
-  const as = async (method: string, path: string) => (await local.api.fetch(new Request(`${LOCAL_HUB}${path}`, { method, headers: { authorization: `Bearer ${readFileSync(local.owner.tokenFile, "utf8").trim()}`, "idempotency-key": "k" }, ...(method === "POST" && { body: "{}" }) }))).status;
-  expect([await as("GET", "/v1/status"), await as("GET", "/v1/presence"), await as("GET", "/v1/tasks?held=1"), await as("POST", "/v1/tasks/propose")]).toEqual([200, 200, 200, 403]);
-  writeFileSync(file, ownerToken(db, Date.now(), "bob"));
-  expect(localHub(cfg, () => {}, fakeIo().io).owner.tokenFile).toBe(file);
+test("a hub-only host with several owners mints no token and refuses, while a live owner.token still serves", () => {
+  const { cfg, db } = seeded("several", ["alice", "bob"], { runner: undefined });
+  const open = () => localHub(cfg, () => {}, fakeIo().io);
+  const tokens = () => db.query<{ n: number }, []>("SELECT count(*) AS n FROM tokens").get()!.n;
+  expect(open).toThrow("several owners (alice, bob)");
+  expect([tokens(), readdirSync(cfg.workspaceRoot).filter((f) => f.endsWith(".token"))]).toEqual([2, []]);
+  writeFileSync(join(cfg.workspaceRoot, "owner.token"), ownerToken(db, Date.now(), "bob"));
+  open();
   revokeTokensOf(db, Date.now(), "human", "bob");
-  expect(() => localHub(cfg, () => {}, fakeIo().io)).toThrow("several owners");
-  expect(() => holder("owner.token")).toThrow("revoked");
+  expect(open).toThrow("several owners");
+  expect(tokens()).toBe(3);
 });
 
 test("the local-hub warning names every source, and is silent with no sources, on a hub-only host and beside a served hub", () => {

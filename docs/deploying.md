@@ -227,7 +227,7 @@ The hub is a single instance on a local SQLite file: no failover, and recovery i
 
 ## Verify a deployment
 
-1. `tender status` on each machine lists every node, with `last_seen_at` recent.
+1. `tender status` on each machine lists every node, with `last_seen_at` recent (on a hub-only host with several owners, only through a config whose [`dev.hub`](config.md#local-hub) names the hub).
 2. A ready ticket on a throwaway repo goes through pickup, PR, review feedback, Ready to merge and done (see [Lifecycle](lifecycle.md)), with auto-merge `off` or `shadow`.
 3. Stop one worker's network for 10 minutes: its claims lapse and are requeued, and the worker resumes from its cursor when it is back.
 4. Run the restore drill.

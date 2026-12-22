@@ -10,7 +10,7 @@ import { join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth
 import type { GithubApp } from "../src/forges/github/app";
 import { readBlockers } from "../src/hub/intake";
 import type { Route } from "../src/hub/outbox";
-import { claim, propose, release } from "../src/hub/tasks";
+import { cancel, claim, propose, release } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { APP_REFRESH_MS } from "../src/node/claim-files";
 import { worker } from "../src/node/worker";
@@ -185,6 +185,29 @@ test("a hub that loses its App never moves a running session to the host's gh lo
   expect(n.logs.filter((l) => l.includes("no GitHub App any more"))).toHaveLength(1);
 });
 
+const resuming = (n: ReturnType<typeof node>) => resume(n.cfg, n.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => n.w.resumed("acme/web", "gh-1", open), () => n.w.seated("acme/web", "gh-1"));
+
+test("a resume mints one App token, a lapsed lease revived on the way, and one whose claim was canceled opens no session and marks the claim lost, on either sandbox", async () => {
+  for (const sandbox of ["nono", "none"]) {
+    const start = async (name: string) => {
+      const gh = fakeGithub();
+      const n = node({ fetch: gh.fetch }, `${sandbox}-${name}`, "host", sandbox);
+      await n.run();
+      writeFileSync(join(n.dir, "gh-1.handoff"), "claude\n");
+      return { gh, n, starts: () => n.cmds.filter((c) => c.startsWith("tmux new-window")).length };
+    };
+    const lapsed = await start("lapsed");
+    lapsed.n.db.run("UPDATE tasks SET lease_expires_at = ?", [Date.now() - 1]);
+    await resuming(lapsed.n);
+    expect([lapsed.starts(), lapsed.gh.mints(), readFileSync(lapsed.n.file, "utf8")]).toEqual([2, 2, "ghs_2"]);
+
+    const gone = await start("gone");
+    cancel(gone.n.db, Date.now(), 1, gone.n.task.id);
+    await expect(resuming(gone.n)).rejects.toThrow("hub claim no longer holds");
+    expect([gone.starts(), gone.n.w.mine("acme/web", "gh-1"), readFileSync(gone.n.file, "utf8")]).toEqual([1, false, ""]);
+  }
+});
+
 test("a resume on sandbox none settles the App token before it builds the session's script: an emptied file is minted again, and one from a hub that lost its App is dropped", async () => {
   for (const [name, lost] of [["emptied", false], ["lost", true]] as const) {
     const n = node({ fetch: fakeGithub().fetch }, name, "host", "none");
@@ -192,7 +215,7 @@ test("a resume on sandbox none settles the App token before it builds the sessio
     writeFileSync(join(n.dir, "gh-1.handoff"), "claude\n");
     if (lost) dropApp(n);
     else writeFileSync(n.file, "");
-    await resume(n.cfg, n.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), (open) => n.w.resumed("acme/web", "gh-1", open), () => n.w.seated("acme/web", "gh-1"));
+    await resuming(n);
     expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(2);
     expect([existsSync(n.file), readFileSync(join(n.dir, "gh-1.sh"), "utf8").includes("GIT_CONFIG_COUNT")]).toEqual([!lost, !lost]);
   }
