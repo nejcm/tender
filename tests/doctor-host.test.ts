@@ -136,7 +136,7 @@ const clone = (id: string, day: number) => {
   utimesSync(join(root, "acme/web", `${id}.sh`), at, at);
 };
 
-test("kept clones: counts the clones with no running session, not doctor's scratch dirs, sidecars or base clones, and names the oldest", async () => {
+test("kept clones: counts the clones with no running session, not doctor's scratch dirs or base clones, sizes each with its sidecars, and names the oldest", async () => {
   mkdirSync(join(root, ".doctor-abc/wt"), { recursive: true });
   mkdirSync(join(root, "repos/acme/web"), { recursive: true });
   expect(await kept(() => undefined)).toEqual({ lines: [], cmds: [] });
@@ -146,7 +146,7 @@ test("kept clones: counts the clones with no running session, not doctor's scrat
   writeFileSync(join(root, "acme/web/T-3.ended"), "");
   const { lines, cmds } = await kept((a) => (a[0] === "tmux" ? windowsOut(["acme/web/T-1", "acme/web/T-3"]) : a[0] === "du" ? { out: "1024\ta\n1024\tb\n2048\ttotal\n" } : undefined));
   expect(lines).toEqual([expect.stringContaining(`kept clones: 2 with no running session, 2.0 MiB, oldest started 6d0h ago (${join(root, "acme/web/T-2")}), `)]);
-  expect(cmds.at(-1)!.split(" ").slice(3).sort()).toEqual([join(root, "acme/web/T-2"), join(root, "acme/web/T-3")]);
+  expect(cmds.at(-1)!.split(" ").slice(3).sort()).toEqual(["T-2", "T-2.agent", "T-2.sh", "T-2.source", "T-2.tmpdir", "T-3", "T-3.agent", "T-3.ended", "T-3.sh", "T-3.source"].map((f) => join(root, "acme/web", f)));
   expect((await kept((a) => (a[0] === "tmux" ? windowsOut(["acme/web/T-1", "acme/web/T-2"]) : undefined))).lines[0]).toContain("kept clones: 1 ");
   rmSync(join(root, "acme/web/T-3.ended"));
   expect((await kept((a) => (a[0] === "tmux" ? windowsOut(["acme/web/T-1", "acme/web/T-2", "acme/web/T-3"]) : undefined))).lines).toEqual([]);
