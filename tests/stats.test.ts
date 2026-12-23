@@ -5,6 +5,7 @@ import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
+import { parseArgs } from "../tender";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -35,7 +36,7 @@ function setup(list: object[] | ((search: string) => object[]), seed: (ev: (kind
   seed((kind, ticket, data, at = ago(1), repo = "acme/web") => db.run("INSERT INTO events (at, host, repo, ticket, kind, data) VALUES (?, 'box', ?, ?, ?, ?)", [at, repo, ticket, kind, data ? JSON.stringify(data) : null]), db);
   db.close();
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify(typeof list === "function" ? list(a[a.indexOf("--search") + 1]!) : list) } : undefined));
-  return { cmds, logs, go: (days?: number, byType?: boolean) => stats(cfg, io, { now: NOW, days, byType }) };
+  return { cmds, logs, go: (days?: number, by?: "type" | "agent") => stats(cfg, io, { now: NOW, days, by }) };
 }
 
 test("stats: merged, reverts, rounds and hours per trust path; only GitHub-button reverts of this repo's agent PRs count", async () => {
@@ -168,7 +169,7 @@ test("stats --by type: each ticket under its latest start's type, (unknown) with
     ev("park", "gh-7", { why: "stall" });
     ev("start", "gh-6", { type: "bug" }, ago(1), "acme/api");
   });
-  const r = await s.go(undefined, true);
+  const r = await s.go(undefined, "type");
   expect(r.repos[0]!.byType).toEqual([
     { type: "bug", started: 2, parked: 1, merged: 1, reverted: 1, rounds: 0, medianHoursToMerge: 4, phases: {} },
     { type: "feature", started: 1, parked: 0, merged: 1, reverted: 0, rounds: 2, medianHoursToMerge: 4, phases: {} },
@@ -215,7 +216,7 @@ test("stats --by type: aggregates median per-phase wall time by type, slowest fi
     ev("phase", "gh-1", { key: "missing-dur" });
     ev("phase", "gh-1", { key: "review", durationMs: 999_000, type: "bug" }, ago(1), "acme/api");
   });
-  const r = await s.go(undefined, true);
+  const r = await s.go(undefined, "type");
   expect(r.repos[0]!.byType).toEqual([
     {
       type: "bug",
@@ -279,7 +280,7 @@ test("stats --by type: phases table cell shows slowest 5 with +N more while json
     ev("phase", "gh-1", { key: "p6", durationMs: 360_000 });
     ev("phase", "gh-1", { key: "p7", durationMs: 300_000 });
   });
-  const r = await s.go(undefined, true);
+  const r = await s.go(undefined, "type");
   expect(Object.keys(r.repos[0]!.byType![0]!.phases)).toEqual(["p1", "p2", "p3", "p4", "p5", "p6", "p7"]);
   const tbl = statsTable(r);
   expect(tbl).toContain("p1 30d0h, p2 10m, p3 9m, p4 8m, p5 7m, +2 more");
@@ -302,7 +303,7 @@ test("POST /v1/events accepts phase events into the hub store for tender stats -
   repoFiles["config.yaml"] = "autoMerge: off\n";
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { db: file } });
   const { io } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: "[]" } : undefined));
-  const r = await stats(cfg, io, { now: NOW, byType: true });
+  const r = await stats(cfg, io, { now: NOW, by: "type" });
   expect(r.repos[0]!.byType).toEqual([
     { type: "bug", started: 1, parked: 0, merged: 0, reverted: 0, rounds: null, medianHoursToMerge: null, phases: { review: { count: 1, medianMs: 420_000 } } },
   ]);
@@ -313,11 +314,55 @@ test("stats --by type: a hub type with control or escape characters prints on on
     ev("start", "gh-1", { type: "bug\n  acme/web  fake  9\x1b[31m" });
     ev("start", "gh-2", { type: "\x1b[2J\n" });
   });
-  const r = await s.go(undefined, true);
+  const r = await s.go(undefined, "type");
   expect(r.repos[0]!.byType!.map((t) => t.type)).toEqual(["bug acme/web fake 9", "(unknown)"]);
   const table = statsTable(r);
   expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f]/);
   expect(table.split("\n").filter((l) => l.includes("fake"))).toHaveLength(1);
+});
+
+test("stats --by agent: one row per agent/model under each ticket's latest start, small groups marked, no phases", async () => {
+  const many = Array.from({ length: MIN_MERGED }, (_, i) => pr(100 + i));
+  const s = setup([pr(1), pr(2), pr(3), pr(5), revert(200, "acme/web#2"), ...many], (ev) => {
+    ev("start", "gh-1", { agent: "codex", model: "gpt-5" }, ago(3));
+    ev("start", "gh-1", { agent: "claude", model: "opus", effort: "high" }, ago(2));
+    ev("feedback-round", "gh-1");
+    ev("start", "gh-2", { agent: "claude", model: "opus", effort: "low" });
+    ev("park", "gh-2", { why: "stall" });
+    ev("start", "gh-3", { agent: "codex" });
+    ev("start", "gh-4", { agent: "codex\n\x1b[31m", model: "\x1b[2J" });
+    ev("start", "gh-6", { type: "bug" });
+    ev("start", "gh-7", { agent: "claude", model: "opus" }, ago(1), "acme/api");
+    ev("phase", "gh-1", { key: "review", durationMs: 60_000 });
+    for (const p of many) ev("start", `gh-${p.number}`, { agent: "claude", model: "sonnet" });
+  });
+  const r = await s.go(undefined, "agent");
+  expect(r.repos[0]!.byAgent).toEqual([
+    { agent: "claude/opus", started: 2, parked: 1, merged: 2, reverted: 1, rounds: 0.5, medianHoursToMerge: 4 },
+    { agent: "claude/sonnet", started: MIN_MERGED, parked: 0, merged: MIN_MERGED, reverted: 0, rounds: 0, medianHoursToMerge: 4 },
+    { agent: "codex/(default)", started: 2, parked: 0, merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4 },
+    { agent: "(unknown)", started: 1, parked: 0, merged: 1, reverted: 0, rounds: 0, medianHoursToMerge: 4 },
+  ]);
+  expect(r.repos[0]).not.toHaveProperty("byType");
+  const table = statsTable(r);
+  expect(table).toContain(
+    [
+      "by agent",
+      "  repo      agent/model      merged  reverted  rounds  parks  hours",
+      "  acme/web  claude/opus      2*      1         0.5     1/2    4",
+      "  acme/web  claude/sonnet    20      0         0       0/20   4",
+      "  acme/web  codex/(default)  1*      0         0       0/2    4",
+      "  acme/web  (unknown)        1*      0         0       0/1    4",
+      "  * fewer than 20 merged PRs, a small sample.",
+      "  Note: parks tender did not record (a label a human added) are not counted.",
+    ].join("\n"),
+  );
+  expect(table).not.toContain("by type");
+});
+
+test("stats --by takes type or agent and refuses anything else", () => {
+  for (const by of ["type", "agent"]) expect(parseArgs(["stats", "--by", by])).toMatchObject({ cmd: "stats", opts: { "--by": by } });
+  expect(parseArgs(["stats", "--by", "nope"])).toEqual({ error: "--by takes type or agent" });
 });
 
 test("stats without --by type: output unchanged, no byType", async () => {
@@ -326,7 +371,7 @@ test("stats without --by type: output unchanged, no byType", async () => {
     ev("park", "gh-1", { why: "stall" });
   });
   const plain = await s.go();
-  const typed = await s.go(undefined, true);
+  const typed = await s.go(undefined, "type");
   expect(Object.keys(plain.repos[0]!)).toEqual(["repo", "truncated", "paths", "judge", "recheck", "warnings"]);
   const { byType, ...rest } = typed.repos[0]!;
   expect(byType).toHaveLength(2);

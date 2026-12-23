@@ -287,7 +287,7 @@ const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugi
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
-  stats [--days 90] [--by type] [--json]
+  stats [--days 90] [--by type|agent] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | revoke-owner <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
@@ -500,7 +500,7 @@ export function parseArgs(argv: string[]) {
   if (!Number.isInteger(n) || n < 1 || n > 10_000) return fail("-n must be an integer from 1 to 10000");
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
   if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
-  if (vals.has("--by") && vals.get("--by") !== "type") return fail("--by takes type");
+  if (vals.has("--by") && !["type", "agent"].includes(vals.get("--by")!)) return fail("--by takes type or agent");
   return { cmd, id, interval, n, days, tool, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), ...configPath(vals) };
 }
 
@@ -885,7 +885,7 @@ async function main(argv: string[]) {
       );
   }
   if (cmd === "stats") {
-    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type" }).catch(refusedStore(path));
+    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, by: opts["--by"] as "type" | "agent" | undefined }).catch(refusedStore(path));
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {

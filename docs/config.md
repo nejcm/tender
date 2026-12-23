@@ -454,7 +454,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   watch [--interval 2] [--plain]
   intake [owner/repo:rule | host:rule | host:owner/repo:rule | rule] [--dry-run]
   prs [--dry-run]
-  stats [--days 90] [--by type] [--json]
+  stats [--days 90] [--by type|agent] [--json]
   check [path] [--config tender.json]
   hub serve | owner-token <name> | revoke-owner <name> | link <name> <tracker> <user> owner|allowlisted|other | backup | restore <file>
   agent new <name> [--owner <name>] [--force] [--interactive] [--repos <owner/repo,…>] [--kinds <kind,…>] [--labels <label,…>]
@@ -502,7 +502,7 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
 | `--tool` | `runner open` | where to open the session, see [Hand-off](hand-off.md) |
 | `--exec` | `runner open` | run the command instead of printing it |
 | `--days` | `stats`, 1–3650 | how many days back to look, default `90`, see [Trust signals](stats.md) |
-| `--by` | `stats`, `type` | add a repo × [task type](stats.md) table |
+| `--by` | `stats`, `type` or `agent` | add a repo × [task type](stats.md#by-task-type) or repo × [agent and model](stats.md#by-agent) table |
 | `--owner` | `agent new`, `pool new` | the human who owns the agent or the pool's instances; needed once the hub has more than one |
 | `--force` | `agent new` | the join code replaces the agent's live session instead of being refused; repeat the agent's limits, which are not kept |
 | `--interactive` | `agent new` | the session token claims only tasks reserved for the agent's owner (a laptop's node) |

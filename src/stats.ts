@@ -21,6 +21,7 @@ export const LIMIT = 500;
 const REST = "(rest)";
 const MIXED = "(mixed)";
 const UNKNOWN = "(unknown)";
+const DEFAULT_MODEL = "(default)";
 /** A path is recommended one mode up only with this many merged PRs in the window and no revert. */
 export const MIN_MERGED = 20;
 /** Moving `shadow` to `intelligent` also needs this many shadow decisions, agreeing at this rate. */
@@ -45,17 +46,25 @@ export interface PhaseStats {
   medianMs: number;
 }
 
-export interface TypeStats {
-  type: string;
-  /** Tickets whose latest `start` in the window ran under this type, and how many of them tender parked. */
+interface GroupStats {
+  /** Tickets whose latest `start` in the window falls in this group, and how many of them tender parked. */
   started: number;
   parked: number;
   merged: number;
   reverted: number;
   rounds: number | null;
   medianHoursToMerge: number | null;
+}
+
+export interface TypeStats extends GroupStats {
+  type: string;
   /** Median observed wall time (ms) and sample count per phase key for this type, slowest first. */
   phases: Record<string, PhaseStats>;
+}
+
+export interface AgentStats extends GroupStats {
+  /** `agent/model`. */
+  agent: string;
 }
 
 export interface RepoStats {
@@ -70,6 +79,7 @@ export interface RepoStats {
   /** Per warning code: rows, distinct bound attempts, and distinct unbound (identity, hour) occurrences. */
   warnings: Warnings;
   byType?: TypeStats[];
+  byAgent?: AgentStats[];
 }
 
 type Ev = { id: number; repo: string; ticket: string; kind: string; data: string | null };
@@ -124,7 +134,7 @@ async function listSince(io: Io, key: string, since: number) {
   }
 }
 
-async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, warnings: Warnings, since: number, byType: boolean): Promise<RepoStats> {
+async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen, warnings: Warnings, since: number, by?: "type" | "agent"): Promise<RepoStats> {
   const mine = evs.filter((e) => e.repo === key);
   const data = (e: Ev) => JSON.parse(e.data ?? "{}");
   const judge = { agreed: 0, disagreed: 0, ignored: 0 };
@@ -139,7 +149,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     else judge.disagreed++;
   }
   const rechecks = mine.filter((e) => e.kind === "recheck");
-  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, warnings, ...(byType && { byType: [] }) };
+  const out: RepoStats = { repo: key, truncated: false, paths: [], judge, recheck: { rechecked: rechecks.length, reopened: rechecks.filter((e) => data(e).state === "still").length }, warnings, ...(by === "type" && { byType: [] }), ...(by === "agent" && { byAgent: [] }) };
 
   const forge = forgeOf(key);
   let list: SincePr[];
@@ -195,17 +205,22 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     st.recommend = out.configError ? undefined : recommend(st);
     out.paths.push(st);
   }
-  if (!byType) return out;
-  const typeOf = new Map<string, string>();
-  for (const e of mine) if (e.kind === "start") typeOf.set(e.ticket, typeof data(e).type === "string" ? clean(data(e).type, 32) || UNKNOWN : UNKNOWN);
+  if (!by) return out;
+  const groupOf = new Map<string, string>();
+  for (const e of mine) if (e.kind === "start") groupOf.set(e.ticket, by === "type" ? typeName(data(e)) : agentName(data(e)));
   const parked = new Set(mine.filter((e) => e.kind === "park").map((e) => e.ticket));
-  const types = new Map<string, { started: number; parked: number; merged: SincePr[]; phases: Map<string, number[]> }>();
-  const group = (t: string) => types.get(t) ?? types.set(t, { started: 0, parked: 0, merged: [], phases: new Map() }).get(t)!;
-  for (const [ticket, t] of typeOf) {
-    group(t).started++;
-    if (parked.has(ticket)) group(t).parked++;
+  const groups = new Map<string, { started: number; parked: number; merged: SincePr[]; phases: Map<string, number[]> }>();
+  const group = (g: string) => groups.get(g) ?? groups.set(g, { started: 0, parked: 0, merged: [], phases: new Map() }).get(g)!;
+  for (const [ticket, g] of groupOf) {
+    group(g).started++;
+    if (parked.has(ticket)) group(g).parked++;
   }
-  for (const pr of list) if (pr.state === "merged" && agentTicket(pr)) group(typeOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
+  for (const pr of list) if (pr.state === "merged" && agentTicket(pr)) group(groupOf.get(agentTicket(pr)!) ?? UNKNOWN).merged.push(pr);
+  const sorted = () => [...groups].sort(([a], [b]) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b));
+  if (by === "agent") {
+    out.byAgent = sorted().map(([agent, g]) => ({ agent, started: g.started, parked: g.parked, ...fared(g.merged) }));
+    return out;
+  }
   for (const e of mine) {
     if (e.kind !== "phase") continue;
     const d = data(e);
@@ -213,7 +228,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     if (typeof d.key !== "string" || !PHASE_KEY.test(d.key)) continue;
     const ms = phaseDurationMs(d);
     if (ms === null) continue;
-    const type = typeOf.get(e.ticket) ?? (typeof d.type === "string" ? clean(d.type, 32) || UNKNOWN : UNKNOWN);
+    const type = groupOf.get(e.ticket) ?? typeName(d);
     const ps = group(type).phases;
     const xs = ps.get(d.key) ?? ps.set(d.key, []).get(d.key)!;
     xs.push(ms);
@@ -224,11 +239,16 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
         .map(([k, xs]) => [k, { count: xs.length, medianMs: Math.round(median(xs)!) }] as const)
         .sort(([ak, a], [bk, b]) => b.medianMs - a.medianMs || ak.localeCompare(bk)),
     );
-  out.byType = [...types]
-    .sort(([a], [b]) => Number(a === UNKNOWN) - Number(b === UNKNOWN) || a.localeCompare(b))
-    .map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged), phases: summarizePhases(g.phases) }));
+  out.byType = sorted().map(([type, g]) => ({ type, started: g.started, parked: g.parked, ...fared(g.merged), phases: summarizePhases(g.phases) }));
   return out;
 }
+
+const name = (x: unknown, max?: number) => (typeof x === "string" ? clean(x, max) : "");
+const typeName = (d: Record<string, unknown>) => name(d.type, 32) || UNKNOWN;
+const agentName = (d: Record<string, unknown>) => {
+  const agent = name(d.agent);
+  return agent ? `${agent}/${name(d.model) || DEFAULT_MODEL}` : UNKNOWN;
+};
 
 function phaseDurationMs(d: Record<string, unknown>): number | null {
   const hasSpan = d.startedAt !== undefined && d.endedAt !== undefined;
@@ -279,11 +299,11 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
 }
 
 /** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
-export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), byType = false } = {}) {
+export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), by }: { days?: number; now?: number; by?: "type" | "agent" } = {}) {
   const since = now - days * DAY;
   const { evs, seen, warnings } = history(hubFile(cfg), new Date(since).toISOString(), Object.keys(cfg.repos));
   const repos: RepoStats[] = [];
-  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, byType));
+  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, by));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };
 }
 
@@ -293,7 +313,7 @@ const grid = (rows: string[][]) => {
   return rows.map((x) => `  ${x.map((c, i) => c.padEnd(w[i]!)).join("  ").trimEnd()}`);
 };
 
-/** The `stats` result as one table per repo, the repo × type table when asked for, then the recommendations. */
+/** The `stats` result as one table per repo, the repo × type or repo × agent table when asked for, then the recommendations. */
 export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   const head = ["path", "mode", "merged", "reverted", "rounds", "hours", "shadow"];
   const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), listed ${r.limit} at a time`];
@@ -307,6 +327,8 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
     const ws = Object.entries(repo.warnings).map(([code, w]) => `${code} (${WARNINGS[code as WarningCode].title}): ${w.events} events, ${w.attempts} attempts, ${w.unbound} unbound`);
     lines.push(`  warnings: ${ws.join("; ") || "none"}`);
   }
+  const fared = (g: GroupStats, merged = String(g.merged)) => [merged, String(g.reverted), cell(g.rounds), g.started ? `${g.parked}/${g.started}` : "-", cell(g.medianHoursToMerge)];
+  const parksNote = "  Note: parks tender did not record (a label a human added) are not counted.";
   if (r.repos.some((x) => x.byType)) {
     const phaseCell = (ps: Record<string, PhaseStats>) => {
       const entries = Object.entries(ps);
@@ -314,8 +336,12 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
       const shown = entries.slice(0, MAX_PHASE_CELL).map(([k, v]) => `${k} ${dur(v.medianMs)}`).join(", ");
       return entries.length > MAX_PHASE_CELL ? `${shown}, +${entries.length - MAX_PHASE_CELL} more` : shown;
     };
-    const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, String(t.merged), String(t.reverted), cell(t.rounds), t.started ? `${t.parked}/${t.started}` : "-", cell(t.medianHoursToMerge), phaseCell(t.phases)]));
-    lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours", "phases"], ...rows]), "  Note: parks tender did not record (a label a human added) are not counted.");
+    const rows = r.repos.flatMap((x) => (x.byType ?? []).map((t) => [x.repo, t.type, ...fared(t), phaseCell(t.phases)]));
+    lines.push("", "by type", ...grid([["repo", "type", "merged", "reverted", "rounds", "parks", "hours", "phases"], ...rows]), parksNote);
+  }
+  if (r.repos.some((x) => x.byAgent)) {
+    const rows = r.repos.flatMap((x) => (x.byAgent ?? []).map((a) => [x.repo, a.agent, ...fared(a, `${a.merged}${a.merged < MIN_MERGED ? "*" : ""}`)]));
+    lines.push("", "by agent", ...grid([["repo", "agent/model", "merged", "reverted", "rounds", "parks", "hours"], ...rows]), `  * fewer than ${MIN_MERGED} merged PRs, a small sample.`, parksNote);
   }
   lines.push("", ...(r.recommendations.length ? r.recommendations : ["No recommendations."]), "", `Note: ${r.shadowAssumes}.`);
   return lines.join("\n");

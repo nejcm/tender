@@ -3,7 +3,7 @@
 `tender stats` shows how agent PRs fared per repo and per trust path, so you can decide when to raise a path's [`autoMerge`](auto-merge.md#auto-merge). It only reads: no GitHub, tracker or config writes. It recommends; it never changes `autoMerge`, which stays a human edit.
 
 ```bash
-bun tender.ts stats [--days 90] [--by type] [--json]
+bun tender.ts stats [--days 90] [--by type|agent] [--json]
 ```
 
 `--json` prints the same data as the table. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
@@ -42,6 +42,14 @@ Per repo, also from events:
 ## By task type
 
 `--by type` adds one table of repo × [task type](config.md#repo-config), to see which type's instructions produce feedback rounds, parks, reverts and slow phases. Each ticket counts under the type its latest `start` event in the window names (a `phase` event whose ticket has no `start` in the window falls back to the event's own `type`); tickets with neither go under `(unknown)`. `merged`, `reverted`, `rounds` and `hours` are as above, over that type's agent PRs. `parks` is tickets tender parked at least once (a `park` event) out of tickets started, e.g. `3/12`; a park label a human added is not counted, as the note under the table says. `phases` shows the slowest 5 observed phases' median wall time (`review 7m, verify 2m, …`, followed by `, +N more` when there are more, `-` when none), from the `phase` events the runner records when a timed phase reaches `done`; events whose `key` does not match `[a-z0-9][a-z0-9-]{0,39}`, whose duration is missing, negative, non-finite or over 30 days, or whose `startedAt`/`endedAt` contradict `durationMs` (or have `endedAt < startedAt`) are ignored. `--json` adds `byType` per repo (`started` and `parked` give the ratio; `phases` maps every phase key, slowest first, to `{count, medianMs}`). No recommendations are made per type. Without the flag the output is unchanged.
+
+## By agent
+
+`--by agent` adds one table of repo × `agent/model`, from the `agent` and `model` each `start` event stores, so it covers past work too. A ticket restarted on another agent or model counts only under its latest `start` in the window. A start with no model set shows as `(default)`, e.g. `codex/(default)`; tickets with no `start` in the window, or one that names no agent, go under `(unknown)`. Effort is not split out.
+
+`merged`, `reverted`, `rounds`, `parks` and `hours` are as in the type table. The sample size is `merged`, and the second number in `parks` for tickets started. `*` after `merged` marks a group with fewer than 20 merged PRs (`MIN_MERGED`). There are no phase times. `--json` adds `byAgent` per repo, with `agent`, `started`, `parked` and the other columns.
+
+The table describes what happened; it does not rank agents. Tickets are not assigned to agents at random, so one agent may have had the harder work. No recommendations are made per agent.
 
 ## Recommendations
 
