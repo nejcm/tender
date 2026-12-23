@@ -293,8 +293,8 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
-/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. `heard.judge`: a remote hub's judge, from its status. */
-export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge } = {}) {
+/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. `heard.judge`: a remote hub's judge, from its status; `heard.badClones`: the repos whose clone check failed. */
+export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge; badClones?: string[] } = {}) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
   const ro: Io = { ...io, dry: true, event: undefined };
@@ -317,6 +317,7 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {
     const fine = await cloned(cfg, quiet, r).catch((e: Error) => void fail(`clone ${r.key} failed: ${e.message}`));
+    if (!fine) (heard.badClones ??= []).push(r.key);
     if (fine === false) fail(`clone ${r.key} failed: GitHub resolves it to ${await forgeOf(r.key).canonical(quiet, r.key)}, which is not in the allowlist`);
   }
   heard.judge = hub && !("error" in hub) ? hub.judge : undefined;
@@ -338,14 +339,14 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable sandbox checks in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), checks the host's stores, free disk, kept clones and lingering (`hostHealth`), then prints the manual checks; true if none fail. */
-export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge) {
+/** Checks that each existing base clone but `badClones` (from preflight) reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable sandbox checks in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), checks the host's stores, free disk, kept clones and lingering (`hostHealth`), then prints the manual checks; true if none fail. */
+export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge, badClones: string[] = []) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";
   let ok = true;
   // Empty askpass vars shadow core.askPass and ssh's default askpass (OpenSSH < 8.4 ignores SSH_ASKPASS_REQUIRE); detached, ssh has no terminal.
   const noPrompt = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" } as Record<string, string>;
-  for (const r of Object.values(cfg.repos).filter((r) => existsSync(r.path))) {
+  for (const r of Object.values(cfg.repos).filter((r) => existsSync(r.path) && !badClones.includes(r.key))) {
     const res = await io.run([...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "-q", "origin", "HEAD"], undefined, 60, { env: noPrompt, detached: true });
     if (res.code !== 0) say(`${r.key}: git ls-remote origin failed: ${res.err.trim().split("\n").at(-1)}`);
     ok &&= res.code === 0;

@@ -1,9 +1,10 @@
 import { generateKeyPairSync } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
+import { configPath, execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
@@ -32,6 +33,34 @@ test("parseArgs accepts known commands and flags", () => {
   expect(parseArgs(["prs", "--dry-run"])).toMatchObject({ cmd: "prs", id: undefined });
   expect(parseArgs(["stats", "--json"])).toMatchObject({ cmd: "stats", days: 90 });
   expect(parseArgs(["stats", "--days", "30"])).toMatchObject({ cmd: "stats", days: 30 });
+});
+
+test("without --config, ./tender.json is the config only in tender's own checkout; elsewhere it is reported as ignored and the user config is used", () => {
+  const dir = (name: string, ...files: string[]) => {
+    mkdirSync(join(root, name), { recursive: true });
+    for (const f of files) writeFileSync(join(root, name, f), "{}");
+    return join(root, name);
+  };
+  const own = dir("own", "tender.ts", "tender.json");
+  const link = join(root, "link");
+  symlinkSync(own, link);
+  const project = dir("project", "tender.ts", "tender.json");
+  const sub = dir("own/sub", "tender.json");
+  // Such as the directory above a binary copied out of dist/.
+  const unpacked = dir("unpacked", "tender.json");
+  const dangling = dir("dangling", "tender.ts");
+  symlinkSync(join(root, "gone"), join(dangling, "tender.json"));
+  const pick = (cwd: string, tenderDir: string, ...flags: [string, string][]) => configPath(new Map(flags), cwd, tenderDir);
+  const user = { path: join(homedir(), ".config/tender/tender.json"), configured: false, found: false, plugins: true };
+
+  expect(pick(own, own)).toEqual({ path: join(own, "tender.json"), configured: false, found: true, plugins: false, ignored: false });
+  expect(pick(link, own)).toMatchObject({ path: join(link, "tender.json"), found: true });
+  expect(pick(own, link)).toMatchObject({ path: join(own, "tender.json"), found: true });
+  expect(pick(project, own)).toEqual({ ...user, ignored: true });
+  expect(pick(sub, own)).toEqual({ ...user, ignored: true });
+  expect(pick(unpacked, unpacked)).toEqual({ ...user, ignored: true });
+  expect(pick(dangling, dangling)).toEqual({ ...user, ignored: false });
+  expect(pick(project, own, ["--config", "/etc/tender.json"])).toEqual({ path: "/etc/tender.json", configured: true, found: false, plugins: true, ignored: false });
 });
 
 test("parseArgs rejects unknown flags, stray args and out-of-range numbers", () => {

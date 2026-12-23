@@ -15,7 +15,7 @@ import type { Line } from "../src/ui/dash-view";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";
-import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
+import { checkoutCopy, config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -664,17 +664,17 @@ test("a recovery error from the pending result's settlement survives the due run
   }
 });
 
-test("tender intake refuses operator rules from a tender.json found in the working directory; a timer generated there selects it with --config", async () => {
-  const cwd = join(root, "checkout");
-  mkdirSync(join(cwd, "repo"), { recursive: true });
+test("tender intake refuses operator rules from the tender.json found in tender's own checkout; a timer generated there selects it with --config", async () => {
+  const cwd = checkoutCopy();
+  mkdirSync(join(cwd, "repo"));
   const cfgFile = join(cwd, "tender.json");
   writeFileSync(cfgFile, JSON.stringify({ host: "box", workspaceRoot: join(root, "ws"), reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(cwd, "repo") }], hub: { sources: [{ name: "gh", tracker: "github" }], intake: { rules: [{ name: "audit", repo: "acme/web", run: makeScript() }] } } }));
-  const tender = (...argv: string[]) => spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), ...argv], cwd, 15);
+  const tender = (...argv: string[]) => spawnRun([process.execPath, join(cwd, "tender.ts"), ...argv], cwd, 15);
 
   for (const argv of [["intake"], ["intake", "--dry-run"]]) {
     const r = await tender(...argv);
     expect(r.code).toBe(1);
-    expect(r.err).toContain(`${cfgFile}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${cfgFile}`);
+    expect(r.err).toContain(`${cfgFile}: found in tender's checkout, so its hub.intake.rules never run host scripts; pass --config ${cfgFile}`);
   }
   for (const argv of [["service", "intake", "--print"], ["service", "intake", "--print", "--config", cfgFile, "--no-plugins"]]) {
     const unit = await tender(...argv);

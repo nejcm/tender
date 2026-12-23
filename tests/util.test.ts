@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, dur, fdPath, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
+import { defang, dur, fdPath, GIT, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -68,6 +68,15 @@ test("dur", () => {
 test("localGit strips LC_* and forces LC_ALL=C alongside offline git settings", () => {
   const out = localGit({ PATH: "/usr/bin", LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "de_DE.UTF-8", LC_CTYPE: "fr_FR.UTF-8", UNSET: undefined });
   expect(out).toEqual({ PATH: "/usr/bin", LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" });
+});
+
+test("GIT works in a clone and in a bare repo named with --git-dir, never in a bare repo it only finds in the directory", () => {
+  const git = (...args: string[]) => Bun.spawnSync(args, { cwd: root, stdout: "pipe", stderr: "pipe" }).exitCode;
+  expect(git("git", "init", "-q", "clone")).toBe(0);
+  expect(git("git", "init", "-q", "--bare", "bare")).toBe(0);
+  expect(git(...GIT, "-C", "clone", "rev-parse", "--git-dir")).toBe(0);
+  expect(git(...GIT, "--git-dir", "bare", "rev-parse", "--git-dir")).toBe(0);
+  expect(git(...GIT, "-C", "bare", "rev-parse", "--git-dir")).toBe(128);
 });
 
 test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {

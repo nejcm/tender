@@ -11,7 +11,11 @@ Unknown keys are errors in both files.
 
 ## Host config
 
-`tender.json`, read from the working directory or `--config <path>`. Relative paths resolve against the file's directory, and `~` is your home. A full example is [`tender.example.json`](../tender.example.json).
+`tender` reads the file named with `--config <path>`, else `tender.json` in the working directory when that is tender's own checkout, else the user config `~/.config/tender/tender.json`. A `tender.json` in any other working directory, a subdirectory of the checkout included, is ignored, with a line on stderr that says so and names `--config`.
+
+**Breaking:** earlier versions used a `tender.json` in any working directory. If you keep yours outside tender's checkout, move it to `~/.config/tender/tender.json` or pass `--config <path>` to every command. When you move it, move the files it names by relative path (such as `node.token`) and its `trackers/` too, then generate its hooks and services again. Installed hooks and services keep the `--config` path they were made with.
+
+Relative paths resolve against the file's directory, and `~` is your home. A full example is [`tender.example.json`](../tender.example.json).
 
 One file holds up to three role sections, each strict: [`hub`](#hub) makes this machine a hub, [`runner`](#runner) runs sessions, and [`dev`](#dev) is a developer's client of a hub. A key outside its section's shape is an error that names it with its path, and says where it belongs (`runner.sources: not a runner key; it belongs in hub`). For the keys tender and its built-in trackers define, a default applies only to an omitted key: an explicit `null`, or a value of the wrong type, is an error, also in `defaults` when every repo overrides it. A [plugin](tracker-plugins.md) tracker's own source keys reach its `parse` as written, `null` included. A config needs at least one section. A single host (solo use) has `hub` and `runner`: a runner with no `runner.hub` URL works the in-process [local hub](#local-hub), built from the `hub` section.
 
@@ -110,7 +114,7 @@ Keys every source has:
 | key | type | default | |
 |---|---|---|---|
 | `name` | string `[a-z0-9-]`, not starting with `-`, ≤ 32, unique | required | |
-| `tracker` | a registered tracker: `github` \| `linear` \| `jira` \| `plane` \| `clickup`, or a [plugin](tracker-plugins.md) | required | an unknown one is refused, naming the built-in ones. With `--config` or the user config, a name no built-in takes loads the plugin `trackers/<tracker>.ts` (or `.js`, or `<tracker>/index.ts|js`) beside that `tender.json`; a `tender.json` found in the working directory never loads one, nor does `--no-plugins` |
+| `tracker` | a registered tracker: `github` \| `linear` \| `jira` \| `plane` \| `clickup`, or a [plugin](tracker-plugins.md) | required | an unknown one is refused, naming the built-in ones. With `--config` or the user config, a name no built-in takes loads the plugin `trackers/<tracker>.ts` (or `.js`, or `<tracker>/index.ts|js`) beside that `tender.json`; the `tender.json` found in tender's own checkout never loads one, nor does `--no-plugins` |
 | `readyLabel` | string | `agent` | the label that hands a ticket to tender |
 | `needsHumanLabel` | string | `needs-human` | the park label, see [Parked](lifecycle.md) |
 
@@ -488,8 +492,8 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
 
 | flag | | |
 |---|---|---|
-| `--config` | every command, path | host config, default `./tender.json`, else `~/.config/tender/tender.json`; `check` reads it only when given, for the repo's profile |
-| `--no-plugins` | every command | load no [tracker plugin](tracker-plugins.md) for this config. `hook --print`/`install`, `service` and `scripts/service.ts` add it to the command they generate when the config was found in the working directory, so that command keeps the config's no-plugin rule |
+| `--config` | every command, path | host config, default `./tender.json` in tender's own checkout, else `~/.config/tender/tender.json` ([which file is read](#host-config)); `check` reads it only when given, for the repo's profile |
+| `--no-plugins` | every command | load no [tracker plugin](tracker-plugins.md) for this config. `hook --print`/`install`, `service` and `scripts/service.ts` add it to the command they generate when the config was found in tender's own checkout, so that command keeps the config's no-plugin rule |
 | `--help`, `-h` | every command | print the usage above and exit; so does `help` as the command |
 | `--dry-run` | `intake`, `prs` | log what would happen; files, comments and writes nothing to trackers or `tender.db` |
 | `--json` | `status`, `stats`, `team`, `why` | machine-readable output |

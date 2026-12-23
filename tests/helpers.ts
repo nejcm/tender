@@ -63,6 +63,13 @@ export function tenderFixture() {
   if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
   return dir;
 }
+/** A runnable copy of tender's checkout, so a test can put a tender.json in one; answers its real path, as a child run there reports it. */
+export function checkoutCopy() {
+  const dir = join(root, "tender");
+  for (const f of ["src", "scripts", "tender.ts", "package.json"]) cpSync(join(TENDER_DIR, f), join(dir, f), { recursive: true });
+  for (const d of ["node_modules", "nono", "profile", "prompts"]) symlinkSync(join(TENDER_DIR, d), join(dir, d));
+  return realpathSync(dir);
+}
 export const fakePark = (calls: string[] = []) => async (key: string, id: string) => void calls.push(`${key}/${id}`);
 export const fakeHeld = async (open: () => Promise<unknown>) => (await open(), true);
 /** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */

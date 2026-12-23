@@ -148,7 +148,7 @@ const inside = (p: string, dir: string) => {
 // Inert, so a plugin's make runs at load without commands or network.
 const PROBE_IO: Io = { run: () => Promise.reject(new Error("no commands at config load")), fetch: (() => Promise.reject(new Error("no network at config load"))) as unknown as typeof fetch, dry: true, log: () => {}, home: homedir() };
 
-/** Reads and validates the tender.json at `path`; `plugins` only for a config the user named, never one found in the cwd. */
+/** Reads and validates the tender.json at `path`; `plugins` only for a config named with --config or the user config, never one found in tender's checkout. */
 export async function loadConfig(path: string, plugins = false): Promise<Config> {
   const raw = JSON.parse(readFileSync(path, "utf8"));
   await loadPlugins(plugins ? join(dirname(path), "trackers") : undefined, Array.isArray(raw?.hub?.sources) ? raw.hub.sources.map((s: any) => s?.tracker) : []);
