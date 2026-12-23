@@ -176,7 +176,7 @@ const editIssueBody = (io: Io, repo: string, n: string, body: string) => read(io
 
 const visibility = async (io: Io, repo: string) => (await read(io, ["gh", "repo", "view", repo, "--json", "visibility", "--jq", ".visibility"])).trim();
 
-const prNumber = (repo: string, url: string) => new RegExp(`^https://github\\.com/${repo.replace(/\./g, "\\.")}/pull/(\\d+)$`, "i").exec(url)?.[1];
+const prNumber = (repo: string, url: string) => new RegExp(`^https://github\\.com/${repo.replace(/\./g, "\\.")}/pull/([1-9]\\d*)$`, "i").exec(url)?.[1];
 
 /** A PR's line comments; past 10 pages it throws rather than return part of them. */
 export async function lineComments(io: Io, repo: string, n: string) {
@@ -347,6 +347,7 @@ export const githubForge: Forge = {
   mergeCmd: "gh pr merge",
   loggedIn: async (io) => void (await read(io, ["gh", "auth", "status"])),
   queueNoDelete: QUEUE_NO_DELETE,
+  noSuchPr: /Could not resolve to a PullRequest/,
   listOpenPrs,
   listPrsSince,
   mergedPrs,

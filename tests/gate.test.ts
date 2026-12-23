@@ -1,3 +1,4 @@
+import { forgeOf } from "../src/forges";
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -531,11 +532,14 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
     report(db, T0, 1, { taskId: id, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${pr(id)}` });
   }
   const merged = new Set<string>();
-  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${n === "8" ? 1 : 2}`, changedFiles: files[Number(n)]!.length, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
+  // PR numbers whose next file list read fails; `over[n].error` fails its view instead.
+  const once = new Set<string>();
+  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${n === "8" ? 1 : 2}`, changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
   const { io, cmds } = fakeIo((a) =>
-    a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(view(a[3]!)) }
+    a[1] === "pr" && a[2] === "view" ? ("error" in (over[Number(a[3])] ?? {}) ? { code: 1, err: (over[Number(a[3])] as { error: string }).error } : { out: JSON.stringify(view(a[3]!)) })
     : a[1] === "pr" && a[2] === "merge" ? void merged.add(a[3]!)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])]!.map((f) => JSON.stringify(file(f))).join("\n") }
+    : a[1] === "api" && a[2] === "--paginate" && once.delete(/pulls\/(\d+)\//.exec(a[3]!)![1]!) ? { code: 1, err: "HTTP 502" }
+    : a[1] === "api" && a[2] === "--paginate" ? (files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])] ? { out: files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])]!.map((f) => JSON.stringify(file(f))).join("\n") } : { code: 1, err: "boom" })
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const f = fakeTracker({ inReview: tickets, readyToMerge: true });
@@ -543,6 +547,7 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
   const route = (system: string, id: string) => tickets.map((t) => ({ tracker: f.tr, ticket: t })).find((x) => system === "github" && x.ticket.externalId === id);
   return {
     db,
+    once,
     round: () => gate(db, () => T0, cfg, io, route),
     merges: () => cmds.filter((c) => c.startsWith("gh pr merge")).map((c) => c.split(" ")[3]),
     needs: () => db.query("SELECT task_id, needs_task_id FROM task_needs").values(),
@@ -606,6 +611,79 @@ test("a closed PR that opens again never merges in one round with a PR it overla
     await h.round();
     expect(h.merges()).toEqual(["7", "8"]);
   }
+});
+
+test("a PR reaching review while an older overlapping one is in a feedback round needs it, and the round stays claimable", async () => {
+  const files = { 7: ["src/a.ts"], 8: ["src/b.ts"] };
+  const over: Record<number, object> = { 7: { statusCheckRollup: [greenCheck, red] }, 8: { isDraft: true } };
+  const h = pair(files, over);
+  await h.round();
+  expect(findTask(h.db, "T-2")!.state).toBe("open");
+  files[8] = ["src/a.ts"];
+  over[8] = {};
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+  expect(claim(h.db, T0, 1, 2).task.state).toBe("claimed");
+});
+
+test("a newer PR waits while the older one's file list is unread, without a lasting link", async () => {
+  const files: Record<number, string[]> = { 8: ["src/a.ts"] };
+  const h = pair(files);
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[], []]);
+  files[7] = ["src/b.ts"];
+  await h.round();
+  expect(h.merges().sort()).toEqual(["7", "8"]);
+});
+
+test("the newer PR waits too when its own file list is unread as the round starts", async () => {
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] });
+  h.once.add("8");
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[], ["7"]]);
+
+  // An older PR that is closed cannot overlap anything.
+  const closed = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, { 7: { state: "CLOSED" } });
+  closed.once.add("8");
+  await closed.round();
+  expect(closed.merges()).toEqual(["8"]);
+});
+
+test("a newer PR waits while the older one cannot be viewed, but not behind a PR number that does not exist", async () => {
+  const both = { 7: ["src/a.ts"], 8: ["src/a.ts"] };
+  const down = pair(both, { 7: { error: "HTTP 502" } });
+  await down.round();
+  expect(down.merges()).toEqual([]);
+  const gone = pair(both, { 7: { error: "GraphQL: Could not resolve to a PullRequest with the number of 7." } });
+  await gone.round();
+  expect(gone.merges()).toEqual(["8"]);
+});
+
+test("an unread PR holds no newer one that its own task already needs, so neither waits on the other", async () => {
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, { 7: { error: "HTTP 502" } });
+  h.db.run("INSERT INTO task_needs VALUES (2, 1)");
+  await h.round();
+  expect(h.merges()).toEqual(["8"]);
+});
+
+test("PR number 0 names no PR, so it is never read as one that could hold others", () => {
+  expect(forgeOf("acme/web").prNumber("acme/web", "https://github.com/acme/web/pull/0")).toBeUndefined();
+});
+
+test("a PR in a feedback round gets no link as the newer one, so its round stays claimable until it is back in review", async () => {
+  const files = { 7: ["src/b.ts"], 8: ["src/a.ts"] };
+  const over: Record<number, object> = { 7: { isDraft: true }, 8: { statusCheckRollup: [greenCheck, red] } };
+  const h = pair(files, over);
+  await h.round();
+  expect(findTask(h.db, "T-1")!.state).toBe("open");
+  files[7] = ["src/a.ts"];
+  await h.round();
+  expect(h.needs()).toEqual([]);
+  const g = claim(h.db, T0, 1, 1);
+  over[8] = {};
+  report(h.db, T0, 1, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/8" });
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
 });
 
 test("no route lets an agent, node or adapter token set a task to verifying or done", async () => {

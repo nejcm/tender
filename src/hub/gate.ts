@@ -239,15 +239,22 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
 
 const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
 
-// Of two PRs in review in one repo that change a path in common, the newer (higher number) needs the older, unless a link already orders them.
-function overlap(db: Database, at: number, open: { id: number; slug: string; n: number; files?: PrFile[] }[]) {
+// Of two PRs in one repo that change a path in common, the newer (higher number) needs the older, unless a link already orders them.
+function overlap(db: Database, at: number, open: { id: number; slug: string; n: number; round: boolean; unread: boolean; files?: PrFile[] }[]) {
   let links = 0;
+  const holds: [number, number][] = [];
   const linked = db.prepare<{ x: number }, [number, number]>("SELECT 1 AS x FROM task_needs WHERE (task_id = ?1 AND needs_task_id = ?2) OR (task_id = ?2 AND needs_task_id = ?1)");
   for (const a of open)
     for (const b of open) {
-      if (a.slug !== b.slug || !a.files || !b.files || !(a.n < b.n) || linked.get(a.id, b.id)) continue;
-      const mine = changed(b.files);
-      const shared = changed(a.files).filter((p) => mine.includes(p));
+      // With either file list unread the two may overlap, so the newer waits this round without a link.
+      const unread = a.unread || (b.unread && !!a.files);
+      if (a.slug !== b.slug || !(a.n < b.n) || !(unread || (a.files && b.files && !b.round)) || linked.get(a.id, b.id)) continue;
+      if (unread) {
+        holds.push([b.id, a.id]);
+        continue;
+      }
+      const mine = changed(b.files!);
+      const shared = changed(a.files!).filter((p) => mine.includes(p));
       if (!shared.length) continue;
       tx(db, () => {
         db.run("INSERT INTO task_needs VALUES (?, ?)", [b.id, a.id]);
@@ -255,7 +262,7 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
       });
       links++;
     }
-  return links;
+  return { links, holds };
 }
 
 const DAY = 86_400_000;
@@ -347,22 +354,31 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   const open = tasks.flatMap((t) => {
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return unrouted(io, t.id, r), [];
-    return [{ ...t, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined }];
+    // A link on a task in a feedback round would stop its claim, so it only ever goes before others.
+    const round = !REVIEWING.includes(t.state) && !t.pin;
+    return [{ ...t, round, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined, unread: false }];
   });
   for (const t of open) {
     if (stopped()) return 0;
     const forge = forgeOf(t.slug);
-    const n = forge.numberOf(t.rep?.pr ?? "");
+    const n = forge.prNumber(t.slug, t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
-    if (!n || !t.hit || !r || r.autoMerge === "off" || !(REVIEWING.includes(t.state) || t.pin)) continue;
+    if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
     const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
-    t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
+    t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => {
+      // A number that names no PR would hold every newer one for good.
+      t.unread = !forge.noSuchPr.test(e.message);
+      io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`);
+      return undefined;
+    });
   }
-  let steps = overlap(db, now(), open);
+  const { links, holds } = overlap(db, now(), open);
+  let steps = links;
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
+  for (const [newer, older] of holds) waits.get(newer)!.push(`T-${older}`);
   for (const { id, slug, repo_id, rep, hit, files, state, pin } of open) {
     if (stopped()) return steps;
     const url = rep?.pr;
