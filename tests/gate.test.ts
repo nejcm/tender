@@ -593,6 +593,21 @@ test("a needs link alone counts as a step, and only the attempt's own open PR or
   expect(off.cmds.filter((c) => c.includes("/files"))).toEqual([]);
 });
 
+test("a closed PR that opens again never merges in one round with a PR it overlaps, older first", async () => {
+  const both = { 7: ["src/a.ts"], 8: ["src/a.ts"] };
+  for (const n of [7, 8]) {
+    const over: Record<number, object> = { 7: { isDraft: true }, 8: { isDraft: true }, [n]: { state: "CLOSED" } };
+    const h = pair(both, over);
+    await h.round();
+    expect(findTask(h.db, n === 7 ? "T-2" : "T-1")!.state).toBe("blocked");
+    over[7] = over[8] = {};
+    await h.round();
+    expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
+    await h.round();
+    expect(h.merges()).toEqual(["7", "8"]);
+  }
+});
+
 test("no route lets an agent, node or adapter token set a task to verifying or done", async () => {
   const done = { outcome: "done", op: "done", state: "done", reason: "done", kind: "done", body: "done", note: "done", url: "https://x/done", event_id: 1, repo: "acme/web", title: "done", system: "done", external_id: "done", merge: assessment };
   for (const kind of ["agent", "node", "adapter"] as const) {

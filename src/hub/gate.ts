@@ -354,7 +354,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     const forge = forgeOf(t.slug);
     const n = forge.numberOf(t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
-    if (!n || !t.hit || !r || r.autoMerge === "off" || !REVIEWING.includes(t.state)) continue;
+    if (!n || !t.hit || !r || r.autoMerge === "off" || !(REVIEWING.includes(t.state) || t.pin)) continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
     const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
