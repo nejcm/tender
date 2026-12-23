@@ -9,7 +9,7 @@ import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
 import { agentSecrets } from "../src/agents";
 import { NO_APP } from "../src/config/config";
-import { openDb, SCHEMA } from "../src/db";
+import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { insert, storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
 
@@ -366,7 +366,7 @@ test("status lists the built-in tender source on a host with repos and no source
 });
 
 const LOCAL_FILES = ["tender.db", "owner.token", "node.token", ".lock", "tender.db.lock"];
-const localCli = (sources: object[] = [], tmux = "exit 1") => {
+const localCli = (sources: object[] = [], tmux = "exit 1", vars: Record<string, string> = {}) => {
   const cfg = join(root, "tender.json");
   writeFileSync(cfg, JSON.stringify(raw({ hub: { sources } })));
   mkdirSync(join(root, "src-web"));
@@ -377,7 +377,7 @@ const localCli = (sources: object[] = [], tmux = "exit 1") => {
   mkdirSync(bin);
   writeFileSync(join(bin, "tmux"), `#!/bin/sh\n${tmux}\n`, { mode: 0o755 });
   writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$@" >> ${ghLog}\n${sources.length ? `[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"'$3'"}' && exit 0\n` : ""}exit 1\n`, { mode: 0o755 });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...vars };
   const tender = (...argv: string[]) => Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", cfg], { env, stdout: "pipe", stderr: "pipe" });
   const done = async (p: ReturnType<typeof tender>) => ({ code: await p.exited, err: await new Response(p.stderr).text() });
   const written = () => LOCAL_FILES.filter((f) => existsSync(join(root, f)));
@@ -550,6 +550,62 @@ test("with no sources, task, asks and msg work the local hub through the CLI, an
     await run.exited;
   }
 }, 30_000);
+
+test("runner run shows the first task's progress on a local hub until a review, and nothing with runner.hub set", async () => {
+  // The first pass waits for `go`; unlisted windows then end each pass before it claims or starts anything.
+  const go = join(root, "go");
+  const t = localCli([], `[ "$1" = has-session ] || exit 1\nfor i in $(seq 200); do [ -e "${go}" ] && exit 0; sleep 0.05; done`, { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "home/.config"), NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+  const record = (kind: string) => {
+    const db = openHubDb(join(root, "tender.db"));
+    db.run("INSERT INTO events (at, host, repo, ticket, kind, subject_type, subject_id) VALUES (?, 'box', 'acme/web', 'T-1', ?, 'run', 1)", [new Date().toISOString(), kind]);
+    db.close();
+  };
+  const run = async (steps: [said: string, then: () => void][]) => {
+    const p = t.tender("runner", "run");
+    const late = setTimeout(() => p.kill("SIGKILL"), 15_000);
+    let out = "";
+    try {
+      for await (const chunk of p.stdout.pipeThrough(new TextDecoderStream())) {
+        out += chunk;
+        while (steps[0] && out.includes(steps[0][0])) steps.shift()![1]();
+        if (!steps.length) break;
+      }
+    } finally {
+      clearTimeout(late);
+      p.kill("SIGKILL");
+      await p.exited;
+    }
+    expect([steps, out]).toEqual([[], out]);
+    return out;
+  };
+  expect(await t.done(t.tender("task", "new", "acme/web", "Native work"))).toMatchObject({ code: 0 });
+  const nothing = () => {};
+  const out = await run([["  ..  claimed", () => (record("start"), writeFileSync(go, ""))], ["  ok  session started     tender runner tail T-1", nothing]]);
+  expect(out).toContain("First task: T-1 Native work");
+
+  // Before the review, which would silence a printer wired here by mistake.
+  const revoked = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ error: "token_revoked", message: "revoked" }, { status: 401 }) });
+  try {
+    writeFileSync(join(root, "remote.token"), "tdn_fake\n");
+    writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: undefined, runner: { hub: `http://127.0.0.1:${revoked.port}`, token: "file:remote.token" } })));
+    const p = t.tender("runner", "run");
+    const late = setTimeout(() => p.kill("SIGKILL"), 15_000);
+    try {
+      const [code, said] = await Promise.all([p.exited, new Response(p.stdout).text()]);
+      expect([code, said.includes("First task")]).toEqual([4, false]);
+    } finally {
+      clearTimeout(late);
+      p.kill("SIGKILL");
+    }
+  } finally {
+    await revoked.stop(true);
+  }
+
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { sources: [] } })));
+  record("review");
+  expect(await run([["this pass is skipped", nothing]])).not.toContain("First task");
+  expect(t.gh()).not.toMatch(/clone|issue|-X POST/);
+}, 60_000);
 
 test("auth takes one agent name, or --env and at most one, and never echoes an operand", () => {
   const usage = { error: "usage: auth claude | codex | antigravity | auth codex --device-auth | auth --env [claude | codex | antigravity]" };
