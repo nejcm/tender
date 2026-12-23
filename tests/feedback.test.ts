@@ -371,7 +371,7 @@ test("feedback: a dropped round frees its claim's area and moves the fence only 
   expect(u.task()).toMatchObject({ state: "in_review", fence });
 });
 
-test("feedback: an orphaned round's PR files are not read for overlap", async () => {
+test("feedback: an orphaned round's PR files are still read, so it orders newer PRs", async () => {
   const d = gateRig({ autoMerge: "all" });
   d.gh.pr = prView({ statusCheckRollup: [fail] });
   await d.round();
@@ -379,7 +379,7 @@ test("feedback: an orphaned round's PR files are not read for overlap", async ()
   d.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1");
   d.cmds.length = 0;
   await d.round();
-  expect(d.cmds.filter((c) => c.includes("/files"))).toEqual([]);
+  expect(d.cmds.filter((c) => c.includes("/files"))).toHaveLength(1);
 });
 
 test("feedback: a round whose ticket closed while its PR is open is dropped and canceled", async () => {
