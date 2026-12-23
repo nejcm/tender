@@ -292,6 +292,7 @@ test("the closed start window's note keeps its opening time in the header at nar
   for (const both of [note, `${note}; maxInReview reached, no new starts: 5/5 on this host`])
     for (const n of [80, 60]) {
       expect(top(n, both)).toContain(" new sessions start Mon 22:00 ");
+      expect(top(n, both)).not.toContain("(");
       expect(Bun.stringWidth(top(n, both))).toBe(n);
     }
   expect(top(110, "")).toBe(top(110));
