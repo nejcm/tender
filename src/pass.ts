@@ -10,12 +10,12 @@ import { readKey } from "./agents/api-key";
 import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, setAside, start, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, withoutSessionSecrets } from "./session/launcher";
+import { claim, dropLogins, handedOff, hasRoom, nonoRun, restart, running, scopeUnit, secretNames, setAside, start, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, withoutSessionSecrets } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, stillWaits, syncQuestion, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, stillWaits, syncQuestion, takeAnswer, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -309,6 +309,27 @@ async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, di
   io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
 }
 
+// The stopped sessions whose answer is here but found no free slot at their last pass; one that failed to restart for another reason holds no slot back.
+const queued = new Set<string>();
+
+// `<ID>.waiting` goes last: until then a crash or a failed launch is tried again next pass.
+async function restartAnswered(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, tenderDir: string, worker: Worker) {
+  const { repo: key, id } = t;
+  const win = winName(key, id);
+  queued.delete(win);
+  if (!(await takeAnswer(io, dir, id, (askId) => worker.answer(key, id, askId)))) return;
+  const host = cfg.repos[key]!;
+  const agent = recordedAgent(dir, id);
+  const auth = agent && authState(cfg, io, agent, host.sandbox === "nono");
+  if (auth?.status === "broken" || auth?.status === "paused") throw new Kept(new BrokenAuth(agent!, auth.reason!, auth.until).message, `${win}:restart:${auth.until ?? auth.reason}`);
+  if (!hasRoom(cfg, wins, key, worker.intakeRuns())) return void queued.add(win);
+  await restart(cfg, io, host, id, tenderDir, (open) => worker.resumed(key, id, open), () => worker.seated(key, id));
+  launchValues.set(join(dir, id), secretValues(cfg, join(dir, id)));
+  wins.set(win, "new");
+  remove(io, waitingFile(dir, id));
+  io.log(`restarted ${win}: its question is answered`);
+}
+
 async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, tenderDir: string, parks: ParkPoll, worker: Worker) {
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
@@ -376,8 +397,10 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (pr || pending || held || handedOff(dir, t.id)) return;
           return step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
         }
+        if (pending || handedOff(dir, t.id)) return;
+        if (existsSync(waitingFile(dir, t.id))) return step(io, `restart ${t.id}`, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker));
         // The in-progress listing can lag a close that cleanup already acted on.
-        if (parked || pending || setAside(dir, t.id)) return;
+        if (parked) return;
         if (existsSync(ended) || (await tr.closed(t.id, key))) return;
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
         const dead = failure ? undefined : failureOf(dir, t.id);
@@ -520,16 +543,20 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
 
 // Only repos that resolve on their forge (cached), so an outage grants nothing to give back; with no room for a session, only intake work.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>, worker: Worker) {
-  const free = cfg.maxConcurrent - running(wins) - worker.intakeRuns();
+  const waiting = waitingClaims(cfg, worker).filter((c) => queued.has(winName(c.key, c.id)));
+  const room = (k: string) => Math.max(0, (cfg.repos[k]!.maxConcurrent ?? Infinity) - running(wins, k));
+  // Slots kept for answered sessions, which start again before new work.
+  const due = (k: string) => Math.min(room(k), waiting.filter((c) => c.key === k).length);
+  const free = cfg.maxConcurrent - running(wins) - worker.intakeRuns() - Object.keys(cfg.repos).reduce((n, k) => n + due(k), 0);
   if (free <= 0) return;
   const intake = takesIntake(cfg);
   const keys: string[] = [];
   for (const key of Object.keys(cfg.repos)) if (forgeOf(key).sameRepo((await forgeOf(key).canonical(io, key)) ?? "", key)) keys.push(key);
   const hostFull = [...reviewing.values()].reduce((a, b) => a + b, 0) >= (cfg.maxInReview ?? Infinity);
-  const open = keys.filter((k) => running(wins, k) < (cfg.repos[k]!.maxConcurrent ?? Infinity));
+  const open = keys.filter((k) => room(k) > due(k));
   if (!open.length) return intake && keys.length ? { max: free, repos: keys, kinds: [INTAKE_KIND], intake } : undefined;
   const repos = intake ? keys : open;
-  const limits = Object.fromEntries(repos.flatMap((k) => (!open.includes(k) ? [[k, 0]] : cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, cfg.repos[k]!.maxConcurrent! - running(wins, k)]])));
+  const limits = Object.fromEntries(repos.flatMap((k) => (!open.includes(k) ? [[k, 0]] : cfg.repos[k]!.maxConcurrent === undefined ? [] : [[k, room(k) - due(k)]])));
   const closed = !isOpen(cfg.startWindow, Date.now());
   // A feedback round's ticket is already in review, so a repo at its review cap or outside the start window still takes rounds.
   const reviewFull = open.filter((k) => closed || hostFull || (reviewing.get(k) ?? 0) >= (cfg.repos[k]!.maxInReview ?? Infinity));
