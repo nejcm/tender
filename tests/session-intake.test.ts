@@ -263,7 +263,7 @@ test("a secret the runner does not list for that very rule refuses the run befor
 
 test("a refused secret reads the same set or unset; only a listed one is reported as not set", async () => {
   repoFiles["config.yaml"] = `${RULE}    secrets: [SENTRY_TOKEN, UNSET_TOKEN]\n`;
-  const run = (intakeSecrets?: object) => withEnv({ SENTRY_TOKEN: "s3cret" }, () => runIntake(config({ runner: { intakeSecrets } }), fakeIo().io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }));
+  const run = (intakeSecrets?: object) => withEnv({ SENTRY_TOKEN: "s3cret", UNSET_TOKEN: "" }, () => runIntake(config({ runner: { intakeSecrets } }), fakeIo().io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }));
   expect(await run()).toEqual(refused("SENTRY_TOKEN, UNSET_TOKEN"));
   expect(await run({ "acme/web:errs": ["UNSET_TOKEN"] })).toEqual(refused("SENTRY_TOKEN"));
   expect(await run({ "acme/web:errs": ["SENTRY_TOKEN"] })).toEqual(refused("UNSET_TOKEN"));
