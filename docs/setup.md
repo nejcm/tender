@@ -73,6 +73,15 @@ scripts/run.sh
 
 With `--github` or `--linear`, the local hub turns each labeled issue into a hub task, and `run` works it the same way (see [Local hub](config.md#local-hub)).
 
+Until its first PR is open, `run` shows how far the first task is, one line per change. A restart before then shows the current state once. With `runner.hub` set it shows nothing.
+
+```text
+First task: T-1 Fix the typo in the README
+  ok  claimed
+  ok  session started     tender runner tail T-1
+  ..  PR opened
+```
+
 Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
 Reply on the ticket from an account in the repo's `feedbackAuthors` (or one [`hub link`](config.md#cli) maps to you; Jira, Plane and ClickUp count only those), or run `bun tender.ts asks` and then `bun tender.ts asks answer <id> "<answer>"`: ask for changes or ask a question to get the plan again; any other reply approves it.
 

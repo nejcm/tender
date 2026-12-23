@@ -7,6 +7,7 @@ import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loa
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
+import { firstTask } from "./src/first-task";
 import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
@@ -1001,9 +1002,12 @@ async function main(argv: string[]) {
   setInterval(tick, RENEW_MS);
   // Apart from the tick, so its slow upkeep never holds a renew up.
   setInterval(renew, RENEW_MS);
+  const showFirst = firstTask(io, hub);
+  showFirst();
   for (;;) {
     await poll();
-    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; )
+    showFirst();
+    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; showFirst())
       await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
   }
 }

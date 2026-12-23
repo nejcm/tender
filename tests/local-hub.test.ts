@@ -8,8 +8,9 @@ import { gate } from "../src/hub/gate";
 import { enqueue } from "../src/hub/outbox";
 import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { OPEN_CLAIMS } from "../src/hub/api";
+import { firstTask } from "../src/first-task";
 import { localHub, localHubWarnings } from "../src/local";
-import { LOCAL_HUB } from "../src/node/client";
+import { forward, LOCAL_HUB } from "../src/node/client";
 import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { register, sessionProcess } from "../src/node/registry";
@@ -91,6 +92,37 @@ test("no node, no sources: tender task new, a run pass picks it up, reports it i
   expect(h.pulls()).toHaveLength(1);
   expect(await h.round()).toBeGreaterThan(0);
   expect(h.row().state).toBe("done");
+});
+
+test("a run's own events drive the first task's lines on a local hub, a restart shows its state once, and with no local hub nothing prints", async () => {
+  const h = single();
+  h.node.io.event = forward(h.node.io, h.local.node, nodeStore(join(h.ws, NODE_DB)), () => {});
+  await h.cli("new", ["acme/web", "Native work"]);
+  const printer = (hub: typeof h.local | undefined) => {
+    const { io, logs } = fakeIo();
+    return { show: firstTask(io, hub), logs };
+  };
+  const [first, remote] = [printer(h.local), printer(undefined)];
+  const passed = async () => {
+    await h.once();
+    first.show();
+    remote.show();
+  };
+  await passed();
+  const started = ["First task: T-1 Native work", "  ok  claimed", "  ok  session started     tender runner tail T-1", "  ..  PR opened"];
+  expect(first.logs).toEqual(started);
+  const again = printer(h.local);
+  again.show();
+  again.show();
+  expect(again.logs).toEqual(started);
+  h.live.wins = ["acme/web/T-1"];
+  h.writePr();
+  await passed();
+  await passed();
+  expect(first.logs.slice(started.length)).toEqual(["  ok  PR opened", "Setup works. Next: review the PR, or label more issues agent."]);
+  const later = printer(h.local);
+  later.show();
+  expect([later.logs, remote.logs]).toEqual([[], []]);
 });
 
 test("park and unpark through tender task with the local owner token hold the task back and release it", async () => {

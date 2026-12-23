@@ -1,0 +1,70 @@
+import type { Database } from "bun:sqlite";
+import { INTAKE_KIND, PLANNER } from "./protocol";
+import type { Io } from "./types";
+import { clean, once } from "./util";
+
+const STEPS = [
+  { kind: "claim", label: "claimed" },
+  { kind: "start", label: "session started" },
+  { kind: "review", label: "PR opened" },
+];
+
+type TaskRow = { id: number; title: string; state: string; created_at: number };
+type StepEvent = { kind: string; repo: string; ticket: string; at: string; task: number | null };
+type Progress = { id: number; title: string; ticket: string; steps: number; movedAt: number };
+
+/** The task whose progress shows: the furthest one, a stopped one only when there is no other. */
+export function leading(tasks: TaskRow[], events: StepEvent[]): Progress | undefined {
+  const key = (e: StepEvent) => `${e.repo}/${e.ticket}`;
+  const taskOf = new Map(events.flatMap((e) => (e.task === null ? [] : [[key(e), e.task]])));
+  const stopped = new Set(tasks.filter((t) => ["blocked", "failed", "canceled"].includes(t.state)).map((t) => t.id));
+  return tasks
+    .flatMap((t) => {
+      const own = events.filter((e) => taskOf.get(key(e)) === t.id);
+      // The last step reached implies the ones before it: a start is recorded before its claim.
+      const steps = STEPS.findLastIndex((s) => own.some((e) => e.kind === s.kind)) + 1;
+      if (t.state === "done" && steps < STEPS.length) return [];
+      const reached = own.find((e) => e.kind === STEPS[steps - 1]?.kind);
+      return [{ id: t.id, title: t.title, ticket: reached?.ticket ?? "", steps, movedAt: reached ? Date.parse(reached.at) : t.created_at }];
+    })
+    .sort((a, b) => Number(b.steps === STEPS.length) - Number(a.steps === STEPS.length) || Number(stopped.has(a.id)) - Number(stopped.has(b.id)) || b.steps - a.steps || a.movedAt - b.movedAt || a.id - b.id)[0];
+}
+
+/** The lines `t` adds to those already printed for `was`. */
+export function progress(t: Progress, was?: Progress): string[] {
+  const same = was?.id === t.id;
+  const done = STEPS.slice(0, t.steps).map((s) => `  ok  ${s.label}${s.kind === "start" ? `     tender runner tail ${clean(t.ticket)}` : ""}`);
+  const next = STEPS[t.steps];
+  return [
+    ...(same ? done.slice(was.steps) : [`First task: T-${t.id} ${clean(t.title)}`, ...done, ...(next ? [`  ..  ${next.label}`] : [])]),
+    ...(next ? [] : ["Setup works. Next: review the PR, or label more issues agent."]),
+  ];
+}
+
+const KINDS = STEPS.map((s) => `'${s.kind}'`).join(", ");
+const read = (db: Database) =>
+  leading(
+    db.query<TaskRow, [string, string]>("SELECT id, title, state, created_at FROM tasks WHERE kind NOT IN (?, ?)").all(INTAKE_KIND, PLANNER),
+    db.query<StepEvent, []>(`SELECT kind, repo, ticket, at, iif(subject_type = 'run', subject_id, NULL) AS task FROM events WHERE kind IN (${KINDS}) ORDER BY id`).all(),
+  );
+
+const reviewed = (db: Database) => !!db.query("SELECT 1 FROM events WHERE kind = 'review' LIMIT 1").get();
+
+/** Logs what changed since its last call in how far a local hub's first task is, until the store has a `review` event; without a local `hub`, nothing. */
+export function firstTask(io: Io, hub: { db: Database } | undefined) {
+  if (!hub) return () => {};
+  let over: boolean | undefined;
+  let was: Progress | undefined;
+  return () => {
+    try {
+      over ??= reviewed(hub.db);
+      const t = over ? undefined : read(hub.db);
+      if (!t) return;
+      for (const l of progress(t, was)) io.log(l);
+      was = t;
+      over = reviewed(hub.db);
+    } catch (e) {
+      once(io, `first task progress not shown: ${(e as Error).message}`);
+    }
+  };
+}
