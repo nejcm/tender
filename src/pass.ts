@@ -15,7 +15,7 @@ import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, syncQuestion, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, stillWaits, syncQuestion, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -291,6 +291,24 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   put(io, file, String(at));
 }
 
+// The sessions stopped while their question waits whose claims this node still holds.
+const waitingClaims = (cfg: Config, worker: Worker) =>
+  Object.keys(cfg.repos).flatMap((key) => {
+    const dir = repoDir(cfg, key);
+    return worktreeIds(dir).flatMap((id) => (existsSync(waitingFile(dir, id)) && worker.holds(key, id) ? [{ key, id }] : []));
+  });
+
+// `<ID>.waiting` goes first: a crash before the stop leaves a live window, which the next pass stops or keeps; the other order would report the session dead.
+async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, worker: Worker, state: ReturnType<typeof liveStates>) {
+  const mark = waitingFile(dir, t.id);
+  const after = cfg.releaseWaitingAfter;
+  const full = () => waitingClaims(cfg, worker).filter((x) => x.key !== t.repo || x.id !== t.id).length >= cfg.maxConcurrent;
+  if (after === undefined || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return remove(io, mark);
+  put(io, mark, new Date().toISOString());
+  await stopSession(cfg, io, t.repo, t.id, wins);
+  io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
+}
+
 async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, tenderDir: string, parks: ParkPoll, worker: Worker) {
   await step(io, "list in-progress", async () => {
     for (const t of await tr.listInProgress())
@@ -334,6 +352,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
+          remove(io, waitingFile(dir, t.id));
           // The hub moves the ticket to review with the report.
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
@@ -353,7 +372,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           const unit = scopeUnit(cfg, key, t.id);
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
           if (sent) return;
-          return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
+          await step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
+          if (pr || pending || held || handedOff(dir, t.id)) return;
+          return step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked || pending || setAside(dir, t.id)) return;

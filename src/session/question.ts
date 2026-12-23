@@ -68,6 +68,14 @@ export function openQuestion(dir: string, id: string) {
   }
 }
 
+/** Whether the session sits idle on the question it posted at least `ms` ago, still in question.md, with no answer from the hub yet. */
+export async function stillWaits(dir: string, id: string, ms: number, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>) {
+  const q = readQuestionSidecar(join(dir, `${id}.question`));
+  if (q?.askId === undefined || q.answerId !== undefined || Date.now() - q.postedAt < ms) return false;
+  const text = readQuestion(join(dir, id));
+  return !!text && hashOf(text) === q.hash && (await state()) === "idle" && !(await hub(q.askId));
+}
+
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
 export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }, alertLine?: (question: string) => string | undefined) {
   let text: string | undefined;

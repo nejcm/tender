@@ -5,12 +5,12 @@ import { withFile } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { toolNamed } from "../handoff/registry";
 import { checkArgv, findBin, type HandoffContext, type HandoffTool } from "../handoff/tool";
-import { stopSession, windows } from "./launcher";
+import { stopSession, waitingFile, windows } from "./launcher";
 import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { transcript } from "../ui/tail";
 import type { Config, Io } from "../types";
-import { agentBranch, diskRepos, fdPath, passLocked, put, SAFE_ID } from "../util";
+import { agentBranch, diskRepos, fdPath, passLocked, put, remove, SAFE_ID } from "../util";
 
 /** The repo and clone of `<ID>` or `<owner/repo>/<ID>`; throws unless exactly one clone exists. */
 export function ticketClone(cfg: Config, target: string) {
@@ -73,6 +73,7 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: HandoffT
   use.check?.(context(continuePrompt()));
   await park(key, id);
   put(io, join(dir, `${id}.handoff`), `${use.name}\n`);
+  remove(io, waitingFile(dir, id));
   io.event?.("handoff", key, id, { tool: use.name });
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not handed off");
