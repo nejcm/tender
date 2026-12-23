@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
-import { globRe } from "../review/merge";
+import { matchesAny } from "../review/glob";
 import { OBSERVED_MS, overlaps } from "./areas";
 import { STALE_MS } from "./presence";
 import { inSet } from "./tasks";
@@ -8,7 +8,7 @@ import { CLOSED } from "../protocol";
 
 // A developer's session (`s:<node>/<ref>`, whatever task it is on), a worker's current attempt (`w:<attempt>`), or an interactive claim with no reported session (`T-<n>`).
 type Unit = { key: string; task: number | null; holder: number; ref?: string; attempt?: number };
-type Row = { unit: Unit; source: number; paths: string[]; truncated: boolean; globs?: { re: RegExp; glob: string }[] };
+type Row = { unit: Unit; source: number; paths: string[]; truncated: boolean; globs?: string[] };
 type Pair = { a: Unit; b: Unit; shared: Set<string>; truncated: boolean; sources: Map<string, Set<number>> };
 
 /** What a receiving session or worker task (`to`) shares with one counterpart (`other`): another task, or a session with no task; a worker's counterpart is always the session. */
@@ -51,7 +51,7 @@ function rows(db: Database, at: number, repoId: number) {
         source: held ? r.node! : r.agent,
         paths: [],
         truncated: false,
-        globs: (JSON.parse(r.paths) as string[]).map((glob) => ({ glob, re: globRe(glob) })),
+        globs: JSON.parse(r.paths) as string[],
       };
     });
   return { seen, declared };
@@ -83,7 +83,7 @@ function pairs(db: Database, at: number, repoId: number) {
       for (const o of exact.get(p) ?? []) add(r, o, p);
       if (isDir(p)) for (const [o, q] of under.get(p) ?? []) add(r, o, p, q);
       for (const d of ancestors(p)) for (const o of exact.get(d) ?? []) add(r, o, p, d);
-      for (const g of declared) if (g.globs!.some(({ re, glob }) => (isDir(p) ? overlaps(glob, p) : re.test(p.slice(1))))) add(r, g, p);
+      for (const g of declared) if (isDir(p) ? g.globs!.some((glob) => overlaps(glob, p)) : matchesAny(g.globs!, p.slice(1))) add(r, g, p);
     }
   const groups = new Map<string, { to: Unit; other: string; task: number | null; withs: Unit[]; shared: Set<string>; truncated: boolean; sources: Set<number> }>();
   for (const p of out.values())

@@ -119,6 +119,15 @@ test("a possible duplicate is not claimed, and the session is told once which ta
   expect(pull(h.d, "claude", "s")).toEqual(["tender: branch eng-123-foo made T-2 for ENG-123, which may duplicate T-1 (eve); it waits blocked and is not claimed. Ask on that task, or reopen T-2 if it is separate work."]);
 });
 
+test("a session with more changed paths than one claim may name still proposes them all", async () => {
+  const h = setup();
+  for (let i = 0; i < 60; i++) writeFileSync(join(h.project, "src", `${i}${"x".repeat(100)}.ts`), "a\n");
+  await h.run();
+  const t = findTask(h.hubDb, "linear:ENG-123")!;
+  expect(t).toMatchObject({ state: "claimed", claimed_by: 3 });
+  expect(JSON.parse(t.paths!)).toHaveLength(60);
+});
+
 test("the claim is released when the session ends, goes private or its branch leaves the ticket; a fence_stale renew only unbinds", async () => {
   for (const end of ["SessionEnd", "private", "branch"] as const) {
     const h = setup();

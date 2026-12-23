@@ -171,6 +171,7 @@ What a session leaves in `.tender/run/` and the merge decision.
 
 - `src/review/phases.ts`: `.tender/run/phases.json` validation (a malformed `steps` list is dropped from its phase), observed phase timestamps in `<ID>.phase-times.json` and the `phase` event emitted when a timed phase finishes, and mirroring to the hub as a `phases` artifact when the type recorded in `<ID>.type` sets `mirrorPhases` (the hub strips `steps` and its `mirror` makes the sub-tickets).
 - `src/review/findings.ts`: `.tender/run/findings.json` validation and sanitizing, each entry sent to the hub as a `finding` artifact (the hub's `mirror` files it).
+- `src/review/glob.ts`: the glob matcher behind critical and test paths, trust rules and work areas, one pass over the path however many wildcards a glob has.
 - `src/review/hatch.ts`: escape-hatch patterns, the added-line diff parser and the time-limited worker that runs them.
 - `src/review/merge.ts`: `.tender/run/merge.json`, critical paths, trust per path, the merge decision (auto-merge itself is in `src/hub/gate.ts`) and the Ready to merge check.
 

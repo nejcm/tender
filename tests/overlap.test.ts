@@ -19,7 +19,7 @@ import { observe as nodeObserve, reportObserved } from "../src/node/observe";
 import { hook, pull, register, reportPresence, ticketInbox } from "../src/node/registry";
 import { hubLines } from "../src/ui/hub";
 import { spawnRun } from "../tender";
-import { BARE, config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
+import { BARE, config, fakeIo, fast, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
 
@@ -65,6 +65,19 @@ function hubOf() {
   };
   return { db, task, post, send, notices, session, inboxes, node, tokens, later: (ms: number) => (now += ms) };
 }
+
+test("a report is matched quickly against any declared glob, near misses and long runs of slashes included", async () => {
+  const h = hubOf();
+  const [t1, t2] = [h.task("login"), h.task("signup", "bob")];
+  await h.post("w", `/v1/tasks/T-${t1}/claim`, { paths: ["src/*a*a*a*b", "src/**/**/**/**/**/**/**/**/**/**/**/**/b", ...Array.from({ length: 98 }, (_, i) => `src${i}/**`)] });
+  const report = (paths: string[]) => fast(() => h.send("b", [{ repo: "acme/web", session_ref: "claude:s2", task: `T-${t2}`, paths }]));
+  await report([`src/${"a".repeat(500)}`]);
+  await report([`src/${"a/".repeat(24)}a`]);
+  await report(Array.from({ length: 50 }, (_, i) => `x${i}${"/".repeat(1000)}y/`));
+  expect(h.notices()).toEqual([]);
+  await report([`src/${"a".repeat(500)}b`]);
+  expect(h.notices().map((n) => [n.with, n.files, n.dirs])).toContainEqual([`T-${t1}`, "1", ["src/"]]);
+});
 
 test("two laptops changing the same auth file on different tasks each get exactly one notice, only the sessions that overlap", async () => {
   const h = hubOf();

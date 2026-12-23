@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
 import type { Check, Pr } from "../src/forges/forge";
 import { isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prMode } from "../src/review/merge";
-import { config, fakeIo, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, greenCheck } from "./helpers";
+import { config, fakeIo, fast, hubTracker as fakeTracker, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, greenCheck } from "./helpers";
 
 useTempRoot();
 
@@ -177,6 +177,23 @@ test("merge decision: a file list that disagrees with changedFiles holds back; a
   for (const p of [".eslintignore", "jsconfig.json", "deno.jsonc", ".flake8", ".pylintrc", "pyrightconfig.json", ".mypy.ini", "clippy.toml", "crates/x/.cargo/config.toml", "go.work", "vite.config.ts", "vitest.workspace.ts", "karma.conf.js", ".mocharc.yml", "cypress.config.ts", "noxfile.py", ".coveragerc", ".nycrc.json", "codecov.yml", "Justfile", "Taskfile.yaml", ".circleci/config.yml", ".buildkite/pipeline.yml", "azure-pipelines.yml", "Jenkinsfile", ".travis.yml", ".gitattributes", "node_modules/zod/index.js", "web/node_modules/x/package.json"]) expect([p, isCritical(p)]).toEqual([p, true]);
   for (const p of ["src/eslint-rules.ts", ".prettierignore", ".editorconfig", "rustfmt.toml", ".nvmrc", "src/vite.ts", "docs/justfile.md"]) expect([p, isCritical(p)]).toEqual([p, false]);
   expect(isTest("spec/models/user_spec.rb")).toBe(true);
+});
+
+test("merge decision: a large PR is judged quickly, each time it is asked, against the longest lists a repo may set", async () => {
+  const list = (k: string) => Array.from({ length: 100 }, (_, i) => `*${"a".repeat(36)}${k}${i + 100}`.slice(0, 40));
+  const s = { ...smart, criticalPaths: list("c"), testPaths: list("t"), trust: list("r").map((p) => ({ paths: [p], autoMerge: "intelligent" as const })) };
+  const files = Array.from({ length: 400 }, (_, i) => file(`${"a".repeat(250)}${i}`, { deletions: 1 }));
+  const asked = () => Array.from({ length: 10 }, () => mergeDecision(prFacts({ files }), undefined, s).reason);
+  expect(await fast(asked)).toEqual(Array(10).fill("too large (15 lines, 400 files)"));
+});
+
+test("merge decision: one file list asked for two sessions is judged by each session's own lists", () => {
+  const files = [file("src/a.ts", { deletions: 1 })];
+  const reason = (s: object) => mergeDecision(prFacts({ files }), undefined, { ...smart, ...s }).reason;
+  expect(reason({})).toBe("small change");
+  expect(reason({ criticalPaths: ["src/**"] })).toBe("touches critical path src/a.ts");
+  expect(reason({ testPaths: ["src/**"] })).toBe("changes existing test src/a.ts (modified, 1 deletions)");
+  expect(reason({ trust: [{ paths: ["src/**"], autoMerge: "off" }] })).toBe("trust sets src/a.ts to off");
 });
 
 test("merge decision: renames, newline paths and skipped-only checks are held back", () => {

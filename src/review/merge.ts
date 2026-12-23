@@ -1,6 +1,7 @@
 import { AUTO_MERGE } from "../config/config";
 import { forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
+import { matchesAny } from "./glob";
 import { hatchInWorker } from "./hatch";
 import type { AutoMerge, Io, Session } from "../types";
 
@@ -27,7 +28,7 @@ export function parseAssessment(raw: string): Assessment {
   return { confidence: a.confidence, critical: a.critical, reviewed: a.reviewed === true, reviewer: a.reviewer?.trim(), reason: a.reason.trim() };
 }
 
-export const CRITICAL_PATHS = [
+export const CRITICAL_PATHS: readonly string[] = [
   ".github/**", "**/Dockerfile*", "docker-compose*", "**/migrations/**", "**/*.sql",
   "package.json", "bun.lock*", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "pyproject.toml", "requirements*.txt",
   "**/auth/**", "**/*secret*", "**/*.env*", "**/*.pem", "**/*.key", "nono/**", "tender.json", ".tender/**", "**/.agents/**", "**/SKILL.md", "**/infra/**", "**/terraform/**", "**/deploy/**",
@@ -41,24 +42,35 @@ export const CRITICAL_PATHS = [
   "node_modules",
 ];
 
-export const TEST_PATHS = ["**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/__tests__/**", "**/e2e/**", "**/spec/**", "**/test_*.py", "**/*_test.go", "**/*_test.py"];
+export const TEST_PATHS: readonly string[] = ["**/*.test.*", "**/*.spec.*", "**/tests/**", "**/test/**", "**/__tests__/**", "**/e2e/**", "**/spec/**", "**/test_*.py", "**/*_test.go", "**/*_test.py"];
 
 // gitignore-style: a pattern without "/" matches at any depth, a leading "/" anchors, a literal last segment also covers everything under it.
+// It backtracks, so tender itself matches with `matchesAny`; this is the source of the pre-push hook's grep and of `intake/contract.ts`'s copy.
 export const globRe = (glob: string) => {
   const g = glob.replace(/\/+$/, "");
   return new RegExp(`^${g.includes("/") ? "" : "(?:.*/)?"}${g.replace(/^\//, "").replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (m) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[m] ?? `\\${m}`)}${/[*?][^/]*$/.test(g) ? "" : "(?:/.*)?"}$`, "is");
 };
-export const isCritical = (path: string, extra: string[] = []) => [...CRITICAL_PATHS, ...extra].some((g) => globRe(g).test(path));
-export const isTest = (path: string, extra: string[] = []) => [...TEST_PATHS, ...extra].some((g) => globRe(g).test(path));
+export const isCritical = (path: string, extra: readonly string[] = []) => matchesAny(CRITICAL_PATHS, path) || matchesAny(extra, path);
+export const isTest = (path: string, extra: readonly string[] = []) => matchesAny(TEST_PATHS, path) || matchesAny(extra, path);
 
 type Trust = Pick<Session, "autoMerge" | "ceiling" | "trust">;
 const rank = (m: AutoMerge) => AUTO_MERGE.indexOf(m);
 const paths = (f: PrFile) => [f.filename, ...(f.previous ? [f.previous] : [])];
-export const trustRule = (s: Pick<Session, "trust">, path: string) => s.trust.find((t) => t.paths.some((g) => globRe(g).test(path)));
+export const trustRule = (s: Pick<Session, "trust">, path: string) => s.trust.find((t) => matchesAny(t.paths, path));
+
+// A gate round asks the same of one file list several times; a list keeps its answers for the last session that asked, so change neither in place.
+const answers = new WeakMap<PrFile[], { s: object; of: Map<string, unknown> }>();
+function ask<T>(files: PrFile[], s: object, what: string, f: () => T): T {
+  let a = answers.get(files);
+  if (a?.s !== s) answers.set(files, (a = { s, of: new Map() }));
+  if (!a.of.has(what)) a.of.set(what, f());
+  return a.of.get(what) as T;
+}
+const trusted = (s: Trust, files: PrFile[]) => ask(files, s, "trust", () => files.flatMap(paths).map((path) => ({ path, mode: trustRule(s, path)?.autoMerge })));
 
 /** The lowest mode across the PR's files and old paths, capped by the host; without files, the highest any file could get. */
 export function prMode(s: Trust, files?: PrFile[]): AutoMerge {
-  const ranks = (files ?? []).flatMap(paths).map((p) => rank(trustRule(s, p)?.autoMerge ?? s.autoMerge));
+  const ranks = (files ? trusted(s, files) : []).map((p) => rank(p.mode ?? s.autoMerge));
   const r = !files ? Math.max(rank(s.autoMerge), ...s.trust.map((t) => rank(t.autoMerge))) : ranks.length ? Math.min(...ranks) : rank(s.autoMerge);
   return AUTO_MERGE[Math.min(r, rank(s.ceiling))]!;
 }
@@ -77,7 +89,7 @@ export const prField = <T>(v: T | undefined, name: string): T => {
 export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
   const no = (reason: string) => ({ merge: false, reason });
   const mode = prMode(s, pr.files);
-  const offAt = pr.files?.flatMap(paths).find((p) => trustRule(s, p)?.autoMerge === "off");
+  const offAt = pr.files && trusted(s, pr.files).find((p) => p.mode === "off")?.path;
   if (mode === "off") return no(offAt ? `trust sets ${offAt} to off` : "autoMerge is off");
   if (pr.fork) return no("PR is from a fork");
   if (pr.base !== s.baseBranch) return no(`PR targets ${pr.base}, not ${s.baseBranch}`);
@@ -96,12 +108,13 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
     if (pr.files.length !== pr.changedFiles) return no(`file list has ${pr.files.length} of ${pr.changedFiles} files`);
     // Intake scripts run on the base branch with the rule's secrets; their dir covers sibling imports.
     const intakeDirs = s.intake.map((i) => `/${i.run.includes("/") ? i.run.slice(0, i.run.lastIndexOf("/")) : i.run}`);
-    const hit = pr.files.flatMap(paths).find((p) => isCritical(p, [...s.criticalPaths, ...intakeDirs]));
+    const critical = [...s.criticalPaths, ...intakeDirs];
+    const hit = ask(pr.files, s, "critical", () => pr.files!.flatMap(paths).find((p) => isCritical(p, critical)));
     if (hit) return no(`touches critical path ${hit}`);
   }
   if (pr.files && mode !== "all") {
     // A modified file with 0/0 lines is binary (or mode-only), so its deletions are uncountable.
-    const rewritten = pr.files.find((f) => (f.deletions > 0 || ["removed", "renamed"].includes(f.status) || (f.status === "modified" && !f.additions)) && paths(f).some((p) => isTest(p, s.testPaths)));
+    const rewritten = ask(pr.files, s, "rewritten", () => pr.files!.find((f) => (f.deletions > 0 || ["removed", "renamed"].includes(f.status) || (f.status === "modified" && !f.additions)) && paths(f).some((p) => isTest(p, s.testPaths))));
     if (rewritten) return no(`changes existing test ${rewritten.filename} (${rewritten.status}, ${rewritten.deletions} deletions)`);
     if (tier === "large") return no(`too large (${lines} lines, ${pr.changedFiles} files)`);
     if (a?.critical) return no(`agent marked it critical: ${a.reason}`);

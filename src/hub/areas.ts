@@ -1,15 +1,15 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
-import { globRe } from "../review/merge";
+import { matchesAny, trimSlashes } from "../review/glob";
 
-/** Paths a claim declares it will edit: globs as `globRe` reads them; only two exclusive areas can conflict. */
+/** Paths a claim declares it will edit: globs as `matchesAny` reads them; only two exclusive areas can conflict. */
 export type Area = { paths: string[]; mode: "exclusive" | "shared" };
 
-// The segments before the first wildcard, lowercased as globRe matches; a glob without "/" matches at any depth, so it fixes none.
+// The segments before the first wildcard, uppercased so units matchesAny folds together stay equal; a glob without "/" matches at any depth, so it fixes none.
 function fixed(glob: string) {
-  const g = glob.replace(/\/+$/, "");
+  const g = trimSlashes(glob);
   if (!g.includes("/")) return [];
-  const segs = g.replace(/^\//, "").toLowerCase().split("/");
+  const segs = g.replace(/^\//, "").toUpperCase().split("/");
   const wild = segs.findIndex((s) => /[*?]/.test(s));
   return wild < 0 ? segs : segs.slice(0, wild);
 }
@@ -34,11 +34,11 @@ const listed = (paths: string[]) => (paths.length > 10 ? `${paths.slice(0, 10).j
 
 /** Why the gate sends back a PR of the attempt that changes `files`: paths outside the attempt's declared area, or inside another task's active exclusive one. */
 export function trespass(db: Database, at: number, repoId: number, taskId: number, attemptId: number, files: string[]) {
-  const hit = (globs: string[]) => files.filter((f) => globs.some((g) => globRe(g).test(f)));
   const own = db.query<{ paths: string }, [number, number]>("SELECT paths FROM areas WHERE task_id = ? AND holder_type = 'attempt' AND holder_id = ?").get(taskId, attemptId);
-  const inside = own ? hit(JSON.parse(own.paths)) : files;
-  const out = files.filter((f) => !inside.includes(f));
-  const why = [...(out.length ? [`outside its declared area: ${listed(out)}`] : []), ...taken(db, at, repoId, taskId).flatMap((t) => (hit(t.paths).length ? [`inside T-${t.task}'s area: ${listed(hit(t.paths))}`] : []))];
+  const area = own && (JSON.parse(own.paths) as string[]);
+  const out = area ? files.filter((f) => !matchesAny(area, f)) : [];
+  const others = taken(db, at, repoId, taskId).map((t) => ({ task: t.task, files: files.filter((f) => matchesAny(t.paths, f)) }));
+  const why = [...(out.length ? [`outside its declared area: ${listed(out)}`] : []), ...others.filter((t) => t.files.length).map((t) => `inside T-${t.task}'s area: ${listed(t.files)}`)];
   return why.length ? why.join("; ") : undefined;
 }
 

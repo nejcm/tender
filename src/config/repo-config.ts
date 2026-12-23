@@ -7,11 +7,14 @@ import { baseBranch, forgeOf } from "../forges";
 import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { DURATION } from "../intake-protocol";
+import { MAX_AREA_CHARS, MAX_AREA_PATHS } from "../protocol";
 import { GIT, read, TENDER_DIR, write } from "../util";
 
 const MAX_FILE = 64 * 1024;
 export const REPO_CONFIG_KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes", "share"];
 const AREA_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+// A scope has to fit in one claim; the other lists share its limits.
+const GLOB_LIMITS = `at most ${MAX_AREA_PATHS} globs of ${MAX_AREA_CHARS} characters together`;
 const MAX_HATCHES = 20;
 const MAX_HATCH_CHARS = 200;
 
@@ -70,9 +73,10 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   };
   const modes = AUTO_MERGE.map((m) => `"${m}"`).join(" | ");
   check(c.autoMerge === undefined || AUTO_MERGE.includes(c.autoMerge), `autoMerge: ${modes}`);
-  for (const k of ["criticalPaths", "testPaths"] as const) check(Array.isArray(c[k]) && c[k].every(validGlob), `${k}: list of non-empty glob strings (${GLOB_RULES})`);
-  check(Array.isArray(c.trust) && c.trust.every((t) => obj(t) && Object.keys(t).every((k) => ["paths", "autoMerge"].includes(k)) && Array.isArray(t.paths) && t.paths.length > 0 && t.paths.every(validGlob) && AUTO_MERGE.includes(t.autoMerge)), `trust: list of { paths: [glob, …], autoMerge: ${modes} } (${GLOB_RULES})`);
-  check(c.areas === undefined || (obj(c.areas) && Object.entries(c.areas).every(([k, v]) => AREA_NAME.test(k) && Array.isArray(v) && v.length > 0 && v.every(validGlob))), `scopes: mapping of area names ([a-z0-9-], ≤ 32 chars) to non-empty lists of globs (${GLOB_RULES})`);
+  const globs = (v: unknown): v is string[] => Array.isArray(v) && v.length <= MAX_AREA_PATHS && v.every(validGlob) && v.join("").length <= MAX_AREA_CHARS;
+  for (const k of ["criticalPaths", "testPaths"] as const) check(globs(c[k]), `${k}: list of non-empty glob strings (${GLOB_RULES}), ${GLOB_LIMITS}`);
+  check(Array.isArray(c.trust) && c.trust.every((t) => obj(t) && Object.keys(t).every((k) => ["paths", "autoMerge"].includes(k)) && Array.isArray(t.paths) && t.paths.length > 0 && AUTO_MERGE.includes(t.autoMerge)) && globs(c.trust.flatMap((t) => t.paths)), `trust: list of { paths: [glob, …], autoMerge: ${modes} } (${GLOB_RULES}), ${GLOB_LIMITS} over all rules`);
+  check(c.areas === undefined || (obj(c.areas) && Object.entries(c.areas).every(([k, v]) => AREA_NAME.test(k) && globs(v) && v.length > 0)), `scopes: mapping of area names ([a-z0-9-], ≤ 32 chars) to non-empty lists of globs (${GLOB_RULES}), ${GLOB_LIMITS} in each`);
   check(c.share === undefined || SHARES.includes(c.share), `share: ${SHARES.join(" | ")}`);
   const regex = (p: unknown) => {
     try {

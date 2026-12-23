@@ -94,6 +94,13 @@ export const refusal = (f: () => unknown) => {
   }
   return "accepted";
 };
+/** What `f` answers, failing if it took a second: work that should take milliseconds. */
+export const fast = async <T>(f: () => T | Promise<T>) => {
+  const t = performance.now();
+  const r = await f();
+  expect(performance.now() - t).toBeLessThan(1000);
+  return r;
+};
 export const plan = (db: Database, sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => r.detail).join("\n");
 export const greenCheck = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 export const FAKE_TOKEN = `ghp_${"A1b2".repeat(9)}`;
@@ -812,6 +819,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
     : a[0] === "sh" ? { out: gh.log }
+    : a[1] === "api" && a.some((x) => x.includes("/files?")) ? { out: JSON.stringify({ filename: "src/a.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }) }
     : a[1] === "api" ? { out: "[]" } : undefined);
   const events: string[] = [];
   const rounds: unknown[] = [];

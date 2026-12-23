@@ -118,8 +118,9 @@ export const validHost = (h: unknown) => {
 };
 export const AUTO_MERGE = ["off", "shadow", "intelligent", "all"] as const;
 export const SHARES: readonly Share[] = ["ticket-branch", "explicit"];
-export const validGlob = (v: unknown): v is string => typeof v === "string" && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
-export const GLOB_RULES = 'no surrounding spaces, "!", "{}", "\\", "." or ".." segments, or "//"';
+export const MAX_GLOB_CHARS = 256;
+export const validGlob = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_GLOB_CHARS && v.trim() === v && /[^/]/.test(v) && !/^!|[{}\\]|\/\/|(^|\/)\.\.?(\/|$)/.test(v);
+export const GLOB_RULES = `no surrounding spaces, "!", "{}", "\\", "." or ".." segments, or "//"; at most ${MAX_GLOB_CHARS} characters`;
 
 const expand = (p: string, base: string) => resolve(base, p.replace(/^~(?=$|\/)/, homedir()));
 // Missing segments resolve as written; any other error (EACCES, ENOTDIR) throws.

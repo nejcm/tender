@@ -404,7 +404,7 @@ test("config: values the name regexes would coerce from a non-string are rejecte
 
 test("config: host criticalPaths from defaults or per repo, validated", () => {
   expect(web(config({ defaults: { sandbox: "nono", criticalPaths: ["x/**"] } })).criticalPaths).toEqual(["x/**"]);
-  for (const v of ["x", [""], null, ["./x/**"], ["{a,b}"]]) expect(() => config({ repos: [{ name: "acme/web", criticalPaths: v }] })).toThrow("repos[0] (acme/web).criticalPaths: array of non-empty glob strings");
+  for (const v of ["x", [""], null, ["./x/**"], ["{a,b}"], ["a".repeat(257)]]) expect(() => config({ repos: [{ name: "acme/web", criticalPaths: v }] })).toThrow("repos[0] (acme/web).criticalPaths: array of non-empty glob strings");
 });
 
 test("config: host skills allowlist defaults to [], from defaults or per repo, validated; refused in repo config", () => {
