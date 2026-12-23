@@ -10,14 +10,13 @@ import { exited, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
 import { asks, call, feed, joinHub, OWNER_TOKEN_REFUSAL, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
 import { sessionCommand } from "../src/node/session";
-import { worker } from "../src/node/worker";
 import { hubStatus, inbox, team } from "../src/ui/hub";
 import { REQUEST_TOO_LARGE } from "../src/protocol";
 import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../tender";
-import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore } from "./helpers";
+import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore, nodeWorker } from "./helpers";
 
 useTempRoot();
 
@@ -899,7 +898,7 @@ test("interactive and session commands retry 429/503 while joinHub, why, status 
   const ndb = nodeStore(join(root, "worker-retry.db"));
   const wkLogs: string[] = [];
   try {
-    const wkr = worker({ ...config({}), node }, { run: async () => ({ code: 0, out: "", err: "" }), dry: false, log: (m) => wkLogs.push(m), home: root, fetch: wk.io.fetch }, ndb);
+    const wkr = nodeWorker({ ...config({}), node }, { run: async () => ({ code: 0, out: "", err: "" }), dry: false, log: (m) => wkLogs.push(m), home: root, fetch: wk.io.fetch }, ndb);
     expect(await wkr.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
     expect(wk.count()).toBe(1);
     expect(wkLogs.join("\n")).toContain("retry in 2s");

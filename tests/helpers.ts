@@ -98,14 +98,25 @@ export const plan = (db: Database, sql: string) => db.query<{ detail: string }, 
 export const greenCheck = { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" };
 export const FAKE_TOKEN = `ghp_${"A1b2".repeat(9)}`;
 
-// Node stores the hub fakes open, closed after each test so their fds never pile up until a GC.
+// Stores the tests and hub fakes open, closed after each test so their fds never pile up until a GC, and the workers on them.
 const closers: (() => void)[] = [];
+/** Runs what `useTempRoot` runs after each test: closes its workers, then its stores. */
+export const closeStores = () => {
+  for (const close of closers.splice(0)) close();
+};
 
 /** A node store at `file`, closed after the test. */
 export const nodeStore = (file: string) => {
   const d = openNodeDb(file);
   closers.push(() => d.close());
   return d;
+};
+
+/** A worker whose timers are cleared after the test, before its store closes. */
+export const nodeWorker = (...args: Parameters<typeof worker>) => {
+  const w = worker(...args);
+  closers.unshift(() => w.close());
+  return w;
 };
 
 export function useTempRoot() {
@@ -124,7 +135,7 @@ export function useTempRoot() {
     baseSha = "a".repeat(40);
   });
   afterEach(() => {
-    for (const close of closers.splice(0)) close();
+    closeStores();
     rmSync(root, { recursive: true, force: true });
     process.env.PATH = PATH;
   });
@@ -608,7 +619,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     const dir = mkdtempSync(join(tmpdir(), "node-"));
     const ndb = nodeStore(join(dir, "node.db"));
     closers.push(() => rmSync(dir, { recursive: true, force: true }));
-    n = { w: worker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
+    n = { w: nodeWorker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
     workers.set(cfg.workspaceRoot, n);
     return n;
   };

@@ -778,6 +778,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         ticking = false;
       }
     },
+    /** Clears every stop timer, before the caller closes the store they read. */
+    close: () => {
+      for (const t of stops.values()) clearTimeout(t);
+      stops.clear();
+      for (const run of intakes.values()) clearTimeout(run.timer);
+      // Forgotten, so a lease answer still on its way arms no new timer.
+      intakes.clear();
+    },
   };
 }
 

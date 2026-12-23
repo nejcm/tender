@@ -7,11 +7,10 @@ import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/a
 import { type Route, trackerWrite } from "../src/hub/outbox";
 import { cancel, claim, park, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
-import { worker } from "../src/node/worker";
 import { hubTicket, tenderTracker } from "../src/node/tender";
 import type { Tracker } from "../src/types";
 import { Kept } from "../src/util";
-import { claimFor, config, fakeIo, root, useTempRoot, nodeStore } from "./helpers";
+import { claimFor, config, fakeIo, root, useTempRoot, nodeStore, nodeWorker } from "./helpers";
 
 useTempRoot();
 
@@ -33,7 +32,7 @@ const setup = (route?: Route) => {
     if (r.method === "GET") gets.push(new URL(r.url).pathname);
     return api.fetch(r);
   }) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, io, nodeStore(join(ws, NODE_DB)));
+  const w = nodeWorker({ ...cfg, node: cfg.node! }, io, nodeStore(join(ws, NODE_DB)));
   const task = (title: string, over: object = {}) => propose(db, T0, 1, { repo: "acme/web", title, ...over }).task.id;
   const tracker = () => tenderTracker(w, ["acme/web"], io);
   const ticketOf = async (id: number) => hubTicket((await w.get(`/v1/tasks/T-${id}`)).task);
