@@ -39,7 +39,7 @@ export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-h
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
 export const ticketRef = (db: Database, taskId: number) =>
-  db.query<{ system: string; external_id: string; url: string | null }, [number]>("SELECT system, external_id, url FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+  db.query<{ system: string; external_id: string; url: string | null; completed: number | null }, [number]>("SELECT system, external_id, url, completed FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
 
 /** The task's ticket ref and where `route` sends it: the one ticket the gate reads and parks the task on. */
 export const routed = (db: Database, route: Route, taskId: number) => {

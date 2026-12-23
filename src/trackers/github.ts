@@ -32,6 +32,9 @@ const typed = (labels: string[], type?: string) => {
   return label && !hasLabel(labels, label) ? [...labels, label] : labels;
 };
 
+// `gh --json` answers in capitals, REST in small letters.
+const endOf = (state: string, reason?: string | null) => (state.toLowerCase() !== "closed" ? undefined : ["not_planned", "duplicate"].includes(reason?.toLowerCase() ?? "") ? "canceled" : "done");
+
 export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<string, string> = {}): FullTracker & Pick<PrFeed, "pr"> {
   let login: Promise<string> | undefined;
   const viewer = () =>
@@ -50,7 +53,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     const labels = typed(i.labels ?? [], i.type);
     const t = { id: `gh-${i.number}`, ref: String(i.number), externalId: `${repo}#${i.number}`, title: i.title ?? "", body: i.body ?? "", url: i.html_url ?? "", labels, repo, priority: labelPriority(labels), otherAssignee: await otherAssignee(i.assignees ?? []), authorId: i.user_id == null ? undefined : String(i.user_id) };
     const ready = i.state === "open" && hasLabel(labels, l.readyLabel) && !hasLabel(labels, l.needsHumanLabel) && !t.otherAssignee;
-    return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open" };
+    return { ...t, state: i.state !== "open" ? "closed" : ready ? "ready" : "open", completed: endOf(i.state, i.state_reason) === "done" };
   };
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
@@ -94,12 +97,11 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         if (a.code !== 0 && /\(HTTP 404\)\s*$/m.test(a.err)) throw new Kept(`gh api: ${a.err.trim()}`, `${repo}/${id}: gh api: ${a.err.trim()}`);
         if (a.code !== 0) throw new Error(`gh api: ${a.err.trim() || `exit ${a.code}`}`);
         const i = JSON.parse(a.out);
-        if (i.state === "closed") return ["not_planned", "duplicate"].includes(i.state_reason) ? "canceled" : "done";
-        return;
+        return endOf(i.state, i.state_reason);
       }
       if (r.code !== 0) throw new Error(`gh issue view: ${r.err.trim() || `exit ${r.code}`}`);
       const i = JSON.parse(r.out);
-      if (i.state === "CLOSED") return ["NOT_PLANNED", "DUPLICATE"].includes(i.stateReason) ? "canceled" : "done";
+      return endOf(i.state, i.stateReason);
     },
     async claim(t, by) {
       await edit(t, l.inProgressLabel, "--add-assignee", "@me");

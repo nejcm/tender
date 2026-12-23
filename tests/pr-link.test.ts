@@ -963,7 +963,7 @@ test("with no GitHub source, the forge's github.prs feed polls and takes signed 
   expect([w.adapter, w.system, w.forge]).toEqual(["github.prs", "github", true]);
   const db = memoryDb();
   const cursor = () => db.query<{ cursor: string }, []>("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'github.prs'").get()?.cursor;
-  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id} end`;
+  const listing = (q: string) => `gh api --paginate repos/acme/web/issues?${q}&sort=updated&direction=asc&per_page=100 --jq .[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else {number, title, body, html_url, state, state_reason, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id} end`;
   const read = (n: number) => `gh api repos/acme/web/pulls/${n} --jq {number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}`;
   const reads = () => f.cmds.splice(0).filter((c) => c.startsWith("gh api"));
   // A failed first listing is logged and leaves no place, so the next poll lists the PR already open.

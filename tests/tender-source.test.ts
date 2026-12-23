@@ -119,6 +119,17 @@ test("closed, parked and view read the hub task; comments are only logged and no
   expect(await tr.comments(t, 0)).toEqual([]);
 });
 
+test("closed answers completed for a canceled or failed task whose own ticket was completed, and only then", async () => {
+  const h = setup();
+  const id = h.task("ticketed", { refs: [{ system: "github", externalId: "acme/web#5", kind: "ticket" }] });
+  const at = (state: string, completed: number | null) => {
+    h.db.run("UPDATE tasks SET state = ? WHERE id = ?", [state, id]);
+    h.db.run("UPDATE external_refs SET completed = ?", [completed]);
+    return h.tracker().closed(`T-${id}`, "acme/web");
+  };
+  expect([await at("canceled", 1), await at("failed", 1), await at("done", 1), await at("canceled", 0), await at("canceled", null), await at("working", 1)]).toEqual(["completed", "completed", "done", "canceled", "canceled", undefined]);
+});
+
 test("park calls go, then pauses the leased task through the holder's tracker route; a merge in flight refuses it with a kept error", async () => {
   const h = setup();
   h.task("one");

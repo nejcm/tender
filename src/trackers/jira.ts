@@ -97,13 +97,14 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     if (nonEmpty(f.assignee?.accountId) && f.assignee.accountId !== (await viewer())) t.otherAssignee = String(f.assignee.displayName || f.assignee.accountId);
     return t;
   };
+  const endOf = (i: any) => (!isDone(i) ? undefined : l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled");
   // The hub routes a ticket only by its own repo: label or line, matched to an allowlisted repo.
   const seen = async (i: any): Promise<Seen> => {
     const t = await ticket(i);
     t.repo = repos.find((r) => same(r, t.repo ?? ""));
     const mine = nonEmpty(i.fields?.assignee?.accountId) && !t.otherAssignee;
     const ready = same(i.fields?.status?.name, l.todo) && (hasLabel(t.labels, l.readyLabel) || mine) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
-    return { ...t, externalId: i.key, state: isDone(i) ? "closed" : ready ? "ready" : "open" };
+    return { ...t, externalId: i.key, state: isDone(i) ? "closed" : ready ? "ready" : "open", completed: endOf(i) === "done" };
   };
   const comment = async (t: Ticket, body: string) => void (await api("POST", `${issue(t.ref)}/comment`, { body: `tender: ${body}` }));
   // Callers treat the list as complete, so past 20 pages it throws rather than return part of it.
@@ -148,8 +149,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     // Jira answers 404 for a deleted issue and for one out of reach alike, so neither counts as deleted.
     async closed(id) {
       const i = await api("GET", `${issue(id)}?fields=status`).catch((e) => Promise.reject(/^jira 404:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e));
-      if (!isDone(i)) return;
-      return l.done.some((d) => same(i.fields.status.name, d)) ? "done" : "canceled";
+      return endOf(i);
     },
     async claim(t, by) {
       await api("PUT", `${issue(t.ref)}/assignee`, { accountId: await viewer() });

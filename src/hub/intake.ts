@@ -54,6 +54,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       if (task) {
         if (follow(db, at, actor, task.id, to)) changed++;
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
+        db.run("UPDATE external_refs SET completed = ?1 WHERE system = ?2 AND external_id = ?3 AND completed IS NOT ?1", [t.state === "closed" && t.completed === true ? 1 : 0, w.system, t.externalId]);
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === t.externalId) {
           // A park sent since the read began is newer than this snapshot's labels.

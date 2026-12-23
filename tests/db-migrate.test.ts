@@ -23,7 +23,7 @@ test("the tender store has one migration for each version since its floor", () =
   expect(SCHEMA.migrations!.length).toBe(SCHEMA.version - SCHEMA.floor!);
 });
 
-test.each([20, 21, 22])("a store upgraded from schema %d has the schema of a new one", (from) => {
+test.each([20, 21, 22, 23])("a store upgraded from schema %d has the schema of a new one", (from) => {
   const db = storeV20();
   migrate(db, { ...SCHEMA, version: from, migrations: SCHEMA.migrations!.slice(0, from - SCHEMA.floor!) });
   expect(version(db)).toBe(from);
@@ -41,6 +41,7 @@ test("an upgrade keeps every row of every table and leaves the new columns null"
     ...before,
     identities: before.identities!.map((r) => ({ ...r, accept: null })),
     tasks: before.tasks!.map((r) => ({ ...r, author_tracker: null, author_id: null })),
+    external_refs: before.external_refs!.map((r) => ({ ...r, completed: null })),
   });
 });
 

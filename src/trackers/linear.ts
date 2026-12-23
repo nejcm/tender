@@ -139,7 +139,7 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       t.repo = projectRepo(c, l.team, i.project, io.log);
     }
     t.repo = repos.find((r) => r.toLowerCase() === t.repo?.toLowerCase());
-    return { ...t, externalId: i.identifier, state: !isOpen(i) ? "closed" : ready ? "ready" : "open" };
+    return { ...t, externalId: i.identifier, state: !isOpen(i) ? "closed" : ready ? "ready" : "open", completed: !isOpen(i) && l.done.includes(i.state?.name) && !["canceled", "duplicate"].includes(i.state?.type) };
   };
   const note = (identifier: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.email ?? undefined, authorId: c.user?.id ?? undefined, externalId: identifier });
   const pages = async (query: string, f: object) => {
