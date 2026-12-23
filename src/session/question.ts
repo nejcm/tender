@@ -73,7 +73,7 @@ export async function stillWaits(dir: string, id: string, ms: number, state: () 
   const q = readQuestionSidecar(join(dir, `${id}.question`));
   if (q?.askId === undefined || q.answerId !== undefined || Date.now() - q.postedAt < ms) return false;
   const text = readQuestion(join(dir, id));
-  return !!text && hashOf(text) === q.hash && (await state()) === "idle" && !(await hub(q.askId));
+  return !!text && hashOf(text) === q.hash && !(await hub(q.askId)) && (await state()) === "idle";
 }
 
 /** Puts the answer to a stopped session's question, once the hub has one, behind the question in answer.md, records it and removes question.md; false while there is none. answer.md goes first: once answerId is recorded the hub is not asked again. */

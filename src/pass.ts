@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
 import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
@@ -300,11 +300,10 @@ const waitingClaims = (cfg: Config, worker: Worker) =>
 
 // `<ID>.waiting` goes first: a crash before the stop leaves a live window, which the next pass stops or keeps; the other order would report the session dead.
 async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, worker: Worker, state: ReturnType<typeof liveStates>) {
-  const mark = waitingFile(dir, t.id);
   const after = cfg.releaseWaitingAfter;
   const full = () => waitingClaims(cfg, worker).filter((x) => x.key !== t.repo || x.id !== t.id).length >= cfg.maxConcurrent;
-  if (after === undefined || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return remove(io, mark);
-  put(io, mark, new Date().toISOString());
+  if (after === undefined || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return;
+  put(io, waitingFile(dir, t.id), new Date().toISOString());
   await stopSession(cfg, io, t.repo, t.id, wins);
   io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
 }
@@ -373,7 +372,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
-          remove(io, waitingFile(dir, t.id));
           // The hub moves the ticket to review with the report.
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
@@ -473,6 +471,8 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   if (!wins.listed) return io.log("tmux windows unknown, so this pass is skipped");
   await step(io, "sweep scopes", () => sweepScopes(cfg, io));
   const live = () => Object.values(cfg.repos).flatMap((r) => worktreeIds(repoDir(cfg, r.key)).flatMap((t) => (wins.has(winName(r.key, t)) ? [{ win: winName(r.key, t), wid: wins.get(winName(r.key, t))!, wt: join(repoDir(cfg, r.key), t) }] : [])));
+  // A crash can leave `<ID>.waiting` beside a live window, where it would hide the end of that session; `releaseSlot` writes it again while the question waits.
+  for (const { wt } of live()) remove(io, waitingFile(dirname(wt), basename(wt)));
   for (const a of Object.values(AGENTS)) for (const source of Object.values(a.auth)) await source.passRefresh?.(io, live, () => windows(cfg, io));
 
   const parks = parkPoll();

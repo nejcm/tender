@@ -3456,6 +3456,37 @@ test("waiting: a crash after the relaunch leaves the new session running and onl
   restarted(r);
 });
 
+test.each(["a message is delivered", "its agent fails", "the hub is down"])("waiting: a crash after the relaunch leaves a marker that goes even when %s, so the session's end is reported and nothing starts again", async (what) => {
+  const r = await stoppedRig({ repo: { feedbackAuthors: ["op"] } });
+  await r.pass();
+  writeFileSync(waitMark(), "");
+  if (what === "a message is delivered") {
+    const { run } = r.io;
+    r.io.run = async (argv, ...rest) => (argv[1] === "list-panes" ? { code: 0, out: `%5 0 ${join(root, "acme/web/gh-1.sh")}\n`, err: "" } : run(argv, ...rest));
+    writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seq: 0 }));
+    r.tr.comments = async () => [{ id: "c-9", body: "also add a test", createdAt: new Date(Date.now() + 1000).toISOString(), author: "op" }];
+  }
+  if (what === "its agent fails") {
+    writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
+    claudeFile(join(root, "acme/web/gh-1"), "s.jsonl", JSON.stringify({ ...E.live.claudeModel, timestamp: new Date(Date.now() + 1000).toISOString() }));
+  }
+  if (what === "the hub is down") r.wire.cut = () => Promise.reject(new Error("connection refused"));
+  await r.pass();
+  r.wire.cut = undefined;
+  if (what === "a message is delivered") expect(readFileSync(r.run("gh-1", "message.md"), "utf8")).toContain("also add a test");
+  if (what === "its agent fails") expect(r.logs.some((l) => l.includes("stop gh-1: claude model"))).toBe(true);
+  r.die();
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-1.ended")]).toEqual([["acme/web/gh-1"], false, true]);
+});
+
+test("waiting: an answered session handed off by a call that crashed before it removed the marker is not restarted", async () => {
+  const r = await stoppedRig();
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting")]).toEqual([[], true]);
+});
+
 test("waiting: an answer that lands while the window is being stopped restarts the session next pass", async () => {
   const r = waitingRig();
   await r.pass();

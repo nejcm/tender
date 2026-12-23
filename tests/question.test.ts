@@ -1,4 +1,5 @@
 import { expect, test, setSystemTime } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INBOX_WAITER } from "../src/agents/claude";
@@ -10,7 +11,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { ticketInbox } from "../src/node/registry";
 import { RESUME } from "../src/pass";
-import { agentPane, answerFrame, EARLY_PR_POINTER, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER, takeAnswer } from "../src/session/question";
+import { agentPane, answerFrame, EARLY_PR_POINTER, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER, stillWaits, takeAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
 import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
@@ -1406,4 +1407,15 @@ test("question: one rewritten just before the stop stays for a new round, and th
   expect(await takeAnswer(io, dir, "gh-1", async () => c("a-1", "2026-01-01T10:00:00Z", "nejc"))).toBe(true);
   expect(readFileSync(join(dir, "gh-1/.tender/run/answer.md"), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\ngo with B\n</answer>\n');
   expect(existsSync(join(dir, "gh-1/.tender/run/question.md"))).toBe(true);
+});
+
+test("a session that starts to work while the hub is asked for its answer no longer waits", async () => {
+  worktree("gh-1");
+  ask("Which DB?");
+  writeFileSync(sidecar(), JSON.stringify({ hash: createHash("sha256").update("Which DB?").digest("hex"), postedAt: 1, askId: 1 }));
+  const waits = (then: State) => {
+    let state: State = "idle";
+    return stillWaits(join(root, "acme/web"), "gh-1", 0, async () => state, async () => void (state = then));
+  };
+  expect([await waits("idle"), await waits("working")]).toEqual([true, false]);
 });
