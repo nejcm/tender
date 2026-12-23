@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, realpathSync, statfsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { repoDir } from "./config/config";
 import { HUB_BUSY_MS, hubFile, NODE_DB } from "./db";
@@ -78,7 +78,7 @@ export function storeDisk(cfg: Config, say: Say, statfs: (path: string) => { blo
 
 const DU_SECS = 30;
 
-/** Prints one line on the session clones with no running session: count, size, the oldest, and free disk. Never fails. */
+/** Prints one line on the session clones with no running session: count, size with their `<ID>.*` files and folders, the oldest, and free disk. Never fails. */
 export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()) {
   try {
     const clones = diskRepos(cfg).flatMap((key) => {
@@ -92,7 +92,8 @@ export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()
     if (!kept.length) return;
     const aged = kept.map(({ id, dir, wt }) => ({ wt, at: mtime(join(dir, `${id}.sh`)) ?? mtime(wt) ?? now }));
     const oldest = aged.reduce((a, b) => (b.at < a.at ? b : a));
-    const du = await io.run(["du", "-skcx", "--", ...kept.map((c) => c.wt)], undefined, DU_SECS);
+    const paths = kept.flatMap(({ id, dir, wt }) => [wt, ...readdirSync(dir).filter((f) => f.startsWith(`${id}.`)).map((f) => join(dir, f))]);
+    const du = await io.run(["du", "-skcx", "--", ...paths], undefined, DU_SECS);
     const total = /^(\d+)\t/.exec(du.out.trimEnd().split("\n").at(-1)!)?.[1];
     const measured = du.code === 0 && total ? size(Number(total) * 1024) : `size unknown (${clean(du.err.trim().split("\n").at(-1)!) || "du printed no total"})`;
     const { bavail, bsize } = statfsSync(cfg.workspaceRoot);
