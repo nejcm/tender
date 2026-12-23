@@ -313,7 +313,7 @@ export function chips(rs: Row[], P: Palette, compact: boolean, nonZeroOnly = fal
 
 function shortNote(note: string): string {
   const m = /^maxInReview reached[^:]*:\s*(.+)$/.exec(note);
-  if (!m) return clean(note, 30);
+  if (!m) return clean(note.split(" (")[0]!, 30);
   const ratio = /\d+\/\d+/.exec(m[1]!)?.[0];
   return ratio ? `review cap ${ratio}` : "review cap";
 }

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
@@ -134,6 +134,24 @@ test("doctor: each existing base clone ls-remotes its origin with tender's git a
   code = 128;
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
   expect(lines).toContain("acme/web: git ls-remote origin failed: fatal: repository 'https://github.com/acme/web.git/' not found");
+});
+
+test("doctor: prints the start window and whether it is open now; nothing with none set", async () => {
+  const printed = async (runner: object) => {
+    const lines: string[] = [];
+    await doctor(config({ defaults: { sandbox: "none" }, runner }), fakeIo().io, TENDER_DIR, (m) => lines.push(m), "linux");
+    return lines.filter((l) => l.startsWith("start window"));
+  };
+  const nights = { startWindow: { hours: "22:00-07:00", days: ["wed", "thu"], timezone: "Europe/Ljubljana" } };
+  try {
+    setSystemTime(Date.UTC(2026, 11, 23, 12));
+    expect(await printed(nights)).toEqual(["start window 22:00-07:00 wed, thu (Europe/Ljubljana): closed now, new sessions start at 22:00 (Europe/Ljubljana)"]);
+    setSystemTime(Date.UTC(2026, 11, 23, 21));
+    expect(await printed(nights)).toEqual(["start window 22:00-07:00 wed, thu (Europe/Ljubljana): open now"]);
+    expect(await printed({})).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 const scratch = () => readdirSync(root).filter((n) => n.startsWith(".doctor"));

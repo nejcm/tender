@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Pr } from "../src/forges/forge";
 import { prReady } from "../src/review/merge";
-import { reviewLimit } from "../src/ui/status";
+import { reviewLimit, startLimits } from "../src/ui/status";
 import { github } from "../src/trackers/github";
+import { IN_REVIEW_FILE } from "../src/pass";
 import { linear } from "../src/trackers/linear";
 import type { Ticket } from "../src/types";
 import { readyHead } from "../src/hub/outbox";
@@ -180,4 +183,20 @@ test("ready to merge: the move is fenced to the judged attempt, and a hold that 
   h.f.tr.parked = async (t) => (++calls === 2 && h.db.run("UPDATE tasks SET paused = 1"), parked0(t));
   await h.round();
   expect([calls, h.db.query("SELECT op FROM outbox WHERE op = 'to_ready'").all(), h.f.calls]).toEqual([2, [], []]);
+});
+
+test("startLimits: the closed start window's next open, then a reached maxInReview; nothing while neither holds", () => {
+  const c = config({ runner: { maxInReview: 1, startWindow: { hours: "22:00-07:00", timezone: "Europe/Ljubljana" } } });
+  const opens = "new sessions start at 22:00 (Europe/Ljubljana)";
+  try {
+    setSystemTime(Date.UTC(2026, 11, 23, 12));
+    expect([startLimits(c), startLimits(config())]).toEqual([[opens], []]);
+    writeFileSync(join(c.workspaceRoot, IN_REVIEW_FILE), JSON.stringify({ "acme/web": 1 }));
+    const reached = "maxInReview reached, no new starts: 1/1 on this host";
+    expect(startLimits(c)).toEqual([opens, reached]);
+    setSystemTime(Date.UTC(2026, 11, 23, 21));
+    expect(startLimits(c)).toEqual([reached]);
+  } finally {
+    setSystemTime();
+  }
 });

@@ -9,7 +9,7 @@ import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScree
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, type Warnings, warningInfo } from "./intake";
 import { forgeOf } from "../forges";
 import type { AuthState } from "../protocol";
-import { agentLogins, type Row, reviewLimit, snapshot } from "./status";
+import { agentLogins, type Row, snapshot, startLimits } from "./status";
 import { follower } from "./tail";
 import { agentBranch, clean } from "../util";
 import { hasPhases, treeLive } from "./tree";
@@ -639,7 +639,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       const next = await snapshot(cfg, io);
       ({ rs, view } = refreshed(view, rs, next));
       at = new Date().toTimeString().slice(0, 8);
-      note = reviewLimit(cfg);
+      note = startLimits(cfg).join("; ");
       info = await intakeInfo(cfg, io);
       warnings = warningInfo(cfg);
       if (node) hub = await hubStatus(io, node, inProc);

@@ -1,5 +1,6 @@
 import type { AgentName } from "./agents";
 import type { SourceBase } from "./trackers/adapter";
+import type { StartWindow } from "./start-window";
 
 export interface AgentConfig {
   name: AgentName;
@@ -184,6 +185,8 @@ export interface Config {
   notifyOn?: EventKind[];
   /** Whether a question's alert shows its first line. */
   notifyQuestion?: true;
+  /** The hours in which new tickets' sessions start; unset, any. */
+  startWindow?: StartWindow;
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
   /** The host's MCP servers, which a repo's `mcp` picks by name. */

@@ -97,6 +97,20 @@ test("config: runner.notifyQuestion is off unless true", () => {
   expect(() => config({ runner: { notifyQuestion: "yes" } })).toThrow("runner.notifyQuestion: true or false");
 });
 
+test("config: runner.startWindow defaults to every day in the host's zone; a bad part is refused by name", () => {
+  expect(config().startWindow).toBeUndefined();
+  const hours = "22:00-07:30";
+  const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  const window = (startWindow: unknown) => () => config({ runner: { startWindow } }).startWindow;
+  expect(window({ hours })()).toEqual({ opens: "22:00", closes: "07:30", days, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  expect(window({ hours, days: ["fri"], timezone: "Europe/Ljubljana" })()).toEqual({ opens: "22:00", closes: "07:30", days: ["fri"], timezone: "Europe/Ljubljana" });
+  for (const bad of [undefined, null, 22, [hours], "", "22-07", "22:00", "9:00-17:00", "24:00-07:00", "22:00-07:60", "22:00-24:00", "09:00-09:00"]) expect(window({ hours: bad })).toThrow("runner.startWindow.hours: ");
+  for (const bad of [null, "mon", [], ["Mon"], ["mon", 1]]) expect(window({ hours, days: bad })).toThrow("runner.startWindow.days: ");
+  for (const bad of [null, 1, "", ["UTC"], "Mars/Phobos"]) expect(window({ hours, timezone: bad })).toThrow("runner.startWindow.timezone: ");
+  expect(window("22:00-07:00")).toThrow("runner.startWindow: object with hours, days, timezone");
+  expect(window({ hours, tz: "UTC" })).toThrow("runner.startWindow.tz: not a runner.startWindow key");
+});
+
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
   const err = (over: object) => {
     try {

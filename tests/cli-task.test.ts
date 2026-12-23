@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { memoryDb, tx } from "../src/db";
@@ -667,6 +667,20 @@ test("hostWhy names a repo this host does not serve, its sessions against maxCon
   ]);
   expect(hostWhy(cfg, wins([], false), "acme/web")[0]!.text).toContain("could not be listed");
   expect(hostWhy(cfg, Object.assign(wins([], false), { absent: true }), "acme/web")[0]).toEqual({ code: "sessions", text: "this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (cap 1)" });
+});
+
+test("hostWhy says when new sessions start while the start window is closed, and nothing about it while open", () => {
+  const cfg = config({ runner: { startWindow: { hours: "22:00-07:00", timezone: "Europe/Ljubljana" } } });
+  const wins = Object.assign(new Map<string, string>(), { listed: true, absent: false, activity: new Map<string, number>() });
+  try {
+    setSystemTime(Date.UTC(2026, 11, 23, 12));
+    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions", "in_review", "outside_window"]);
+    expect(hostWhy(cfg, wins, "acme/web").at(-1)!.text).toBe("new sessions start at 22:00 (Europe/Ljubljana)");
+    setSystemTime(Date.UTC(2026, 11, 23, 21));
+    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions", "in_review"]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("call retries 429 and 503 with the same idempotency key up to 3 tries and 30s total wait, and formats retryAfter on errors", async () => {

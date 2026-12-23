@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
@@ -6,7 +6,7 @@ import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
 import { launcher } from "../src/session/launcher";
 import { INTAKE_KIND } from "../src/protocol";
-import { BARE, config, fakeTracker, root, useTempRoot, tenderFixture, web } from "./helpers";
+import { BARE, config, fakeIo, fakeTracker, hubPass, hubTracker, noPr, root, ticket, useTempRoot, tenderFixture, web } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -122,6 +122,110 @@ test("under the review cap a pass pulls only intake work and feedback rounds, th
   a.cfg.maxInReview = undefined;
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   expect(sent.at(-1)).toEqual({ max: 2, repos: ["acme/web"], intake: true, skip: [] });
+});
+
+const NIGHT = { opens: "22:00", closes: "07:00", days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], timezone: "UTC" };
+const DAY_TIME = Date.UTC(2026, 11, 23, 12);
+const NIGHT_TIME = Date.UTC(2026, 11, 23, 22);
+const taskState = (h: ReturnType<typeof nodeSetup>, id: number) => h.db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(id)!.state;
+const windowsOf = (a: { cmds: string[] }) => a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6]);
+
+test("outside the start window a pass starts feedback rounds and intake runs but no new task; at the open the next pass starts it", async () => {
+  const h = nodeSetup();
+  const round = propose(h.db, T0, 1, { repo: "acme/web", title: "round" }).task.id;
+  h.db.run("UPDATE tasks SET feedback = 'fix the test' WHERE id = ?", [round]);
+  const judge = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: JSON.stringify({ ask: "verdict", agent: "nobody", model: "m", prompt: "p" }), kind: INTAKE_KIND, dedupeKey: "intake:judge:x@1" }).task.id;
+  const a = h.node("a");
+  a.cfg.maxConcurrent = 4;
+  a.cfg.startWindow = NIGHT;
+  const sent = pulls(a);
+  try {
+    setSystemTime(DAY_TIME);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect(sent[0]).toEqual({ max: 4, repos: ["acme/web"], review_full: ["acme/web"], intake: true, skip: [] });
+    expect([windowsOf(a), h.state()]).toEqual([[`acme/web/T-${round}`], "open"]);
+    for (let i = 0; i < 100 && taskState(h, judge) !== "done"; i++) await Bun.sleep(1);
+    expect(taskState(h, judge)).toBe("done");
+    a.live.wins = [`acme/web/T-${round}`];
+    setSystemTime(NIGHT_TIME);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect(sent.at(-1)).toEqual({ max: 3, repos: ["acme/web"], intake: true, skip: [] });
+    expect(windowsOf(a)).toEqual([`acme/web/T-${round}`, "acme/web/gh-1"]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("outside the start window every repo below its own cap is review_full, and a full one keeps its intake", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  for (const key of ["acme/api", "acme/cli"]) a.cfg.repos[key] = { ...a.cfg.repos["acme/web"]!, key };
+  a.cfg.repos["acme/cli"]!.maxConcurrent = 1;
+  a.cfg.maxConcurrent = 4;
+  a.cfg.startWindow = NIGHT;
+  a.live.wins = ["acme/cli/gh-9"];
+  const sent = pulls(a);
+  try {
+    setSystemTime(DAY_TIME);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    expect(sent).toEqual([{ max: 3, repos: ["acme/web", "acme/api", "acme/cli"], limits: { "acme/cli": 0 }, review_full: ["acme/web", "acme/api"], intake: true, skip: [] }]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a new task granted after the start window closed is given back and not started; a feedback round granted then starts", async () => {
+  const h = nodeSetup();
+  h.db.run("UPDATE tasks SET state = 'canceled'");
+  const work = propose(h.db, T0, 1, { repo: "acme/web", title: "new" }).task.id;
+  const round = propose(h.db, T0, 1, { repo: "acme/web", title: "round" }).task.id;
+  h.db.run("UPDATE tasks SET feedback = 'fix the test' WHERE id = ?", [round]);
+  const a = h.node("a");
+  a.cfg.maxConcurrent = 3;
+  a.cfg.startWindow = NIGHT;
+  const sent = pulls(a);
+  try {
+    setSystemTime(NIGHT_TIME);
+    await idle(a.cfg, a.io, a.w, 0, tenderFixture(), (f) => (setSystemTime(DAY_TIME), f()));
+    expect(sent).toEqual([{ max: 3, repos: ["acme/web"], intake: true, skip: [] }]);
+    expect([windowsOf(a), taskState(h, work), h.count("task.released")]).toEqual([[`acme/web/T-${round}`], "open", 1]);
+    expect(a.logs.filter((l) => l.includes("gave back"))).toEqual([`[tender] gave back T-${work}: outside the start window`]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a dry run outside the start window logs no start; inside it logs one", async () => {
+  const cfg = { ...config(), startWindow: NIGHT };
+  const starts = async (at: number) => {
+    const { io, logs } = fakeIo(noPr, true);
+    const { tr } = hubTracker({ ready: [ticket(1)] });
+    setSystemTime(at);
+    await hubPass(cfg, io, () => tr, tenderFixture());
+    return logs.filter((l) => l.includes("dry: tmux new-window")).length;
+  };
+  try {
+    expect([await starts(DAY_TIME), await starts(NIGHT_TIME)]).toEqual([0, 1]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("between passes the poll ends when the start window opens or closes, after 1 s at the least", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const waits: unknown[] = [];
+  const w = { ...a.w, next: async (o: { wait?: number }) => (waits.push(o.wait), []), refusedToken: () => "token_revoked" as const };
+  const poll = async (at: number) => (setSystemTime(at), await idle(a.cfg, a.io, w, 25, tenderFixture()));
+  try {
+    await poll(NIGHT_TIME - 10_000);
+    a.cfg.startWindow = NIGHT;
+    for (const before of [60_000, 10_000, 200]) await poll(NIGHT_TIME - before);
+    await poll(NIGHT_TIME + 9 * 3_600_000 - 5_000);
+    expect(waits).toEqual([25, 25, 10, 1, 5]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("between passes the runner waits on claim-next and starts a task within a second of it opening", async () => {

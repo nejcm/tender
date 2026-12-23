@@ -715,6 +715,16 @@ test("a runner's pull takes intake runs only when it asks for them, by its repos
   expect(await pull({ repos: ["acme/web"], intake: true })).toEqual([]);
 });
 
+test("a pull with every repo in review_full gets a waiting feedback round and intake, not a new task", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "new" });
+  const round = propose(h.db, T0, 1, { repo: "acme/web", title: "round" }).task.id;
+  h.db.run("UPDATE tasks SET feedback = 'fix the test' WHERE id = ?", [round]);
+  const run = propose(h.db, T0, 1, { repo: "acme/web", title: "judge", body: "{}", kind: INTAKE_KIND, dedupeKey: "intake:judge:a@1" }).task.id;
+  const got = await h.call(h.agent, "POST", "/v1/claim-next", { max: 3, repos: ["acme/web"], review_full: ["acme/web"], intake: true });
+  expect(got.body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual([`T-${round}`, `T-${run}`]);
+});
+
 test("a runner's startup call requeues at once each of its claims it does not list; a malformed hold is 400", async () => {
   const h = setup();
   for (const t of ["One", "Two"]) propose(h.db, T0, 1, { repo: "acme/web", title: t });

@@ -9,6 +9,7 @@ import { adapter, invalidTracker, makeTracker, sourceSystems } from "../trackers
 import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins";
 import { NATIVE } from "../node/tender";
 import { NOTIFY_KINDS } from "../notify";
+import { parseWindow } from "../start-window";
 import { validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";
@@ -99,7 +100,7 @@ export const noneWarnings = (cfg: Config) => {
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "auth", "accept"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "startWindow", "auth", "accept"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
@@ -446,6 +447,8 @@ export function parseConfig(raw: any, base: string): Config {
   const notifyOn = run?.notifyOn;
   check(notifyOn === undefined || (Array.isArray(notifyOn) && notifyOn.every((k: unknown) => (NOTIFY_KINDS as readonly unknown[]).includes(k))), `runner.notifyOn: array of ${NOTIFY_KINDS.join(", ")}`);
   check(run?.notifyQuestion === undefined || typeof run.notifyQuestion === "boolean", "runner.notifyQuestion: true or false");
+  const rawWindow = shaped(run?.startWindow, "runner.startWindow", ["hours", "days", "timezone"]);
+  const startWindow = rawWindow && parseWindow(rawWindow, check);
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
@@ -458,6 +461,7 @@ export function parseConfig(raw: any, base: string): Config {
     ...(notify && { notify }),
     ...(notifyOn && { notifyOn }),
     ...(run?.notifyQuestion && { notifyQuestion: true as const }),
+    ...(startWindow && { startWindow }),
     ...(sshAliases && { sshAliases }),
     mcpServers,
   };
