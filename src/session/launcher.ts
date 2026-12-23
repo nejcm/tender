@@ -478,7 +478,7 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
-  if (!handedOff(dir, id)) throw new Error(`${key}/${id} is not handed off`);
+  if (!handedOff(dir, id)) throw new Error(setAside(dir, id) ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
   if (existsSync(join(dir, `${id}.ended`))) throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
@@ -505,6 +505,9 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
 }
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
+export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
+/** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
+export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
 
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
@@ -632,6 +635,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.unposted`));
     remove(io, join(dir, `${id}.resumed`));
+    remove(io, waitingFile(dir, id));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));

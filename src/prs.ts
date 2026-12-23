@@ -3,7 +3,7 @@ import { forgeOf } from "./forges";
 import type { OpenPr } from "./forges/forge";
 import { unmention } from "./review/findings";
 import { adapter, makeTracker } from "./trackers";
-import { handedOff, NO_SESSION, windows, winName } from "./session/launcher";
+import { handedOff, NO_SESSION, setAside, windows, winName } from "./session/launcher";
 import { sourceOf } from "./pass";
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./node/tender";
@@ -142,6 +142,7 @@ const literal = (s: string, max: number) => unmention(clean(s, max)).replace(/[:
 
 async function blocker(cfg: Config, io: Io, key: string, id: string) {
   if (handedOff(repoDir(cfg, key), id)) return "handed off";
+  if (setAside(repoDir(cfg, key), id)) return "waits for an answer";
   const wins = await windows(cfg, io, TMUX_SECS);
   if (wins.has(winName(key, id))) return "live session";
   if (wins.listed) return;

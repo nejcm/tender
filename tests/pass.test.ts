@@ -3233,3 +3233,33 @@ test("attribution controls the prompt's no-attribution rule, Claude's --settings
   expect(await open(true, base)).toEndWith("-f body=Summary.\n\n---\nOpened by tender for T-3 with Claude.");
   expect(await open(false, { ...base, url: "https://x/3" })).toEndWith("-f body=Summary.\n\n---\nTicket: https://x/3");
 });
+
+const waitMark = () => join(root, "acme/web/gh-1.waiting");
+
+test("waiting: a claim with <ID>.waiting and no window is not reported exited, its pending ticket claim is retried and its clone stays", async () => {
+  worktree("gh-1");
+  writeFileSync(waitMark(), "");
+  writeFileSync(join(root, "acme/web/gh-1.claim"), "");
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(f.calls).toEqual(["claim gh-1"]);
+  expect(f.taskOf("acme/web#1")).toMatchObject({ state: "working", claimed_by: expect.any(Number) });
+  expect(["gh-1", "gh-1.waiting", "gh-1.ended", "gh-1.claim"].map((x) => existsSync(join(root, "acme/web", x)))).toEqual([true, true, false, false]);
+});
+
+test("waiting: a new grant starts over a stale <ID>.waiting and removes it; a cancel removes it and keeps the clone", async () => {
+  const s = { ready: [ticket(1)], canceled: [] as string[] };
+  const f = fakeTracker(s);
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(waitMark(), "");
+  const { io, cmds } = fakeIo(tmuxed());
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(existsSync(waitMark())).toBe(false);
+  writeFileSync(waitMark(), "");
+  s.ready = [];
+  s.canceled = ["gh-1"];
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(["gh-1", "gh-1.waiting", "gh-1.ended"].map((x) => existsSync(join(root, "acme/web", x)))).toEqual([true, false, true]);
+});

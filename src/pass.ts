@@ -10,7 +10,7 @@ import { readKey } from "./agents/api-key";
 import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
 import { baseBranch, forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, start, stopSession, sweepScopes, takesIntake, windows, winName, withoutSessionSecrets } from "./session/launcher";
+import { claim, dropLogins, handedOff, nonoRun, running, scopeUnit, secretNames, setAside, start, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, withoutSessionSecrets } from "./session/launcher";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -356,7 +356,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           return step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
         }
         // The in-progress listing can lag a close that cleanup already acted on.
-        if (parked || pending) return;
+        if (parked || pending || setAside(dir, t.id)) return;
         if (existsSync(ended) || (await tr.closed(t.id, key))) return;
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
         const dead = failure ? undefined : failureOf(dir, t.id);
@@ -443,7 +443,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
       await step(x.io, `cleanup ${r.key}/${id}`, async () => {
         const end = await x.tr.closed(id, r.key);
         const pending = join(dir, `${id}.claim`);
-        if (!end && (wins.has(winName(r.key, id)) || handedOff(dir, id)) && existsSync(pending) && worker.mine(r.key, id)) {
+        if (!end && (wins.has(winName(r.key, id)) || setAside(dir, id)) && existsSync(pending) && worker.mine(r.key, id)) {
           // Only a task the hub still holds for this node, so a newer move by a human wins.
           const t = (await x.tr.listInProgress()).find((k) => k.id === id && allowedRepo(cfg, k.repo) === r.key);
           if (t) await claim(x.io, x.tr, pending, { ...t, repo: r.key }).catch((e) => Promise.reject(new Kept(e.message, `${r.key}/${id}: claim: ${e.message}`)));
@@ -470,6 +470,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         await recordClose(x.io, r.key, dir, id, end);
         // The claim row maps the worktree to its task, so it goes only with the worktree.
         if (end === "canceled") {
+          remove(x.io, waitingFile(dir, id));
           if (existsSync(join(dir, `${id}.ended`))) return;
           put(x.io, join(dir, `${id}.ended`), new Date().toISOString());
           remove(x.io, join(dir, `${id}.kept`));
