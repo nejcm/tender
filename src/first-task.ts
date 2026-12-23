@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
+import { why } from "./node/cli";
 import { INTAKE_KIND, PLANNER } from "./protocol";
-import type { Io } from "./types";
-import { clean, once } from "./util";
+import { windows } from "./session/launcher";
+import type { Config, Io } from "./types";
+import { hostWhy } from "./ui/status";
+import { clean, dur, once } from "./util";
+
+const STUCK_MS = 5 * 60_000;
 
 const STEPS = [
   { kind: "claim", label: "claimed" },
@@ -50,19 +55,49 @@ const read = (db: Database) =>
 
 const reviewed = (db: Database) => !!db.query("SELECT 1 FROM events WHERE kind = 'review' LIMIT 1").get();
 
-/** Logs what changed since its last call in how far a local hub's first task is, until the store has a `review` event; without a local `hub`, nothing. */
-export function firstTask(io: Io, hub: { db: Database } | undefined) {
-  if (!hub) return () => {};
+// Times and counts move on every read, so they are no new reason; the number in an id such as T-3 stays.
+const reasonOf = (text: string) => [...new Set(text.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "").replace(/(?<![\w#:-])\d+/g, "").split("\n"))].join("\n");
+
+const addOne = (cfg: Config) => {
+  const labels = [...new Set(cfg.sources.map((s) => clean(s.readyLabel)))].join(" or ");
+  return `First task: none yet. Add one with: tender task new owner/repo "..."${labels ? `, or label an issue ${labels}` : ""}`;
+};
+
+/** Logs what changed since its last call in how far a local hub's first task is, and why it has not moved for 5 minutes, until the store has a `review` event; without a local `hub`, nothing. Its promise never rejects, so a caller need not wait. */
+export function firstTask(cfg: Config, io: Io, hub: { db: Database; owner: NonNullable<Config["node"]> } | undefined, now = Date.now) {
+  if (!hub) return async () => {};
+  const began = now();
   let over: boolean | undefined;
   let was: Progress | undefined;
-  return () => {
+  let hinted = false;
+  let asking = false;
+  let said = "";
+  const explain = async (t: Progress) => {
+    const still = now() - Math.max(t.movedAt, began);
+    if (still < STUCK_MS) return;
+    const wins = await windows(cfg, io);
+    const text = await why(io, hub.owner, `T-${t.id}`, false, (repo) => hostWhy(cfg, wins, repo), now());
+    const reason = `${t.id} ${t.steps} ${reasonOf(text)}`;
+    if (reason === said || was?.id !== t.id || was.steps !== t.steps) return;
+    said = reason;
+    io.log(`First task: T-${t.id} has not moved for ${dur(still)}, next step: ${STEPS[t.steps]!.label}`);
+    for (const l of text.split("\n")) io.log(`  ${l}`);
+  };
+  return async () => {
     try {
       over ??= reviewed(hub.db);
-      const t = over ? undefined : read(hub.db);
-      if (!t) return;
+      if (over) return;
+      const t = read(hub.db);
+      if (!t) {
+        if (!hinted && now() - began >= STUCK_MS) io.log(addOne(cfg)), (hinted = true);
+        return;
+      }
       for (const l of progress(t, was)) io.log(l);
       was = t;
       over = reviewed(hub.db);
+      if (over || asking) return;
+      asking = true;
+      await explain(t).finally(() => (asking = false));
     } catch (e) {
       once(io, `first task progress not shown: ${(e as Error).message}`);
     }

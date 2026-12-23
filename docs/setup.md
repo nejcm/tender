@@ -82,6 +82,8 @@ First task: T-1 Fix the typo in the README
   ..  PR opened
 ```
 
+When a step has not moved for 5 minutes, it also shows what [`tender why`](watching.md#watching-sessions) says about the task, such as a closed start window or a missing label, and again when the reason changes. With no task after 5 minutes, it says how to add one.
+
 Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
 Reply on the ticket from an account in the repo's `feedbackAuthors` (or one [`hub link`](config.md#cli) maps to you; Jira, Plane and ClickUp count only those), or run `bun tender.ts asks` and then `bun tender.ts asks answer <id> "<answer>"`: ask for changes or ask a question to get the plan again; any other reply approves it.
 

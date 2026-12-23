@@ -1,12 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { hubFile, openHubDb, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
+import { adapterIdentity } from "../src/hub/intake";
 import { enqueue } from "../src/hub/outbox";
-import { alert, claim, LEASE, propose, report, sweep } from "../src/hub/tasks";
+import { alert, claim, follow, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { OPEN_CLAIMS } from "../src/hub/api";
 import { firstTask } from "../src/first-task";
 import { localHub, localHubWarnings } from "../src/local";
@@ -100,20 +101,20 @@ test("a run's own events drive the first task's lines on a local hub, a restart 
   await h.cli("new", ["acme/web", "Native work"]);
   const printer = (hub: typeof h.local | undefined) => {
     const { io, logs } = fakeIo();
-    return { show: firstTask(io, hub), logs };
+    return { show: firstTask(h.cfg, io, hub, () => h.clock.at), logs };
   };
   const [first, remote] = [printer(h.local), printer(undefined)];
   const passed = async () => {
     await h.once();
-    first.show();
-    remote.show();
+    await first.show();
+    await remote.show();
   };
   await passed();
   const started = ["First task: T-1 Native work", "  ok  claimed", "  ok  session started     tender runner tail T-1", "  ..  PR opened"];
   expect(first.logs).toEqual(started);
   const again = printer(h.local);
-  again.show();
-  again.show();
+  await again.show();
+  await again.show();
   expect(again.logs).toEqual(started);
   h.live.wins = ["acme/web/T-1"];
   h.writePr();
@@ -121,8 +122,33 @@ test("a run's own events drive the first task's lines on a local hub, a restart 
   await passed();
   expect(first.logs.slice(started.length)).toEqual(["  ok  PR opened", "Setup works. Next: review the PR, or label more issues agent."]);
   const later = printer(h.local);
-  later.show();
+  await later.show();
   expect([later.logs, remote.logs]).toEqual([[], []]);
+});
+
+test("a first task held back by a closed start window or a missing ready label says so, as tender why does", async () => {
+  const stuck = async (h: ReturnType<typeof single>, runner: object = {}) => {
+    const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : undefined));
+    io.fetch = h.owner.fetch;
+    const show = firstTask({ ...h.cfg, ...config({ runner }), repos: h.cfg.repos, workspaceRoot: h.ws }, io, h.local, () => h.clock.at);
+    await show();
+    h.clock.at += 5 * 60_000;
+    await show();
+    return logs;
+  };
+  const closed = single();
+  await closed.cli("new", ["acme/web", "Waits"]);
+  try {
+    setSystemTime(T0);
+    expect(await stuck(closed, { startWindow: { hours: "22:00-07:00", timezone: "Asia/Tokyo" } })).toContain("    outside_window: new sessions start at 22:00 (Asia/Tokyo)");
+  } finally {
+    setSystemTime();
+  }
+  closed.local.db.run("UPDATE tasks SET state = 'done'");
+  const tracker = adapterIdentity(closed.local.db, T0, "github");
+  const id = propose(closed.local.db, T0, tracker, { repo: "acme/web", title: "Labeled", refs: [{ system: "github", externalId: "acme/web#7", kind: "ticket" }] }).task.id;
+  follow(closed.local.db, T0, tracker, id, "open");
+  expect((await stuck(closed)).filter((l) => l.startsWith("    stopped: "))).toEqual([expect.stringMatching(/blocked by tracker .*its ticket was seen open; it reopens when its ticket is ready again$/)]);
 });
 
 test("park and unpark through tender task with the local owner token hold the task back and release it", async () => {

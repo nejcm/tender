@@ -1002,12 +1002,12 @@ async function main(argv: string[]) {
   setInterval(tick, RENEW_MS);
   // Apart from the tick, so its slow upkeep never holds a renew up.
   setInterval(renew, RENEW_MS);
-  const showFirst = firstTask(io, hub);
-  showFirst();
+  const showFirst = firstTask(cfg, io, hub);
+  void showFirst();
   for (;;) {
     await poll();
-    showFirst();
-    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; showFirst())
+    void showFirst();
+    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; void showFirst())
       await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
   }
 }
