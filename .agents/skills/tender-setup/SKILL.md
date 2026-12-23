@@ -44,7 +44,7 @@ tracker:
 
 Add these keys only if the user asks for them:
 
-- `criticalPaths`: globs added to the built-in critical paths and the host's `criticalPaths`. A critical path is never auto-merged, in any mode.
+- `criticalPaths`: up to 100 globs of at most 256 characters each and 4096 together (the same limits hold for `testPaths` and for all `trust` rules together), added to the built-in critical paths and the host's `criticalPaths`. A critical path is never auto-merged, in any mode.
 - `testPaths`: globs added to the built-in test paths. Under `intelligent`, a PR that deletes, renames or removes lines from an existing test file is not merged.
 - `trust`: a list of `{ paths: [glob, …], autoMerge: <mode> }`. The first rule that matches a file decides its mode, and the host ceiling still caps it.
 - `escapeHatches`: up to 20 regexes of at most 200 characters each, for added lines that block a merge.

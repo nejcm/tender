@@ -17,7 +17,7 @@ import { pushPhases } from "../src/pass";
 import type { Io } from "../src/types";
 import { agentBranch } from "../src/util";
 import { spawnRun } from "../tender";
-import { BARE, config, fakeIo, fakeTracker, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
+import { BARE, config, fakeIo, fakeTracker, fast, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
 
 useTempRoot();
 
@@ -40,6 +40,7 @@ test("overlap is decided on globs as globRe reads them, and never misses a path 
     ["src/api/**", "src/**/*.ts", true],
     ["/src/**", "src/x.ts", true],
     ["SRC/**", "src/x.ts", true],
+    ["docs/ς/**", "docs/Σ/x.md", true],
     ["*.md", "docs/a/b.md", true],
     ["**/*.test.ts", "src/api/**", true],
     ["src/api/**", "src/web/**", false],
@@ -241,6 +242,16 @@ test("a claim answers its declared area and the other tasks' active exclusive on
   expect(err).toContain("tender: inside T-1's area: src/api/x.ts\n");
   const files = git("diff", "--no-renames", "--name-only", "-z", "refs/remotes/origin/main...HEAD").stdout.toString().split("\0").filter(Boolean);
   expect(trespass(db, T0, 1, 3, c.attempt_id, files)).toBe("outside its declared area: README.md, src/api/x.ts, Ünï/ä.md; inside T-1's area: src/api/x.ts");
+});
+
+test("trespass answers quickly for any stored area, one too long to declare today included", async () => {
+  const h = setup();
+  const [a, b] = ["api", "web"].map(h.task) as [number, number];
+  const own = claim(h.db, T0, h.agent, a, false, { paths: ["src/*a*a*a*b", "**/**/**/**/**/**/**/**/**/**/**/**/b"], mode: "shared" });
+  claim(h.db, T0, h.agent, b, false, ex(`zz/${"*a".repeat(400_000)}`, "web/**"));
+  const long = `src/${"a".repeat(500)}`;
+  const deep = `${"a/".repeat(24)}a`;
+  expect(await fast(() => trespass(h.db, T0, 1, a, own.attemptId, [long, deep, "src/aaab", "web/b"]))).toBe(`outside its declared area: ${long}, ${deep}; inside T-${b}'s area: web/b`);
 });
 
 test("scopes: in .tender/config.yaml names areas of globs; bad names, empty lists and bad globs are refused", () => {

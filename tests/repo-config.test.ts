@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { cloneAll } from "../src/session/launcher";
 import type { Pr } from "../src/forges/forge";
-import { mergeDecision } from "../src/review/merge";
+import { isCritical, isTest, mergeDecision, trustRule } from "../src/review/merge";
 import { checkTarget } from "../src/config/config";
 import { defaultProfile, loadProfile, typeFor } from "../src/config/profile";
 import { combine, configCache, dirEntries, type Entry, gitEntries, loadSession, parseRepoConfig, promptFor, repoConfig, reserved } from "../src/config/repo-config";
@@ -14,7 +14,7 @@ import { gate } from "../src/hub/gate";
 import { claim, propose, report } from "../src/hub/tasks";
 import type { Io, Tracker } from "../src/types";
 import { check, parseArgs } from "../tender";
-import { config, fakeIo, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -115,6 +115,33 @@ test("repo config: tracker.linear names the project, with an optional team key",
     "tracker.linear.team: Linear team key, e.g. ENG",
   ]);
   expect(errors([file("config.yaml", "tracker:\n  linear:\n    project: 7\n    team: 12\n")])).toContain("tracker.linear.team: Linear team key");
+});
+
+test("repo config: globs are at most 256 characters, and a list, all trust rules together, or one scope at most 100 globs of 4096 characters", () => {
+  const yaml = (o: object) => [file("config.yaml", JSON.stringify(o))];
+  const n = (k: number) => Array.from({ length: k }, (_, i) => `d${i}/**`);
+  const wide = (last: number) => [...Array.from({ length: 15 }, (_, i) => String(i).padEnd(256, "a")), "b".repeat(last)];
+  const trust = (...lists: string[][]) => lists.map((paths) => ({ paths, autoMerge: "all" }));
+  const ok = { criticalPaths: n(100), testPaths: n(100), trust: trust(n(60), n(40)), scopes: { api: n(100), web: wide(256) } };
+  expect(parseRepoConfig(yaml(ok))).toMatchObject({ criticalPaths: ok.criticalPaths, testPaths: ok.testPaths, trust: ok.trust, areas: ok.scopes });
+  for (const paths of [n(101), ["a".repeat(257)], [...wide(256), "c"]]) {
+    expect(errors(yaml({ criticalPaths: paths }))).toMatch(/^criticalPaths: list of .*at most 256 characters\), at most 100 globs of 4096 characters together$/);
+    expect(errors(yaml({ testPaths: paths }))).toMatch(/^testPaths: list of .*at most 256 characters\), at most 100 globs of 4096 characters together$/);
+    expect(errors(yaml({ trust: trust(paths) }))).toMatch(/^trust: list of .*at most 256 characters\), at most 100 globs of 4096 characters together over all rules$/);
+    expect(errors(yaml({ scopes: { api: paths } }))).toMatch(/^scopes: mapping of .*at most 256 characters\), at most 100 globs of 4096 characters together in each$/);
+  }
+  for (const lists of [[n(60), n(41)], [wide(256), ["c"]]]) expect(errors(yaml({ trust: trust(...lists) }))).toStartWith("trust: list of");
+});
+
+test("repo config: a near miss of any accepted glob is decided quickly", async () => {
+  const globs = ["*a*a*a*b", "**/**/**/**/**/**/**/**/**/**/**/**/b"];
+  const c = parseRepoConfig([file("config.yaml", JSON.stringify({ criticalPaths: globs, testPaths: globs, trust: [{ paths: globs, autoMerge: "all" }] }))]);
+  for (const p of ["a".repeat(500), `${"a/".repeat(24)}a`]) {
+    expect(await fast(() => trustRule(c, p))).toBeUndefined();
+    expect(await fast(() => isCritical(p, c.criticalPaths))).toBe(false);
+    expect(await fast(() => isTest(p, c.testPaths))).toBe(false);
+  }
+  expect([!!trustRule(c, "x/aaab"), isCritical("x/aaab", c.criticalPaths), isTest("x/aaab", c.testPaths)]).toEqual([true, true, true]);
 });
 
 test("repo config: trust rules and escapeHatches regexes, capped in count and length", () => {

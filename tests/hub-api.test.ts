@@ -213,6 +213,13 @@ test("join, health, foreign-id paths and malformed requests", async () => {
   expect(raw.status).toBe(400);
   const tooManyPaths = await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Wide", paths: Array.from({ length: MAX_AREA_PATHS + 1 }, (_, i) => `src/f${i}.ts`) });
   expect([tooManyPaths.status, tooManyPaths.body]).toEqual([400, { error: "bad_request", message: `an area is at most ${MAX_AREA_PATHS} globs; combine paths into broader globs like dir/**` }]);
+  const long = (n: number) => bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: "Deep", paths: ["a".repeat(n)] });
+  expect([await long(256), await long(257)]).toEqual(["200 undefined", "400 bad_request"]);
+  const wide = [...Array.from({ length: 15 }, (_, i) => String(i).padEnd(256, "a")), "b".repeat(256)];
+  expect(await bad("POST", "/v1/tasks/propose", { repo: "acme/web", title: "Broad", paths: [...wide, "c"] })).toBe("200 undefined");
+  const claims = async (paths: string[]) => (await h.call(h.owner, "POST", "/v1/tasks/T-1/claim", { paths })).body;
+  expect(await claims([...wide, "c"])).toEqual({ error: "bad_request", message: "an area's globs are at most 4096 characters together; combine paths into broader globs like dir/**" });
+  expect((await claims(wide)).area.paths).toEqual(wide);
   const big = await h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": "big" }, body: "x".repeat(MAX_REQUEST + 1) }));
   expect([big.status, await big.json()]).toEqual([413, { error: "payload_too_large", message: `request body is over ${MAX_REQUEST} bytes; shorten the payload` }]);
 });

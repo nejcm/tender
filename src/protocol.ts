@@ -33,6 +33,8 @@ export const LAUNCH_MARGIN = 60_000;
 /** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
 export const START_LEASE = 210_000;
 export const MAX_AREA_PATHS = 100;
+/** The most characters the globs matched as one list may add up to: matching a path costs time in proportion. */
+export const MAX_AREA_CHARS = 4096;
 // More events than a hub writes between two backups: ids handed out after the backup are never given out again.
 export const ID_GAP = 1_000_000_000;
 

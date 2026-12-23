@@ -34,7 +34,7 @@ The factory never reads `tender.json`, `.env` or the token value: the user puts 
 | Test directories outside tender's built-in test paths (`**/test/**`, `**/tests/**`, `**/spec/**`, `**/*.test.*`, ...) | `testPaths` |
 | `Verification` feature paths, one entry per feature | `scopes`: the feature name, lowercased to `[a-z][a-z0-9-]` and at most 32 characters, to its globs |
 
-Globs take `*`, `**` and `?` only: `{`, `}` or a leading `!` fails the config load, so expand such a glob into several. tender's `*` stops at `/` while the factory's crosses it, so a risk path `src/billing/*` becomes `src/billing/**`.
+Globs take `*`, `**` and `?` only: `{`, `}` or a leading `!` fails the config load, so expand such a glob into several (each list takes at most 100, of 4096 characters together). tender's `*` stops at `/` while the factory's crosses it, so a risk path `src/billing/*` becomes `src/billing/**`.
 
 ```yaml
 criticalPaths: ["src/billing/**", "migrations/**"]
