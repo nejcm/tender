@@ -3278,9 +3278,9 @@ const waitingRig = (o: { ids?: number[]; runner?: object; repo?: object; ready?:
   const f = fakeTracker({ inProgress: ids.map((n) => ticket(n)), ready: o.ready ?? [] });
   // By window id, which tmux never gives again; "" once closed.
   const wins = ids.map((n) => `acme/web/gh-${n}`);
-  const live = { state: "idle" as State, kill: 0, open: 0, lsRemote: 0, onKill: () => {}, onOpen: () => {}, pr: false };
+  const live = { state: "idle" as State, kill: 0, open: 0, lsRemote: 0, onKill: () => {}, onOpen: () => {}, unlisted: () => false, pr: false };
   const { io, cmds, logs } = fakeIo((a) => {
-    if (a[1] === "list-windows") return { out: windowsOut(wins).out.split("\n").filter((l) => !l.endsWith(" ")).join("\n") };
+    if (a[1] === "list-windows") return live.unlisted() ? { code: 1 } : { out: windowsOut(wins).out.split("\n").filter((l) => !l.endsWith(" ")).join("\n") };
     if (a[1] === "kill-window") {
       live.onKill();
       if (live.kill) return { code: live.kill };
@@ -3478,6 +3478,15 @@ test.each(["a message is delivered", "its agent fails", "the hub is down"])("wai
   r.die();
   await r.pass();
   expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-1.ended")]).toEqual([["acme/web/gh-1"], false, true]);
+});
+
+test("waiting: a PR opened for a stopped session takes its marker away even when the stop after the report fails", async () => {
+  const r = await stoppedRig({ answered: false });
+  r.live.pr = true;
+  r.live.unlisted = () => r.task().state === "in_review";
+  await r.pass();
+  expect(r.logs.some((l) => l.includes("tmux windows unknown, so acme/web/gh-1 may still run"))).toBe(true);
+  expect([r.task().state, r.has("gh-1.waiting")]).toEqual(["in_review", false]);
 });
 
 test("waiting: an answered session handed off by a call that crashed before it removed the marker is not restarted", async () => {
