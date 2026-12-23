@@ -543,7 +543,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
 
 // Only repos that resolve on their forge (cached), so an outage grants nothing to give back; with no room for a session, only intake work.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>, worker: Worker) {
-  const waiting = waitingClaims(cfg, worker).filter((c) => queued.has(winName(c.key, c.id)));
+  const waiting = queued.size ? waitingClaims(cfg, worker).filter((c) => queued.has(winName(c.key, c.id))) : [];
   const room = (k: string) => Math.max(0, (cfg.repos[k]!.maxConcurrent ?? Infinity) - running(wins, k));
   // Slots kept for answered sessions, which start again before new work.
   const due = (k: string) => Math.min(room(k), waiting.filter((c) => c.key === k).length);
