@@ -95,7 +95,7 @@ test("doctor: any repo on sandbox none prints the none warning once, on macOS a 
     expect(lines.filter((l) => l.startsWith("nono repos"))).toEqual(macNono ? [macNono] : []);
     expect(lines.join("\n")).toContain("git push -u origin");
     expect(lines.join("\n")).not.toContain("skills load");
-    expect(cmds.filter((c) => !c.endsWith(" --version"))).toEqual([]);
+    expect(cmds.filter((c) => !c.endsWith(" --version") && !c.startsWith("loginctl "))).toEqual([]);
   }
 });
 
@@ -123,7 +123,7 @@ test("doctor: each existing base clone ls-remotes its origin with tender's git a
   const lines: string[] = [];
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(true);
   const web = `git -C ${join(root, "src-web")}`;
-  expect(cmds.filter((c) => !c.endsWith(" --version"))).toEqual([
+  expect(cmds.filter((c) => !c.endsWith(" --version") && !c.startsWith("loginctl "))).toEqual([
     `${web} ls-remote -q origin HEAD`,
     "gh repo view acme/web --json nameWithOwner,defaultBranchRef",
     `${web} rev-parse --verify refs/remotes/origin/main^{commit}`,
