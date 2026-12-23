@@ -13,11 +13,10 @@ import type { Route } from "../src/hub/outbox";
 import { cancel, claim, propose, release } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { APP_REFRESH_MS } from "../src/node/claim-files";
-import { worker } from "../src/node/worker";
 import { idle, pass } from "../src/pass";
 import { resume } from "../src/session/launcher";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, web, windowsOut, nodeStore, nodeWorker, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -113,7 +112,7 @@ const node = (app?: Omit<GithubApp, "id" | "key">, name = "a", commitAuthor = "h
   const live = { wins: [] as string[] };
   const f = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   f.io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
+  const w = nodeWorker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
   const dir = join(ws, "acme", "web");
   return { ...h, ...f, cfg, w, live, dir, file: appTokenFile(dir, "gh-1"), run: async () => (await readBlockers(h.db, Date.now, h.route, () => {}), pass(cfg, f.io, w, tenderFixture())) };
 };

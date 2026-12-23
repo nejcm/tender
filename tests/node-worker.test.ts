@@ -14,14 +14,14 @@ import { type FeedEvent, INTAKE_KIND, MAX_PAUSE, START_LEASE } from "../src/prot
 import { pauseAgent } from "../src/agents";
 import { deliverEvent } from "../src/node/deliver";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
-import { RENEW_MS, STOP_MS, worker } from "../src/node/worker";
+import { RENEW_MS, STOP_MS } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { INTAKE_CMD_MS } from "../src/session/intake";
 import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { findBun, TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -29,7 +29,7 @@ const T0 = Date.UTC(2026, 10, 1);
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 
-const setup = (ms?: Parameters<typeof worker>[3]) => {
+const setup = (ms?: Parameters<typeof nodeWorker>[3]) => {
   let clock = T0;
   let renewed = 0;
   let beats = 0;
@@ -80,7 +80,7 @@ const setup = (ms?: Parameters<typeof worker>[3]) => {
       return res;
     }) as typeof fetch;
     const ndb = nodeStore(join(ws, NODE_DB));
-    const w = worker({ ...cfg, node: cfg.node! }, f.io, ndb, ms);
+    const w = nodeWorker({ ...cfg, node: cfg.node! }, f.io, ndb, ms);
     const run = async (tr: Tracker, wk = w) => {
       cur.tr = tr;
       await readBlockers(db, () => clock, route, () => {});
@@ -90,7 +90,7 @@ const setup = (ms?: Parameters<typeof worker>[3]) => {
     };
     const hold = () => ndb.query<{ attempt_id: number; fence: number; state: string }, []>("SELECT attempt_id, fence, state FROM attempts").get()!;
     // The same node.db and token under a new worker, as after `tender runner run` restarts.
-    const restart = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb, ms);
+    const restart = () => nodeWorker({ ...cfg, node: cfg.node! }, f.io, ndb, ms);
     return { ...f, w, live, run, token, hold, restart, ndb, starts: () => f.cmds.filter((c) => c.startsWith(NEW)).length };
   };
   const count = (kind: string) => db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM events WHERE kind = ?").get(kind)!.n;

@@ -11,12 +11,11 @@ import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { forward, NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { task } from "../src/node/cli";
-import { worker } from "../src/node/worker";
 import { runs } from "../src/hub/runs";
 import { park, propose, unpark } from "../src/hub/tasks";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -54,7 +53,7 @@ const world = () => {
   const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const ndb = nodeStore(join(ws, NODE_DB));
-  const wk = worker({ ...cfg, node: cfg.node! }, node.io, ndb);
+  const wk = nodeWorker({ ...cfg, node: cfg.node! }, node.io, ndb);
   const run = runner(db, route, () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle"));
 
   const gh = { pr: { number: 1, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 3, deletions: 1, changedFiles: 1, statusCheckRollup: [ok], labels: [] } as Record<string, unknown>, merged: false };
@@ -137,7 +136,7 @@ const nativeWorld = (o: { sources: boolean }) => {
     return a[5] === "--quiet" ? { code: 1 } : noPr(a);
   });
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
-  const wk = worker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
+  const wk = nodeWorker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
   const run = runner(db, route, () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle"));
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }

@@ -9,10 +9,9 @@ import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { claim, type Pace, propose, report, sweep } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
-import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, tenderFixture, greenCheck } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, nodeWorker, tenderFixture, greenCheck } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
@@ -94,7 +93,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
       return res;
     }) as typeof fetch;
     const ndb = nodeStore(join(ws, NODE_DB));
-    const make = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
+    const make = () => nodeWorker({ ...cfg, node: cfg.node! }, f.io, ndb);
     const n = { w: make() };
     const run = async (tr: Tracker, state?: Parameters<typeof pass>[4]) => {
       cur.tr = tr;

@@ -15,11 +15,10 @@ import { forward, LOCAL_HUB } from "../src/node/client";
 import { NODE_DB } from "../src/node/client";
 import { call, say, task } from "../src/node/cli";
 import { register, sessionProcess } from "../src/node/registry";
-import { worker } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, tenderFixture } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -58,13 +57,13 @@ const single = (at = T0) => {
   });
   node.io.fetch = local.route(node.io.fetch);
   const run = { ...cfg, node: local.node };
-  let wk = worker(run, node.io, nodeStore(join(ws, NODE_DB)));
+  let wk = nodeWorker(run, node.io, nodeStore(join(ws, NODE_DB)));
   const once = async () => {
     await wk.tick();
     await pass(run, node.io, wk, tenderFixture(), async () => "idle");
   };
   // A new process: a fresh worker over the same node.db and tender.db.
-  const restart = () => (wk = worker(run, node.io, nodeStore(join(ws, NODE_DB))));
+  const restart = () => (wk = nodeWorker(run, node.io, nodeStore(join(ws, NODE_DB))));
   const owner = { fetch: local.route((() => Promise.reject(new Error("no network"))) as unknown as typeof fetch) };
   const cli = (sub: string, args: string[]) => task(owner, local.owner, sub, args, {});
   const row = () => local.db.query<{ state: string; paused: number }, []>("SELECT state, paused FROM tasks WHERE id = 1").get()!;

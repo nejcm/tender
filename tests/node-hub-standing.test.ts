@@ -6,8 +6,7 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
-import { worker } from "../src/node/worker";
-import { config, fakeIo, root, ticket, useTempRoot, windowsOut, nodeStore, claimFor } from "./helpers";
+import { config, fakeIo, root, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, claimFor } from "./helpers";
 
 useTempRoot();
 
@@ -34,7 +33,7 @@ function setup(rewrite: (standing: unknown) => unknown) {
     const standing = rewrite(body.standing);
     return Response.json(standing === undefined ? { ...body, standing: undefined } : { ...body, standing }, { status: res.status });
   }) as typeof fetch;
-  const w = worker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
+  const w = nodeWorker({ ...cfg, node: cfg.node! }, f.io, nodeStore(join(ws, NODE_DB)));
   return { db, owner, api, w, f, seen, cfg };
 }
 
