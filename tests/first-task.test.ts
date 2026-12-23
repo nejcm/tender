@@ -4,7 +4,7 @@ import { ownerToken } from "../src/hub/auth";
 import { record } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
 import { firstTask, leading, progress } from "../src/first-task";
-import { INTAKE_KIND } from "../src/protocol";
+import { INTAKE_KIND, PLANNER } from "../src/protocol";
 import type { EventKind } from "../src/types";
 import { config, fakeIo, src, useTempRoot, windowsOut } from "./helpers";
 
@@ -55,6 +55,7 @@ test("a task in review leads, then the furthest that is not stopped; a done one 
   const lead = (tasks: ReturnType<typeof row>[], es = events) => leading(tasks, es)?.id;
   expect(lead([row(1), row(2), row(3)])).toBe(2);
   expect(lead([row(1), row(2, { state: "failed" }), row(3)])).toBe(3);
+  expect(lead([row(1), row(2, { state: "blocked" })])).toBe(1);
   expect(lead([row(1, { state: "canceled" })])).toBe(1);
   expect(lead([row(2), row(3, { state: "done" })], [...events, event("review", 3, 3)])).toBe(3);
   expect(lead([row(1, { state: "done" })])).toBeUndefined();
@@ -69,6 +70,7 @@ test("the printer follows the store until its first review, then never shows aga
   const show = h.printer();
   await show();
   h.add("Judge", { kind: INTAKE_KIND, body: "{}", dedupeKey: "intake:judge:a@1" });
+  h.add("Plan", { kind: PLANNER });
   await show();
   expect(h.logs).toEqual([]);
   const id = h.add("Fix \u001b[31mthe\u202e typo");
@@ -136,6 +138,10 @@ test("a step stuck for 5 minutes prints the reasons of tender why once, and agai
   Object.assign(said, { code: "needs_open", text: "waits on T-2 \u001b[31mred\u202e" });
   expect(await after(31)).toEqual(["First task: T-1 has not moved for 31m, next step: claimed", "  T-1 acme/web open", expect.stringMatching(/^ {4}needs_open: waits on T-2 red *$/), ...host]);
   expect(await after(32)).toEqual([]);
+  said.text = "paused until 2026-12-23 05:09 UTC (usage limit)";
+  expect(await after(32.1)).toHaveLength(6);
+  said.text = "paused until 2027-01-01 16:11 UTC (usage limit)";
+  expect(await after(32.2)).toEqual([]);
   said.text = "waits on T-3 red";
   expect(await after(33)).toHaveLength(6);
 });
@@ -176,6 +182,27 @@ test("a reason still being worked out is not asked for twice, and is dropped onc
   await show();
   await show();
   expect(h.logs.filter((l) => l.includes("no answer"))).toEqual(["first task progress not shown: no answer"]);
+});
+
+test("a reason still being worked out is dropped once another task leads or the store has a review", async () => {
+  const cases: ((h: ReturnType<typeof store>, id: number) => void)[] = [
+    (h, id) => (h.db.run("UPDATE tasks SET state = 'canceled' WHERE id = ?", [id]), h.add("Next")),
+    (h) => h.event("review", undefined, "PER-9"),
+  ];
+  for (const change of cases) {
+    const h = store();
+    const said = answers(h);
+    const id = h.add("Slow");
+    const show = h.printer();
+    await show();
+    h.clock.at = T0 + 5 * MIN;
+    const slow = show();
+    change(h, id);
+    await show();
+    await slow;
+    expect(said.asked).toBe(1);
+    expect(h.logs.filter((l) => l.includes("has not moved"))).toEqual([]);
+  }
 });
 
 test("with no task for 5 minutes it says once how to add one, naming the ready label only with a tracker", async () => {

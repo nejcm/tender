@@ -56,7 +56,7 @@ const read = (db: Database) =>
 const reviewed = (db: Database) => !!db.query("SELECT 1 FROM events WHERE kind = 'review' LIMIT 1").get();
 
 // Times and counts move on every read, so they are no new reason; the number in an id such as T-3 stays.
-const reasonOf = (text: string) => [...new Set(text.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "").replace(/(?<![\w#:-])\d+/g, "").split("\n"))].join("\n");
+const reasonOf = (text: string) => [...new Set(text.replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z| \d\d:\d\d UTC)/g, "").replace(/(?<![\w#:-])\d+/g, "").split("\n"))].join("\n");
 
 const addOne = (cfg: Config) => {
   const labels = [...new Set(cfg.sources.map((s) => clean(s.readyLabel)))].join(" or ");
@@ -78,7 +78,7 @@ export function firstTask(cfg: Config, io: Io, hub: { db: Database; owner: NonNu
     const wins = await windows(cfg, io);
     const text = await why(io, hub.owner, `T-${t.id}`, false, (repo) => hostWhy(cfg, wins, repo), now());
     const reason = `${t.id} ${t.steps} ${reasonOf(text)}`;
-    if (reason === said || was?.id !== t.id || was.steps !== t.steps) return;
+    if (reviewed(hub.db) || reason === said || was?.id !== t.id || was.steps !== t.steps) return;
     said = reason;
     io.log(`First task: T-${t.id} has not moved for ${dur(still)}, next step: ${STEPS[t.steps]!.label}`);
     for (const l of text.split("\n")) io.log(`  ${l}`);
