@@ -72,7 +72,7 @@ Single host, [local hub](config.md#local-hub), GitHub tracker repo, repo and hos
 | --- | --- | --- | --- | --- | --- |
 | Setup script | Fresh test `HOME` with a fresh tender clone in it, on the VM | From that clone: `scripts/setup.sh --github <repo>` | Config dirs, `.env`, `tender.json`, labels; TODO per missing login; doctor runs ([Setup](setup.md#2-agent-config-dirs-and-logins)) | | |
 | Repo check | Repo with `.tender/config.yaml` | `tender check <path>` | Valid; an invalid key names itself | | |
-| Doctor | After setup | `tender runner doctor` | Every *(doctor)* line PASS or SKIP ([First-run checklist](setup.md#first-run-checklist)) | | |
+| Doctor | After setup | `tender runner doctor` | Every *(doctor)* line PASS or SKIP ([Sandbox checks](setup.md#sandbox-checks)) | | |
 | Pickup to PR | Reset; seed issue with `agent` | `tender runner run`, wait | Claim, session in tmux, `agent/<ID>` pushed, PR labeled `tender`, issue `in-review` ([How it works](lifecycle.md)) | | |
 | CI on the PR | PR from the row above | Wait for checks | Checks reported; red checks go back to the session ([PR feedback](lifecycle.md#pr-feedback)) | | |
 | Review round | Open PR | Leave a review comment as the test reviewer | Comment delivered, session pushes a fix, round counted | | |
@@ -136,7 +136,7 @@ Spend cap for agent runs: ____
 | App token mint | `hub.githubApp` set | Worker claims | PR authored by `<app>[bot]` | | |
 | App token refresh | Session past one hour | Push after an hour | Push succeeds on a fresh token | | |
 | App token revoke | Claim ends | Use the old token | `401` | | |
-| nono phantom swap | Sandboxed session | `env \| grep -iE 'token\|key'` inside it | Only phantom values ([First-run checklist](setup.md#first-run-checklist)) | | |
+| nono phantom swap | Sandboxed session | `env \| grep -iE 'token\|key'` inside it | Only phantom values ([Sandbox checks](setup.md#sandbox-checks)) | | |
 
 ### Phase 3: deployment shape
 

@@ -84,7 +84,14 @@ esac
 
 [ "$github" = 1 ] && for repo in ${repos[@]+"${repos[@]}"}; do
   for l in agent in-progress in-review ready-to-merge needs-human tender; do
-    gh label create "$l" --repo "$repo" --force >/dev/null && echo "label $repo $l"
+    gh label create "$l" --repo "$repo" --force >/dev/null
+    echo "label $repo $l"
+  done
+  # No --force: it would rewrite the color and description of a label the repo already uses.
+  for l in type:planned type:bug type:docs; do
+    if out=$(gh label create "$l" --repo "$repo" 2>&1); then echo "label $repo $l"
+    elif [[ $out == *"already exists"* ]]; then echo "ok   $repo $l"
+    else echo "$out" >&2; exit 1; fi
   done
 done
 

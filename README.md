@@ -21,6 +21,9 @@ scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (
 scripts/run.sh                # preflight (tender runner doctor), then poll in the foreground
 ```
 
+Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
+Reply on the ticket to approve the plan or ask for changes; [First run](docs/setup.md#5-first-run) says whose replies count and how to answer from the terminal.
+
 Details in [docs/setup.md](docs/setup.md).
 
 > [!WARNING]
@@ -39,7 +42,7 @@ Details in [docs/setup.md](docs/setup.md).
 - **[Notify](docs/config.md#runner):** a `runner.notify` command in `tender.json` runs on each `park`, `question` and `ready-to-merge` event with the event as JSON on stdin and a ready-to-show message (ntfy, `notify-send`, `osascript`; `tender runner notify-test` tries it).
 - **[Watching](docs/watching.md):** `status [--all] [--json]`, `team [--json]` (the hub's sessions and claims in your repos), the `watch` dashboard, `runner tail <ID>`, `tmux attach -t tender`, and [`runner open <ID>` / `runner resume <ID>`](docs/hand-off.md) to take a session over and give it back.
 - **[Trust signals](docs/stats.md):** `stats` gives merge, revert and shadow numbers per path with trust recommendations; `stats --by type` adds merged, reverted, feedback rounds, parks, hours and per-phase wall time per task type.
-- **[Checks](docs/setup.md#first-run-checklist):** `runner doctor` probes the sandbox boundaries in a throwaway nono sandbox (PASS, FAIL or SKIP per checklist line), and `scripts/setup.sh` runs it; `check [path]` validates a repo's `.tender/` against your profile.
+- **[Checks](docs/setup.md#sandbox-checks):** `runner doctor` probes the sandbox boundaries in a throwaway nono sandbox (PASS, FAIL or SKIP per checklist line), and `scripts/setup.sh` runs it; `check [path]` validates a repo's `.tender/` against your profile.
 - **[PR sweep](docs/prs.md):** `prs` closes orphan `agent/<ID>` PRs weekly and reports conflicting, failing, stale and ready-but-unmerged ones.
 - **[Intake](docs/intake.md):** repo scripts that print JSON lines become deduped, sanitized tickets, ready only once `autoLabel` trusts them, rechecked after Done; [recurring tickets](docs/intake.md#recurring-tickets) too.
 - **[Hub and nodes](docs/config.md#hub):** `hub serve` coordinates several machines (leases, areas, merge gate, tracker writes); `hub backup` and `hub restore` copy and swap its store; `pool new` mints a secret autoscaled runners [enroll](docs/deploying.md#runner-pools) with; `join`, `task`, `feed` and `asks` on each node ([Hub API](docs/hub-api.md), [Deploying a hub](docs/deploying.md), [factory](docs/using-factory.md)).

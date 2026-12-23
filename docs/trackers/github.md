@@ -5,10 +5,11 @@ tender works GitHub issues in every repo of `repos` through the `gh` CLI (2.94.0
 ## The tender user and its login
 
 1. Log `gh` in on the hub host (`gh auth status`) as the account tender acts as; [Deploying](../deploying.md#host-requirements) covers a bot account or `GH_TOKEN`. tender reads that login with `gh api user`: it claims tickets (`--add-assignee @me`), writes the comments and labels, and closes issues on merge.
-2. Create the labels in each repo: the ready label (`agent`), `in-progress`, `in-review`, `ready-to-merge`, `needs-human` (or the names you set) and `tender`, which labels tender's PRs. `scripts/setup.sh` creates them for the repos you pass it, or:
+2. Create the labels in each repo: the ready label (`agent`), `in-progress`, `in-review`, `ready-to-merge`, `needs-human` (or the names you set) and `tender`, which labels tender's PRs. Create `type:planned`, `type:bug` and `type:docs` too: they pick the [task type](../config.md#profile). `scripts/setup.sh --github` creates them all for the repos you pass it, leaving a type label that already exists as it is, or:
 
 ```bash
 for l in agent in-progress in-review ready-to-merge needs-human tender; do gh label create "$l" --repo owner/repo --force; done
+for l in type:planned type:bug type:docs; do gh label create "$l" --repo owner/repo; done   # fails, changing nothing, for a label that exists
 ```
 
 A claim or move fails on a missing status label. Intake (`fileTicket`, `addLabels`) creates a label it needs that the repo lacks, without `--force`, so an existing label keeps its color; a follow-up ticket whose label cannot be created is filed without it.
