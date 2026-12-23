@@ -299,11 +299,11 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
 }
 
 /** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
-export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), byType = false, byAgent = false } = {}) {
+export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), by }: { days?: number; now?: number; by?: "type" | "agent" } = {}) {
   const since = now - days * DAY;
   const { evs, seen, warnings } = history(hubFile(cfg), new Date(since).toISOString(), Object.keys(cfg.repos));
   const repos: RepoStats[] = [];
-  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, byType ? "type" : byAgent ? "agent" : undefined));
+  for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, by));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };
 }
 

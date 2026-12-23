@@ -885,7 +885,7 @@ async function main(argv: string[]) {
       );
   }
   if (cmd === "stats") {
-    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, byType: opts["--by"] === "type", byAgent: opts["--by"] === "agent" }).catch(refusedStore(path));
+    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, by: opts["--by"] as "type" | "agent" | undefined }).catch(refusedStore(path));
     return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
   }
   if (cmd === "status") {
