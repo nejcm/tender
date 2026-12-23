@@ -72,7 +72,7 @@ function files(s: SourceBase, ctx: Context): Tracker {
       const seen = all().filter(({ at }) => at > since);
       const state = (x: Stored) => (x.status === "done" || x.status === "canceled" ? "closed" : ready(x) ? "ready" : "open");
       return {
-        tickets: seen.map(({ n, x }) => ({ ...ticket(n, x), externalId: `file-${n}`, state: state(x) }) as const),
+        tickets: seen.map(({ n, x }) => ({ ...ticket(n, x), externalId: `file-${n}`, state: state(x), completed: x.status === "done" }) as const),
         comments: seen.flatMap(({ n, x }) => (x.comments ?? []).filter((c) => c.createdAt > since).map((c) => ({ ...c, externalId: `file-${n}` }))),
         cursor: seen.reduce((m, { at }) => (at > m ? at : m), since) || new Date(0).toISOString(),
       };

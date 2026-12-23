@@ -22,7 +22,7 @@ function refuseNameClashes(db: Database) {
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 23,
+  version: 24,
   floor: 20,
   // A released step never changes, even when `sql` does: existing stores have already run it.
   migrations: [
@@ -37,6 +37,7 @@ export const SCHEMA: Schema = {
       db.run("ALTER TABLE tasks ADD COLUMN author_tracker TEXT");
       db.run("ALTER TABLE tasks ADD COLUMN author_id TEXT");
     },
+    (db) => void db.run("ALTER TABLE external_refs ADD COLUMN completed INTEGER"),
   ],
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
@@ -49,7 +50,7 @@ export const SCHEMA: Schema = {
     "CREATE TABLE repos (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, default_branch TEXT, tracker_id TEXT, config_ref TEXT)",
     "CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, requeue_ok INTEGER NOT NULL DEFAULT 0, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, labels TEXT, priority INTEGER, blocked TEXT, blocked_at INTEGER, feedback TEXT, feedback_cursor TEXT, author_tracker TEXT, author_id TEXT, UNIQUE (repo_id, dedupe_key)); CREATE INDEX tasks_state ON tasks (state, lease_expires_at); CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL",
     "CREATE TABLE task_needs (task_id INTEGER NOT NULL, needs_task_id INTEGER NOT NULL, PRIMARY KEY (task_id, needs_task_id)); CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
-    "CREATE TABLE external_refs (task_id INTEGER NOT NULL, system TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ticket', 'error', 'pr', 'other')), external_id TEXT NOT NULL, url TEXT, role TEXT NOT NULL CHECK (role IN ('origin', 'mirror', 'link')), linked_at INTEGER NOT NULL, UNIQUE (system, external_id)); CREATE INDEX external_refs_task ON external_refs (task_id)",
+    "CREATE TABLE external_refs (task_id INTEGER NOT NULL, system TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ticket', 'error', 'pr', 'other')), external_id TEXT NOT NULL, url TEXT, role TEXT NOT NULL CHECK (role IN ('origin', 'mirror', 'link')), linked_at INTEGER NOT NULL, completed INTEGER, UNIQUE (system, external_id)); CREATE INDEX external_refs_task ON external_refs (task_id)",
     UNREAD_TRIGGER,
     ROUND_TRIGGER,
     "CREATE TABLE attempts (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL, fence INTEGER NOT NULL, node_id INTEGER, agent_id INTEGER NOT NULL, token_id INTEGER, cli TEXT, model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, end_reason TEXT CHECK (end_reason IN ('completed', 'failed', 'timed_out', 'stalled', 'canceled', 'never_started', 'session_dead', 'lease_lost', 'released', 'given_back', 'agent_auth', 'agent_quota', 'agent_rate_limit', 'agent_context', 'agent_model', 'agent_network', 'agent_refused')), tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, session INTEGER); CREATE INDEX attempts_task ON attempts (task_id)",

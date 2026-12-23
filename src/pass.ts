@@ -421,7 +421,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
 }
 
 // For status, once per kind of close; a failed PR lookup is retried at the next cleanup.
-async function recordClose(io: Io, repo: string, dir: string, id: string, end: "done" | "canceled" | "deleted") {
+async function recordClose(io: Io, repo: string, dir: string, id: string, ended: "done" | "completed" | "canceled" | "deleted") {
+  const end = ended === "completed" ? "done" : ended;
   const f = join(dir, `${id}.closed`);
   const was = existsSync(f) ? readFileSync(f, "utf8") : undefined;
   if (was === end || (was === "merged" && end === "done")) return;
@@ -509,7 +510,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         if (end !== "canceled" && !w && (mtime(join(dir, `${id}.kept`)) ?? 0) > Date.now() - 3_600_000) return;
         await stopSession(cfg, x.io, r.key, id, wins);
         // A hub cancel is acked only by the holder's proof of exit.
-        if (end === "canceled") await worker.exited(r.key, id);
+        if (end === "canceled" || end === "completed") await worker.exited(r.key, id);
         await composeTeardown(x.io, join(dir, `${id}.compose`)).catch((e) => Promise.reject(new Kept(`${r.key}/${id}: services not taken down, so everything is kept: ${e.message}`)));
         await recordClose(x.io, r.key, dir, id, end);
         // The claim row maps the worktree to its task, so it goes only with the worktree.

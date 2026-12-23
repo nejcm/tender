@@ -159,7 +159,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     const t = await ticket(i);
     t.repo = repos.find((r) => same(r, t.repo ?? ""));
     const ready = same(i.state?.name, l.todo) && (await delegated(i, t)) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
-    return { ...t, externalId: key(i), state: !isOpen(i) ? "closed" : ready ? "ready" : "open" };
+    return { ...t, externalId: key(i), state: !isOpen(i) ? "closed" : ready ? "ready" : "open", completed: i?.state?.group === "completed" };
   };
   const note = (externalId: string, c: any): TicketComment & { externalId: string } => ({
     id: String(c.id),

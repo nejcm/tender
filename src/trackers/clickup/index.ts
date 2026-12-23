@@ -160,7 +160,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     const t = await ticket(i);
     t.repo = repos.find((r) => same(r, t.repo ?? ""));
     const ready = same(i.status?.status, l.todo) && (await delegated(i, t)) && !hasLabel(t.labels, l.needsHumanLabel) && !t.otherAssignee;
-    return { ...t, externalId: t.id, state: closedOf(i) ? "closed" : ready ? "ready" : "open" };
+    return { ...t, externalId: t.id, state: closedOf(i) ? "closed" : ready ? "ready" : "open", completed: closedOf(i) === "done" };
   };
   const note = (externalId: string, c: any): TicketComment & { externalId: string } => ({
     id: String(c.id),

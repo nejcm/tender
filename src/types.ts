@@ -240,8 +240,8 @@ export interface TicketComment {
   answer?: boolean;
 }
 
-/** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not. */
-export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed" };
+/** A ticket a poll saw change: `ready` is open and handed to tender, `open` is open but not; `completed` is set on a closed one that `closed` answers "done" for. */
+export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "closed"; completed?: boolean };
 export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
 
 export interface Tracker {
@@ -299,7 +299,10 @@ export interface Tracker {
 }
 
 /** A tracker as a runner sees it: the hub, never the runner, moves a ticket to review. */
-export type RunnerTracker = Omit<Tracker, "toReview">;
+export type RunnerTracker = Omit<Tracker, "toReview" | "closed"> & {
+  /** As a tracker's, and `completed` for a canceled or failed hub task whose ticket was completed: cleaned up like done. */
+  closed(id: string, repo: string): Promise<"done" | "completed" | "canceled" | "deleted" | undefined>;
+};
 /** The hub's tasks as the runner's pass lists them (`tenderTracker`); tracker adapters list nothing, the hub reads them through `changes` and `webhook`. */
 export type HubTracker = RunnerTracker & {
   listInProgress(): Promise<Ticket[]>;

@@ -89,7 +89,7 @@ test("a valid delivery creates or updates the task from a fresh read, and a repl
   const t = findTask(db, "github:acme/web#12")!;
   expect(t).toMatchObject({ title: "Fix 12", state: "open", author_tracker: "github", author_id: "1001" });
   expect(db.query("SELECT role, kind FROM external_refs WHERE task_id = ?").all(t.id)).toEqual([{ role: "origin", kind: "ticket" }]);
-  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id}`);
+  expect(cmds).toContain(`gh api repos/acme/web/issues/12 --jq {number, title, body, html_url, state, state_reason, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id}`);
 
   const events = count(db, "events");
   const calls = cmds.length;

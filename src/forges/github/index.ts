@@ -216,7 +216,7 @@ const parsePr = (url: string) => {
 
 // A change stamped just before the last one seen can show up in the listing after it, so each poll looks back this far.
 const OVERLAP = 60_000;
-export const FIELDS = "{number, title, body, html_url, state, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id}";
+export const FIELDS = "{number, title, body, html_url, state, state_reason, updated_at, labels: [.labels[].name], assignees: [.assignees[].login], type: .type.name, user_id: .user.id}";
 // A PR in the issues listing is only its number and state; an open one is read in full by `pull`.
 const ISSUE = `.[] | if .pull_request then {pr: .number, html_url, state, updated_at, merged: (.pull_request.merged_at != null)} else ${FIELDS} end`;
 const PULL = "{number, html_url, state, draft, merged: (.merged_at != null), branch: .head.ref, head: .head.repo.full_name, base: .base.repo.full_name, main: .base.repo.default_branch, target: .base.ref}";

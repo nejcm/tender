@@ -73,6 +73,14 @@ function trackerContract(name: string, make: () => World) {
     expect(await w.tr.closed(open.id, open.repo!)).toBeUndefined();
   });
 
+  test(`${name}: changes calls a closed ticket completed when closed answers done for it, and only then`, async () => {
+    const w = make();
+    const { tickets } = await w.tr.changes!();
+    const at = (id: string) => tickets.find((t) => t.id === id);
+    expect([at(w.done[0]), at(w.canceled[0])]).toMatchObject([{ state: "closed", completed: true }, { state: "closed" }]);
+    expect(tickets.filter((t) => t.completed).map((t) => t.id)).toEqual([w.done[0]]);
+  });
+
   test(`${name}: a hub-marked comment comes back with its marker`, async () => {
     const w = make();
     const t = await firstReady(w);
@@ -152,7 +160,7 @@ function trackerContract(name: string, make: () => World) {
 const fakeTicket = (n: number): Ticket => ({ id: `gh-${n}`, ref: String(n), externalId: `acme/web#${n}`, title: `Fix ${n}`, body: "", url: `https://x/${n}`, repo: "acme/web", authorId: "u-1" });
 trackerContract("fakeTracker", () => {
   const { tr, calls, ready } = fakeTracker({ ready: [fakeTicket(12), fakeTicket(15)], done: ["gh-13"], canceled: ["gh-14"], comments: {} });
-  const changes = async () => ({ tickets: ready().map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), comments: [], cursor: "c" });
+  const changes = async () => ({ tickets: [...ready().map((t) => ({ ...t, externalId: t.id, state: "ready" as const })), ...[13, 14].map((n) => ({ ...fakeTicket(n), externalId: `gh-${n}`, state: "closed" as const, completed: n === 13 }))], comments: [], cursor: "c" });
   return { tr: { ...tr, changes }, done: ["gh-13", "acme/web"], canceled: ["gh-14", "acme/web"], writes: () => calls.length };
 });
 
@@ -167,7 +175,7 @@ trackerContract("github", () => {
   const { io, cmds } = fakeIo((a) => {
     if (a[1] === "api" && a[2] === "user") return { out: "tender-bot\n" };
     if (a[1] === "api" && a[2] === "--paginate" && a[3]!.includes("/comments?")) return { out: "" };
-    if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login), user_id: 7001 })).join("\n") };
+    if (a[1] === "api" && a[2] === "--paginate") return { out: GH_ISSUES.map((i) => JSON.stringify({ number: i.number, title: i.title, body: i.body, html_url: i.url, state: "open", updated_at: "2026-11-28T10:00:00Z", labels: i.labels.map((x) => x.name), assignees: i.assignees.map((x) => x.login), user_id: 7001 })).concat(["completed", "not_planned"].map((state_reason, i) => JSON.stringify({ number: 13 + i, title: "t", state: "closed", state_reason, updated_at: "2026-11-28T10:00:00Z", labels: ["agent"], assignees: [] }))).join("\n") };
     const n = /^repos\/acme\/web\/issues\/(\d+)$/.exec(a[2] ?? "")?.[1];
     const one = GH_ISSUES.find((i) => String(i.number) === n);
     if (a[1] === "api" && one) return { out: JSON.stringify({ number: one.number, title: one.title, body: one.body, html_url: one.url, state: "open", labels: one.labels.map((x) => x.name), type: one.issueType?.name ?? null, user_id: 7001 }) };
@@ -193,7 +201,7 @@ trackerContract("linear", () => {
     const { query, variables } = JSON.parse(init.body);
     if (query.trimStart().startsWith("mutation")) writes++;
     const data = (d: object) => Response.json({ data: d });
-    if (query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15)], pageInfo: { hasNextPage: false, endCursor: null } } });
+    if (query === LINEAR_CHANGED) return data({ issues: { nodes: [LIN_NODE(12), LIN_NODE(15), { ...LIN_NODE(13), ...LIN_STATES["ENG-13"] }, { ...LIN_NODE(14), ...LIN_STATES["ENG-14"] }], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query === LINEAR_COMMENTS) return data({ comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } });
     if (query.includes("commentCreate")) {
       comments.push({ id: `cm-${comments.length + 1}`, body: variables.i.body, createdAt: "2026-11-28T10:00:00.000Z", user: { email: "bot@acme.test" } });
@@ -227,7 +235,7 @@ trackerContract("jira", () => {
     const body = init.body && JSON.parse(init.body);
     if (init.method !== "GET" && path !== "search/jql") writes++;
     if (init.method === "GET" && path === "myself") return Response.json({ accountId: "bot-1" });
-    if (init.method === "POST" && path === "search/jql") return Response.json({ issues: [JIRA_ISSUE(12), JIRA_ISSUE(15)], isLast: true });
+    if (init.method === "POST" && path === "search/jql") return Response.json({ issues: [12, 15, 13, 14].map((n) => ({ ...JIRA_ISSUE(n), fields: { ...JIRA_ISSUE(n).fields, status: JIRA_STATUS[`ENG-${n}`] } })), isLast: true });
     if (init.method === "POST" && path.endsWith("/comment")) {
       comments.push({ id: String(100 + comments.length), body: body.body, created: "2026-11-28T10:00:00.000+0000", author: { accountId: "bot-1", displayName: "tender" } });
       return Response.json({ id: "1" }, { status: 201 });

@@ -9,7 +9,7 @@ export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "
 export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks in the repos this host serves";
 
-export type HubTicket = { system: string; external_id: string; url: string | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
+export type HubTicket = { system: string; external_id: string; url: string | null; completed: number | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
 export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; feedback?: string | null; ticket: HubTicket | null };
 
 const PAGE = 500;
@@ -72,10 +72,11 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
       const ref = taskOf({ id, repo });
       if (!ref) return void once(io, `${repo}/${id}: no hub task recorded for it here; left alone`);
       const state = await task(ref).then(
-        (t) => t.state,
+        // The hub cancels a task whose ticket closed outside its gate, completed or not.
+        (t) => (t.ticket?.completed && (t.state === "canceled" || t.state === "failed") ? "completed" : t.state),
         (e: Wire) => (e.status === 404 ? "deleted" : Promise.reject(e)),
       );
-      return state === "done" || state === "deleted" ? state : CLOSED.includes(state as State) ? "canceled" : undefined;
+      return state === "done" || state === "completed" || state === "deleted" ? state : CLOSED.includes(state as State) ? "canceled" : undefined;
     },
     claim: async (t) => {
       if (ticketed(t)) await worker.track(t.repo!, t.id, { op: "claim" });

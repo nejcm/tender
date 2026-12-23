@@ -668,6 +668,22 @@ test("closed cancels, reassigned away releases and blocks, reopened and handed b
   expect(tasks(db)).toHaveLength(1);
 });
 
+test("a closed ticket's ref keeps whether it was completed, whatever its task's state, until it opens again", async () => {
+  const { db } = hub();
+  const twelve = issue(12);
+  const { w } = world([twelve]);
+  await tick(db, w);
+  const step = async (o: object, min: number) => {
+    Object.assign(twelve, o, { updated_at: iso(min) });
+    await tick(db, w, min);
+    return [findTask(db, "github:acme/web#12")!.state, db.query<{ completed: number }, []>("SELECT completed FROM external_refs").get()!.completed];
+  };
+  expect(await step({ state: "closed", state_reason: "completed" }, 2)).toEqual(["canceled", 1]);
+  expect(await step({ state: "open", state_reason: "reopened", labels: [] }, 3)).toEqual(["canceled", 0]);
+  expect(await step({ state: "closed", state_reason: "completed" }, 4)).toEqual(["canceled", 1]);
+  expect(await step({ state_reason: "not_planned" }, 5)).toEqual(["canceled", 0]);
+});
+
 test("a claimed ticket closed outside the gate loses only tender's state labels, read fresh; one reopened first, never claimed or only given back, keeps them", async () => {
   const { db, agent } = hub();
   const [twelve, thirteen, fourteen, fifteen] = [issue(12), issue(13), issue(14), issue(15)];

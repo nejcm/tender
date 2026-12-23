@@ -1580,6 +1580,29 @@ test("canceled: kills the window once, keeps the clone and files, posts nothing;
   expect(existsSync(join(root, "acme/web/gh-2"))).toBe(true);
 });
 
+test("completed: a canceled task whose ticket was completed has its stop acked and its clone removed, one canceled before included, and records no done", async () => {
+  for (const id of ["gh-1", "gh-2"]) worktree(id);
+  writeFileSync(join(root, "acme/web/gh-1.sh"), "");
+  writeFileSync(join(root, "acme/web/gh-2.ended"), "");
+  mkdirSync(join(root, "acme/web/gh-2.tmpdir"));
+  const s: Parameters<typeof fakeTracker>[0] = { inProgress: [ticket(1)], canceled: ["gh-2"] };
+  const { tr, db } = fakeTracker(s);
+  const { io: plain, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const io = { ...plain, event: recorder(join(root, "tender.db"), "box", (m) => logs.push(m)) };
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(existsSync(join(root, "acme/web/gh-2"))).toBe(true);
+  s.inProgress = [];
+  s.canceled = ["gh-1", "gh-2"];
+  db.run("UPDATE external_refs SET completed = 1");
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.stopped' GROUP BY subject_id").all()).toEqual([{ n: 1 }, { n: 1 }]);
+  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x)).sort()).toEqual(["gh-1", "gh-2"].map((id) => rmTree(join(root, "acme/web", id)).join(" ")));
+  expect(readdirSync(join(root, "acme/web")).filter((f) => /^gh-[12]\./.test(f))).toEqual([]);
+  const own = openDb(join(root, "tender.db"));
+  expect(own.query("SELECT count(*) AS n FROM events WHERE kind = 'done'").get()).toEqual({ n: 0 });
+  own.close();
+});
+
 test("deleted: stops the session and removes the clone through the done checks, keeping one with unpushed work; records no done", async () => {
   const c = config();
   for (const id of ["gh-1", "gh-2"]) {
