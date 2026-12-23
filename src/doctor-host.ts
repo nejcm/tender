@@ -16,10 +16,10 @@ const size = (n: number) => {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${["B", "KiB", "MiB", "GiB", "TiB"][i]}`;
 };
 
-function problemIn(file: string) {
+function problemIn(file: string, busyMs: number) {
   const db = new Database(file, { readonly: true });
   try {
-    db.run(`PRAGMA busy_timeout = ${HUB_BUSY_MS}`);
+    db.run(`PRAGMA busy_timeout = ${busyMs}`);
     const found = db.query<{ quick_check: string }, []>("PRAGMA quick_check(1)").get()!.quick_check;
     return found === "ok" ? undefined : clean(found.replace(/^\*\*\*.*\n/, ""));
   } finally {
@@ -28,7 +28,7 @@ function problemIn(file: string) {
 }
 
 /** Runs `PRAGMA quick_check` read-only on the hub store and `node.db` where they exist; false when one is damaged or unreadable. */
-export function storeHealth(cfg: Config, say: Say) {
+export function storeHealth(cfg: Config, say: Say, busyMs = HUB_BUSY_MS) {
   const hub = hubFile(cfg);
   const node = join(cfg.workspaceRoot, NODE_DB);
   const stores = [
@@ -40,7 +40,7 @@ export function storeHealth(cfg: Config, say: Say) {
     const fail = (m: string) => void ((ok = false), say(`${name} ${file} failed: ${m}`));
     try {
       if (!statSync(file, { throwIfNoEntry: false })) continue;
-      const problem = problemIn(file);
+      const problem = problemIn(file, busyMs);
       if (problem) fail(`it is damaged (${problem}); ${fix}`);
     } catch (e) {
       const { code = "", message } = e as NodeJS.ErrnoException;
@@ -116,7 +116,7 @@ export async function lingering(io: Io, platform: NodeJS.Platform, say: Say) {
   const enabled = [...listed.out.matchAll(/^(\S+)\s+enabled\b/gm)].map((m) => m[1]!);
   const fix = "run `loginctl enable-linger`";
   if (headless && enabled.length) {
-    say(`lingering failed: it is off on this headless host, so ${enabled.join(", ")} will not start at boot and stop at logout: ${fix}`);
+    say(`lingering failed: it is off on this headless host, so nothing starts ${enabled.join(", ")} at boot, and logging out stops them: ${fix}`);
     return false;
   }
   if (headless || enabled.length) say(`WARN lingering is off: tender's user services and sessions stop when you log out, and services start only when you log in: ${fix}`);

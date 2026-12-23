@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, openNodeDb } from "../src/db";
 import { doctor } from "../src/doctor";
-import { keptClones, lingering, storeDisk, storeHealth } from "../src/doctor-host";
+import { hostHealth, keptClones, lingering, storeDisk, storeHealth } from "../src/doctor-host";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { BARE, config, fakeIo, root, useTempRoot, windowsOut, worktree } from "./helpers";
@@ -20,9 +20,9 @@ function damage(file: string) {
   writeFileSync(file, bytes);
 }
 
-function health(cfg: Config = config()) {
+function health(cfg: Config = config(), busyMs?: number) {
   const lines: string[] = [];
-  return { ok: storeHealth(cfg, (m) => lines.push(m)), lines };
+  return { ok: storeHealth(cfg, (m) => lines.push(m), busyMs), lines };
 }
 
 test("store health: missing stores are not created, and whole ones pass unchanged without a line", () => {
@@ -47,6 +47,22 @@ test("store health: a store beside a live writer, mid-transaction included, pass
   } finally {
     db.close();
   }
+});
+
+test("store health: a store with the -wal a killed writer left is checked without folding it in", () => {
+  const live = join(root, "live.db");
+  const db = openDb(live);
+  try {
+    db.run("CREATE TABLE probe (x)");
+    for (const end of ["", "-wal"]) copyFileSync(`${live}${end}`, `${hubDb()}${end}`);
+  } finally {
+    db.close();
+  }
+  const bytes = () => [hubDb(), `${hubDb()}-wal`].map((f) => readFileSync(f));
+  const before = bytes();
+  expect(before[1]!.length).toBeGreaterThan(0);
+  expect(health()).toEqual({ ok: true, lines: [] });
+  expect(bytes()).toEqual(before);
 });
 
 test("store health: a damaged store fails with its file, first problem and remedy", () => {
@@ -77,11 +93,11 @@ test("store health: a store that stays locked is a warning, not damage", () => {
   try {
     db.run("CREATE TABLE t (x)");
     db.run("BEGIN EXCLUSIVE");
-    expect(health()).toEqual({ ok: true, lines: [`WARN hub store ${hubDb()}: not checked, another process holds it locked`] });
+    expect(health(config(), 50)).toEqual({ ok: true, lines: [`WARN hub store ${hubDb()}: not checked, another process holds it locked`] });
   } finally {
     db.close();
   }
-}, 15_000);
+});
 
 test("free disk: fails under twice the store with its -wal, and a filesystem that reports no sizes passes", () => {
   const disk = (bytes: number, blocks = 1) => {
@@ -96,6 +112,15 @@ test("free disk: fails under twice the store with its -wal, and a filesystem tha
   expect(disk(8 << 20)).toEqual({ ok: true, lines: [], asked: [root] });
   expect(disk((8 << 20) - 1)).toMatchObject({ ok: false, lines: [expect.stringMatching(/^free disk failed: .* free, and a backup or migration of .*tender\.db needs 8\.0 MiB/)] });
   expect(disk(0, 0).ok).toBe(true);
+});
+
+test("free disk: a shortage alone fails the host checks", async () => {
+  openDb(hubDb()).close();
+  // Sparse: 4 TiB in name only, past the pages SQLite reads.
+  truncateSync(hubDb(), 2 ** 42);
+  const lines: string[] = [];
+  expect(await hostHealth(config(), fakeIo().io, (m) => lines.push(m), "darwin")).toBe(false);
+  expect(lines).toEqual([expect.stringMatching(/^free disk failed: /)]);
 });
 
 const kept = async (respond: Parameters<typeof fakeIo>[0]) => {
@@ -123,20 +148,25 @@ test("kept clones: counts the clones with no running session, not doctor's scrat
   expect(lines).toEqual([expect.stringContaining(`kept clones: 2 with no running session, 2.0 MiB, oldest started 6d0h ago (${join(root, "acme/web/T-2")}), `)]);
   expect(cmds.at(-1)!.split(" ").slice(3).sort()).toEqual([join(root, "acme/web/T-2"), join(root, "acme/web/T-3")]);
   expect((await kept((a) => (a[0] === "tmux" ? windowsOut(["acme/web/T-1", "acme/web/T-2"]) : undefined))).lines[0]).toContain("kept clones: 1 ");
+  rmSync(join(root, "acme/web/T-3.ended"));
+  expect((await kept((a) => (a[0] === "tmux" ? windowsOut(["acme/web/T-1", "acme/web/T-2", "acme/web/T-3"]) : undefined))).lines).toEqual([]);
 });
 
 test("kept clones: a size that takes too long or cannot be read, and sessions tmux cannot list, are said", async () => {
   clone("T-1", 1);
   const gone = { code: 1, err: "no server running on /tmp/x" };
   expect((await kept((a) => (a[0] === "tmux" ? gone : { code: 124, err: "du -skcx -- timed out after 30s" }))).lines).toEqual([expect.stringContaining("1 with no running session, size unknown (du -skcx -- timed out after 30s), oldest")]);
+  expect((await kept((a) => (a[0] === "tmux" ? gone : { code: 1, out: "8\ttotal\n", err: "du: cannot read directory 'x': Permission denied" }))).lines).toEqual([expect.stringContaining("size unknown (du: cannot read directory 'x': Permission denied)")]);
   expect((await kept((a) => (a[0] === "tmux" ? { code: 124, err: "timed out" } : undefined))).lines).toEqual(["kept clones: not counted, tmux could not list the running sessions"]);
 });
 
-test("lingering: fails only on a headless host with an enabled tender unit, warns when one of the two holds", async () => {
-  const run = async (o: { user?: { code?: number; out?: string }; type?: string; enabled?: boolean }, platform: NodeJS.Platform = "linux") => {
+const onLinux = test.skipIf(process.platform !== "linux");
+
+onLinux("lingering: fails only on a headless host with an enabled tender unit, warns when one of the two holds", async () => {
+  const run = async (o: { user?: { code?: number; out?: string }; type?: string; unread?: boolean; enabled?: boolean }, platform: NodeJS.Platform = "linux") => {
     const { io, cmds } = fakeIo((a) =>
       a[1] === "show-user" ? (o.user ?? { out: `Linger=no\nSessions=${o.type ? "2 1" : ""}\n` })
-      : a[1] === "show-session" ? { out: `Type=${o.type}\n\nType=unspecified\n` }
+      : a[1] === "show-session" ? { code: o.unread ? 1 : 0, out: `Type=${o.type}\n\nType=unspecified\n` }
       : o.enabled ? { out: "tender-run.service enabled enabled\ntender-backup.timer enabled enabled\n" } : { code: 1 });
     const lines: string[] = [];
     return { ok: await lingering(io, platform, (m) => lines.push(m)), lines, cmds };
@@ -145,6 +175,7 @@ test("lingering: fails only on a headless host with an enabled tender unit, warn
   for (const type of ["tty", undefined])
     expect(await run({ type, enabled: true })).toMatchObject({ ok: false, lines: [expect.stringMatching(/^lingering failed: .*tender-run\.service, tender-backup\.timer.*`loginctl enable-linger`$/)] });
   expect(await run({ type: "tty" })).toMatchObject(warned);
+  expect(await run({ type: "tty", unread: true, enabled: true })).toMatchObject(warned);
   for (const type of ["x11", "wayland", "mir"]) {
     expect(await run({ type, enabled: true })).toMatchObject(warned);
     expect(await run({ type })).toMatchObject({ ok: true, lines: [] });
@@ -153,13 +184,18 @@ test("lingering: fails only on a headless host with an enabled tender unit, warn
   expect(await run({ type: "tty", enabled: true }, "darwin")).toEqual({ ok: true, lines: [], cmds: [] });
 });
 
-test("doctor: a failed host check fails the run, and a warning does not", async () => {
+onLinux("doctor: lingering off on a headless host fails the run with a unit enabled, and only warns without", async () => {
   const cfg = config({ defaults: { sandbox: "none" } });
   const lines: string[] = [];
   const run = (enabled: string) => doctor(cfg, fakeIo((a) => (a[1] === "show-user" ? { out: "Linger=no\nSessions=\n" } : a[0] === "systemctl" ? { out: enabled } : undefined)).io, TENDER_DIR, (m) => lines.push(m), "linux");
   expect(await run("")).toBe(true);
   expect(lines).toContainEqual(expect.stringMatching(/^WARN lingering is off/));
   expect(await run("tender-run.service enabled enabled\n")).toBe(false);
+});
+
+test("doctor: a damaged store fails the run", async () => {
+  const run = () => doctor(config({ defaults: { sandbox: "none" } }), fakeIo().io, TENDER_DIR, () => {}, "linux");
+  expect(await run()).toBe(true);
   writeFileSync(hubDb(), "not a database ".repeat(400));
-  expect(await run("")).toBe(false);
+  expect(await run()).toBe(false);
 });
