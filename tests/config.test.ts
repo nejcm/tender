@@ -117,6 +117,16 @@ test("config: runner.releaseWaitingAfter is unset by default and takes whole min
   for (const bad of [0, -1, 1.5, "15", null, true]) expect(() => config({ runner: { releaseWaitingAfter: bad } })).toThrow("runner.releaseWaitingAfter: positive integer, in minutes");
 });
 
+test("config: runner.intakeSecrets lists env var names per rule of a repo spelled as in repos; any other key or name is refused", () => {
+  const load = (intakeSecrets: unknown) => () => config({ runner: { intakeSecrets } }).intakeSecrets;
+  expect(config().intakeSecrets).toBeUndefined();
+  const listed = { "acme/web:errs": ["SENTRY_TOKEN", "PG_INTAKE_URL"], "acme/web:scan": [] };
+  expect(load(listed)()).toEqual(listed);
+  for (const bad of [null, [], "SENTRY_TOKEN"]) expect(load(bad)).toThrow('runner.intakeSecrets: object of "owner/name:rule" to');
+  for (const key of ["errs", "acme/web", "acme/web:", "acme/web:Errs", "acme/api:errs", "Acme/Web:errs", "host:acme/web:errs", "constructor", "constructor:errs", "__proto__"]) expect(load({ [key]: [] })).toThrow(`runner.intakeSecrets.${key}: not "owner/name:rule"`);
+  for (const bad of [null, "SENTRY_TOKEN", [1], ["sentry_token"], ["constructor"], ["GH_TOKEN"], ["LINEAR_API_KEY"], ["PATH"]]) expect(load({ "acme/web:errs": bad })).toThrow("runner.intakeSecrets.acme/web:errs: array of env var names");
+});
+
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
   const err = (over: object) => {
     try {

@@ -206,15 +206,16 @@ test("the scratch clone checks out the commit its rule was read at, though origi
   expect(clone[clone.indexOf("--revision") + 1]).toBe(read);
 });
 
-test("a rule id is matched to the runner's repo ignoring case, as session work is, and the hub's id is kept as is", async () => {
-  repoFiles["config.yaml"] = RULE;
-  const rules: (string | undefined)[] = [];
-  const { io } = fakeIo((a, o) => (collecting(a) ? (rules.push(o?.env?.TENDER_RULE), { out: "" }) : undefined));
-  expect(await runIntake(config(), io, TENDER_DIR, { rule: "Acme/Web:errs", rechecks: [] })).toEqual({ findings: [], state: "", rechecks: [] });
-  expect(rules).toEqual(["Acme/Web:errs"]);
+test("a rule id is matched to the runner's repo and its intakeSecrets entry ignoring case, as session work is, and the hub's id is kept as is", async () => {
+  repoFiles["config.yaml"] = `${RULE}    secrets: [SENTRY_TOKEN]\n`;
+  const seen: (string | undefined)[] = [];
+  const { io } = fakeIo((a, o) => (collecting(a) ? (seen.push(o?.env?.TENDER_RULE, o?.env?.SENTRY_TOKEN), { out: "" }) : undefined));
+  const cfg = config({ runner: { intakeSecrets: { "acme/web:errs": ["SENTRY_TOKEN"] } } });
+  expect(await withEnv({ SENTRY_TOKEN: "s3cret" }, () => runIntake(cfg, io, TENDER_DIR, { rule: "Acme/Web:errs", rechecks: [] }))).toEqual({ findings: [], state: "", rechecks: [] });
+  expect(seen).toEqual(["Acme/Web:errs", "s3cret"]);
 });
 
-const unboxed = () => config({ repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }, { name: "acme/api", path: join(root, "src-api") }] });
+const unboxed = (runner: object = {}) => config({ runner, repos: [{ name: "acme/web", path: join(root, "src-web"), sandbox: "none" }, { name: "acme/api", path: join(root, "src-api") }] });
 const verdict = (agent = "claude", model = "sonnet") => JSON.stringify({ ask: "verdict", agent, model, prompt: "p" });
 
 test("a rule of a repo with no sandbox runs without nono or a profile, on its scratch clone and state file, its declared secrets and the same limits, no other host env", async () => {
@@ -231,12 +232,42 @@ test("a rule of a repo with no sandbox runs without nono or a profile, on its sc
     writeFileSync(opts!.env!.TENDER_STATE!, "next");
     return { code: 0, out: '{"key":"a","title":"A","body":""}', err: "" };
   };
-  const out = await withEnv({ SENTRY_TOKEN: "s3cret", LINEAR_API_KEY: "lin" }, () => runIntake(unboxed(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }, Buffer.from("prev").toString("base64")));
+  const out = await withEnv({ SENTRY_TOKEN: "s3cret", LINEAR_API_KEY: "lin" }, () => runIntake(unboxed({ intakeSecrets: { "acme/web:errs": ["SENTRY_TOKEN"] } }), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }, Buffer.from("prev").toString("base64")));
   expect(out).toEqual({ findings: [{ key: "a", title: "A", body: "", facts: {} }], state: Buffer.from("next").toString("base64"), rechecks: [] });
   const dir = dirname(runs[0]!.env!.TENDER_STATE!);
   expect(runs).toEqual([{ argv: [join(dir, "clone", ".tender/intake/errs.sh")], secs: LIMITS.secs, max: LIMITS.bytes, env: { PATH: process.env.PATH!, HOME: root, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp"), TENDER_STATE: join(dir, "state"), TENDER_RULE: "acme/web:errs", SENTRY_TOKEN: "s3cret" } }]);
   expect(cmds.some((c) => c.startsWith("nono "))).toBe(false);
   expect(readdirSync(join(root, ".intake"))).toEqual([]);
+});
+
+const refused = (names: string) => ({ error: `secrets not allowed by runner.intakeSecrets["acme/web:errs"] in the runner's tender.json: ${names}`, rechecks: [] });
+
+test("a secret the runner does not list for that very rule refuses the run before its clone and script, boxed or not", async () => {
+  repoFiles["config.yaml"] = `${RULE}    secrets: [SENTRY_TOKEN, POSTHOG_TOKEN]\n`;
+  const both = ["SENTRY_TOKEN", "POSTHOG_TOKEN"];
+  const cases: [object | undefined, string][] = [
+    [undefined, "SENTRY_TOKEN, POSTHOG_TOKEN"],
+    [{ "acme/web:errs": ["SENTRY_TOKEN"] }, "POSTHOG_TOKEN"],
+    [{ "acme/web:other": both, "acme/api:errs": both }, "SENTRY_TOKEN, POSTHOG_TOKEN"],
+  ];
+  for (const [intakeSecrets, names] of cases) {
+    const cfg = unboxed({ intakeSecrets });
+    for (const sandbox of ["none", "nono"] as const) {
+      cfg.repos["acme/web"]!.sandbox = sandbox;
+      const { io, cmds } = fakeIo();
+      expect(await withEnv({ SENTRY_TOKEN: "s3cret", POSTHOG_TOKEN: "ph" }, () => runIntake(cfg, io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }))).toEqual(refused(names));
+      expect(cmds.filter((c) => / clone |errs\.sh/.test(c))).toEqual([]);
+    }
+  }
+});
+
+test("a refused secret reads the same set or unset; only a listed one is reported as not set", async () => {
+  repoFiles["config.yaml"] = `${RULE}    secrets: [SENTRY_TOKEN, UNSET_TOKEN]\n`;
+  const run = (intakeSecrets?: object) => withEnv({ SENTRY_TOKEN: "s3cret", UNSET_TOKEN: "" }, () => runIntake(config({ runner: { intakeSecrets } }), fakeIo().io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] }));
+  expect(await run()).toEqual(refused("SENTRY_TOKEN, UNSET_TOKEN"));
+  expect(await run({ "acme/web:errs": ["UNSET_TOKEN"] })).toEqual(refused("SENTRY_TOKEN"));
+  expect(await run({ "acme/web:errs": ["SENTRY_TOKEN"] })).toEqual(refused("UNSET_TOKEN"));
+  expect(await run({ "acme/web:errs": ["SENTRY_TOKEN", "UNSET_TOKEN"] })).toEqual({ error: "secrets not set in the runner's environment (.env): UNSET_TOKEN", rechecks: [] });
 });
 
 test("a mixed runner boxes each intake and judge task as its repo runs: nono for a nono repo, none for a none repo", async () => {

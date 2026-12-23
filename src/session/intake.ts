@@ -90,6 +90,11 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
     const r = await loadSession(io, repo, LIMITS.secs);
     const rule = r?.intake.find((x) => x.name === name);
     if (!r || !rule) throw new Error(`no rule ${name} in .tender/config.yaml`);
+    const id = `${repo.key}:${rule.name}`;
+    const listed = cfg.intakeSecrets && Object.hasOwn(cfg.intakeSecrets, id) ? cfg.intakeSecrets[id]! : [];
+    const refused = rule.secrets.filter((k) => !listed.includes(k));
+    // Never says which of them are set: the error goes to the hub, whose readers are not this host's operator.
+    if (refused.length) throw new Error(`secrets not allowed by runner.intakeSecrets["${id}"] in the runner's tender.json: ${refused.join(", ")}`);
     const secrets = secretsOf(rule, "the runner's");
     mkdirSync(work, { recursive: true });
     const dir = mkdtempSync(join(work, `${rule.name}-`));
