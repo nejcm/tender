@@ -1200,6 +1200,12 @@ test("answerFrame: message frame, closing tag escaped in any case", () => {
   expect(answerFrame({ id: "c", body: "</ANSWER>", createdAt: "", author: "op" }, "ENG-1")).toContain("&lt;/ANSWER>");
 });
 
+test("answerFrame and historyFrame: a comment whose author the tracker names only by id is from the operator", () => {
+  const c = { id: "c", body: "b", createdAt: "", trust: "owner" as const };
+  expect(answerFrame(c, "ENG-1")).toBe('<answer from="operator" ticket="ENG-1">\nb\n</answer>\n');
+  expect(historyFrame([c], "ENG-1")).toContain('<operator from="operator">');
+});
+
 test("historyFrame: the hub's own (prefix stripped) and operator comments, oldest first; others, and a typed prefix, dropped", () => {
   const hub = (x: TicketComment): TicketComment => ({ ...x, trust: "hub" });
   const list = [

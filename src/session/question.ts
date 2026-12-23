@@ -36,6 +36,8 @@ export function byOperator(authors: string[]) {
 
 /** A ticket comment the hub took in from an `owner` or `allowlisted` author, not one typed as tender's. */
 export const fromOperator = (c: TicketComment) => (c.trust === "owner" || c.trust === "allowlisted") && !OWN.test(c.body);
+/** An operator comment's `from`; some trackers name its author only by id. */
+export const authorAttr = (c: TicketComment) => attr(c.author ?? "operator");
 
 export function readQuestionSidecar(file: string): QuestionSidecar | undefined {
   if (!existsSync(file)) return undefined;
@@ -163,7 +165,7 @@ async function waiterLive(io: Io, unit: string, agent: AgentName | undefined) {
 
 export function answerFrame(c: TicketComment, id: string, tag: "answer" | "message" = "answer") {
   const body = c.body.length > MAX_ANSWER_CHARS ? `${c.body.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : c.body;
-  return `<${tag} from="${attr(String(c.author))}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
+  return `<${tag} from="${authorAttr(c)}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
 /** A restarted ticket's comments by tender (those the hub marks `trust: "hub"`) or an operator, oldest first, the newest kept under the cap. */
@@ -175,7 +177,7 @@ export function historyFrame(comments: TicketComment[], id: string) {
     const cut = raw.length > MAX_ANSWER_CHARS ? `${raw.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
     const body = cut.replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(history|operator|tender)\b/gi, "&lt;$1$2");
     const when = at(c) ? ` at="${new Date(at(c)).toISOString()}"` : "";
-    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${attr(String(c.author))}"${when}>\n${body}\n</operator>\n`;
+    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${authorAttr(c)}"${when}>\n${body}\n</operator>\n`;
   });
   let n = items.length, size = 0;
   while (n && size + items[n - 1]!.length <= MAX_HISTORY_CHARS) size += items[--n]!.length;

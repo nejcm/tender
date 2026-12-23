@@ -515,6 +515,14 @@ test("ticket feedback: an operator's ticket comment on a PR in review opens one 
   expect(d.task().feedback).not.toContain("foo");
 });
 
+test("ticket feedback: a comment whose author the tracker names only by id opens a round from the operator", async () => {
+  const d = gateRig();
+  d.db.run("INSERT INTO external_identities VALUES (1, 'github', '99', 'owner')");
+  tx(d.db, () => apply(d.db, d.clock.now, { adapter: "web", system: "github" }, { tickets: [], comments: [{ id: "k1", externalId: "acme/web#1", body: "rename it", createdAt: ago(600_000), authorId: "99" }] }, () => {}));
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "open", feedback: `<feedback task="T-1" pr="${d.url}">\n<comment from="operator" on="ticket">\nrename it\n</comment>\n</feedback>\n` });
+});
+
 test("ticket feedback: a comment the session was given before its report opens no round; one the hub took in between does", async () => {
   const d = gateRig();
   const given = say(d, "k1", "already done");

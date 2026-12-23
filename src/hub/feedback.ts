@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
 import type { Pr } from "../forges/forge";
-import { byOperator, fromOperator } from "../session/question";
+import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
 import { attr } from "../util";
 import { enqueue, readyHead, ticketRef } from "./outbox";
@@ -140,7 +140,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   if (await h.parked?.()) return "pending";
   const text = [
     `<feedback task="T-${t.id}" pr="${attr(pr.url)}">`,
-    ...items.map((c) => `<comment from="${attr(c.author!)}"${c.on ? ` on="${attr(c.on)}"` : ""}>\n${esc(c.body)}\n</comment>`),
+    ...items.map((c) => `<comment from="${authorAttr(c)}"${c.on ? ` on="${attr(c.on)}"` : ""}>\n${esc(c.body)}\n</comment>`),
     ...failed.map((c) => `<failed-check name="${attr(String(c.name ?? "?"))}" url="${attr(String(c.url ?? ""))}"/>`),
     ...logs.map((l, i) => `<log run="${runs[i]}" lines="${forge.failedLogNote(LOG_LINES)}">\n${esc(l)}\n</log>`),
     ...(dirty ? [`<conflict>The PR conflicts with origin/${attr(pr.base)}: rebase on it, resolve the conflicts, run the tests and push with --force-with-lease.</conflict>`] : []),
