@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent, withNodeDb } from "../agents";
 import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
-import { NODE_DB, openNodeDb } from "../db";
+import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
 import { handedOff, running, waitingFile, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
@@ -216,15 +216,11 @@ export function reviewLimit(cfg: Config) {
 export const startLimits = (cfg: Config) => [closedNote(cfg.startWindow, Date.now()), reviewLimit(cfg)].filter((l) => l !== undefined);
 
 function taskWaits(cfg: Config, wins: Map<string, string>, task: string) {
-  const file = join(cfg.workspaceRoot, NODE_DB);
-  if (!existsSync(file)) return;
-  const db = openNodeDb(file);
-  try {
+  if (!existsSync(join(cfg.workspaceRoot, NODE_DB))) return;
+  return withNodeDb(cfg, (db) => {
     const held = db.query<{ repo: string; ticket: string }, [string]>("SELECT repo, ticket FROM attempts WHERE task = ? AND state = 'held'").get(task);
     return held && !wins.has(winName(held.repo, held.ticket)) ? waitsOf(repoDir(cfg, held.repo), held.ticket) : undefined;
-  } finally {
-    db.close();
-  }
+  });
 }
 
 /** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, its last pass's in-review count against `maxInReview`, and when its closed start window opens; and whether its session on `task` is stopped until its answer. */
