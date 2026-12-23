@@ -778,7 +778,7 @@ async function main(argv: string[]) {
       }
       if (cmd === "why") {
         const wins = cfg.runner ? await windows(cfg, hio) : undefined;
-        return console.log(await why({ fetch }, node, id!, argv.includes("--json"), wins && ((repo) => hostWhy(cfg, wins, repo))));
+        return console.log(await why({ fetch }, node, id!, argv.includes("--json"), wins && ((repo, task) => hostWhy(cfg, wins, repo, task))));
       }
       if (cmd === "inbox") {
         const out = await inbox({ fetch }, node, Number(opts["--after"] ?? 0));

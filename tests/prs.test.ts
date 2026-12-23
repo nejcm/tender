@@ -171,6 +171,14 @@ test("prs: a missing tmux server or session allows a close; a tmux error or time
   }
 });
 
+test("prs: a session stopped while its question waits blocks the close", async () => {
+  const s = setup([pr(1, { headRefName: "agent/gh-3" })], { done: ["gh-3"] });
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(join(root, "acme/web", "gh-3.waiting"), "");
+  expect(await s.go()).toContain("not closed: waits for an answer");
+  expect(writes(s.cmds)).toEqual([]);
+});
+
 test("prs: a resume or hand-off during the sweep's reads blocks the close", async () => {
   for (const during of ["window", "handoff"]) {
     const { tr } = fakeTracker({ done: ["gh-3"] });

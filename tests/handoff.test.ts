@@ -170,6 +170,19 @@ test("resume refuses a ticket not handed off, ended meanwhile, still windowed or
   await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("not in tender.json");
 });
 
+test("resume of a ticket whose question waits says how to answer it", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.waiting"), "");
+  await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("acme/web/gh-1 waits for the answer to its question: reply on the ticket or run `tender asks answer <n> <answer>`");
+});
+
+test("open on a ticket whose question waits takes its marker away", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.waiting"), "");
+  await handoff(config(), tmux([]).io, "gh-1", tool("claude"), stores(), undefined, fakePark());
+  expect(["gh-1.handoff", "gh-1.waiting"].map((f) => existsSync(join(root, "acme/web", f)))).toEqual([true, false]);
+});
+
 test("resume takes a free session slot: with A handed off and B running at maxConcurrent 1, in this repo or one since dropped from repos, or an intake run in flight, it mints nothing and opens no window", async () => {
   clone();
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");

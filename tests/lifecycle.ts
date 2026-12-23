@@ -96,10 +96,10 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
     const ndb = nodeStore(join(ws, NODE_DB));
     const make = () => worker({ ...cfg, node: cfg.node! }, f.io, ndb);
     const n = { w: make() };
-    const run = async (tr: Tracker) => {
+    const run = async (tr: Tracker, state?: Parameters<typeof pass>[4]) => {
       cur.tr = tr;
       await readBlockers(db, () => clock, routed, () => {});
-      await pass(cfg, f.io, n.w, tenderFixture());
+      await pass(cfg, f.io, n.w, tenderFixture(), state);
       notifyOwners(db, clock);
       await drain(db, () => clock, routed, () => {});
     };

@@ -327,6 +327,21 @@ test("a renew refused with fence_stale stops the session on that tick; a dead wi
   expect(tr.calls).toEqual([]);
 });
 
+test("a claim whose session was stopped to wait for an answer is renewed with no window; once refused, its stop removes <ID>.waiting", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const mark = join(root, "a", "acme/web", "gh-1.waiting");
+  writeFileSync(mark, "");
+  await a.w.tick();
+  expect(h.renews()).toBe(1);
+  expect(existsSync(mark)).toBe(true);
+  expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
+  await a.w.tick();
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stopped acme\/web\/gh-1: T-1 lease lost/));
+  expect(existsSync(mark)).toBe(false);
+});
+
 test("a hub on another minor stops no session before its lease runs out and grants nothing", async () => {
   const h = setup();
   const a = h.node("a");

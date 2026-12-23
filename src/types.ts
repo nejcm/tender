@@ -187,6 +187,8 @@ export interface Config {
   notifyQuestion?: true;
   /** The hours in which new tickets' sessions start; unset, any. */
   startWindow?: StartWindow;
+  /** Minutes an unanswered question may wait before its session is stopped and its slot freed; unset, it never is. */
+  releaseWaitingAfter?: number;
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
   /** The host's MCP servers, which a repo's `mcp` picks by name. */

@@ -97,7 +97,7 @@ export const hasPhases = (r: Row | undefined) => !!r?.phases?.items.length;
 export const treeLive = (r: Row) => ["working", "waiting", "question"].includes(sessionLook(r));
 
 const PHASE = { done: ["✓", "Done", "ok"], working: ["◐", "Active", "accent"], idle: ["○", "Todo", "dim"] } as const;
-const STATUS: Record<Look, string> = { working: "Working", idle: "Idle", waiting: "Waiting", question: "Question", parked: "Parked", unknown: "Unknown", handoff: "Handoff", orphan: "Orphan", ended: "Ended" };
+const STATUS: Record<Look, string> = { working: "Working", idle: "Idle", waiting: "Waiting", question: "Question", awaiting: "Awaiting", parked: "Parked", unknown: "Unknown", answered: "Answered", handoff: "Handoff", orphan: "Orphan", ended: "Ended" };
 const face = (n: TreeCard): readonly [string, string, Tone] => (n.phase ? PHASE[n.status as keyof typeof PHASE] : [GLYPH[n.status as Look], STATUS[n.status as Look], TONE[n.status as Look]]);
 
 export function ticketTree(r: Row): TreeCard {

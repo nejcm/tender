@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { memoryDb } from "../src/db";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { memoryDb, NODE_DB } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { record } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
 import { firstTask, leading, progress } from "../src/first-task";
 import { INTAKE_KIND, PLANNER } from "../src/protocol";
 import type { EventKind } from "../src/types";
-import { config, fakeIo, src, useTempRoot, windowsOut } from "./helpers";
+import { config, fakeIo, nodeStore, src, useTempRoot, windowsOut } from "./helpers";
 
 useTempRoot();
 
@@ -218,4 +220,26 @@ test("with no task for 5 minutes it says once how to add one, naming the ready l
     await show();
     expect(h.logs).toEqual([`First task: none yet. Add one with: tender task new owner/repo "..."${tail}`]);
   }
+});
+
+test("a first task whose session is stopped until its answer says so, and again once it is answered", async () => {
+  const h = store();
+  Object.assign(answers(h), { code: "ask_open", text: "waits on your answer to ask 1" });
+  h.add("Asks");
+  const { workspaceRoot } = config();
+  const dir = join(workspaceRoot, "acme/web");
+  const question = (over: object = {}) => writeFileSync(join(dir, "gh-12.question"), JSON.stringify({ hash: "h", postedAt: T0, askId: 1, ...over }));
+  mkdirSync(dir, { recursive: true });
+  nodeStore(join(workspaceRoot, NODE_DB)).run("INSERT INTO attempts (repo, ticket, task, attempt_id, fence, state) VALUES ('acme/web', 'gh-12', 'T-1', 1, 1, 'held')");
+  writeFileSync(join(dir, "gh-12.waiting"), "2026-12-23T00:00:00.000Z");
+  question();
+  const show = h.printer();
+  await show();
+  h.clock.at = T0 + 5 * MIN;
+  await show();
+  expect(h.logs).toContain("    awaiting: waiting for your answer (session stopped, slot free)");
+  question({ answerId: "7" });
+  h.clock.at = T0 + 6 * MIN;
+  await show();
+  expect(h.logs).toContain("    answered: answered, waiting for a slot");
 });

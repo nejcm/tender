@@ -669,3 +669,16 @@ test("detail shows the current phase, not the one before it, when the checklist 
   expect(detail(row(), 76, 6, ctx, C).map(text).slice(-2)).toEqual(["◐ Do b", "+2 more (1 above, 1 below)"]);
   expect(detail(row(), 76, 7, ctx, C).map(text).slice(-3)).toEqual(["✓ Do a", "◐ Do b", "○ Do c"]);
 });
+
+test("a session stopped until its answer has its own count, place in the list, card note and why row", () => {
+  const awaiting = row({ id: "A", session: "awaiting", state: "ended", reason: "waiting for your answer (session stopped, slot free)" });
+  const answered = row({ id: "B", session: "answered", state: "ended", reason: "answered, waiting for a slot", parked: { reason: "label", since: ctx.now } });
+  const rs = [row({ id: "H", session: "handoff", state: "ended" }), answered, row({ id: "W" }), awaiting, row({ id: "Q", state: "question" })];
+  expect(sortRows(rs).map((r) => r.id)).toEqual(["Q", "A", "W", "B", "H"]);
+  expect(text(chips(rs, C, true))).toBe(" ◆0  ◇1  ◈1  ●1  ○0  ◉1  ◐1  ◌0  ✕0 ");
+  expect(text(card(awaiting, 98, true, false, C)[0]!)).toContain("◈ A  waiting for your answer");
+  expect(text(card(answered, 98, true, false, C)[0]!)).toContain("◉ B  answered, waiting for a");
+  const shown = (r: typeof awaiting) => detail(r, 98, Infinity, ctx, C).map(text).join("\n");
+  expect(shown(awaiting)).toContain("waiting for your answer (session stopped, slot free)");
+  expect(shown(answered)).toContain("answered, waiting for a slot");
+});

@@ -1,11 +1,12 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent } from "../agents";
+import { AGENT_NAMES, AGENTS, type AgentName, authState, DEFAULT_AGENT, optedIn, recordedAgent, withNodeDb } from "../agents";
 import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
+import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
-import { handedOff, running, windows, winName } from "../session/launcher";
+import { handedOff, running, waitingFile, windows, winName } from "../session/launcher";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
@@ -19,14 +20,19 @@ import { lastFailure, stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, dur, mtime } from "../util";
 
+/** What a session stopped while its question waits says of itself. */
+export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "answered, waiting for a slot" };
+const isWaits = (s: string): s is keyof typeof WAITS => s in WAITS;
+const waitsOf = (dir: string, id: string) => (existsSync(waitingFile(dir, id)) ? (openQuestion(dir, id) ? "awaiting" : "answered") : undefined);
+
 export interface Row {
   id: string;
   repo: string;
   agent: AgentName;
   /** The task type chosen at start, from `<ID>.type`. */
   type: { name: string; instructions: string } | null;
-  /** tmux/marker view: `running` has a window, `ended` an `<ID>.ended`, `orphan` neither. */
-  session: "running" | "ended" | "handoff" | "orphan";
+  /** tmux/marker view: `running` has a window, `ended` an `<ID>.ended`, `handoff` an `<ID>.handoff`, `awaiting` (its answer) or `answered` an `<ID>.waiting`, `orphan` none. */
+  session: "running" | "ended" | "handoff" | keyof typeof WAITS | "orphan";
   state: State;
   stateSince: number | null;
   waitingFor: string | null;
@@ -107,7 +113,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const ended = mtime(join(dir, `${id}.ended`));
       const agent = recordedAgent(dir, id);
       const t = transcript(wt, agent, home, started) ?? null;
-      const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : "orphan";
+      const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : (waitsOf(dir, id) ?? "orphan");
       const idleMs = t ? Math.max(0, now - (stamp(wt, agent, home, started) ?? now)) : null;
       const resolved = resolve(session, session === "running" && agent ? feeds[agent]?.(wt, started ?? 0, now) : undefined, idleMs, now);
       const pr = savedPr(dir, id);
@@ -160,11 +166,11 @@ export async function snapshot(cfg: Config, io: Io, home = homedir(), now = Date
   return rows(cfg, wins, home, now, Object.fromEntries(await Promise.all([...up].map(async ([a, wts]) => [a, await prepare(a, wts)]))));
 }
 
-/** The session's own look: `state`, or `handoff` (with `<ID>.handoff`) or `orphan` for a session with neither tmux window nor `.ended` marker. */
-export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session === "orphan" || r.session === "handoff" ? r.session : r.state);
+/** The session's own look: `state`, or its `session` value when it has neither tmux window nor `.ended` marker. */
+export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session === "running" || r.session === "ended" ? r.state : r.session);
 
-/** `sessionLook`, except a parked ticket shows as `parked` unless waiting or asking. */
-export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
+/** `sessionLook`, except a parked ticket shows as `parked` unless waiting, asking or stopped until its answer. */
+export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && !isWaits(r.session) && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
 
 const prNum = (pr: string) => {
   const n = /\d+$/.exec(pr)?.[0];
@@ -178,6 +184,7 @@ export function rowReason(r: Pick<Row, "session" | "kept" | "closed" | "pr">) {
   if (r.kept) return `${merged ? `${merged}, ` : ""}cleanup blocked: ${r.kept}`;
   if (merged) return merged;
   if (r.closed) return "closed";
+  if (isWaits(r.session)) return WAITS[r.session];
   if (r.session === "orphan") return n ? `session gone, PR ${n}` : "process gone";
   return null;
 }
@@ -208,8 +215,16 @@ export function reviewLimit(cfg: Config) {
 /** Why this host starts no new session now, one line each: its closed start window, then `reviewLimit`. */
 export const startLimits = (cfg: Config) => [closedNote(cfg.startWindow, Date.now()), reviewLimit(cfg)].filter((l) => l !== undefined);
 
-/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, its last pass's in-review count against `maxInReview`, and when its closed start window opens. */
-export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, repo: string) {
+function taskWaits(cfg: Config, wins: Map<string, string>, task: string) {
+  if (!existsSync(join(cfg.workspaceRoot, NODE_DB))) return;
+  return withNodeDb(cfg, (db) => {
+    const held = db.query<{ repo: string; ticket: string }, [string]>("SELECT repo, ticket FROM attempts WHERE task = ? AND state = 'held'").get(task);
+    return held && !wins.has(winName(held.repo, held.ticket)) ? waitsOf(repoDir(cfg, held.repo), held.ticket) : undefined;
+  });
+}
+
+/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, its last pass's in-review count against `maxInReview`, and when its closed start window opens; and whether its session on `task` is stopped until its answer. */
+export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, repo: string, task?: string) {
   const key = allowedRepo(cfg, repo);
   if (!key) return [{ code: "not_served", text: `${repo} is not in this host's repos` }];
   const r = cfg.repos[key]!;
@@ -221,7 +236,9 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   const full = all !== undefined && (all >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
   const closed = closedNote(cfg.startWindow, Date.now());
   const reviewFull = (Number(counts[key]) || 0) >= (r.maxInReview ?? Infinity) || reviewing >= (cfg.maxInReview ?? Infinity);
+  const waits = task && taskWaits(cfg, wins, task);
   return [
+    ...(waits ? [{ code: waits, text: WAITS[waits] }] : []),
     all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})` },
     { code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in review, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` },
     ...(closed ? [{ code: "outside_window", text: closed }] : []),

@@ -15,10 +15,11 @@ import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
+import { answer as hubAnswer } from "../src/hub/asks";
 import { linkExternal } from "../src/hub/auth";
 import { rmTree } from "../src/session/dispose";
 import { lastFailure } from "../src/ui/tail";
-import { openPr, pushPhases, RESUME } from "../src/pass";
+import { idle, openPr, pushPhases, RESUME } from "../src/pass";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
@@ -3232,4 +3233,379 @@ test("attribution controls the prompt's no-attribution rule, Claude's --settings
   expect(await open(false, base)).toEndWith("-f body=Summary.");
   expect(await open(true, base)).toEndWith("-f body=Summary.\n\n---\nOpened by tender for T-3 with Claude.");
   expect(await open(false, { ...base, url: "https://x/3" })).toEndWith("-f body=Summary.\n\n---\nTicket: https://x/3");
+});
+
+const waitMark = () => join(root, "acme/web/gh-1.waiting");
+
+test("waiting: a claim with <ID>.waiting and no window is not reported exited, its pending ticket claim is retried and its clone stays", async () => {
+  worktree("gh-1");
+  writeFileSync(waitMark(), "");
+  writeFileSync(join(root, "acme/web/gh-1.claim"), "");
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(f.calls).toEqual(["claim gh-1"]);
+  expect(f.taskOf("acme/web#1")).toMatchObject({ state: "working", claimed_by: expect.any(Number) });
+  expect(["gh-1", "gh-1.waiting", "gh-1.ended", "gh-1.claim"].map((x) => existsSync(join(root, "acme/web", x)))).toEqual([true, true, false, false]);
+});
+
+test("waiting: a new grant starts over a stale <ID>.waiting and removes it; a cancel removes it and keeps the clone", async () => {
+  const s = { ready: [ticket(1)], canceled: [] as string[] };
+  const f = fakeTracker(s);
+  mkdirSync(join(root, "acme/web"), { recursive: true });
+  writeFileSync(waitMark(), "");
+  const { io, cmds } = fakeIo(tmuxed());
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
+  expect(existsSync(waitMark())).toBe(false);
+  writeFileSync(waitMark(), "");
+  s.ready = [];
+  s.canceled = ["gh-1"];
+  await pass(config(), io, () => f.tr, tenderFixture());
+  expect(["gh-1", "gh-1.waiting", "gh-1.ended"].map((x) => existsSync(join(root, "acme/web", x)))).toEqual([true, false, true]);
+});
+
+const waitingRig = (o: { ids?: number[]; runner?: object; repo?: object; ready?: Ticket[] } = {}) => {
+  const ids = o.ids ?? [1];
+  const run = (id: string, file: string) => join(root, "acme/web", id, ".tender/run", file);
+  const sidecar = (id = "gh-1") => join(root, "acme/web", `${id}.question`);
+  const ask = (text: string, id = "gh-1") => (mkdirSync(run(id, ""), { recursive: true }), writeFileSync(run(id, "question.md"), text));
+  for (const n of ids) {
+    worktree(`gh-${n}`);
+    writeFileSync(join(root, "acme/web", `gh-${n}.prompt.md`), `Task ${n}`);
+    ask("Which DB?", `gh-${n}`);
+  }
+  const f = fakeTracker({ inProgress: ids.map((n) => ticket(n)), ready: o.ready ?? [] });
+  // By window id, which tmux never gives again; "" once closed.
+  const wins = ids.map((n) => `acme/web/gh-${n}`);
+  const live = { state: "idle" as State, kill: 0, open: 0, lsRemote: 0, onKill: () => {}, onOpen: () => {}, unlisted: () => false, pr: false };
+  const { io, cmds, logs } = fakeIo((a) => {
+    if (a[1] === "list-windows") return live.unlisted() ? { code: 1 } : { out: windowsOut(wins).out.split("\n").filter((l) => !l.endsWith(" ")).join("\n") };
+    if (a[1] === "kill-window") {
+      live.onKill();
+      if (live.kill) return { code: live.kill };
+      wins[Number(a[3]!.slice(1))] = "";
+    }
+    if (a[1] === "new-window") {
+      live.onOpen();
+      if (live.open) return { code: live.open };
+      wins.push(a[6]!);
+    }
+    if (a.includes("ls-remote")) return { code: live.lsRemote };
+    if (a[1] === "pr" && live.pr) return { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' };
+    return a[5] === "--quiet" ? { code: 1 } : noPr(a);
+  });
+  const events: string[] = [];
+  io.event = (kind, _repo, id) => void events.push(`${kind} ${id}`);
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), ...o.repo }], runner: { releaseWaitingAfter: 15, ...o.runner } });
+  const has = (file: string) => existsSync(join(root, "acme/web", file));
+  return {
+    ...f, io, cmds, logs, live, cfg, ask, has, run, events,
+    wins: () => wins.filter(Boolean),
+    die: () => void wins.fill(""),
+    sidecar: (id?: string) => JSON.parse(readFileSync(sidecar(id), "utf8")),
+    pass: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => live.state),
+    /** Moves the posting of `id`'s question `minutes` back. */
+    age: (minutes: number, id = "gh-1") => writeFileSync(sidecar(id), JSON.stringify({ ...JSON.parse(readFileSync(sidecar(id), "utf8")), postedAt: Date.now() - minutes * 60_000 })),
+    answer: (text = "Use Postgres", id = "gh-1") => {
+      const a = f.db.query<{ id: number; to_owner_id: number }, [number]>("SELECT id, to_owner_id FROM asks WHERE id = ?").get(JSON.parse(readFileSync(sidecar(id), "utf8")).askId)!;
+      hubAnswer(f.db, Date.now(), a.to_owner_id, a.id, text);
+    },
+    task: (id = 1) => f.taskOf(`acme/web#${id}`)!,
+    kills: () => cmds.filter((c) => c.startsWith("tmux kill-window")).length,
+    opens: () => cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6]),
+  };
+};
+
+test("waiting: a session idle on a question posted releaseWaitingAfter minutes ago is stopped, its marker written first, its claim and clone kept", async () => {
+  const r = waitingRig();
+  await r.pass();
+  r.age(15);
+  let marked = false;
+  r.live.onKill = () => void (marked = r.has("gh-1.waiting"));
+  const before = r.task();
+  await r.pass();
+  expect([marked, r.kills(), r.wins(), r.has("gh-1"), r.has("gh-1.ended")]).toEqual([true, 1, [], true, false]);
+  await r.pass();
+  expect(r.task()).toMatchObject({ state: "blocked", attempt_id: before.attempt_id, fence: before.fence });
+  expect(r.calls).toEqual(["comment gh-1 question from agent:\n\nWhich DB?"]);
+});
+
+test.each<[string, (r: ReturnType<typeof waitingRig>) => void, object?]>([
+  ["the key is unset", () => {}, { releaseWaitingAfter: undefined }],
+  ["the delay has not passed", (r) => r.age(14)],
+  ["the agent works", (r) => void (r.live.state = "working")],
+  ["the agent waits on a prompt", (r) => void (r.live.state = "waiting")],
+  ["the ask has no id", (r) => writeFileSync(join(root, "acme/web/gh-1.question"), JSON.stringify({ ...r.sidecar(), askId: undefined }))],
+  ["it is answered, though the answer could not be delivered", (r) => r.answer()],
+  ["the question was rewritten to one that is not posted", (r) => r.ask("x".repeat(8001))],
+  ["the session wrote a PR that is not open yet", (r) => (writeFileSync(r.run("gh-1", "pr.md"), "feat: x"), void (r.live.lsRemote = 1))],
+  ["the ticket is handed off", () => writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n")],
+])("waiting: nothing stops while %s", async (_why, change, runner = {}) => {
+  const r = waitingRig({ runner });
+  await r.pass();
+  r.age(60);
+  change(r);
+  await r.pass();
+  expect([r.kills(), r.wins(), r.has("gh-1.waiting")]).toEqual([0, ["acme/web/gh-1"], false]);
+});
+
+test("waiting: nothing stops once the PR exists, and a marker a crash left goes with the report; at most maxConcurrent sessions of this host wait stopped", async () => {
+  const pr = waitingRig();
+  await pr.pass();
+  pr.age(60);
+  pr.live.pr = true;
+  writeFileSync(waitMark(), "");
+  await pr.pass();
+  expect([pr.logs.filter((l) => l.includes("its question waits")), pr.task().state, pr.has("gh-1.waiting")]).toEqual([[], "in_review", false]);
+  rmSync(join(root, "acme/web"), { recursive: true });
+
+  const r = waitingRig({ ids: [1, 2, 3], runner: { maxConcurrent: 2 } });
+  await r.pass();
+  for (const id of ["gh-1", "gh-2", "gh-3"]) r.age(60, id);
+  await r.pass();
+  await r.pass();
+  expect([r.kills(), r.wins()]).toEqual([2, ["acme/web/gh-3"]]);
+});
+
+test("waiting: nothing stops while pr.md waits for an operator comment the session has yet to take", async () => {
+  const r = waitingRig({ repo: { feedbackAuthors: ["op"] } });
+  await r.pass();
+  r.age(60);
+  const { run } = r.io;
+  r.io.run = async (argv, ...rest) => (argv[1] === "list-panes" ? { code: 0, out: `%5 1 ${join(root, "acme/web/gh-1.sh")}\n`, err: "" } : run(argv, ...rest));
+  writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seq: 0 }));
+  r.tr.comments = async () => [{ id: "c-9", body: "also add a test", createdAt: new Date(Date.now() - 3_600_000).toISOString(), author: "op" }];
+  writeFileSync(r.run("gh-1", "pr.md"), "feat: x");
+  await r.pass();
+  expect([r.kills(), r.wins(), r.has("gh-1.waiting"), r.has("gh-1/.tender/run/pr.md"), r.task().state]).toEqual([0, ["acme/web/gh-1"], false, true, "blocked"]);
+});
+
+test("waiting: a marker with a live window finishes the stop while the question still waits, else the marker goes", async () => {
+  const r = waitingRig();
+  await r.pass();
+  r.age(60);
+  r.live.kill = 1;
+  await r.pass();
+  expect([r.has("gh-1.waiting"), r.wins()]).toEqual([true, ["acme/web/gh-1"]]);
+  r.live.state = "working";
+  await r.pass();
+  expect([r.has("gh-1.waiting"), r.wins()]).toEqual([false, ["acme/web/gh-1"]]);
+  r.live.state = "idle";
+  await r.pass();
+  expect(r.has("gh-1.waiting")).toBe(true);
+  r.live.kill = 0;
+  await r.pass();
+  expect([r.has("gh-1.waiting"), r.wins()]).toEqual([true, []]);
+});
+
+// A session stopped on its question, answered since unless `answered` is false.
+const stoppedRig = async (o: Parameters<typeof waitingRig>[0] & { answered?: boolean } = {}) => {
+  const r = waitingRig(o);
+  await r.pass();
+  r.age(15);
+  await r.pass();
+  expect([r.has("gh-1.waiting"), r.wins().includes("acme/web/gh-1")]).toEqual([true, false]);
+  writeFileSync(join(root, "acme/web/gh-1/uncommitted.txt"), "work");
+  if (o.answered !== false) r.answer();
+  return r;
+};
+const ANSWER = '<question ticket="gh-1">\nWhich DB?\n</question>\n<answer from="nejc" ticket="gh-1">\nUse Postgres\n</answer>\n';
+const restarted = (r: Awaited<ReturnType<typeof stoppedRig>>) => {
+  expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-1/.tender/run/question.md"), r.has("gh-1/uncommitted.txt")]).toEqual([["acme/web/gh-1"], false, false, true]);
+  expect(readFileSync(r.run("gh-1", "answer.md"), "utf8")).toBe(ANSWER);
+  expect(r.sidecar().answerId).toBe(`ask:${r.sidecar().askId}`);
+  expect(r.task()).toMatchObject({ state: "working", attempt_id: 1, fence: 1 });
+  expect(r.db.query("SELECT count(*) AS n FROM asks").get()).toEqual({ n: 1 });
+  expect(r.events.filter((e) => e.startsWith("question"))).toEqual(["question gh-1"]);
+};
+
+test("waiting: the answer restarts the session in its clone, behind a note that names answer.md, once", async () => {
+  const r = await stoppedRig({ answered: false });
+  await r.pass();
+  expect(r.opens()).toEqual([]);
+  r.answer();
+  await r.pass();
+  await r.pass();
+  restarted(r);
+  const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
+  expect(prompt).toContain("You are continuing ticket gh-1.");
+  expect(prompt).toEndWith("Task 1");
+  expect(r.has("gh-1.ended")).toBe(false);
+});
+
+test.each<[string, (r: Awaited<ReturnType<typeof stoppedRig>>) => void]>([
+  ["answer.md", (r) => writeFileSync(r.run("gh-1", "answer.md"), ANSWER)],
+  ["the sidecar's answerId", (r) => (writeFileSync(r.run("gh-1", "answer.md"), ANSWER), writeFileSync(join(root, "acme/web/gh-1.question"), JSON.stringify({ ...r.sidecar(), answerId: `ask:${r.sidecar().askId}` })))],
+  ["question.md's removal", (r) => (writeFileSync(r.run("gh-1", "answer.md"), ANSWER), writeFileSync(join(root, "acme/web/gh-1.question"), JSON.stringify({ ...r.sidecar(), answerId: `ask:${r.sidecar().askId}` })), rmSync(r.run("gh-1", "question.md")))],
+])("waiting: a crash right after the write of %s still restarts the session once with its answer", async (_what, wrote) => {
+  const r = await stoppedRig();
+  wrote(r);
+  await r.pass();
+  await r.pass();
+  restarted(r);
+});
+
+test("waiting: a crash after the relaunch leaves the new session running and only removes the marker", async () => {
+  const r = await stoppedRig();
+  await r.pass();
+  writeFileSync(waitMark(), "");
+  const kills = r.kills();
+  await r.pass();
+  expect(r.kills()).toBe(kills);
+  restarted(r);
+});
+
+test.each(["a message is delivered", "its agent fails", "the hub is down"])("waiting: a crash after the relaunch leaves a marker that goes even when %s, so the session's end is reported and nothing starts again", async (what) => {
+  const r = await stoppedRig({ repo: { feedbackAuthors: ["op"] } });
+  await r.pass();
+  writeFileSync(waitMark(), "");
+  if (what === "a message is delivered") {
+    const { run } = r.io;
+    r.io.run = async (argv, ...rest) => (argv[1] === "list-panes" ? { code: 0, out: `%5 0 ${join(root, "acme/web/gh-1.sh")}\n`, err: "" } : run(argv, ...rest));
+    writeFileSync(join(root, "acme/web/gh-1.steer"), JSON.stringify({ seq: 0 }));
+    r.tr.comments = async () => [{ id: "c-9", body: "also add a test", createdAt: new Date(Date.now() + 1000).toISOString(), author: "op" }];
+  }
+  if (what === "its agent fails") {
+    writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
+    claudeFile(join(root, "acme/web/gh-1"), "s.jsonl", JSON.stringify({ ...E.live.claudeModel, timestamp: new Date(Date.now() + 1000).toISOString() }));
+  }
+  if (what === "the hub is down") r.wire.cut = () => Promise.reject(new Error("connection refused"));
+  await r.pass();
+  r.wire.cut = undefined;
+  if (what === "a message is delivered") expect(readFileSync(r.run("gh-1", "message.md"), "utf8")).toContain("also add a test");
+  if (what === "its agent fails") expect(r.logs.some((l) => l.includes("stop gh-1: claude model"))).toBe(true);
+  r.die();
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-1.ended")]).toEqual([["acme/web/gh-1"], false, true]);
+});
+
+test("waiting: a PR opened for a stopped session takes its marker away even when the stop after the report fails", async () => {
+  const r = await stoppedRig({ answered: false });
+  r.live.pr = true;
+  r.live.unlisted = () => r.task().state === "in_review";
+  await r.pass();
+  expect(r.logs.some((l) => l.includes("tmux windows unknown, so acme/web/gh-1 may still run"))).toBe(true);
+  expect([r.task().state, r.has("gh-1.waiting")]).toEqual(["in_review", false]);
+});
+
+test("waiting: an answered session handed off by a call that crashed before it removed the marker is not restarted", async () => {
+  const r = await stoppedRig();
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting")]).toEqual([[], true]);
+});
+
+test("waiting: an answer that lands while the window is being stopped restarts the session next pass", async () => {
+  const r = waitingRig();
+  await r.pass();
+  r.age(15);
+  r.live.onKill = () => (writeFileSync(join(root, "acme/web/gh-1/uncommitted.txt"), "work"), r.answer());
+  await r.pass();
+  expect([r.wins(), r.has("gh-1.waiting")]).toEqual([[], true]);
+  await r.pass();
+  restarted(r);
+});
+
+test("waiting: a relaunch that fails keeps the marker and the answer, and the next pass tries again", async () => {
+  const r = await stoppedRig();
+  r.live.open = 1;
+  await r.pass();
+  expect([r.has("gh-1.waiting"), r.wins(), r.sidecar().answerId !== undefined, readFileSync(r.run("gh-1", "answer.md"), "utf8")]).toEqual([true, [], true, ANSWER]);
+  expect(r.logs.some((l) => l.includes("restart gh-1 failed:"))).toBe(true);
+  r.live.open = 0;
+  r.live.onOpen = () => expect(r.has("gh-1.waiting")).toBe(true);
+  const opened = r.opens().length;
+  await r.pass();
+  await r.pass();
+  expect([r.opens().length - opened, r.has("gh-1.waiting"), r.wins(), r.task().state]).toEqual([1, false, ["acme/web/gh-1"], "working"]);
+});
+
+test("waiting: an unreachable hub at the relaunch opens no window and keeps the claim", async () => {
+  const r = await stoppedRig();
+  const { attempt_id } = r.task();
+  r.wire.cut = (q, go) => (q.method === "GET" && /\/v1\/tasks\/T-\d+/.test(new URL(q.url).pathname) ? Promise.reject(new Error("connection refused")) : go());
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting"), r.task().attempt_id]).toEqual([[], true, attempt_id]);
+  r.wire.cut = undefined;
+  await r.pass();
+  restarted(r);
+});
+
+test("waiting: an answered session with no free slot waits, and takes the next one before new work", async () => {
+  const s: Ticket[] = [];
+  const r = waitingRig({ ids: [1, 2], ready: s, runner: { maxConcurrent: 1 } });
+  await r.pass();
+  r.age(15);
+  await r.pass();
+  r.answer();
+  s.push(ticket(3));
+  await r.pass();
+  expect([r.wins(), r.has("gh-1.waiting"), r.sidecar().answerId !== undefined, r.opens()]).toEqual([["acme/web/gh-2"], true, true, []]);
+  // The slot frees between passes: the wait there asks the hub for nothing.
+  r.live.onKill = () => {};
+  r.die();
+  const asked: unknown[] = [];
+  const w = { ...r.worker(r.cfg, r.io), next: async (o: object) => (asked.push(o), []), refusedToken: () => "token_revoked" as const };
+  await idle(r.cfg, r.io, w, 0, tenderFixture());
+  expect(asked).toEqual([]);
+  await r.pass();
+  expect(r.opens()).toEqual(["acme/web/gh-1"]);
+});
+
+test("waiting: a repo at its own cap holds no host slot back for its answered session, and one freed there goes to that session", async () => {
+  const r = waitingRig({ ids: [1, 2], repo: { maxConcurrent: 1 }, runner: { maxConcurrent: 3 } });
+  await r.pass();
+  r.age(15);
+  await r.pass();
+  r.answer();
+  await r.pass();
+  const asked: { max: number; kinds?: string[]; limits?: object }[] = [];
+  const w = { ...r.worker(r.cfg, r.io), next: async (o: (typeof asked)[0]) => (asked.push(o), []), refusedToken: () => "token_revoked" as const };
+  await idle(r.cfg, r.io, w, 0, tenderFixture());
+  expect(asked.pop()).toMatchObject({ max: 2, kinds: [INTAKE_KIND] });
+  r.die();
+  await idle(r.cfg, r.io, w, 0, tenderFixture());
+  expect(asked.pop()).toMatchObject({ max: 2, kinds: [INTAKE_KIND] });
+  await r.pass();
+  expect(r.opens()).toEqual(["acme/web/gh-1"]);
+});
+
+test("waiting: two answered sessions and one slot restart one, then the other", async () => {
+  const r = waitingRig({ ids: [1, 2, 3], runner: { maxConcurrent: 2 } });
+  await r.pass();
+  for (const id of ["gh-1", "gh-2"]) r.age(15, id);
+  await r.pass();
+  expect(r.wins()).toEqual(["acme/web/gh-3"]);
+  for (const id of ["gh-1", "gh-2"]) r.answer("yes", id);
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-2.waiting")]).toEqual([["acme/web/gh-1"], false, true]);
+  r.die();
+  writeFileSync(join(root, "acme/web/gh-1.ended"), "");
+  await r.pass();
+  expect(r.opens()).toEqual(["acme/web/gh-1", "acme/web/gh-2"]);
+});
+
+test("waiting: the restart ignores a closed start window and the needs-human label, and still works once the key is gone", async () => {
+  const at = (h: number) => `${String(new Date(Date.now() + h * 3_600_000).getUTCHours()).padStart(2, "0")}:00`;
+  const r = await stoppedRig({ runner: { startWindow: { hours: `${at(3)}-${at(5)}`, timezone: "UTC" } } });
+  r.cfg.releaseWaitingAfter = undefined;
+  (await r.tr.listInProgress())[0]!.labels = ["needs-human"];
+  await r.pass();
+  restarted(r);
+});
+
+test("waiting: an answered session whose agent is paused waits for the pause's end, said once, and holds no slot back", async () => {
+  const r = await stoppedRig({ runner: { maxConcurrent: 1 } });
+  pauseAgent(r.cfg, r.io, "claude", "quota", Date.now() + 3_600_000, Date.now());
+  writeFileSync(join(root, "acme/web/gh-1.agent"), "claude");
+  await r.pass();
+  await r.pass();
+  expect([r.opens(), r.has("gh-1.waiting"), r.logs.filter((l) => l.includes("claude is paused until")).length]).toEqual([[], true, 1]);
+  const asked: object[] = [];
+  await idle(r.cfg, r.io, { ...r.worker(r.cfg, r.io), next: async (o: object) => (asked.push(o), []), refusedToken: () => "token_revoked" as const }, 0, tenderFixture());
+  expect(asked).toMatchObject([{ max: 1 }]);
+  clearPauses(r.cfg, r.io, "claude");
+  await r.pass();
+  restarted(r);
 });

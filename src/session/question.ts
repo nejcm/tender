@@ -68,6 +68,33 @@ export function openQuestion(dir: string, id: string) {
   }
 }
 
+/** Whether the session sits idle on the question it posted at least `ms` ago, still in question.md, with no answer from the hub yet. */
+export async function stillWaits(dir: string, id: string, ms: number, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>) {
+  const q = readQuestionSidecar(join(dir, `${id}.question`));
+  if (q?.askId === undefined || q.answerId !== undefined || Date.now() - q.postedAt < ms) return false;
+  const text = readQuestion(join(dir, id));
+  return !!text && hashOf(text) === q.hash && !(await hub(q.askId)) && (await state()) === "idle";
+}
+
+/** Puts the answer to a stopped session's question, once the hub has one, behind the question in answer.md, records it and removes question.md; false while there is none. answer.md goes first: once answerId is recorded the hub is not asked again. */
+export async function takeAnswer(io: Io, dir: string, id: string, hub: (askId: number) => Promise<TicketComment | undefined>) {
+  const file = join(dir, `${id}.question`);
+  const q = readQuestionSidecar(file);
+  if (q?.askId === undefined) return false;
+  const wt = join(dir, id);
+  const text = readQuestion(wt);
+  const asked = text && hashOf(text) === q.hash ? text : undefined;
+  if (q.answerId === undefined) {
+    const a = await hub(q.askId);
+    if (!a) return false;
+    io.log(`${io.dry ? "dry: " : ""}answer ${id} from ${a.author} to ${wt}/.tender/run/answer.md`);
+    if (!io.dry) writeRun(wt, "answer.md", `${asked ? `<question ticket="${id}">\n${asked.replace(/<(\s*\/?\s*)(question|answer)\b/gi, "&lt;$1$2")}\n</question>\n` : ""}${answerFrame(a, id)}`);
+    put(io, file, JSON.stringify({ ...q, answerId: a.id } satisfies QuestionSidecar));
+  }
+  if (!io.dry && asked) removeRun(wt, "question.md");
+  return true;
+}
+
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
 export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }, alertLine?: (question: string) => string | undefined) {
   let text: string | undefined;

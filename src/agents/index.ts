@@ -64,7 +64,8 @@ const pauseOf = (db: Database, cfg: Config, io: Pick<Io, "home">, agent: AgentNa
   db.query<Pause, [string, string, string]>("SELECT cause, until, since, stamp FROM pauses WHERE home = ? AND agent = ? AND source = ?").get(io.home, agent, authName(cfg, agent)) ?? undefined;
 const live = (cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause | undefined) =>
   p && Date.now() < p.until && (p.stamp === null || p.stamp === stamp(fileOf(cfg, io, agent)!)) ? p : undefined;
-function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
+/** Runs `fn` on this workspace's `node.db`, created when missing, and closes it. */
+export function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
   const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
   try {
     return fn(db);

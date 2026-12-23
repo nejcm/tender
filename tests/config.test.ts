@@ -111,6 +111,12 @@ test("config: runner.startWindow defaults to every day in the host's zone; a bad
   expect(window({ hours, tz: "UTC" })).toThrow("runner.startWindow.tz: not a runner.startWindow key");
 });
 
+test("config: runner.releaseWaitingAfter is unset by default and takes whole minutes only", () => {
+  expect(config().releaseWaitingAfter).toBeUndefined();
+  expect(config({ runner: { releaseWaitingAfter: 15 } }).releaseWaitingAfter).toBe(15);
+  for (const bad of [0, -1, 1.5, "15", null, true]) expect(() => config({ runner: { releaseWaitingAfter: bad } })).toThrow("runner.releaseWaitingAfter: positive integer, in minutes");
+});
+
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
   const err = (over: object) => {
     try {

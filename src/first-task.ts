@@ -76,7 +76,7 @@ export function firstTask(cfg: Config, io: Io, hub: { db: Database; owner: NonNu
     const still = now() - Math.max(t.movedAt, began);
     if (still < STUCK_MS) return;
     const wins = await windows(cfg, io);
-    const text = await why(io, hub.owner, `T-${t.id}`, false, (repo) => hostWhy(cfg, wins, repo), now());
+    const text = await why(io, hub.owner, `T-${t.id}`, false, (repo, task) => hostWhy(cfg, wins, repo, task), now());
     const reason = `${t.id} ${t.steps} ${reasonOf(text)}`;
     if (reviewed(hub.db) || reason === said || was?.id !== t.id || was.steps !== t.steps) return;
     said = reason;

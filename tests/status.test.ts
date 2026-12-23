@@ -424,3 +424,21 @@ test("status --json carries each phase's steps as reported with titles cleaned, 
   expect(Object.hasOwn(json.phases.items[1], "steps")).toBe(false);
   expect(table([r!])).toContain("1/4");
 });
+
+test("a session stopped until its answer says so, parked or not; a window, an end marker or a hand-off still wins", () => {
+  const ids = ["PER-1", "PER-2", "PER-3", "PER-4", "PER-5"];
+  for (const id of ids) {
+    worktree(id);
+    writeFileSync(join(dir(), `${id}.waiting`), "2026-12-23T00:00:00.000Z");
+    writeFileSync(join(dir(), `${id}.question`), JSON.stringify({ hash: "h", postedAt: 1, askId: 1, ...(id === "PER-2" && { answerId: "7" }) }));
+  }
+  for (const id of ["PER-1", "PER-2"]) writeFileSync(join(dir(), `${id}.parked`), JSON.stringify({ reason: "label", since: 1 }));
+  writeFileSync(join(dir(), "PER-4.ended"), "");
+  writeFileSync(join(dir(), "PER-5.handoff"), "claude\n");
+  const rs = rows(config(), wins("PER-3"), root, T * 1000);
+  expect(rs.map((r) => [r.id, r.session, label(r)])).toEqual([["PER-1", "awaiting", "awaiting"], ["PER-2", "answered", "answered"], ["PER-3", "running", "unknown"], ["PER-4", "ended", "ended"], ["PER-5", "handoff", "handoff"]]);
+  expect(rs.slice(0, 2).map((r) => [r.parked?.reason, r.reason])).toEqual([["label", "waiting for your answer (session stopped, slot free)"], ["label", "answered, waiting for a slot"]]);
+  const [, one, two] = table(rs).split("\n");
+  expect(one).toMatch(/^PER-1\s+acme\/web\s+claude\s+awaiting\s+waiting for your answer \(session stopped, slot free\)\s/);
+  expect(two).toMatch(/^PER-2\s+acme\/web\s+claude\s+answered\s+answered, waiting for a slot\s/);
+});

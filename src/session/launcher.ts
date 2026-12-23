@@ -471,6 +471,8 @@ const CONTINUE = "You are taking ticket {{id}} back after a human worked on it o
 
 const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `.tender/run/notes.md` if present, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback, push, update `.tender/run/handoff.md`, and as your last step write `.tender/run/pr.md` again (the PR keeps its title and body): that ends this round. The original task follows.\n\n";
 
+const ANSWERED = "You are continuing ticket {{id}}. An earlier session asked a question and was stopped while it waited. Its question is now answered: before changing anything, read `.tender/run/answer.md` (the question, then the operator's answer), the rest of `.tender/run/`, `git status` and `git log origin/{{base}}..HEAD`. The clone is as that session left it, with its uncommitted work. The answer is to the question asked before the stop, so do not ask it again: where the task below says to ask or to wait for an answer or an approval, this is that answer. If it answers a plan you asked to have approved, the plan is in `.tender/run/plan.md`; go on with the step that acts on the answer. Then finish the task from where it stands.\n\n";
+
 /** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. With `reviewing` true (its PR is in review) it only ends the hand-off. */
 export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint, reviewing));
 
@@ -478,25 +480,28 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
-  if (!handedOff(dir, id)) throw new Error(`${key}/${id} is not handed off`);
+  if (!handedOff(dir, id)) throw new Error(setAside(dir, id) ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
   if (existsSync(join(dir, `${id}.ended`))) throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
   const wins = await windows(cfg, io);
   if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
   if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
   if (await reviewing?.()) return remove(io, join(dir, `${id}.handoff`));
   if (!hasRoom(cfg, wins, key)) throw new Error(`${key}/${id}: no free session slot (runner.maxConcurrent, or the repo's maxConcurrent); not resumed`);
-  const r = await loadSession(io, host, SLOW_SECS);
-  if (!r) throw new Error(`${key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
-  await mint?.();
-  await again(cfg, io, r, id, CONTINUE, tenderDir, held);
+  await again(cfg, io, host, id, CONTINUE, tenderDir, held, mint);
   remove(io, join(dir, `${id}.handoff`));
 }
 
-async function again(cfg: Config, io: Io, r: Session, id: string, note: string, tenderDir: string, held: Held) {
+/** Starts a new session in the clone of one stopped while its question waited, its answer already in answer.md; the caller holds the pass lock and has a free slot. */
+export const restart = (cfg: Config, io: Io, host: Repo, id: string, tenderDir: string, held: Held, mint: () => Promise<unknown>) => again(cfg, io, host, id, ANSWERED, tenderDir, held, mint);
+
+async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, tenderDir: string, held: Held, mint?: () => Promise<unknown>) {
+  const r = await loadSession(io, host, SLOW_SECS);
+  if (!r) throw new Error(`${host.key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
+  await mint?.();
   const dir = repoDir(cfg, r.key);
   const old = readFileSync(join(dir, `${id}.prompt.md`), "utf8");
   await launch(cfg, io, withAgent(r, recordedAgentConfig(dir, id)), id, (vars) => {
-    const notes = [CONTINUE, RELAUNCH, HUB].map((n) => render(n, vars));
+    const notes = [CONTINUE, RELAUNCH, ANSWERED, HUB].map((n) => render(n, vars));
     let task = old;
     let head: string | undefined;
     while ((head = notes.find((n) => task.startsWith(n)))) task = task.slice(head.length);
@@ -505,6 +510,9 @@ async function again(cfg: Config, io: Io, r: Session, id: string, note: string, 
 }
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
+export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
+/** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
+export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
 
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
@@ -632,6 +640,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     remove(io, join(dir, `${id}.question`));
     remove(io, join(dir, `${id}.unposted`));
     remove(io, join(dir, `${id}.resumed`));
+    remove(io, waitingFile(dir, id));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));

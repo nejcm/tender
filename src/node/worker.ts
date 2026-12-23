@@ -8,7 +8,7 @@ import { forgeOf } from "../forges";
 import { type AuthState, COMMENTS_PAGE, type FailureCause, LAUNCH_MARGIN, START_LEASE, type State } from "../protocol";
 import type { Bounds } from "../session/launcher";
 import { INTAKE_CMD_MS } from "../session/intake";
-import { handedOff, hubTokenFile, intakeRuns, stopSession, windows, winName } from "../session/launcher";
+import { handedOff, hubTokenFile, intakeRuns, setAside, stopSession, waitingFile, windows, winName } from "../session/launcher";
 import { clearParked } from "../session/parked";
 import { claimFiles } from "./claim-files";
 import { backfill } from "./deliver";
@@ -17,7 +17,7 @@ import type { Grant } from "./tender";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, type Sent, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
-import { once, save } from "../util";
+import { once, remove, save } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 export type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };
@@ -132,7 +132,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     await stopSession(cfg, io, r.repo, r.ticket, wins);
     if (!wins.listed && !wins.absent) throw new Error(`tmux windows unknown, so ${winName(r.repo, r.ticket)} may still run`);
     // Before the exit proof: once the window is gone no renew retries, so a lost answer would strand it.
-    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => existsSync(appFile(r)) && save(appFile(r), ""), () => unseat(r), () => unlogin(r)].flatMap((f) => {
+    const failed = [() => clearParked(io, repoDir(cfg, r.repo), r.ticket), () => remove(io, waitingFile(repoDir(cfg, r.repo), r.ticket)), () => existsSync(appFile(r)) && save(appFile(r), ""), () => unseat(r), () => unlogin(r)].flatMap((f) => {
       try {
         f();
         return [];
@@ -175,8 +175,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  // `<ID>.waiting` keeps the claim renewed until the hub has the PR; it goes before the stop, so a stop that fails leaves none.
   const stopEnded = (r: Row) =>
-    stopHeld(r).then(
+    (async () => (remove(io, waitingFile(repoDir(cfg, r.repo), r.ticket)), stopHeld(r)))().then(
       () => (unstopped.delete(winName(r.repo, r.ticket)), io.log(`stopped ${r.repo}/${r.ticket}: PR in review; clone kept`)),
       (e: Error) => (unstopped.add(winName(r.repo, r.ticket)), io.log(`stop ${r.repo}/${r.ticket} failed: ${e.message}`)),
     );
@@ -249,8 +250,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       throw e;
     }
   };
-  // A session this node still runs: its window is open (or tmux could not say), it is starting, or it is handed off.
-  const alive = (r: Row, wins: Awaited<ReturnType<typeof windows>>) => !wins.listed || wins.has(winName(r.repo, r.ticket)) || starting.has(winName(r.repo, r.ticket)) || handedOff(repoDir(cfg, r.repo), r.ticket);
+  // A session this node still runs: its window is open (or tmux could not say), it is starting, or it is set aside.
+  const alive = (r: Row, wins: Awaited<ReturnType<typeof windows>>) => !wins.listed || wins.has(winName(r.repo, r.ticket)) || starting.has(winName(r.repo, r.ticket)) || setAside(repoDir(cfg, r.repo), r.ticket);
   const renewOne = async (r: Row, wins: Awaited<ReturnType<typeof windows>>, sent: Sent, got: Promise<Wire>) => {
     const k = winName(r.repo, r.ticket);
     try {
