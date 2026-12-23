@@ -641,6 +641,12 @@ test("the newer PR waits too when its own file list is unread as the round start
   h.once.add("8");
   await h.round();
   expect([h.needs(), h.merges()]).toEqual([[], ["7"]]);
+
+  // An older PR that is closed cannot overlap anything.
+  const closed = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, { 7: { state: "CLOSED" } });
+  closed.once.add("8");
+  await closed.round();
+  expect(closed.merges()).toEqual(["8"]);
 });
 
 test("a newer PR waits while the older one cannot be viewed, but not behind a PR number that does not exist", async () => {
