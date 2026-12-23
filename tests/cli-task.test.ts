@@ -622,6 +622,37 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   expect(parseArgs(["why", "github:acme/web#12", "--json"])).toMatchObject({ cmd: "why", id: "github:acme/web#12", opts: {} });
 });
 
+test("why says that this host stopped the task's session until its answer, and once answered that it waits for a slot; not with a window, a claim given up or another task", async () => {
+  const { io, node, run } = setup();
+  await run("new", ["acme/web", "Fix login"]);
+  const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {});
+  await call(io, node, "POST", "/v1/tasks/T-1/report", { attempt_id: g.attempt_id, fence: g.fence, outcome: "working" });
+  await call(io, node, "POST", "/v1/asks", { task: "T-1", attempt_id: g.attempt_id, fence: g.fence, question: "which port?" });
+  const cfg = config();
+  const wins = (...names: string[]) => Object.assign(new Map(names.map((n) => [n, "@1"])), { listed: true, absent: false, activity: new Map<string, number>() });
+  const said = async (w = wins()) => (await why(io, node, "T-1", false, (repo, task) => hostWhy(cfg, w, repo, task))).split("\n");
+  const texts = /waiting for your answer|waiting for a slot/;
+  const dir = join(cfg.workspaceRoot, "acme/web");
+  mkdirSync(dir, { recursive: true });
+  expect((await said()).some((l) => texts.test(l))).toBe(false);
+  expect(existsSync(join(cfg.workspaceRoot, NODE_DB))).toBe(false);
+
+  const ndb = nodeStore(join(cfg.workspaceRoot, NODE_DB));
+  ndb.run("INSERT INTO attempts (repo, ticket, task, attempt_id, fence, state) VALUES ('acme/web', 'gh-12', 'T-1', ?, ?, 'held')", [g.attempt_id, g.fence]);
+  writeFileSync(join(dir, "gh-12.question"), JSON.stringify({ hash: "h", postedAt: 1, askId: 1 }));
+  expect((await said()).some((l) => texts.test(l))).toBe(false);
+  writeFileSync(join(dir, "gh-12.waiting"), "2026-12-23T00:00:00.000Z");
+  const waiting = await said();
+  expect(waiting.find((l) => l.startsWith("  ask_open: "))).toContain("which port?");
+  expect(waiting.slice(waiting.indexOf("this host:"))[1]).toBe("  awaiting: waiting for your answer (session stopped, slot free)");
+  writeFileSync(join(dir, "gh-12.question"), JSON.stringify({ hash: "h", postedAt: 1, askId: 1, answerId: "7" }));
+  expect(await said()).toContain("  answered: answered, waiting for a slot");
+  expect((await said(wins("acme/web/gh-12"))).some((l) => texts.test(l))).toBe(false);
+  expect(hostWhy(cfg, wins(), "acme/web", "T-2").map((r) => r.code)).toEqual(["sessions", "in_review"]);
+  ndb.run("UPDATE attempts SET state = 'lost'");
+  expect((await said()).some((l) => texts.test(l))).toBe(false);
+});
+
 test("why on a ticket with no task prints the ref, and flattens and cuts each reason at 1000 characters", async () => {
   const answer = { ref: "github:acme/web#12", repo: null, reasons: [{ code: "ticket_unread", text: `line\n${"x".repeat(1200)}` }], runners: [] };
   const io = { fetch: (async () => Response.json(answer)) as unknown as typeof fetch };

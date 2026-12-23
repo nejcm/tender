@@ -4,7 +4,7 @@ import type { AuthState, FailureCause } from "../protocol";
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
 import type { Action } from "./dash";
-import { authWord, label, sessionLook, type Row } from "./status";
+import { authWord, label, sessionLook, type Row, WAITS } from "./status";
 import { fit, KIND } from "./tail";
 import { hasPhases, treeView } from "./tree";
 import { agentBranch, clean, dur } from "../util";
@@ -19,7 +19,7 @@ export interface Span {
   r?: boolean;
 }
 export type Line = Span[];
-export type Look = State | "handoff" | "orphan" | "parked";
+export type Look = State | "handoff" | "awaiting" | "answered" | "orphan" | "parked";
 export type Pane = "list" | "tail";
 
 const COLORS = {
@@ -47,9 +47,9 @@ export type Palette = { mono: boolean } & Partial<Record<Tone, string>>;
 /** Truecolor palette, or none at all (bold/dim/reverse only) under NO_COLOR. */
 export const palette = (env: Record<string, string | undefined> = process.env): Palette => (env.NO_COLOR ? { mono: true } : { mono: false, ...COLORS });
 
-export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", parked: "warn", idle: "idle", unknown: "bad", handoff: "idle", orphan: "orphan", ended: "gone" };
-export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", parked: "⏸", idle: "○", unknown: "?", handoff: "◐", orphan: "◌", ended: "✕" };
-const ORDER: Look[] = ["waiting", "question", "parked", "working", "idle", "unknown", "handoff", "orphan", "ended"];
+export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "bad", answered: "idle", handoff: "idle", orphan: "orphan", ended: "gone" };
+export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", awaiting: "◈", parked: "⏸", idle: "○", unknown: "?", answered: "◉", handoff: "◐", orphan: "◌", ended: "✕" };
+const ORDER: Look[] = ["waiting", "question", "awaiting", "parked", "working", "idle", "unknown", "answered", "handoff", "orphan", "ended"];
 
 export const s = (P: Palette, tone: Tone, t: string, x: Omit<Span, "t"> = {}): Span => ({ t, fg: P[tone], d: P.mono && (tone === "dim" || tone === "faint" || tone === "gone") ? true : undefined, ...x });
 const w = (l: Line) => l.reduce((n, x) => n + Bun.stringWidth(x.t), 0);
@@ -120,7 +120,7 @@ export function bar(done: number, total: number, width: number) {
   return "█".repeat(full) + part + " ".repeat(width - full - (part ? 1 : 0));
 }
 
-export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", parked: "warn", idle: "idle", unknown: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
+export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "idle", answered: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
 
 function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
   if (!r.phases) return { t: " ".repeat(Math.max(0, width)), bg: P.mono ? undefined : bg };
@@ -133,8 +133,8 @@ function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
 }
 
 export const counts = (rs: Row[]) => {
-  const c = Object.fromEntries(ORDER.map((k) => [k, 0])) as Record<Look, number>;
-  for (const r of rs) c[label(r)]++;
+  const c: Partial<Record<Look, number>> = Object.fromEntries(ORDER.filter((k) => !(k in WAITS)).map((k) => [k, 0]));
+  for (const r of rs) c[label(r)] = (c[label(r)] ?? 0) + 1;
   return c;
 };
 
@@ -142,7 +142,7 @@ export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => ORDER.indexOf(labe
 
 const frac = (r: Row) => (r.phases ? `${r.phases.done}/${r.phases.total}` : "-");
 
-const rowNote = (r: Row) => (r.session === "running" || r.parked ? null : r.reason);
+const rowNote = (r: Row) => (r.session === "running" || label(r) === "parked" ? null : r.reason);
 
 const FAILURE_NOTE: Record<FailureCause, string> = {
   auth: "auth rejected",
@@ -302,7 +302,7 @@ export function chips(rs: Row[], P: Palette, compact: boolean, nonZeroOnly = fal
   const c = counts(rs);
   const out: Line = [];
   for (const k of ORDER) {
-    if ((nonZeroOnly || k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
+    if ((nonZeroOnly || k in WAITS || k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
     const text = compact ? `${GLYPH[k]}${c[k]}` : `${GLYPH[k]} ${c[k]} ${k}`;
     if (k === "waiting" && c[k]) out.push(P.mono ? { t: ` ${text} `, b: true, r: true } : { t: ` ${text} `, fg: P.ink, bg: P.warn, b: true });
     else if (!c[k]) out.push(s(P, "faint", ` ${text} `, { bg: P.head }));

@@ -215,10 +215,10 @@ const authLine = (auth: Record<string, AuthState> | undefined) =>
     .map(([a, s]) => `${clean(a, 32)} ${authWord(s)}`)
     .join(", ");
 
-/** Runs `tender why <ref>`: the hub's reasons for the task or ticket, one `code: text` line each, then each live runner that may claim it with what it would be refused; `host` adds what this runner host alone knows about the repo. */
-export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: boolean, host?: (repo: string) => Reason[], now = Date.now()) {
+/** Runs `tender why <ref>`: the hub's reasons for the task or ticket, one `code: text` line each, then each live runner that may claim it with what it would be refused; `host` adds what this runner host alone knows about the repo and the task. */
+export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: boolean, host?: (repo: string, task?: string) => Reason[], now = Date.now()) {
   const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref })}`);
-  const here = host && r.repo ? host(r.repo) : undefined;
+  const here = host && r.repo ? host(r.repo, r.task ?? undefined) : undefined;
   if (json) return show({ ...r, ...(here && { host: here }) });
   const line = (x: Reason) => `  ${clean(x.code)}: ${clean(x.text, 1000)}`;
   return [
