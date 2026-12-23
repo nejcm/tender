@@ -59,6 +59,31 @@ test("plane HTML: Markdown goes out as paragraphs, breaks and code, and comes ba
   expect(toText('<div><p class="editor-paragraph-block">repo: acme/web</p><ul><li><p>x &#39;y&#x27; &nbsp;&unknown;</p></li></ul></div>')).toBe("repo: acme/web\n\nx 'y'  &unknown;");
 });
 
+test.each([
+  ["an unclosed fence after a closed one", "```\na\n```\nb\n```\nc\n\nd", "<pre><code>a</code></pre><p>b<br>```<br>c</p><p>d</p>"],
+  ["a longer opener, and spaces after the closer", "````ts\na\n````\n``` \t\nb", "<pre><code>a\n````</code></pre><p>b</p>"],
+  ["CRLF fences", "```\r\na\r\n```\r\nb", "<pre><code>a\r</code></pre><p>b</p>"],
+  ["an empty fence", "```\n```", "<pre><code></code></pre>"],
+])("toHtml converts %s", (_, md, html) => {
+  expect(toHtml(md)).toBe(html);
+});
+
+test("toText keeps a < that opens no tag, and drops only spaces and tabs before a line end", () => {
+  expect(toText("<p>a < b</p><p>c <i</p>x <d")).toBe("a c <i\n\nx <d");
+  expect(toText("a \t\nb\u00a0\nc \r\nd  e")).toBe("a\nb\u00a0\nc \r\nd  e");
+});
+
+test.each([
+  ["toHtml", "unclosed fences", toHtml, "```a\n".repeat(36_000), `<p>${"```a<br>".repeat(35_999)}\`\`\`a</p>`],
+  ["toHtml", "fences on lines that end in CR alone", toHtml, "```a\r".repeat(60_000), `<p>${"```a\r".repeat(59_999)}\`\`\`a</p>`],
+  ["toText", "unclosed tags", toText, "<".repeat(180_000), "<".repeat(180_000)],
+  ["toText", "spaces inside a line", toText, `a${" ".repeat(110_000)}b`, `a${" ".repeat(110_000)}b`],
+])("%s handles a long run of %s", (_name, _run, convert, input, output) => {
+  const started = performance.now();
+  expect(convert(input) === output).toBe(true);
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
 test("plane changes: delegated by the ready label or the bot assignee; needs-human and another assignee are not ready; a missing state fails the first move", async () => {
   const w = planeWorld([{ seq: 1 }, { seq: 2, labels: ["agent", "needs-human"] }, { seq: 4, labels: [], assignees: [PLANE_BOT] }, { seq: 5, assignees: [NEJC] }, { seq: 6, labels: [] }, { seq: 8, state: "In Review", priority: "urgent" }], {}, { [PLANE_BOT]: "tender", [NEJC]: "Nejc" });
   const { tickets } = await plane(source(), w.io, ["acme/web"]).changes!();

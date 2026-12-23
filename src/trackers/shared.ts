@@ -1,7 +1,7 @@
 import type { Io } from "../types";
 import { retryAfter } from "../util";
 
-const REPO_LINE = /^repo:[ \t]*([^\r\n]*?)[ \t\r]*$/im;
+const REPO_LINE = /^repo:[ \t]*(.*[^ \t\r\n\u2028\u2029]|)/im;
 
 const repoLabel = (labels: string[]) => labels.find((x) => /^repo:/i.test(x))?.slice(5).trim();
 // Markdown trackers may send `my_repo` as `my\_repo`; with a code fence anywhere, escapes may be literal, so keep them.
@@ -44,16 +44,37 @@ export function plainText(md: string) {
   return [...parts, flatten(md.slice(at))].join("");
 }
 
+// Each pass stays linear on long text: an opener with no closer settles the later ones that would look for the same closer.
 function flatten(text: string) {
   const urls: string[] = [];
   const keep = (url: string) => `\0${urls.push(url) - 1}\0`;
   return text
-    .replace(/!?\[([^\]\n]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g, (_, label: string, url: string) => (label && label !== url ? `${label} (${keep(url)})` : keep(url)))
-    .replace(/<(https?:\/\/[^>\s]+)>/g, (_, url: string) => keep(url))
+    .replaceAll("\0", "")
+    .replace(/!?\[([^\]\n]*)(?:\]\((?:<?([^)\s>]+)>?(?:\s+"[^"]*")?\)|[^)\s>]*\]))?/g, (all, label: string, url?: string) => (!url ? all : label && label !== url ? `${label} (${keep(url)})` : keep(url)))
+    .replace(/<(https?:\/\/[^>\s]+)(>?)/g, (all, url: string, end: string) => (end ? keep(url) : all))
     .replace(/https?:\/\/[^\s<>()\0]+/g, keep)
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, "")
-    .replace(/(^|[^\w*_])(\*\*|__)(?=\S)([^\n]*?\S)\2(?![\w*_])/g, "$1$3")
+    .replace(/[^\n]+/g, unbold)
     .replace(/(^|[^\w*_])([*_])(?=\S)([^\n*_]*?\S)\2(?![\w*_])/g, "$1$3")
     .replace(/~~(?=\S)([^\n~]*?\S)~~/g, "$1")
     .replace(/\0(\d+)\0/g, (_, n: string) => urls[Number(n)]!);
+}
+
+function unbold(line: string) {
+  const open = /(?:^|[^\w*_])(\*\*|__)(?=\S)/g;
+  const closers: Record<string, RegExp> = { "**": /(?<=\S)\*\*(?![\w*_])/g, __: /(?<=\S)__(?![\w*_])/g };
+  let [out, at] = ["", 0];
+  for (let o; (o = open.exec(line)); ) {
+    const close = closers[o[1]!];
+    if (!close) continue;
+    close.lastIndex = open.lastIndex + 1;
+    const c = close.exec(line);
+    if (!c) {
+      delete closers[o[1]!];
+      continue;
+    }
+    out += line.slice(at, open.lastIndex - 2) + line.slice(open.lastIndex, c.index);
+    at = open.lastIndex = close.lastIndex;
+  }
+  return out + line.slice(at);
 }

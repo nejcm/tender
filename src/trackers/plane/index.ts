@@ -53,12 +53,19 @@ const creator = (i: any) => (typeof i.created_by === "string" ? i.created_by : u
 const gone = (e: Error) => /^plane 404: .*does not exist/.test(e.message);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const paragraphs = (text: string) => text.split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => `<p>${esc(p.trim()).replace(/\n/g, "<br>")}</p>`).join("");
 /** Markdown as the minimal HTML Plane stores: paragraphs, line breaks and fenced code; everything else is literal text. */
-export const toHtml = (md: string) =>
-  md
-    .split(/^```[^\n]*\n([\s\S]*?)^```[ \t]*$/m)
-    .map((part, n) => (n % 2 ? `<pre><code>${esc(part.replace(/\n$/, ""))}</code></pre>` : part.split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => `<p>${esc(p.trim()).replace(/\n/g, "<br>")}</p>`).join("")))
-    .join("");
+export function toHtml(md: string) {
+  const parts: string[] = [];
+  let at = 0;
+  // An unclosed fence runs to the end, so no later one is tried, and stays text.
+  for (const m of md.matchAll(/^```[^\n]*(?:\n([\s\S]*?)^```[ \t]*$|[\s\S]*)/gm)) {
+    if (m[1] === undefined) break;
+    parts.push(paragraphs(md.slice(at, m.index)), `<pre><code>${esc(m[1].replace(/\n$/, ""))}</code></pre>`);
+    at = m.index + m[0].length;
+  }
+  return [...parts, paragraphs(md.slice(at))].join("");
+}
 const point = (n: number) => (n <= 0x10ffff ? String.fromCodePoint(n) : "\ufffd");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 /** Plane's HTML as plain text, one line per paragraph or break. */
@@ -66,9 +73,9 @@ export const toText = (html: unknown) =>
   String(html ?? "")
     .replace(/<br\s*\/?>|<\/(?:li|div|tr)>/gi, "\n")
     .replace(/<\/(?:p|h[1-6]|pre|blockquote|ul|ol)>/gi, "\n\n")
-    .replace(/<[^>]*>/g, "")
+    .replace(/<[^>]*(>?)/g, (all, end: string) => (end ? "" : all))
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => (e[0] === "#" ? point(Number(e[1] === "x" || e[1] === "X" ? `0${e.slice(1)}` : e.slice(1))) : (ENTITIES[e.toLowerCase()] ?? m)))
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 

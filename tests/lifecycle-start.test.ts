@@ -6,7 +6,7 @@ import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
 import { launcher } from "../src/session/launcher";
 import { INTAKE_KIND } from "../src/protocol";
-import { BARE, config, fakeIo, fakeTracker, hubPass, hubTracker, noPr, root, ticket, useTempRoot, tenderFixture, web } from "./helpers";
+import { BARE, config, FAKE_TOKEN, fakeIo, fakeTracker, hubPass, hubTracker, noPr, root, ticket, useTempRoot, tenderFixture, web } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -344,6 +344,19 @@ test("between passes a throw inside the pass lock gives every grant back, then r
   expect(flock).rejects.toThrow("flock failed");
   await flock.catch(() => {});
   expect([a.starts(), h.state(), h.count("task.released"), a.logs.some((l) => l.includes("gave back T-1: pass lock: flock failed"))]).toEqual([0, "open", 1, true]);
+});
+
+test("a pass lock error too long for the hub gives the grant back once, cut without splitting a token", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const lead = `flock failed ${".".repeat(460)} `;
+  await idle(a.cfg, a.io, a.w, 0, tenderFixture(), async () => {
+    throw new Error(`${lead}${FAKE_TOKEN} ${"x".repeat(60_000)}`);
+  }).catch(() => {});
+  await a.w.tick();
+  expect([h.state(), h.count("task.claimed"), h.count("task.released"), a.logs.filter((l) => l.includes("not given back"))]).toEqual(["open", 1, 1, []]);
+  const { reason } = JSON.parse(h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.released'").get()!.data);
+  expect(reason).toBe(`pass lock: ${lead}[redacted] xxxx`);
 });
 
 test("between passes a throw still waits out the rest of the wait, so the run loop never spins", async () => {

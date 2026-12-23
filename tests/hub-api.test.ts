@@ -184,6 +184,24 @@ test("over the write or open-claim limit the answer is 429 with Retry-After, and
   expect((await h.call(h.agent, "POST", `/v1/tasks/T-${OPEN_CLAIMS + 1}/claim`, {}, "last")).status).toBe(200);
 });
 
+test.each([false, true])("a release with park %p refuses a reason over 60,000 characters and leaves the claim held", async (park) => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const { attempt_id, fence } = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const release = (reason: string) => h.call(h.agent, "POST", "/v1/tasks/T-1/release", { attempt_id, fence, reason, park });
+  const refused = await release("a".repeat(60_001));
+  expect([refused.status, refused.body.error, refused.body.message]).toEqual([400, "bad_request", "reason must be at most 60000 characters"]);
+  expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task.state).toBe("claimed");
+  expect((await release("a".repeat(60_000))).status).toBe(200);
+});
+
+test("a release takes a blank reason", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const { attempt_id, fence } = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { attempt_id, fence, reason: "" })).status).toBe(200);
+});
+
 test("join, health, foreign-id paths and malformed requests", async () => {
   const h = setup();
   expect(await h.call(undefined, "GET", "/v1/health")).toMatchObject({ status: 200, body: { ok: true } });
