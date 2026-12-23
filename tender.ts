@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createPrivateKey } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig, validRepo } from "./src/config/config";
@@ -411,10 +411,23 @@ export function check(dir: string, print = console.log, fail = console.error, { 
   return !problems.length;
 }
 
-// Plugins load, and operator intake rules run, only for a config named with --config or the user config, never for one found in the cwd; --no-plugins carries the plugin rule into generated commands, whose --config selects the config for intake.
-const configPath = (vals: Map<string, string>) => {
-  const found = !vals.has("--config") && existsSync("tender.json");
-  return { path: resolve(vals.get("--config") ?? (found ? "tender.json" : join(homedir(), USER_CONFIG))), configured: vals.has("--config"), found, plugins: !found && !vals.has("--no-plugins") };
+const same = (a: string, b: string) => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+};
+
+// A config names commands to run and where tokens go, so ./tender.json counts only in tender's own checkout; the tender.ts check rules out the directory above a copied binary.
+// Plugins load, and operator intake rules run, only for a config named with --config or the user config, never for a found one; --no-plugins carries the plugin rule into generated commands, whose --config selects the config for intake.
+export const configPath = (vals: Map<string, string>, cwd = ".", tenderDir = TENDER_DIR) => {
+  const configured = vals.has("--config");
+  const user = join(homedir(), USER_CONFIG);
+  const here = join(cwd, "tender.json");
+  const present = !configured && existsSync(here);
+  const found = present && existsSync(join(tenderDir, "tender.ts")) && same(cwd, tenderDir);
+  return { path: resolve(vals.get("--config") ?? (found ? here : user)), configured, found, plugins: !found && !vals.has("--no-plugins"), ignored: present && !found && !same(here, user) };
 };
 
 /** Command, ticket target and option values, or the reason the arguments are invalid. */
@@ -516,9 +529,10 @@ async function main(argv: string[]) {
     console.error(`${args.error}\n${USAGE}`);
     process.exit(2);
   }
-  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins } = args;
+  const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins, ignored } = args;
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
+  if (ignored) console.error("./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one");
   // Off argv, where any process on the host could read it.
   const credential = async () => {
     if (opts["--pool"] === undefined) return id!;
@@ -542,7 +556,7 @@ async function main(argv: string[]) {
     cfg = await loadConfig(path, plugins);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
-    console.error(missing ? `${path}: not found; run from the directory with tender.json, keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
+    console.error(missing ? `${path}: not found; keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
@@ -559,7 +573,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   if (found && cmd === "intake" && cfg.intake?.rules?.length) {
-    console.error(`${path}: found in the working directory, so its hub.intake.rules never run host scripts; pass --config ${path}`);
+    console.error(`${path}: found in tender's checkout, so its hub.intake.rules never run host scripts; pass --config ${path}`);
     process.exit(1);
   }
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
@@ -869,12 +883,12 @@ async function main(argv: string[]) {
   const record = (m: (m: string) => void) => notifying(cfg.node && !dry ? forward({ fetch: routed }, cfg.node, join(cfg.workspaceRoot, NODE_DB), m) : events(cfg, dry, m), cfg, m);
   const io: Io = { run: spawnRun, fetch: routed, dry, log, home: homedir(), event: record(log) };
   if (cmd === "doctor") {
-    const heard: { judge?: HubJudge } = {};
+    const heard: { judge?: HubJudge; badClones?: string[] } = {};
     for (const w of localHubWarnings(cfg)) console.log(w);
     return preflight(cfg, io, probeSources, console.log, heard)
       .then(async (ready) => {
         for (const l of pluginLines()) console.log(l);
-        return (await doctor(cfg, io, TENDER_DIR, console.log, process.platform, heard.judge)) && ready;
+        return (await doctor(cfg, io, TENDER_DIR, console.log, process.platform, heard.judge, heard.badClones)) && ready;
       })
       .then(
         (ok) => process.exit(ok ? 0 : 1),

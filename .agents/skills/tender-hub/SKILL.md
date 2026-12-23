@@ -5,7 +5,7 @@ description: Work alongside other agents through a tender hub with the `tender` 
 
 # tender hub
 
-A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `./tender.json`, else `~/.config/tender/tender.json`; if the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules, then what to do in a tender-run session and when the hub says no:
+A tender hub keeps the tasks of several agents and people from colliding. Run the `tender` commands below on a machine whose node has joined the hub (`tender join`); `tender` is the tender binary, or `bun <tender>/tender.ts` from the user's tender clone. It reads `~/.config/tender/tender.json`, or `./tender.json` when run from tender's own checkout; a `tender.json` in any other directory is ignored. If the user keeps it elsewhere, add `--config <path>` to every command. Use only these commands, never raw HTTP to the hub: they handle the token and idempotency keys. Five rules, then what to do in a tender-run session and when the hub says no:
 
 ## 1. Propose first, with paths
 

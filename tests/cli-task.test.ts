@@ -459,13 +459,14 @@ test("a dev-only config never reads the checkout's profile, so the binary alone 
   expect(() => parseConfig({ host: "laptop", dev: node, defaults: { profile: join(root, "missing") } }, root)).toThrow("defaults.profile:");
 });
 
-test("from a project directory, join --hub writes ~/.config/tender/tender.json and the CLI finds it there; a second bootstrap never replaces its token", async () => {
+test("from a project directory, one with its own tender.json included, join --hub writes ~/.config/tender/tender.json and the CLI finds it there; a second bootstrap never replaces its token", async () => {
   const db = memoryDb();
   const s = serve(db, "127.0.0.1", 0, () => {});
   try {
     ownerToken(db, Date.now(), "nejc");
     const project = join(root, "project");
     mkdirSync(project);
+    writeFileSync(join(project, "tender.json"), JSON.stringify({ host: "project", dev: { hub: "http://127.0.0.1:1", token: "file:node.token" } }));
     const tender = async (...args: string[]) => {
       const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), ...args], { cwd: project, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
       const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
@@ -476,8 +477,11 @@ test("from a project directory, join --hub writes ~/.config/tender/tender.json a
     expect(JSON.parse(readFileSync(join(dir, "tender.json"), "utf8")).dev.token).toBe("file:node.token");
     const first = readFileSync(join(dir, "node.token"), "utf8");
     expect(statSync(join(dir, "node.token")).mode & 0o777).toBe(0o600);
-    expect((await tender("task", "new", "acme/web", "From a project", "--for", "me")).code).toBe(0);
+    const created = await tender("task", "new", "acme/web", "From a project", "--for", "me");
+    expect(created.code).toBe(0);
+    expect(created.err.split("\n").filter((l) => l.includes("ignored"))).toEqual(["./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one"]);
     expect(db.query("SELECT title FROM tasks").all()).toEqual([{ title: "From a project" }]);
+    for (const quiet of [["help"], ["check"], ["task"], ["task", "ls", "--config", join(dir, "tender.json")]]) expect((await tender(...quiet)).err).not.toContain("ignored");
 
     const code = newAgent(db, Date.now(), "second", "nejc", { interactive: true });
     const second = await tender("join", code, "--hub", s.url.origin, "--config", join(dir, "second.json"));

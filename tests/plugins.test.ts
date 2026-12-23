@@ -18,7 +18,7 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../tender";
-import { CLI_TIMEOUT, fakeIo, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
+import { checkoutCopy, CLI_TIMEOUT, fakeIo, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -43,11 +43,11 @@ function setup(files: Record<string, string>, sources: object[] = [{ name: "p", 
 }
 const refused = (path: string) => loadConfig(path, true).then(() => "loaded", (e: Error) => e.message);
 // gh and nono fail fast, so doctor never reaches the network or a real sandbox.
-const cli = (argv: string[], cwd: string, wrap: string[] = []) => {
+const cli = (argv: string[], cwd: string, wrap: string[] = [], tender = TENDER) => {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   for (const b of ["gh", "nono"]) writeFileSync(join(bin, b), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const r = Bun.spawnSync([...wrap, "bun", TENDER, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+  const r = Bun.spawnSync([...wrap, "bun", tender, ...argv], { cwd, env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 };
 
@@ -64,18 +64,22 @@ trusting("a source's tracker plugin loads from the trackers dir beside a --confi
   expect(adapter("plug")?.label({ id: "plug_1" } as Ticket)).toBe("plug_1");
 });
 
-test("without plugins, as for a tender.json found in the cwd, nothing is imported and the source's tracker is unknown", async () => {
+test("without plugins, as for the tender.json found in tender's own checkout, nothing is imported and the source's tracker is unknown", async () => {
   const path = setup({ "plug.ts": plugin("plug") });
   expect(await loadConfig(path).then(() => "loaded", (e: Error) => e.message)).toContain('sources[0] (p).tracker: "github" | "linear" | "jira"');
   expect(existsSync(marker())).toBe(false);
 });
 
-trusting("the CLI imports plugins for --config and the user config, never for a cwd tender.json, and bare check imports none; check --config and doctor list them", () => {
+trusting("the CLI imports plugins for --config and the user config, never for one found in tender's own checkout or left in another directory, and bare check imports none; check --config and doctor list them", () => {
+  const own = checkoutCopy();
+  setup({ "plug.ts": plugin("plug") }, undefined, own);
+  const st = cli(["status"], own, [], join(own, "tender.ts"));
+  expect(st.code).toBe(1);
+  expect(st.err).toContain(`${join(own, "tender.json")}: `);
+  expect(st.err).toContain("tracker:");
   const cwd = join(root, "cwd");
   setup({ "plug.ts": plugin("plug") }, undefined, cwd);
-  const st = cli(["status"], cwd);
-  expect(st.code).toBe(1);
-  expect(st.err).toContain("tracker:");
+  expect(cli(["status"], cwd).err).toContain(`${join(root, ".config/tender/tender.json")}: not found`);
   expect(cli(["check"], cwd).err).not.toContain("plugin plug");
   expect(existsSync(marker())).toBe(false);
 
@@ -83,6 +87,9 @@ trusting("the CLI imports plugins for --config and the user config, never for a 
   mkdirSync(join(root, "cfg-less"));
   const fromHome = cli(["runner", "doctor"], join(root, "cfg-less"));
   expect(fromHome.out).toContain(`plugin plug  ${join(realpathSync(dirname(user)), "trackers/plug.ts")}`);
+  const beside = cli(["runner", "doctor"], dirname(user));
+  expect(beside.out).toContain(`plugin plug  ${join(realpathSync(dirname(user)), "trackers/plug.ts")}`);
+  expect(beside.err).not.toContain("ignored");
 
   const configured = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
   const file = join(realpathSync(join(root, "cfg/trackers")), "plug.ts");
@@ -129,21 +136,24 @@ trusting("each refusal fails config load with the file named, and the trust chec
   expect(await refused(path)).toBe(`${join(root, "cfg/trackers")}: no plugin for tracker "absent" (absent.ts, absent.js or absent/index.ts|js); built in: github, linear, jira, plane, clickup`);
 });
 
-test("generated hooks and services keep a config found in the cwd without plugins, the user-config dir as cwd included", () => {
-  const cwd = join(root, "cwd");
+test("generated hooks and services keep the config found in tender's own checkout without plugins; scripts/service.ts runs its own checkout from any directory", () => {
+  const cwd = checkoutCopy();
+  const own = (...argv: string[]) => cli(argv, cwd, [], join(cwd, "tender.ts"));
   const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd);
-  expect(cli(["hook", "codex", "--print"], cwd).out).toContain(" --no-plugins");
-  expect(cli(["hook", "codex", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
-  expect(cli(["service", "run", "--print"], cwd).out).toContain('"--config" "' + path + '" "--no-plugins"');
-  expect(cli(["service", "run", "--print"], cwd).out).toContain(`"runner" "run" "--config" "${path}"`);
-  expect(cli(["service", "run", "--print", "--config", path], cwd).out).not.toContain("--no-plugins");
-  const script = Bun.spawnSync(["bun", resolve(import.meta.dir, "../scripts/service.ts"), "run", "--print"], { cwd, stdout: "pipe", stderr: "pipe" });
-  expect(script.stdout.toString()).toContain('"--config" "tender.json" "--no-plugins"');
+  expect(own("hook", "codex", "--print").out).toContain(" --no-plugins");
+  expect(own("hook", "codex", "--print", "--config", path).out).not.toContain("--no-plugins");
+  expect(own("service", "run", "--print").out).toContain('"--config" "' + path + '" "--no-plugins"');
+  expect(own("service", "run", "--print").out).toContain(`"runner" "run" "--config" "${path}"`);
+  expect(own("service", "run", "--print", "--config", path).out).not.toContain("--no-plugins");
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  const script = Bun.spawnSync(["bun", join(cwd, "scripts/service.ts"), "run", "--print"], { cwd: elsewhere, stdout: "pipe", stderr: "pipe" }).stdout.toString();
+  expect(script).toContain('"--config" "tender.json" "--no-plugins"');
+  expect(script).toContain(cwd);
+  expect(script).not.toContain(elsewhere);
 
   const plugged = setup({ "plug.ts": plugin("plug") }, undefined, join(root, "cfg"));
   expect(cli(["runner", "doctor", "--config", plugged, "--no-plugins"], cwd).err).toContain("tracker:");
-  const user = setup({ "plug.ts": plugin("plug") }, undefined, join(root, ".config/tender"));
-  expect(cli(["runner", "doctor"], dirname(user)).err).toContain("tracker:");
   expect(existsSync(marker())).toBe(false);
 }, CLI_TIMEOUT);
 

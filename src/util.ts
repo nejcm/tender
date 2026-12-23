@@ -54,7 +54,7 @@ export const agentBranch = (id: string) => `agent/${id}`;
 export const subdirs = (d: string) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : []);
 export const diskRepos = (cfg: Config) => subdirs(cfg.workspaceRoot).filter((o) => !o.startsWith(".")).flatMap((o) => subdirs(join(cfg.workspaceRoot, o)).map((n) => `${o}/${n}`));
 
-// Second layer for tender's own git calls: hook files, fsmonitor, auto-gc and risky transports only, not every config that runs code.
+// Second layer for tender's own git calls: hook files, fsmonitor, auto-gc, bare repos not named with --git-dir and risky transports only, not every config that runs code.
 /** `env` with git kept off the network and in the C locale for reads: no lazy fetch in a partial clone (an empty GIT_ALLOW_PROTOCOL also stops it on git < 2.45), and `LC_ALL=C` with no other `LC_*`. */
 export const localGit = (env: Record<string, string | undefined>): Record<string, string> => ({
   ...Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined && !e[0].startsWith("LC_"))),
@@ -63,7 +63,7 @@ export const localGit = (env: Record<string, string | undefined>): Record<string
   GIT_ALLOW_PROTOCOL: "",
 });
 
-export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "maintenance.auto=false", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never"].flatMap((c) => ["-c", c])];
+export const GIT = ["git", ...["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=", "maintenance.auto=false", "safe.bareRepository=explicit", "protocol.ext.allow=never", "protocol.file.allow=never", "protocol.git.allow=never"].flatMap((c) => ["-c", c])];
 
 let described: string | undefined;
 function describeCheckout() {

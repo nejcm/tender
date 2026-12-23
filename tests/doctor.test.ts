@@ -5,7 +5,7 @@ import { type Check, checks, cliVersions, doctor, hostChecks, preflight, script,
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
-import { BARE, baseSha, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
+import { BARE, baseSha, CLI_TIMEOUT, cliInLoginStore, config, fakeApiKey, fakeIo, onPath, raw, repoFiles, root, SECRETS, setBaseSha, src, useTempRoot, withEnv } from "./helpers";
 import { findBun, TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
@@ -135,6 +135,25 @@ test("doctor: each existing base clone ls-remotes its origin with tender's git a
   expect(await doctor(cfg, io, TENDER_DIR, (m) => lines.push(m), "linux")).toBe(false);
   expect(lines).toContain("acme/web: git ls-remote origin failed: fatal: repository 'https://github.com/acme/web.git/' not found");
 });
+
+test("runner doctor asks no remote of a repo whose clone check failed, and still asks the others", () => {
+  const git = (cwd: string, ...args: string[]) => expect(Bun.spawnSync(["git", ...args], { cwd }).exitCode).toBe(0);
+  for (const d of ["web/nested", "api"]) mkdirSync(join(root, d), { recursive: true });
+  for (const d of ["web", "api"]) {
+    git(join(root, d), "init", "-q");
+    git(join(root, d), "remote", "add", "origin", join(root, "origin"));
+  }
+  const file = join(root, "tender.json");
+  writeFileSync(file, JSON.stringify(raw({ defaults: { sandbox: "none" }, repos: [{ name: "acme/web", path: join(root, "web/nested") }, { name: "acme/api", path: join(root, "api") }] })));
+  const bin = onPath("claude", "codex", "agy", "tmux", "loginctl", "systemctl");
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), "runner", "doctor", "--config", file], { cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+  const out = r.stdout.toString();
+  expect(r.exitCode, r.stderr.toString()).toBe(1);
+  expect(out).toContain(`clone acme/web failed: ${join(root, "web/nested")} is not the top of its own git clone`);
+  expect(out).not.toContain("acme/web: git ls-remote");
+  expect(out).toContain("acme/api: git ls-remote origin failed");
+}, CLI_TIMEOUT);
 
 test("doctor: prints the start window and whether it is open now; nothing with none set", async () => {
   const printed = async (runner: object) => {
