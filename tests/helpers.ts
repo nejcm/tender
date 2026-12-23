@@ -774,6 +774,12 @@ export async function triageCycle(cfg: Config, io: Io, db: Database, budget: { l
   await triage(cfg, io, db, { left: 0 }, route, now + 1);
 }
 
+/** The hub's intake reads comment `id` on ticket acme/web#1, `op` a listed author; its hub event id. */
+export function ticketComment(db: Database, at: number, id: string, body: string, author = "op", createdAt = at - 600_000) {
+  tx(db, () => apply(db, at, { adapter: "web", system: "github", authors: () => ["op"] }, { tickets: [], comments: [{ id, externalId: "acme/web#1", body, createdAt: new Date(createdAt).toISOString(), author }] }, () => {}));
+  return db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id;
+}
+
 const GATE_PR = "https://github.com/acme/web/pull/7";
 /** A `gh pr view` answer for PR 7 on acme/web, open, clean and green, with `over` on top. */
 export const prView = (over: object = {}) => ({

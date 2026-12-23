@@ -50,6 +50,9 @@ function readSteer(file: string): number {
   return o.seq;
 }
 
+/** The hub event id of the newest ticket comment `<ID>`'s session was given. */
+export const givenComments = (dir: string, id: string) => (existsSync(join(dir, `${id}.steer`)) ? readSteer(join(dir, `${id}.steer`)) : undefined);
+
 const readQuestion = (wt: string) => readRun(wt, "question.md", MAX_QUESTION_BYTES)?.replace(/\r\n?/g, "\n").trim();
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 

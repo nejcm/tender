@@ -13,7 +13,7 @@ import { drain } from "../src/hub/outbox";
 import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
 import { GIT } from "../src/util";
-import { claudeFile, config, fakeIo, fakeTracker, root, ticket, useTempRoot, web } from "./helpers";
+import { claudeFile, config, fakeIo, fakeTracker, root, ticket, ticketComment, useTempRoot, web } from "./helpers";
 import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -531,4 +531,27 @@ test("release with park: true records given_back: 'parked' and never counts towa
   const given = h.db.query<{ g: string | number }, [number]>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE subject_id = ? AND kind = 'task.released'").all(id).map((r) => r.g);
   expect([state, alerts]).toEqual(["open", 0]);
   expect(given).toEqual(Array(MAX_GIVEN_BACK + 2).fill("parked"));
+});
+
+test("a ticket comment made while the round waits for a runner, or while it runs, reaches the round's session once; one it was given opens no next round", async () => {
+  const { h, a, tr } = await inReview();
+  const run = join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run");
+  const steer = () => JSON.parse(readFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.steer"), "utf8")).seq;
+  const taken = ticketComment(h.db, h.now(), "k1", "first");
+  expect(await openRound(h)).toBe("round");
+  const waited = ticketComment(h.db, h.now(), "k2", "second");
+  await a.run(tr);
+  expect(readFileSync(join(run, "feedback.md"), "utf8")).toContain("first");
+  expect(steer()).toBe(taken);
+  expect((await a.w.comments("acme/web", "gh-1", steer())).map((c) => c.body)).toEqual(["second"]);
+  // The session took the second one; the third came after.
+  writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1.steer"), JSON.stringify({ seq: waited }));
+  ticketComment(h.db, h.now(), "k3", "third");
+  writeFileSync(join(run, "pr.md"), "title\n\nbody\n");
+  a.restart();
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  expect(await openRound(h)).toBe("round");
+  const text = h.db.query<{ f: string }, []>("SELECT feedback AS f FROM tasks WHERE id = 1").get()!.f;
+  expect([text.includes("second"), text.includes("third")]).toEqual([false, true]);
 });

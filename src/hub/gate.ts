@@ -12,14 +12,14 @@ import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
-import { feedbackExtra, humanHeld, prFeedback } from "./feedback";
+import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
 import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -150,7 +150,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
     // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
-      if ((await tr.parked(t)) || hub.held() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
+      if ((await tr.parked(t)) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
       hub.merging.set();
       await forge.merge(io, r.key, n, pr.headSha, del);
       return true;
@@ -423,7 +423,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         if (!ok && was === "verifying") step("back", "new feedback");
         return ok;
       };
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;

@@ -407,7 +407,7 @@ export async function cloneSession(io: Io, r: Session, wt: string, branch: strin
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
 /** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken or paused here. */
-export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: RunnerTracker, io: Io, tenderDir: string, bounds: Bounds | undefined, held: Held, feedback?: string, notes?: string) {
+export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: RunnerTracker, io: Io, tenderDir: string, bounds: Bounds | undefined, held: Held, feedback?: string, notes?: string, after?: number) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
   // Can be slow after downtime; per-poll fetches keep the 60 s default so one hang cannot stall a pass.
@@ -437,8 +437,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   const cs = await tr.comments(t, 0);
   const rerun = existsSync(join(dir, t.id)) || !!t.attempted;
   const history = rerun ? historyFrame(cs, t.id) : undefined;
-  // Past every comment read here, so none is re-sent as a message.
-  const seen = cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
+  // Past every comment read here, so none is re-sent as a message; a round's start past those it carries, so one made while it waited still is.
+  const seen = after ?? cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
   await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });

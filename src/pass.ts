@@ -15,7 +15,7 @@ import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, prWritten, syncQuestion, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, syncQuestion, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -154,7 +154,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       const coAuthor = await worker.github(key, t.id);
       const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
       launchValues.set(wt, secretValues(cfg));
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id));
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id), g.comments_after);
       // The launch script reads the files after start returns, once its services are up.
       if (started) launchValues.set(wt, secretValues(cfg, wt));
     } catch (e) {
@@ -330,7 +330,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
           // The hub moves the ticket to review with the report.
-          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
+          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
         }
         const ended = join(dir, `${t.id}.ended`);
