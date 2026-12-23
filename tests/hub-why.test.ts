@@ -139,6 +139,8 @@ test("a held, reviewed or stopped task says where it stands; unsent tracker writ
   expect(review.reasons[1].text).toContain("https://github.com/acme/web/pull/7");
 
   h.task("Two");
+  h.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  expect((await h.why()).reasons.find((r: { code: string }) => r.code === "needs_open").text).toBe("not auto-merged before T-2 (open) closes: it needs it, or its older PR changes the same files");
   await h.call(h.owner, "POST", "/v1/tasks/T-2/cancel");
   expect((await h.why("T-2")).reasons.at(-1)).toEqual({ code: "stopped", text: expect.stringMatching(/^canceled by nejc at .*; it is closed for good/) });
   const unsent = h.codes(await h.why()).filter((c) => c === "outbox").length;
@@ -194,6 +196,15 @@ test("a planner shows the runner it passes over; claim-next leaves it to a human
   expect((await h.call(h.runner, "POST", "/v1/claim-next", {})).body.grants ?? []).toEqual([]);
   await h.call(h.owner, "POST", "/v1/tasks/T-1/reserve");
   expect([h.runnerCodes(await h.why()), await h.claim(h.runner)]).toEqual([["reserved"], "reserved"]);
+});
+
+test("a planner in review waits for its children only, not for a merge", async () => {
+  const h = setup();
+  h.task("Plan it", { kind: PLANNER });
+  h.task("Two");
+  h.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 1");
+  expect(h.codes(await h.why())).toEqual(["not_claimable", "in_review"]);
 });
 
 test("runners whose tokens cover another repo, and pool instances gone past their grace, are not listed", async () => {

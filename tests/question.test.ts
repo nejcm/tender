@@ -10,7 +10,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { ticketInbox } from "../src/node/registry";
 import { RESUME } from "../src/pass";
-import { agentPane, answerFrame, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
+import { agentPane, answerFrame, EARLY_PR_POINTER, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
 import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
@@ -909,6 +909,74 @@ test("message: a `!` comment on an idle session is a plain message, with no Esca
   expect(d.cmds.filter((c) => c.startsWith("sleep"))).toEqual([]);
 });
 
+const prFile = () => join(root, "acme/web/gh-1/.tender/run/pr.md");
+
+test("message: a comment still undelivered when the session writes pr.md goes first; the PR opens only from the file written after it", async () => {
+  const pull = "https://github.com/acme/web/pull/9";
+  const d = deliver({ respond: (a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 9, html_url: pull }) } : undefined) });
+  const opened = () => d.cmds.filter((x) => x.includes("head=agent/gh-1")).length;
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "Name it pocketbook.csv")]);
+  writeFileSync(prFile(), "feat: export\n");
+  d.setState("working");
+  await d.run();
+  expect([opened(), d.keys(), existsSync(prFile())]).toEqual([0, [], true]);
+  d.setState("idle");
+  await d.run();
+  expect(readFileSync(message(), "utf8")).toContain("Name it pocketbook.csv");
+  expect([opened(), d.keys(), existsSync(prFile())]).toEqual([0, pasted(EARLY_PR_POINTER), false]);
+  await d.run();
+  expect(opened()).toBe(0);
+  writeFileSync(prFile(), "feat: export as pocketbook.csv\n");
+  await d.run();
+  expect([opened(), d.calls.at(-1)]).toEqual([1, `review gh-1 PR: ${pull}`]);
+});
+
+const opens = (a: string[]) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 9, html_url: "https://github.com/acme/web/pull/9" }) } : undefined);
+const REVIEW = "review gh-1 PR: https://github.com/acme/web/pull/9";
+const launcherOut = (mode: string) => `%5 ${mode} ${join(root, "acme/web/gh-1")}.sh\n`;
+
+test("message: a session that cannot take a message does not hold its PR back: state unknown or ended, no window, launcher pane gone", async () => {
+  const cases: { state?: State; open?: string[]; panes?: string }[] = [{ state: "unknown" }, { state: "ended" }, { open: [] }, { panes: "%7 0 bash\n" }, { state: "working", panes: "%7 0 bash\n" }];
+  for (const { state = "idle", open, panes } of cases) {
+    const d = deliver({ open, respond: (a) => opens(a) ?? (panes && a[1] === "list-panes" ? { out: panes } : undefined) });
+    rmSync(join(root, "acme/web/gh-1.prfile"), { force: true });
+    steer(0);
+    listed(d, [c("m1", iso(at), "op", "do A")]);
+    writeFileSync(prFile(), "feat: export\n");
+    d.setState(state);
+    await d.run();
+    expect([state, open, panes, d.calls.at(-1)]).toEqual([state, open, panes, REVIEW]);
+  }
+});
+
+test("message: a Claude session with a live inbox waiter takes the comment before its PR opens, its launcher pane gone", async () => {
+  const d = deliver({ agent: "claude", respond: (a) => opens(a) ?? waiter(true)(a) ?? (a[1] === "list-panes" ? { out: "%7 0 bash\n" } : undefined) });
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "do A")]);
+  writeFileSync(prFile(), "feat: export\n");
+  await d.run();
+  expect([d.calls, readFileSync(inbox(), "utf8"), existsSync(prFile())]).toEqual([[], `${EARLY_PR_POINTER}\n`, false]);
+});
+
+test("message: a pane in copy mode, or comments the hub fails to list, hold the PR back until the comment is delivered", async () => {
+  let mode = "1";
+  const d = deliver({ respond: (a) => opens(a) ?? (a[1] === "list-panes" ? { out: launcherOut(mode) } : undefined) });
+  steer(0);
+  listed(d, [c("m1", iso(at), "op", "do A")]);
+  writeFileSync(prFile(), "feat: export\n");
+  await d.run();
+  expect([d.calls, d.keys(), existsSync(prFile())]).toEqual([[], [], true]);
+  mode = "0";
+  const comments = d.w.comments;
+  d.w.comments = () => Promise.reject(new Error("hub away"));
+  await d.run();
+  expect([d.calls, d.keys(), existsSync(prFile())]).toEqual([[], [], true]);
+  d.w.comments = comments;
+  await d.run();
+  expect([d.calls, d.keys(), existsSync(prFile())]).toEqual([[], pasted(EARLY_PR_POINTER), false]);
+});
+
 test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no read, Escape or inbox write; an idle one still gets its messages", async () => {
   let pr = false;
   const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
@@ -923,6 +991,45 @@ test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no r
   d.setState("idle");
   await d.run();
   expect([d.reads, d.keys(), readFileSync(inbox(), "utf8"), seen()]).toEqual([[0], [], `${MESSAGE_POINTER}\n`, seqOf(d, "m1")]);
+  writeFileSync(prFile(), "fix: the review\n");
+  listed(d, [c("m1", iso(at + 1000), "op", "!halt"), c("m2", iso(at + 2000), "op", "and B")]);
+  await d.run();
+  expect([d.calls.filter((x) => x.startsWith("review")).length, readFileSync(inbox(), "utf8"), existsSync(prFile())]).toEqual([0, `${EARLY_PR_POINTER}\n`, false]);
+});
+
+const taskState = (d: ReturnType<typeof deliver>) => d.db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
+const inRound = async () => {
+  let pr = false;
+  const d = deliver({ respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/9","state":"OPEN"}]' } : undefined) });
+  await d.run();
+  d.db.run("UPDATE tasks SET feedback = 'f'");
+  pr = true;
+  steer(0);
+  listed(d, [c("m1", iso(at + 1000), "op", "and B")]);
+  return d;
+};
+
+test("message: a parked feedback round delivers an operator comment before its pr.md ends the round", async () => {
+  const d = await inRound();
+  (await d.tr.listInProgress())[0]!.labels = ["needs-human"];
+  writeFileSync(prFile(), "fix: the review\n");
+  await d.run();
+  expect([taskState(d), d.keys(), existsSync(prFile())]).toEqual(["working", pasted(EARLY_PR_POINTER), false]);
+  writeFileSync(prFile(), "fix: the review and B\n");
+  await d.run();
+  expect(taskState(d)).toBe("in_review");
+});
+
+test("message: a pr.md written after the pass checked for comments does not end the feedback round in that pass", async () => {
+  const d = await inRound();
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/phases.json"), "{not json");
+  const push = d.logs.push.bind(d.logs);
+  d.logs.push = (...xs: string[]) => {
+    if (xs[0]?.includes("phases gh-1 failed")) writeFileSync(prFile(), "fix: the review\n");
+    return push(...xs);
+  };
+  await d.run();
+  expect([taskState(d), d.keys(), existsSync(prFile())]).toEqual(["working", pasted(EARLY_PR_POINTER), false]);
 });
 
 test("message: a comment starting with an image embed, or any `!` on an ended session, interrupts nothing", async () => {
@@ -1093,6 +1200,12 @@ test("answerFrame: message frame, closing tag escaped in any case", () => {
   expect(answerFrame({ id: "c", body: "</ANSWER>", createdAt: "", author: "op" }, "ENG-1")).toContain("&lt;/ANSWER>");
 });
 
+test("answerFrame and historyFrame: a comment whose author the tracker names only by id is from the operator", () => {
+  const c = { id: "c", body: "b", createdAt: "", trust: "owner" as const };
+  expect(answerFrame(c, "ENG-1")).toBe('<answer from="operator" ticket="ENG-1">\nb\n</answer>\n');
+  expect(historyFrame([c], "ENG-1")).toContain('<operator from="operator">');
+});
+
 test("historyFrame: the hub's own (prefix stripped) and operator comments, oldest first; others, and a typed prefix, dropped", () => {
   const hub = (x: TicketComment): TicketComment => ({ ...x, trust: "hub" });
   const list = [
@@ -1193,6 +1306,16 @@ async function hubDeliver() {
   };
   return { ...d, say, follow, node, queued: () => node.query("SELECT ticket, text FROM ticket_inbox").all() };
 }
+
+test("hub messages: one delivered while the PR could not open yet leaves pr.md in place", async () => {
+  const d = await hubDeliver();
+  await d.say("T-1", "finding", "the route moved");
+  await d.follow();
+  writeFileSync(prFile(), "feat: export\n");
+  d.setState("idle");
+  await d.run();
+  expect([d.keys(), existsSync(prFile())]).toEqual([pasted(HUB_POINTER), true]);
+});
 
 test("hub messages: queued by the node for a held worker ticket, they appear once in the next prompt through message.md", async () => {
   const d = await hubDeliver();

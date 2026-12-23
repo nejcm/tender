@@ -12,14 +12,14 @@ import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
 import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
-import { feedbackExtra, humanHeld, prFeedback } from "./feedback";
+import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
 import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -43,7 +43,7 @@ const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, re
 
 // The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
 async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
-  const failed: string[] = [...new Set(prField(pr.checks, "checks").filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
+  const failed: string[] = [...new Set((pr.checks ?? []).filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
   if (!failed.length) return [];
   const red = await forgeOf(repo).baseFailures(io, repo, pr.base);
   return failed.filter((n) => red.has(n));
@@ -123,6 +123,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
   const mode = prMode(r, pr.files);
+  if (d.reason === hub.wait && mode !== "shadow") pr.waits = hub.wait;
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
   const seen = held && !marker.every(other);
@@ -149,7 +150,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     if (mergeDecision(now, a, r, t.labels).merge !== true) return;
     // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
-      if ((await tr.parked(t)) || hub.held() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
+      if ((await tr.parked(t)) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
       hub.merging.set();
       await forge.merge(io, r.key, n, pr.headSha, del);
       return true;
@@ -213,7 +214,7 @@ const whyBack = (pr: Pr, at: string) =>
   : pr.draft ? "PR is a draft"
   : at !== pr.headSha ? "new commits"
   : pr.mergeable === "no" ? "merge conflicts"
-  : prField(pr.checks, "checks").some((c) => c.state === "failed") ? "a check failed"
+  : pr.checks?.some((c) => c.state === "failed") ? "a check failed"
   : pr.review === "changes" ? "changes requested"
   : undefined;
 
@@ -233,7 +234,7 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
     const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
     return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true }) ? (["review", { pr: pr.url, why }] as const) : undefined;
   }
-  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
+  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.waits ? `; auto-merge ${pr.waits}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
 }
 
 const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
@@ -353,7 +354,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     const forge = forgeOf(t.slug);
     const n = forge.numberOf(t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
-    if (!n || !t.hit || !r || r.autoMerge === "off" || !REVIEWING.includes(t.state)) continue;
+    if (!n || !t.hit || !r || r.autoMerge === "off" || !(REVIEWING.includes(t.state) || t.pin)) continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
     const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
@@ -422,7 +423,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         if (!ok && was === "verifying") step("back", "new feedback");
         return ok;
       };
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;

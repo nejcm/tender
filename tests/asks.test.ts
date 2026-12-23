@@ -7,7 +7,7 @@ import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from
 import { feed } from "../src/hub/feed";
 import { apply } from "../src/hub/intake";
 import { ALERT_AFTER, drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { follow, LEASE, propose, sweep } from "../src/hub/tasks";
+import { alert, follow, LEASE, propose, sweep } from "../src/hub/tasks";
 import { asks } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, hubHolder } from "../src/node/deliver";
@@ -359,11 +359,21 @@ test("each owner alert queues one tracker comment that mentions the owner, never
   await drain(h.db, () => T0 + 100 * 3_600_000, () => ({ tracker: tr.tr, ticket: t1() }), () => {});
   const said = tr.calls.filter((c) => c.startsWith("comment gh-1 @nejc ")).map((c) => c.split("\n")[0]);
   expect(said).toEqual([
-    "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked",
+    "comment gh-1 @nejc T-1: its session had no activity for 42 minutes and was parked; remove the park label (`needs-human` by default) to let it continue",
     "comment gh-1 @nejc T-1: its session ended without a PR or a report; it was requeued for another try",
     "comment gh-1 @nejc T-1: it ran out of retries (last end: failed), so it stays blocked until `tender task reopen T-1`",
     "comment gh-1 @nejc T-1: a tracker write (comment) failed 5 times and is still retried: no configured tracker for github:acme/web#1",
   ]);
+});
+
+test("a stall alert on a task with no ticket names the command that lets it continue, not a label", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "No ticket" });
+  const c = (await h.call(h.agent, "/v1/tasks/T-2/claim", {})).body;
+  expect((await h.call(h.agent, "/v1/tasks/T-2/report", { attempt_id: c.attempt_id, fence: c.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" })).status).toBe(200);
+  tx(h.db, () => alert(h.db, T0, 1, 2, "stall", { quiet_minutes: 31 }, "s1"));
+  expect(notifyOwners(h.db, T0)).toBe(1);
+  expect(h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment'").all().map((o) => o.body)).toEqual(["T-2: its session had no activity for 31 minutes and was parked; run `tender task unpark T-2` to let it continue"]);
 });
 
 test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {

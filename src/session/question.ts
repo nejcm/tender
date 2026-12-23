@@ -6,7 +6,7 @@ import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
 import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../types";
-import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, SYSTEMD, write, writeRun } from "../util";
+import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, runMtime, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 export const MAX_QUESTION_CHARS = 8000;
@@ -16,6 +16,7 @@ const OWN = /^\s*tender:\s*/i;
 export const POINTER = "Your question was answered by the operator: read .tender/run/answer.md";
 export const MESSAGE_POINTER = "The operator commented on the ticket: read .tender/run/message.md";
 export const INTERRUPT_POINTER = "The operator interrupted you with a comment on the ticket: read .tender/run/message.md";
+export const EARLY_PR_POINTER = "The operator commented on the ticket before tender took your PR file: read .tender/run/message.md, push what it changes, then write .tender/run/pr.md again";
 export const HUB_POINTER = "New messages on this task: read .tender/run/message.md";
 const INTERRUPT_PAUSE_MS = 300;
 
@@ -35,6 +36,8 @@ export function byOperator(authors: string[]) {
 
 /** A ticket comment the hub took in from an `owner` or `allowlisted` author, not one typed as tender's. */
 export const fromOperator = (c: TicketComment) => (c.trust === "owner" || c.trust === "allowlisted") && !OWN.test(c.body);
+/** An operator comment's `from`; some trackers name its author only by id. */
+export const authorAttr = (c: TicketComment) => attr(c.author ?? "operator");
 
 export function readQuestionSidecar(file: string): QuestionSidecar | undefined {
   if (!existsSync(file)) return undefined;
@@ -48,6 +51,9 @@ function readSteer(file: string): number {
   if (!Number.isSafeInteger(o?.seq)) throw new Error(`${file}: invalid`);
   return o.seq;
 }
+
+/** The hub event id of the newest ticket comment `<ID>`'s session was given. */
+export const givenComments = (dir: string, id: string) => (existsSync(join(dir, `${id}.steer`)) ? readSteer(join(dir, `${id}.steer`)) : undefined);
 
 const readQuestion = (wt: string) => readRun(wt, "question.md", MAX_QUESTION_BYTES)?.replace(/\r\n?/g, "\n").trim();
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -119,10 +125,15 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
 /** No hook of `agent` has fired since launch, by its `raw` live state: its CLI may be at a sign-in menu, where any key picks an entry. */
 export const unstarted = (agent: AgentName | undefined, raw: State) => raw === "unknown" && !!(agent && AGENTS[agent].stateFile);
 
+async function launcherPane(io: Io, win: string, script: string) {
+  const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m?.[3] === script);
+  return panes.length === 1 ? { pane: panes[0]![1]!, copying: panes[0]![2] !== "0" } : undefined;
+}
+
 /** The pane in `win` started by the ticket's launcher script, not pane order; none while in copy mode, where keys would run as bindings. */
 export async function agentPane(io: Io, win: string, script: string) {
-  const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m?.[3] === script);
-  return panes.length === 1 && panes[0]![2] === "0" ? panes[0]![1] : undefined;
+  const p = await launcherPane(io, win, script);
+  return p && !p.copying ? p.pane : undefined;
 }
 
 // A bracketed paste: an agent CLI can read fast typed keys as a paste and turn the Enter after them into a newline.
@@ -141,20 +152,20 @@ export async function nudge(io: Io, id: string, wt: string, pane: string | null,
 
 /** null when the agent's inbox waiter runs in the session's scope; otherwise the launcher's pane, undefined if missing or in copy mode. */
 export async function deliveryPane(io: Io, agent: AgentName | undefined, win: string, script: string, unit: string) {
-  const waiter = agent && AGENTS[agent].inboxWaiter;
-  return waiter && (await waiterLive(io, unit, waiter)) ? null : agentPane(io, win, script);
+  return (await waiterLive(io, unit, agent)) ? null : agentPane(io, win, script);
 }
 
 // Seen from the host: a session launched without the hook, or whose last turn ended without Stop, has no waiter and gets the paste.
-async function waiterLive(io: Io, unit: string, waiter: string) {
-  if (!SYSTEMD) return false;
+async function waiterLive(io: Io, unit: string, agent: AgentName | undefined) {
+  const waiter = agent && AGENTS[agent].inboxWaiter;
+  if (!waiter || !SYSTEMD) return false;
   const cg = (await io.run(["systemctl", "--user", "show", "-P", "ControlGroup", unit])).out.trim();
   return cg.startsWith("/") && (await io.run(["pgrep", "-f", "--cgroup", cg, waiter])).code === 0;
 }
 
 export function answerFrame(c: TicketComment, id: string, tag: "answer" | "message" = "answer") {
   const body = c.body.length > MAX_ANSWER_CHARS ? `${c.body.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : c.body;
-  return `<${tag} from="${attr(String(c.author))}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
+  return `<${tag} from="${authorAttr(c)}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
 /** A restarted ticket's comments by tender (those the hub marks `trust: "hub"`) or an operator, oldest first, the newest kept under the cap. */
@@ -166,7 +177,7 @@ export function historyFrame(comments: TicketComment[], id: string) {
     const cut = raw.length > MAX_ANSWER_CHARS ? `${raw.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
     const body = cut.replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(history|operator|tender)\b/gi, "&lt;$1$2");
     const when = at(c) ? ` at="${new Date(at(c)).toISOString()}"` : "";
-    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${attr(String(c.author))}"${when}>\n${body}\n</operator>\n`;
+    return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${authorAttr(c)}"${when}>\n${body}\n</operator>\n`;
   });
   let n = items.length, size = 0;
   while (n && size + items[n - 1]!.length <= MAX_HISTORY_CHARS) size += items[--n]!.length;
@@ -206,8 +217,20 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
 /** Hub task messages waiting for a session's next prompt, as `<hub-message>` envelopes. */
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
 
+type Comments = (after: number) => Promise<TicketComment[]>;
+const undelivered = async (comments: Comments, cursor: number) => (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!);
+
+export const prWritten = (dir: string, id: string) => runMtime(join(dir, id), "pr.md") !== undefined;
+
+/** Operator comments are still undelivered and the session can take them, now or once it is idle or its pane leaves copy mode. */
+export async function commentsBeforePr(id: string, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: Comments) {
+  const file = join(dir, `${id}.steer`);
+  if (!existsSync(file) || ["ended", "unknown"].includes(await state()) || !(await undelivered(comments, readSteer(file))).length) return false;
+  return (await waiterLive(io, unit, recordedAgent(dir, id))) || !!(await launcherPane(io, win, `${join(dir, id)}.sh`));
+}
+
 /** Operator comments the hub took in after `<ID>.steer`'s cursor, except those it took as an answer (deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
-export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: (after: number) => Promise<TicketComment[]>, hub?: Pending, busyOk = true) {
+export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: Comments, hub?: Pending, busyOk = true) {
   const file = join(dir, `${t.id}.steer`);
   const queued = hub?.list() ?? [];
   const steering = existsSync(file);
@@ -218,7 +241,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   if (live === "unknown" && unstarted(agent, await state(true))) return false;
   // A busy session can still take a `!` comment (interrupt) or, with a live inbox waiter, any message, so the comments are read first.
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && (AGENTS[agent].interrupt || AGENTS[agent].inboxWaiter)))) return false;
-  const due = steering ? (await comments(cursor)).filter((c) => c.seq! > cursor && fromOperator(c) && !c.answer).sort((a, b) => a.seq! - b.seq!) : [];
+  const due = steering ? await undelivered(comments, cursor) : [];
   if (!due.length && !queued.length) return false;
   const script = `${join(dir, t.id)}.sh`;
   const key = live !== "idle" && due.some((c) => /^\s*!(?!\[)/.test(c.body)) ? agent && AGENTS[agent].interrupt : undefined;
@@ -231,6 +254,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   if (due.length) put(io, file, JSON.stringify({ seq: due.at(-1)!.seq }));
   if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);
   const wt = join(dir, t.id);
+  const early = due.length > 0 && prWritten(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
     if (!io.dry) writeRun(wt, "message.md", due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
@@ -239,7 +263,9 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
       await write(io, ["tmux", "send-keys", "-t", target!, key]);
       await (io.sleep ?? Bun.sleep)(INTERRUPT_PAUSE_MS);
     }
-    await nudge(io, t.id, wt, key ? target! : pane, key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
+    await nudge(io, t.id, wt, key ? target! : pane, early ? EARLY_PR_POINTER : key ? INTERRUPT_POINTER : due.length ? MESSAGE_POINTER : HUB_POINTER);
+    // Last: without the line, no one would write the file again.
+    if (early && !io.dry) removeRun(wt, "pr.md");
   } catch (e) {
     io.log(`message ${t.id} not delivered: ${(e as Error).message}`);
   }

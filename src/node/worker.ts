@@ -682,7 +682,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const a = own?.state === "answered" && latest?.question === own.question ? latest : own;
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
-    report: (repo: string, ticket: string, pr: string, merge?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge }),
+    report: (repo: string, ticket: string, pr: string, merge?: string, comments?: number) => end(repo, ticket, "report", { outcome: "in_review", pr, merge, comments }),
     /** Proof that the session is gone, with the provider error that stopped it, if one did. */
     exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }) => end(repo, ticket, "exited", { ...(note && { note }), ...failure }),
     /** The code of the hub's refusal of this node's token, once a call met one and no new join replaced it. */

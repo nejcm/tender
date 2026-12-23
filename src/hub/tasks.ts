@@ -583,8 +583,8 @@ function grace(db: Database, t: Task) {
   return a?.session || (!a?.free && t.state === "claimed") ? 0 : ORPHAN_GRACE;
 }
 
-/** The holder's progress: `working` keeps the claim, ending a runner's start lease; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt; a runner's `failed` is an agent fault that requeues the task (see `RETRIES`). While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. `branch` is the PR's head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. */
-export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string }) {
+/** The holder's progress: `working` keeps the claim, ending a runner's start lease; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt; a runner's `failed` is an agent fault that requeues the task (see `RETRIES`). While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. `branch` is the PR's head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. `comments` is the hub event id of the newest ticket comment its session was given; a later one is PR feedback. */
+export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string; comments?: number }) {
   if (h.pr) h = { ...h, pr: forgeOf().prKey(h.pr) };
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
@@ -595,7 +595,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
       // Keeps the branch the hub linked, which the gate reads from the latest report.
       const branch = lastReview(db, h.taskId, h.attemptId)?.branch;
-      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }) });
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }), ...(h.comments !== undefined && { comments: h.comments }) });
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
@@ -608,7 +608,7 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, updated_at = ?${ends ? ", lease_expires_at = NULL" : h.outcome === "working" ? `, lease_expires_at = ${at + LEASE}` : ""}${h.outcome === "failed" ? ", merging = NULL" : ""}${h.outcome === "in_review" ? ", feedback = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
     if (ends) endAttempt(db, at, h.attemptId, ends);
-    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }) });
+    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }), ...(h.comments !== undefined && { comments: h.comments }) });
     if (h.outcome === "failed") freeAreas(db, at, h.taskId);
   });
 }

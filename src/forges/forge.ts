@@ -42,6 +42,8 @@ export type Pr = {
   hatch?: string;
   /** Failed checks the hub judged as passed because the base fails them too. */
   noise?: string[];
+  /** What auto-merge waits for before it merges this otherwise mergeable PR. */
+  waits?: string;
   /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
   talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
 };

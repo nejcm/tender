@@ -164,7 +164,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   const c = config();
   const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun");
   expect(s).not.toContain("oauth-token");
-  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\nexport GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' NPM_CONFIG_CACHE='/ws/web/gh-1.tmpdir/cache/npm'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
+  expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\nexport NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' NPM_CONFIG_CACHE='/ws/web/gh-1.tmpdir/cache/npm'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
@@ -207,7 +207,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
-export GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
+export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
 `;
   const unset = box.slice(0, box.indexOf("\n") + 1);
   const cache = String.raw`export XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
@@ -1967,7 +1967,7 @@ test("stall: a park the tracker refuses stays queued on the hub and is sent on i
   let down = true;
   d.tr.park = async (t, go) => (down ? Promise.reject(new Error("tracker down")) : park(t, go));
   await d.run();
-  expect(d.calls).toEqual(["comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
+  expect(d.calls).toEqual(["comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
   expect(d.db.query<{ op: string }, []>("SELECT op FROM outbox WHERE done_at IS NULL").all()).toEqual([{ op: "park" }]);
   down = false;
   d.db.run("UPDATE outbox SET next_try_at = 0");
@@ -2346,7 +2346,7 @@ function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?:
 test("stall: a quiet working session is parked through the hub, which comments once with the launcher pane's last lines; it is never killed", async () => {
   const d = stall();
   await d.run();
-  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
+  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue. Last pane lines:\n\n```\n$ bun test\nwaiting for db\n```"]);
   expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual(["tmux capture-pane -J -p -t %5 -S -20"]);
   expect(d.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'stall'").all().map((e) => JSON.parse(e.data))).toEqual([{ quietMinutes: 31 }]);
   expect(d.cmds.filter((c) => /kill|send-keys|paste-buffer|worktree remove/.test(c))).toEqual([]);
@@ -2429,7 +2429,7 @@ test("stall: a capture that starts inside a key block drops its body through the
 test("stall: a window whose launcher pane was swapped out is parked without capturing any pane", async () => {
   const d = stall({ swapped: true });
   await d.run();
-  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked"]);
+  expect(d.calls).toEqual(["park gh-1", "comment gh-1 T-1: its session had no activity for 31 minutes and was parked; remove the park label (`needs-human` by default) to let it continue"]);
   expect(d.cmds.filter((c) => c.includes("capture-pane"))).toEqual([]);
 });
 

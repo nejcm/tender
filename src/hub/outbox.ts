@@ -353,7 +353,7 @@ const CAUSES: Record<string, (p: Alert) => string> = {
 };
 const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : undefined);
 const ALERTS: Record<string, (p: Alert) => string> = {
-  stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked`,
+  stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
   retries_exhausted: (p) => {
     const why = stopped({ ...p, cause: String(p.end_reason).replace(/^agent_/, "") });

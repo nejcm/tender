@@ -15,7 +15,7 @@ import { MAX_MERGE_BYTES } from "./review/merge";
 import { readPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone } from "./session/dispose";
-import { agentPane, deliverAnswer, deliverMessages, deliveryPane, liveStates, notesFrame, nudge, syncQuestion, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, syncQuestion, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -154,7 +154,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       const coAuthor = await worker.github(key, t.id);
       const notes = t.attempted ? await worker.notes(key, t.id) : undefined;
       launchValues.set(wt, secretValues(cfg));
-      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id));
+      started = await start(cfg, s, r, { ...t, repo: key }, tr, io, tenderDir, { ...bounds, coAuthor }, (open) => worker.held(key, t.id, open), g.task.feedback ?? undefined, notes && notesFrame(notes, t.id), g.comments_after);
       // The launch script reads the files after start returns, once its services are up.
       if (started) launchValues.set(wt, secretValues(cfg, wt));
     } catch (e) {
@@ -303,7 +303,16 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         let pr = await forgeOf(key).findPr(key, t.id, io, dir);
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
-        if (!pr && !parked && !t.round)
+        // Read once: a file written after the comments check below waits for the next poll's.
+        const written = prWritten(dir, t.id);
+        let held = false;
+        const open = wins.get(winName(key, t.id));
+        if (written && open && (!pr || t.round))
+          await step(io, `comments ${t.id}`, async () => {
+            held = true;
+            held = await commentsBeforePr(t.id, io, dir, open, scopeUnit(cfg, key, t.id), () => state(dir, t.id), (after) => worker.comments(key, t.id, after));
+          });
+        if (!pr && !parked && !t.round && !held)
           await step(io, `open pr ${t.id}`, async () => {
             try {
               pr = await openPr(cfg.repos[key]!, w, io, dir, () => worker.fresh(key, t.id));
@@ -315,13 +324,13 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker, secretNames(cfg)));
         // A feedback round ends when the agent writes pr.md again, after its push.
-        const round = !!t.round && !existsSync(join(dir, t.id, ".tender", "run", "pr.md"));
-        if (pr && !round) {
+        const round = !!t.round && !written;
+        if (pr && !round && !held) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
           // The hub moves the ticket to review with the report.
-          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id)))) return;
+          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
         }
         const ended = join(dir, `${t.id}.ended`);

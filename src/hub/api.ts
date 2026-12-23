@@ -15,6 +15,7 @@ import { type Area, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
+import { roundAfter } from "./feedback";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
@@ -544,7 +545,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const covered = (c: Ctx) => {
     if (!inScopes(db.query<Pick<Task, "kind" | "labels">, [number]>("SELECT kind, labels FROM tasks WHERE id = ?").get(c.task!.id)!, c.caller.scopes)) throw new HubError("scope_denied", 403, `this token does not cover T-${c.task!.id}'s kind or labels`);
   };
-  const granted = (c: Ctx, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.feedback !== null && { backlog: backlog(db, r.task.id, c.caller.scopes.repos), through: db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, c.at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
+  const granted = (c: Ctx, r: ReturnType<typeof claim>, declared?: Area) => ({ task: wire(r.task), attempt_id: r.attemptId, fence: r.fence, ...(declared && { area: declared }), ...(r.task.feedback !== null && { backlog: backlog(db, r.task.id, c.caller.scopes.repos), through: db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id, comments_after: roundAfter(db, r.task.id) }), ...(r.task.kind === INTAKE_KIND && { state: intakeState(db, r.task.id) }), taken: taken(db, c.at, r.task.repo_id, r.task.id).map((o) => ({ task: `T-${o.task}`, paths: o.paths })) });
 
   const ticketRef = (repo: string, ticket: string): Ref => {
     const refs = ticketRefs(repo, ticket, route.sources);
@@ -843,7 +844,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.
         return tx(db, () => {
           const { state: was, feedback } = findTask(db, `T-${c.task.id}`)!;
-          const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body) });
+          const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body), comments: c.body.comments === undefined ? undefined : int(c.body, "comments") });
           // A feedback round's ticket never left review.
           if (outcome === "in_review" && !REVIEWING.includes(was) && feedback === null && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
           return outcome === "working" ? lease(db, c.at, c.task.id) : out;
