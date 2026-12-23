@@ -175,8 +175,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return true;
     });
 
+  // `<ID>.waiting` keeps the claim renewed until the hub has the PR; it goes before the stop, so a stop that fails leaves none.
   const stopEnded = (r: Row) =>
-    stopHeld(r).then(
+    (async () => (remove(io, waitingFile(repoDir(cfg, r.repo), r.ticket)), stopHeld(r)))().then(
       () => (unstopped.delete(winName(r.repo, r.ticket)), io.log(`stopped ${r.repo}/${r.ticket}: PR in review; clone kept`)),
       (e: Error) => (unstopped.add(winName(r.repo, r.ticket)), io.log(`stop ${r.repo}/${r.ticket} failed: ${e.message}`)),
     );

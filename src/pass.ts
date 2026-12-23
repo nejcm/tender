@@ -372,7 +372,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
-          remove(io, waitingFile(dir, t.id));
           // The hub moves the ticket to review with the report.
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });

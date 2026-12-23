@@ -121,3 +121,19 @@ test("a lease lost while the question waits drops the marker and keeps the clone
   await pass();
   expect(a.starts()).toBe(1);
 });
+
+test("a PR opened while the question waits keeps its claim renewed when the report fails, and the next pass reports it", async () => {
+  const { h, a, file, pass, task } = await waiting();
+  const lease = () => h.db.query<{ at: number }, []>("SELECT lease_expires_at AS at FROM tasks WHERE id = 1").get()!.at;
+  const send = a.io.fetch!;
+  a.io.fetch = (async (r: Request) => (r.url.endsWith("/report") ? Promise.reject(new Error("connection refused")) : send(r))) as typeof fetch;
+  a.live.pr = PR;
+  await pass();
+  expect([task().state, existsSync(file("gh-1.waiting"))]).toEqual(["blocked", true]);
+  h.step(LEASE / 2);
+  await a.w.tick();
+  expect(lease()).toBe(h.now() + LEASE);
+  a.io.fetch = send;
+  await pass();
+  expect([task().state, existsSync(file("gh-1.waiting")), a.starts()]).toEqual(["in_review", false, 1]);
+});
