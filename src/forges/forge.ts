@@ -100,6 +100,8 @@ export interface Forge {
   baseFailures(io: Io, repo: string, branch: string): Promise<Set<string>>;
   /** Squash-merges PR `n`, only while its head is `head`. */
   merge(io: Io, repo: string, n: string, head: string, deleteBranch: boolean): Promise<string>;
+  /** A read error meaning the repo has no PR of that number. */
+  noSuchPr: RegExp;
   /** What `merge` runs, for logs. */
   mergeCmd: string;
   /** A merge error meaning the branch cannot be deleted with the merge (a merge queue); the merge is retried without. */

@@ -347,6 +347,7 @@ export const githubForge: Forge = {
   mergeCmd: "gh pr merge",
   loggedIn: async (io) => void (await read(io, ["gh", "auth", "status"])),
   queueNoDelete: QUEUE_NO_DELETE,
+  noSuchPr: /Could not resolve to a PullRequest/,
   listOpenPrs,
   listPrsSince,
   mergedPrs,

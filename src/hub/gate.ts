@@ -354,19 +354,27 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   for (const t of open) {
     if (stopped()) return 0;
     const forge = forgeOf(t.slug);
-    const n = forge.numberOf(t.rep?.pr ?? "");
+    const n = forge.prNumber(t.slug, t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
     if (!n || !t.hit || !r || r.autoMerge === "off") continue;
     t.n = Number(n);
     // Only the attempt's own open PR can order another, as autoMerge would judge it.
-    const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n).catch((e) => ((t.unread = true), Promise.reject(e))) : undefined);
-    t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => void io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`));
+    const own = async (pr: Owner) => (pr.state === "open" && !foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch) ? forge.prFiles(io, t.slug, n) : undefined);
+    t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => {
+      // A number that names no PR would hold every newer one for good.
+      t.unread = !forge.noSuchPr.test(e.message);
+      io.log(`gate T-${t.id}: files of ${t.rep!.pr} unread: ${e.message}`);
+      return undefined;
+    });
   }
   let steps = overlap(db, now(), open);
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
-  // An unread file list may overlap anything newer, which waits this round without a link.
-  for (const o of open.filter((o) => o.unread)) for (const t of open) if (t.slug === o.slug && t.n > o.n && !waits.get(t.id)!.includes(`T-${o.id}`)) waits.get(t.id)!.push(`T-${o.id}`);
+  // With either file list unread the two may overlap, so the newer waits this round without a link.
+  for (const o of open)
+    for (const t of open) {
+      if (t.slug === o.slug && t.n > o.n && (o.unread || (t.unread && o.files)) && !waits.get(t.id)!.includes(`T-${o.id}`)) waits.get(t.id)!.push(`T-${o.id}`);
+    }
   for (const { id, slug, repo_id, rep, hit, files, state, pin } of open) {
     if (stopped()) return steps;
     const url = rep?.pr;
