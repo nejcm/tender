@@ -43,7 +43,7 @@ const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, re
 
 // The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
 async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
-  const failed: string[] = [...new Set(prField(pr.checks, "checks").filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
+  const failed: string[] = [...new Set((pr.checks ?? []).filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
   if (!failed.length) return [];
   const red = await forgeOf(repo).baseFailures(io, repo, pr.base);
   return failed.filter((n) => red.has(n));
@@ -214,7 +214,7 @@ const whyBack = (pr: Pr, at: string) =>
   : pr.draft ? "PR is a draft"
   : at !== pr.headSha ? "new commits"
   : pr.mergeable === "no" ? "merge conflicts"
-  : prField(pr.checks, "checks").some((c) => c.state === "failed") ? "a check failed"
+  : pr.checks?.some((c) => c.state === "failed") ? "a check failed"
   : pr.review === "changes" ? "changes requested"
   : undefined;
 

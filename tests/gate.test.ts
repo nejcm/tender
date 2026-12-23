@@ -672,6 +672,25 @@ test("Ready to merge: a check held as base noise is still red, so the PR is not 
   expect(queued(h)).toEqual([]);
 });
 
+test("a refused PR whose checks the forge leaves unread is judged without an error, and neither gains nor loses Ready to merge", async () => {
+  for (const over of [{ isDraft: true }, { labels: [{ name: "no-automerge" }] }]) {
+    const h = setup();
+    readyMoves(h);
+    h.gh.pr = facts({ ...over, statusCheckRollup: null });
+    await h.round();
+    expect([h.logs.filter((l) => l.includes("unread")), queued(h)]).toEqual([[], []]);
+  }
+  const h = setup();
+  readyMoves(h);
+  h.gh.pr = facts({ labels: [{ name: "no-automerge" }] });
+  await h.round();
+  const promoted = queued(h);
+  expect(promoted).toHaveLength(1);
+  h.gh.pr = facts({ labels: [{ name: "no-automerge" }], statusCheckRollup: null });
+  await h.round();
+  expect([h.logs.filter((l) => l.includes("unread")), queued(h)]).toEqual([[], promoted]);
+});
+
 test("Ready to merge: review required holds nothing back when trust turns auto-merge off for every changed file", async () => {
   repoFiles["config.yaml"] = 'trust:\n  - { paths: ["src/**"], autoMerge: off }\n';
   const h = setup();

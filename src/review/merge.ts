@@ -123,7 +123,7 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
 }
 
 /** Whether a PR is ready for a human to merge, from the forge's view alone; nothing the agent writes counts. */
-export const prReady = (pr: Pr) => pr.state === "open" && !pr.draft && pr.mergeable === "yes" && pr.review !== "changes" && prField(pr.checks, "checks").every((c) => ["success", "neutral"].includes(c.state));
+export const prReady = (pr: Pr) => pr.state === "open" && !pr.draft && pr.mergeable === "yes" && pr.review !== "changes" && !!pr.checks?.every((c) => ["success", "neutral"].includes(c.state));
 
 /** The forge refuses the merge until a review or another branch rule is satisfied. */
 export const policyBlocked = (pr: Pick<Pr, "review" | "mergeState">) => pr.review === "required" || pr.mergeState === "blocked";

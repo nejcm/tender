@@ -18,9 +18,8 @@ test("prReady: open, not a draft, mergeable, green checks and no changes request
   expect(prReady(pr())).toBe(true);
   expect(prReady(pr({ checks: [] }))).toBe(true);
   expect(prReady(pr({ checks: [{ ...green, state: "neutral" }] }))).toBe(true);
-  for (const over of [{ state: "closed" }, { draft: true }, { mergeable: "unknown" }, { mergeable: "no" }, { review: "changes" }, { checks: [green, { ...green, state: "pending" }] }, { checks: [{ ...green, state: "failed" }] }] as Partial<Pr>[])
+  for (const over of [{ state: "closed" }, { draft: true }, { mergeable: "unknown" }, { mergeable: "no" }, { review: "changes" }, { checks: [green, { ...green, state: "pending" }] }, { checks: [{ ...green, state: "failed" }] }, { checks: undefined }] as Partial<Pr>[])
     expect(prReady(pr(over))).toBe(false);
-  expect(() => prReady(pr({ checks: undefined }))).toThrow("PR checks unread");
 });
 
 test("ready to merge: the hub's verdict reaches the tracker once per head; a draft moves it back", async () => {
