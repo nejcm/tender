@@ -100,10 +100,10 @@ test("a ticket comment that is no answer starts nothing while the session is sto
   expect(ticketFeedback(h.db, 1, 1).items.map((c) => c.body)).toEqual(["also add a test"]);
 });
 
-test("a ticket canceled while its question waits drops the marker, keeps the clone, and a late answer starts nothing", async () => {
+test.each(["the runner's renew", "a pass"])("a ticket canceled while its question waits, seen first by %s, drops the marker, keeps the clone, and a late answer starts nothing", async (first) => {
   const { h, a, file, pass, task } = await waiting();
   expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
-  await a.w.tick();
+  if (first === "the runner's renew") await a.w.tick();
   await pass();
   expect([task().state, existsSync(file("gh-1.waiting")), existsSync(file("gh-1/uncommitted.txt"))]).toEqual(["canceled", false, true]);
   await pass();
