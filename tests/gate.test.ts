@@ -1,3 +1,4 @@
+import { forgeOf } from "../src/forges";
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -650,6 +651,17 @@ test("a newer PR waits while the older one cannot be viewed, but not behind a PR
   const gone = pair(both, { 7: { error: "GraphQL: Could not resolve to a PullRequest with the number of 7." } });
   await gone.round();
   expect(gone.merges()).toEqual(["8"]);
+});
+
+test("an unread PR holds no newer one that its own task already needs, so neither waits on the other", async () => {
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, { 7: { error: "HTTP 502" } });
+  h.db.run("INSERT INTO task_needs VALUES (2, 1)");
+  await h.round();
+  expect(h.merges()).toEqual(["8"]);
+});
+
+test("PR number 0 names no PR, so it is never read as one that could hold others", () => {
+  expect(forgeOf("acme/web").prNumber("acme/web", "https://github.com/acme/web/pull/0")).toBeUndefined();
 });
 
 test("a PR in a feedback round gets no link as the newer one, so its round stays claimable until it is back in review", async () => {
