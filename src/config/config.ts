@@ -100,7 +100,7 @@ export const noneWarnings = (cfg: Config) => {
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept", "intakeSecrets"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
@@ -383,10 +383,18 @@ export function parseConfig(raw: any, base: string): Config {
     const by = Map.groupBy(sources.filter((s) => s.tracker === system), (s) => adapter(system)!.keyPrefix!(s));
     for (const [key, on] of by) check(on.length === 1, `hub.sources: ${on.map((s) => s.name).join(", ")} all own ${system} key ${key}; hub refs carry no workspace, so give each a project of its own key`);
   }
+  // Spelled as in repos, since a run looks its rule up by the canonical repo key.
+  const repoRule = (e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1));
+  const intakeSecrets = run?.intakeSecrets;
+  check(intakeSecrets === undefined || obj(intakeSecrets), 'runner.intakeSecrets: object of "owner/name:rule" to an array of env var names');
+  for (const [k, names] of Object.entries(obj(intakeSecrets) ? intakeSecrets : {})) {
+    check(repoRule(k), `runner.intakeSecrets.${k}: not "owner/name:rule" for a repo in repos, spelled as there`);
+    check(Array.isArray(names) && names.every((x) => typeof x === "string" && SECRET.test(x) && !reserved(x)), `runner.intakeSecrets.${k}: array of env var names, [A-Z][A-Z0-9_], not reserved`);
+  }
   const intake = shaped(hub?.intake, "hub.intake", ["enabled", "rules"]);
   const enabled = or(intake?.enabled, []);
   if (obj(intake)) {
-    check(Array.isArray(enabled) && enabled.every((e: unknown) => typeof e === "string" && keys.includes(e.slice(0, e.lastIndexOf(":"))) && INTAKE_NAME.test(e.slice(e.lastIndexOf(":") + 1))), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
+    check(Array.isArray(enabled) && enabled.every(repoRule), `hub.intake.enabled: array of "owner/name:rule" for repos in repos`);
   }
   const rules: OperatorIntakeRule[] | undefined =
     intake?.rules === undefined
@@ -457,6 +465,7 @@ export function parseConfig(raw: any, base: string): Config {
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...((accept?.routedOnly === true || accept?.from === "owner") && { accept: { ...(accept.routedOnly === true && { routedOnly: true as const }), ...(accept.from === "owner" && { from: "owner" as const }) } }),
+    ...(intakeSecrets && { intakeSecrets }),
     ...(obj(auth) && { agentAuth: auth }),
     ...(remote && { node: { hub: node.hub.replace(/\/$/, ""), tokenFile: expand(node.token.slice(5), base), ...(dev?.share && { share: dev.share }) } }),
     ...(notify && { notify }),

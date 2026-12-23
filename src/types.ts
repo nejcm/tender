@@ -176,6 +176,8 @@ export interface Config {
   runner?: true;
   /** `runner.accept`, set only when it narrows what this runner takes: `routedOnly` takes only tickets routed to it, `from: "owner"` only tickets its owner wrote, and either takes no intake work. */
   accept?: { routedOnly?: true; from?: "owner" };
+  /** The env var names this runner gives each repo rule (`owner/name:rule`, the repo as in `repos`); a rule with no entry gets none. */
+  intakeSecrets?: Record<string, string[]>;
   agentAuth?: Partial<Record<AgentName, string>>;
   /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };

@@ -589,8 +589,9 @@ test("a disabled rule does not run", async () => {
 
 test("sandbox: nono with the rule's network allowlist, only declared secrets, no tracker key, a scratch state file", async () => {
   const yaml = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [SENTRY_TOKEN]\n    network: [sentry.io]\n";
+  const listed = { runner: { intakeSecrets: { "acme/web:errs": ["SENTRY_TOKEN"] } } };
   const prev = { s: process.env.SENTRY_TOKEN, l: process.env.LINEAR_API_KEY };
-  const missing = setup(() => ({ out: "" }), {}, {}, yaml);
+  const missing = setup(() => ({ out: "" }), {}, listed, yaml);
   delete process.env.SENTRY_TOKEN;
   await missing.go();
   expect(missing.logs.some((l) => l.includes("secrets not set in the runner's environment (.env): SENTRY_TOKEN"))).toBe(true);
@@ -598,7 +599,7 @@ test("sandbox: nono with the rule's network allowlist, only declared secrets, no
   process.env.SENTRY_TOKEN = "s3cret";
   process.env.LINEAR_API_KEY = "lin";
   try {
-    const s = setup(() => ({ out: "" }), {}, {}, yaml);
+    const s = setup(() => ({ out: "" }), {}, listed, yaml);
     await s.go(T0, "errs");
     const [r] = s.runs;
     expect(r!.argv.slice(0, 2)).toEqual(["nono", "run"]);
