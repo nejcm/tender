@@ -8,7 +8,7 @@ import { baseBranch, foreignPr, forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
 import { type Assessment, mergeDecision, parseAssessment, policyBlocked, policyHoldMayBeOff, prField, prHatch, prMode, prReady, WOULD } from "../review/merge";
 import { cloned } from "../session/launcher";
-import type { Config, Io, Repo, Session, Ticket, Tracker } from "../types";
+import type { Config, Io, NotifyAbout, Repo, Session, Ticket, Tracker } from "../types";
 import { put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
@@ -19,7 +19,7 @@ import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessio
 import { CLOSED, PLANNER, type State } from "../protocol";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
-type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; mark: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -82,7 +82,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   if (pr.state === "merged" && !pr.fork && pr.base === r.baseBranch && (await ours())) {
     if (!(await close(tr, t, hub.step))) return;
     // Keyed by PR: a retry after tender's own merge keeps the first, auto: true, event.
-    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url);
+    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: false }, pr.url, hub.about());
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
   if (parked) return hub.step("back", "held for a human"), pr;
@@ -162,7 +162,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     }))) return;
     const state = io.dry ? "merged" : (await forge.prState(io, r.key, n)).state;
     if (state !== "merged") return void io.log(`merge ${t.id}: ${pr.url} is ${state.toUpperCase()} after ${forge.mergeCmd}, rechecking next poll`);
-    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url);
+    io.event?.("merged", r.key, t.id, { pr: pr.url, auto: true, mode, reason: d.reason }, pr.url, hub.about());
     await tr.comment(t, signed(`auto-merged ${pr.url}: ${d.reason}`));
     if (!(await close(tr, t, hub.step))) return;
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
@@ -439,15 +439,15 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         if (!ok && was === "verifying") step("back", "new feedback");
         return ok;
       };
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
-      const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
-      // `clear` may have opened the round or hit the cap already.
-      const got = asks ? await feedback(pr) : fb;
       const about = () => ({
         title: v.title || (db.query<{ title: string }, [number]>("SELECT title FROM tasks WHERE id = ?").get(id)?.title ?? ""),
         url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, mark: hubMarker(id, `gate:${rep.attempt}`), merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
+      const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
+      // `clear` may have opened the round or hit the cap already.
+      const got = asks ? await feedback(pr) : fb;
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
       else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`, about());
       else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());

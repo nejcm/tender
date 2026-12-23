@@ -22,7 +22,7 @@ import { runTask } from "./session/intake";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
-import { exitLines, noteExcerpt, paneText } from "./redact";
+import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
 export const sourceOf = (dir: string, id: string) => {
@@ -231,9 +231,12 @@ function failureOf(dir: string, id: string) {
 }
 
 // Pauses the agent per its cause, so the hub hears it and this host gives that agent's tasks back until then; the exit sends the same end.
-function stopped(cfg: Config, io: Io, id: string, f: NonNullable<ReturnType<typeof failureOf>>) {
-  io.log(`stop ${id}: ${f.agent} ${f.cause}`);
-  const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since);
+function stopped(cfg: Config, io: Io, t: Ticket & { repo: string }, f: NonNullable<ReturnType<typeof failureOf>>, about: NotifyAbout) {
+  io.log(`stop ${t.id}: ${f.agent} ${f.cause}`);
+  const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since, (end) => {
+    // The other causes' pauses clear within minutes, so an alert would be noise.
+    if (f.cause === "quota" || f.cause === "auth") io.event?.("agent-paused", t.repo, t.id, { agent: f.agent, cause: f.cause, until: end }, `${f.agent}:${end}`, about);
+  });
   return { cause: f.cause, until, agent: f.agent, model: f.model };
 }
 
@@ -335,14 +338,14 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         }
         const ended = join(dir, `${t.id}.ended`);
         const live = !parked && wins.has(winName(key, t.id)) ? failureOf(dir, t.id) : undefined;
-        const failure = live && stopped(cfg, io, t.id, live);
+        const about = { title: t.title, url: t.url, ...(pr && { pr }) };
+        const failure = live && stopped(cfg, io, w, live, about);
         if (failure) await stopSession(cfg, io, key, t.id, wins);
         const win = wins.get(winName(key, t.id));
         if (win) {
-          const about = { title: t.title, url: t.url, ...(pr && { pr }) };
           let sent = false;
           if (!parked) await step(io, `stall ${t.id}`, async () => void (sent = (await checkStall(cfg, s, w, tr, io, dir, win, state, about)) === true));
-          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about));
+          await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about, cfg.notifyQuestion && ((q) => redactedFirstLine(q, secretValues(cfg, join(dir, t.id))))));
           // The inbox holds one line: a message waits a pass behind a resume prompt, an answer behind either.
           if (sent) return;
           const unit = scopeUnit(cfg, key, t.id);
@@ -355,7 +358,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (existsSync(ended) || (await tr.closed(t.id, key))) return;
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
         const dead = failure ? undefined : failureOf(dir, t.id);
-        const ending = failure || (dead && stopped(cfg, io, t.id, dead));
+        const ending = failure || (dead && stopped(cfg, io, w, dead, about));
         const said = lastMessage(dir, t.id);
         const values = secretValues(cfg, join(dir, t.id));
         const composed = said === undefined ? composeError(join(dir, `${t.id}.compose`)) : undefined;

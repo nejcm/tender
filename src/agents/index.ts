@@ -74,12 +74,13 @@ function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
 }
 const activePause = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
   existsSync(join(cfg.workspaceRoot, NODE_DB)) ? withNodeDb(cfg, (db) => live(cfg, io, agent, pauseOf(db, cfg, io, agent))) : undefined;
-/** Stops `agent`'s starts on this workspace, kept in its `node.db` across restarts, after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session unless `clearPauses` ended it, after which no session of its cause started before that clear pauses; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. */
-export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, cause: FailureCause, until: number | undefined, since: number) {
+/** Stops `agent`'s starts on this workspace, kept in its `node.db` across restarts, after a provider error ended its session started at `since` (ms): until `until` when it is ahead, else the cause's default, at most `MAX_PAUSE` from now; a running pause is kept when it is of the same cause or a rejected login's; otherwise this one replaces it when it is a rejected login or ends later. Answers the pause's end, the same one for the same session unless `clearPauses` ended it, after which no session of its cause started before that clear pauses; none when the cause pauses nothing, or for `auth` when the credential was stored after that session started. `onNew` hears the end only when this call started the pause, once it is stored. */
+export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, cause: FailureCause, until: number | undefined, since: number, onNew?: (end: number) => void) {
   const pause = PAUSE[cause];
   if (!pause) return undefined;
   const path = fileOf(cfg, io, agent);
-  return withNodeDb(cfg, (db) =>
+  let started = false;
+  const pausedUntil = withNodeDb(cfg, (db) =>
     tx(db, () => {
       const was = pauseOf(db, cfg, io, agent);
       if (was?.since === since && was.cause === cause) return was.until || undefined;
@@ -92,9 +93,12 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
       const active = live(cfg, io, agent, was);
       if (active && (active.cause === cause || active.cause === "auth" || (cause !== "auth" && active.until >= end))) return active.until;
       db.run("INSERT OR REPLACE INTO pauses VALUES (?, ?, ?, ?, ?, ?, ?)", [io.home, agent, authName(cfg, agent), cause, end, since, cause === "auth" && path ? stamp(path) : null]);
+      started = true;
       return end;
     }),
   );
+  if (started && pausedUntil) onNew?.(pausedUntil);
+  return pausedUntil;
 }
 /** Ends `agent`'s pauses on this workspace, under any source, once `tender auth` stored its credential, keeping each row so a retried stop of a session of the same cause started before it pauses nothing; creates no `node.db`. */
 export const clearPauses = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>

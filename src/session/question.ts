@@ -69,7 +69,7 @@ export function openQuestion(dir: string, id: string) {
 }
 
 // The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
-export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }) {
+export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }, alertLine?: (question: string) => string | undefined) {
   let text: string | undefined;
   try {
     text = readQuestion(wt);
@@ -93,7 +93,8 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   const askId = await ask(text, `${at}${prev?.mtime === at && prev?.answerId ? `:${prev.answerId}` : ""}`);
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0);
   put(io, file, JSON.stringify({ hash, postedAt, ...(at !== undefined && { mtime: at }), ...(askId !== undefined && { askId }) } satisfies QuestionSidecar));
-  io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt), about);
+  const question = alertLine?.(text);
+  io.event?.("question", t.repo!, t.id, { round: postedAt }, String(postedAt), { ...about, ...(question && { question }) });
 }
 
 // Parks once per question content: the session waits on it, so the operator must hear of it. `<ID>.unposted` is written last, so a failed comment is retried.

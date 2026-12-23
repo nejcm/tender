@@ -253,6 +253,29 @@ test("pauseAgent reads the agent paused until one end fixed when the pause start
   }
 });
 
+test("pauseAgent reports a new pause once, not on a repeat, and again after the first has ended", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  const started: number[] = [];
+  const pause = (cause: "quota" | "network", since: number) => pauseAgent(cfg, io, "claude", cause, undefined, since, (end) => started.push(end));
+  try {
+    setSystemTime(now);
+    pause("quota", now - 1);
+    pause("quota", now - 1);
+    pause("quota", now - 2);
+    pause("network", now - 3);
+    expect(started).toEqual([now + 3_600_000]);
+    setSystemTime(now + 3_600_000);
+    pause("quota", now - 1);
+    expect(started).toHaveLength(1);
+    pause("quota", now + 1);
+    expect(started).toEqual([now + 3_600_000, now + 7_200_000]);
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("a pause ends on a whole ms, a reset that is not a time ahead takes the default, and a rejected login wins over a running pause", () => {
   const { io } = fakeIo();
   const cfg = config();

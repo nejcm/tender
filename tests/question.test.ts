@@ -47,6 +47,23 @@ test("question: posted once per content, again when it changes", async () => {
   expect(JSON.parse(readFileSync(sidecar(), "utf8"))).toMatchObject({ hash: expect.any(String), postedAt: expect.any(Number) });
 });
 
+test.each([true, false])("question: with notifyQuestion %p, its first line reaches about alone, redacted", async (on) => {
+  worktree("gh-1");
+  const secret = join(root, "db-password");
+  writeFileSync(secret, "hunter2-plain-value", { mode: 0o600 });
+  const f = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const seen: unknown[][] = [];
+  io.event = (...e) => void seen.push(e);
+  ask(`\n\nUse hunter2-plain-value, ${FAKE_TOKEN.slice(0, 12)}\u200b${FAKE_TOKEN.slice(12)} or DB_PASSWORD=short?\nSecond line`);
+  const cfg = config({ repos: [{ name: "acme/web", secrets: { DB_PASS: { file: secret, url: "https://db.example.com" } } }], runner: { notifyQuestion: on } });
+  await pass(cfg, io, () => f.tr, tenderFixture());
+  const { postedAt } = JSON.parse(readFileSync(sidecar(), "utf8"));
+  const about = { title: "Fix thing 1", url: "https://x/1", ...(on && { question: "Use [redacted], [redacted] or DB_PASSWORD=[redacted]" }) };
+  expect(seen.filter((e) => e[0] === "question")).toEqual([["question", "acme/web", "gh-1", { round: postedAt }, String(postedAt), about]]);
+  expect(logs.join("\n")).not.toContain("DB_PASSWORD");
+});
+
 test("question: oversized is not posted but parks with one comment per content; no window means no post", async () => {
   const big = setup();
   ask("x".repeat(8001));

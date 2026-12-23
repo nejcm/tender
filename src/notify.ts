@@ -1,7 +1,9 @@
 import type { Config, EventKind, Io, NotifyAbout } from "./types";
 import { clean, processGroup } from "./util";
 
-const KINDS: readonly EventKind[] = ["park", "question", "ready-to-merge"];
+const DEFAULT_KINDS: readonly EventKind[] = ["park", "question", "ready-to-merge", "agent-paused"];
+/** What `runner.notifyOn` may list. */
+export const NOTIFY_KINDS: readonly EventKind[] = [...DEFAULT_KINDS, "merged"];
 const TIMEOUT_MS = 10_000;
 const STDERR_WAIT_MS = 500;
 const MESSAGE_ARG = "{message}";
@@ -13,7 +15,11 @@ const line = (s: string, max: number) => [...clean(s, Infinity)].slice(0, max).j
 
 const headline = (kind: EventKind, data: object | undefined) => {
   if (kind === "ready-to-merge") return "ready to merge";
-  if (kind === "question") return "question";
+  if (kind === "question" || kind === "merged") return kind;
+  if (kind === "agent-paused") {
+    const { agent, cause, until } = data as { agent: string; cause: string; until: number };
+    return `${agent} paused until ${new Date(until).toTimeString().slice(0, 5)} (${cause})`;
+  }
   const why = (data as { why?: unknown } | undefined)?.why;
   return typeof why === "string" && why ? `parked (${line(why, 60)})` : "parked";
 };
@@ -22,6 +28,7 @@ const headline = (kind: EventKind, data: object | undefined) => {
 export function notifyEvent(kind: EventKind, host: string, repo: string, ticket: string, data?: object, about: NotifyAbout = {}, at = new Date()): NotifyEvent {
   const title = line(about.title ?? "", 120);
   const pr = line(about.pr ?? "", 2048);
+  const question = line(about.question ?? "", 160);
   return {
     kind,
     host,
@@ -30,7 +37,7 @@ export function notifyEvent(kind: EventKind, host: string, repo: string, ticket:
     title,
     url: line(about.url ?? "", 2048),
     ...(pr && { pr }),
-    message: line([`${headline(kind, data)}:`, repo, ticket, title].filter(Boolean).join(" "), 300),
+    message: line([`${headline(kind, data)}:`, repo, ticket, title].filter(Boolean).join(" "), 300) + (question && ` - ${question}`),
     at: at.toISOString(),
     data: data ?? null,
   };
@@ -97,14 +104,23 @@ export function sendNotify(argv: string[], event: NotifyEvent, timeout = TIMEOUT
   });
 }
 
-/** `event`, plus `cfg.notify` sent once per park, question and ready-to-merge through `sendNotify`, not awaited; a failure is logged and never retried. */
-export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify">, log: (m: string) => void, timeout = TIMEOUT_MS): Io["event"] {
+/** `event`, plus `cfg.notify` sent once per event of a `cfg.notifyOn` kind through `sendNotify`, not awaited; a failure is logged and never retried. */
+export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify" | "notifyOn">, log: (m: string) => void, timeout = TIMEOUT_MS): Io["event"] {
   const argv = cfg.notify;
   if (!event || !argv) return event;
+  const kinds = cfg.notifyOn ?? DEFAULT_KINDS;
+  const merged = new Set<string>();
   return (kind, repo, ticket, data, once, about) => {
     event(kind, repo, ticket, data, once, about);
-    if (!KINDS.includes(kind)) return;
-    const fail = (why: string) => log(`notify ${kind} ${repo}/${ticket} failed: ${why}`);
+    if (!kinds.includes(kind)) return;
+    // The gate can record one merge twice; the other kinds may reuse a `once` for a fresh alert, such as a PR ready again on the same head.
+    if (kind === "merged" && once !== undefined) {
+      const key = JSON.stringify([repo, ticket, once]);
+      if (merged.has(key)) return;
+      merged.add(key);
+    }
+    // A command may echo its arguments to stderr, and a question's text never reaches the log.
+    const fail = (why: string) => log(`notify ${kind} ${repo}/${ticket} failed: ${about?.question ? why.replace(/^(exit \d+): .*/s, "$1 (stderr not logged: it may hold the question)") : why}`);
     try {
       void sendNotify(argv, notifyEvent(kind, cfg.host, repo, ticket, data, about), timeout).then((why) => why && fail(why));
     } catch (e) {

@@ -83,6 +83,20 @@ test("noneWarnings: empty without a none repo; names the none repos and what thi
   expect(mixed.at(-1)).toBe('WARN sandbox "none": its sessions can read the clones and secrets files of this host\'s nono repos (acme/web, acme/cli)');
 });
 
+test("config: runner.notifyOn takes the default kinds and merged; an unknown kind is refused by name", () => {
+  expect(config().notifyOn).toBeUndefined();
+  const all = ["park", "question", "ready-to-merge", "agent-paused", "merged"];
+  expect(config({ runner: { notifyOn: all } }).notifyOn as string[]).toEqual(all);
+  for (const notifyOn of [["stall"], "merged", [1]]) expect(() => config({ runner: { notifyOn } })).toThrow(`runner.notifyOn: array of ${all.join(", ")}`);
+});
+
+test("config: runner.notifyQuestion is off unless true", () => {
+  expect(config().notifyQuestion).toBeUndefined();
+  expect(config({ runner: { notifyQuestion: false } }).notifyQuestion).toBeUndefined();
+  expect(config({ runner: { notifyQuestion: true } }).notifyQuestion).toBe(true);
+  expect(() => config({ runner: { notifyQuestion: "yes" } })).toThrow("runner.notifyQuestion: true or false");
+});
+
 test("config: each key belongs to one section, and a key outside its section's shape is named with its path", () => {
   const err = (over: object) => {
     try {

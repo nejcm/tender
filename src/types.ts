@@ -178,16 +178,20 @@ export interface Config {
   agentAuth?: Partial<Record<AgentName, string>>;
   /** Set where the CLI talks to a hub over HTTP (`runner.hub`, else `dev.hub`); `share` is `dev.share` per repo, over the repo's own; `local` marks the in-process `localHub`, never set by config. */
   node?: { hub: string; tokenFile: string; share?: Record<string, Share>; local?: true };
-  /** Run once per park, question and ready-to-merge event on this host, the event's JSON on stdin. */
+  /** Run once per event of a `notifyOn` kind on this host, the event's JSON on stdin. */
   notify?: string[];
+  /** The kinds `notify` runs for; unset, the default ones. */
+  notifyOn?: EventKind[];
+  /** Whether a question's alert shows its first line. */
+  notifyQuestion?: true;
   /** SSH host aliases (`Host` entries in ~/.ssh/config) that stand for the code host in a remote. */
   sshAliases?: string[];
   /** The host's MCP servers, which a repo's `mcp` picks by name. */
   mcpServers: Record<string, McpServer>;
 }
 
-/** What a notification says about the event's ticket: untrusted tracker text, cleaned by `notify`. */
-export type NotifyAbout = { title?: string; url?: string; pr?: string };
+/** What a notification says about the event's ticket: untrusted tracker text, cleaned by `notify`; `question` is agent text its sender redacted. */
+export type NotifyAbout = { title?: string; url?: string; pr?: string; question?: string };
 
 export interface Ticket {
   id: string;
@@ -311,7 +315,7 @@ export type Target = { repo: string; config?: unknown };
 /** `env` replaces the inherited environment; output past `max` bytes on either stream kills the command. */
 export type Run = (argv: string[], cwd?: string, secs?: number, opts?: { env?: Record<string, string>; max?: number; signal?: AbortSignal; detached?: boolean }) => Promise<{ code: number; out: string; err: string }>;
 
-export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "triage", "question", "phase", "warning"] as const;
+export const EVENT_KINDS = ["start", "claim", "review", "ready-to-merge", "merged", "done", "park", "stall", "feedback-round", "gate", "handoff", "intake-filed", "judge", "recheck", "pr-closed", "guardrail", "triage", "question", "phase", "warning", "agent-paused"] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 export interface Io {
