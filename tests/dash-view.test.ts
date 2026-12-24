@@ -825,6 +825,11 @@ test("a finished task shows its merged PR or state and its age, a queued one why
   ]);
   const long = sidebar(screen(model({ rs, history: { total: 1, items: [past(1, { id: "a-long-owner/with-a-long-repo#12345", pr, pr_state: "merged" })] } }), 120, 32, C))[16]!;
   expect(long).toMatch(/^│▌✓ wi.*…#12345  Fix the .*…  #486   3h │$/);
+  const late = past(1, { state: "canceled", pr, pr_state: "merged" });
+  expect(sidebar(screen(model({ rs, history: { total: 1, items: [late] } }), 120, 32, C))[16]!).toMatch(/^│▌✕ gh-1 +canceled  Fix.*…  #486   3h │$/);
+  const shown = detail(late, 90, Infinity, ctx, C).map(text).join("\n");
+  expect(shown).toContain("✕ canceled");
+  expect(shown).toContain("/pull/486  merged");
 });
 
 test("a hub task's detail and transcript panes say what the hub knows, with escape codes removed", () => {

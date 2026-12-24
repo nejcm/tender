@@ -41,6 +41,14 @@ test("each list's selection follows its task across a refresh, and only a change
   expect(claimed.rs[0]!.id).toBe("gh-5");
 });
 
+test("history left at its top stays on the newest task, and a focused top row keeps its task", () => {
+  const was = of([], [done("gh-1")]);
+  const now = of([], [done("gh-2"), done("gh-1")]);
+  for (const at of [v, { ...v, hist: 0 }]) expect(refreshed(at, [], [], was, now).view.hist ?? 0).toBe(0);
+  const focused = refreshed({ ...v, pane: "history", from: "history" }, [], [], was, now).view;
+  expect(picked(focused, lists([], now))!.id).toBe("gh-1");
+});
+
 test("one filter covers both lists, a hub task by its title and agent too", () => {
   const b = of([task({ id: "gh-1", title: "Retry delay" }), task({ id: "gh-2", title: "Other" })], [done("gh-3", { title: "Other" }), done("gh-4", { title: "Fix RETRY" })]);
   expect(ids(lists([row()], b, "retry"))).toEqual([["gh-1"], ["gh-4"]]);

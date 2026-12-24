@@ -262,7 +262,7 @@ function taskLook(t: BoardTask): { glyph: string; tone: Tone; word: string } {
     const word = t.state === "blocked" ? "blocked" : t.paused ? "paused" : "queued";
     return { glyph: "·", tone: word === "queued" ? "dim" : "warn", word };
   }
-  const word = t.pr && t.pr_state === "merged" ? `merged ${prNumber(t.pr)}` : clean(t.state, 16);
+  const word = t.state === "done" && t.pr && t.pr_state === "merged" ? `merged ${prNumber(t.pr)}` : clean(t.state, 16);
   return t.state === "done" ? { glyph: "✓", tone: "ok", word } : { glyph: "✕", tone: t.state === "failed" ? "bad" : "gone", word };
 }
 
@@ -580,7 +580,7 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
   const rows: [string, string | null][][] = [
     [["created", at(t.created_at)], ["started", at(t.started_at)], ["finished", at(t.finished_at)]],
     [["attempts", t.attempts ? `${t.attempts}` : null], ["agent", agent]],
-    [["PR", t.pr && `${clean(t.pr, 300)}${t.pr_state && t.pr_state !== "merged" ? `  ${clean(t.pr_state, 16)}` : ""}`]],
+    [["PR", t.pr && `${clean(t.pr, 300)}${t.pr_state && !(t.state === "done" && t.pr_state === "merged") ? `  ${clean(t.pr_state, 16)}` : ""}`]],
     [["ticket", t.url && clean(t.url, 300)]],
   ];
   return [

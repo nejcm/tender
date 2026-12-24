@@ -309,9 +309,9 @@ export function lists(rs: Row[], b: Board | undefined, text?: string): Lists {
 /** The ticket the detail, transcript and ticket keys act on. */
 export const picked = (v: View, l: Lists): Item | undefined => (v.from ? l.history[v.hist ?? 0] : l.active[v.sel]);
 
-/** `next` with each list's selection kept on the ticket it had in `v`; the scroll resets when the selected ticket changes. */
+/** `next` with each list's selection kept on the ticket it had in `v`, but history at its top while unfocused stays on the newest; the scroll resets when the selected ticket changes. */
 function follow(v: View, was: Lists, next: View, now: Lists): View {
-  const to = { ...next, sel: reselect(key(was.active[v.sel]), now.active, v.sel), ...(now.history.length && { hist: reselect(key(was.history[v.hist ?? 0]), now.history, v.hist ?? 0) }) };
+  const to = { ...next, sel: reselect(key(was.active[v.sel]), now.active, v.sel), ...((v.from || v.hist) && now.history.length && { hist: reselect(key(was.history[v.hist ?? 0]), now.history, v.hist ?? 0) }) };
   const same = key(picked(v, was)) === key(picked(to, now));
   return { ...to, back: same ? next.back : 0, unseen: same ? next.unseen : undefined, treeScroll: same ? next.treeScroll : undefined };
 }
