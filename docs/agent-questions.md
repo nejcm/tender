@@ -60,7 +60,7 @@ Done when: existing tests pass with the renamed `readRun` and the new comment te
 ### 5. Prompt, status, docs
 
 - `prompts/header.md`: to ask, write `.tender/run/question.md` and stop. The clarify step of tender's shipped instruction files: ask only on a real blocker (not an ordinary obstacle), with the options and a recommendation; answers arrive in `.tender/run/answer.md`, from the operator, and may change the plan.
-- `src/ui/status.ts` / `src/session/state.ts`: state `question` when the sidecar has no `answerId` and there is no `<ID>.pr`, taking precedence over `idle` only; dashboard tone in `src/ui/dash-view.ts`.
+- `src/ui/status.ts` / `src/session/state.ts`: state `question` when the sidecar has no `answerId` and there is no `<ID>.pr`, taking precedence over `idle` only; dashboard tone in `src/ui/dash/view.ts`.
 - `docs/lifecycle.md`: lifecycle diagram line, `feedbackAuthors` config, the `tender:` prefix, the `.tender/run/question.md` / `.tender/run/answer.md` contract.
 - Tests: `status.test.ts` / `state.test.ts` for `question`.
 

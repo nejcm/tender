@@ -2,7 +2,7 @@ import type { Board, BoardTask, HubStatus } from "../protocol";
 import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
-import { AUTH_EXPIRY_WARN_MS, clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash-view";
+import { AUTH_EXPIRY_WARN_MS, clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./dash/view";
 import { authWord, iso } from "./status";
 
 export type HubView = (HubStatus & { local?: true }) | { error: string };

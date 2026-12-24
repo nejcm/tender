@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type Action, action, appendTail, filtered, filterKey, headerChips, inert, KEYS, reduce, refreshed, refused, reselectFilter, type TailState, unsplit, type View } from "../src/ui/dash";
-import { HELP_ROWS, helpOverlay, type HelpView, palette, tailView } from "../src/ui/dash-view";
+import { HELP_ROWS, helpOverlay, type HelpView, palette, tailView } from "../src/ui/dash/view";
 import { teamScreen } from "../src/ui/hub";
 import { intakeScreen } from "../src/ui/intake";
 import type { Row } from "../src/ui/status";

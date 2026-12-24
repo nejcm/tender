@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { openDb } from "../src/db";
 import { stats, statsTable } from "../src/stats";
-import { palette } from "../src/ui/dash-view";
+import { palette } from "../src/ui/dash/view";
 import { type IntakeInfo, intakeScreen, type Warnings, warningInfo } from "../src/ui/intake";
 import { WARNINGS } from "../src/warnings";
 import { config, fakeIo, root, useTempRoot } from "./helpers";

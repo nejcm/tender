@@ -1,13 +1,13 @@
-import { AGENTS, type AgentName } from "../agents";
-import type { Failure } from "../agents/failure";
-import type { AuthState, BoardTask, FailureCause } from "../protocol";
-import type { State } from "../session/state";
-import type { PhaseStatus } from "../review/phases";
-import type { Action } from "./dash";
-import { authWord, label, sessionLook, type Row, WAITS } from "./status";
-import { fit, KIND } from "./tail";
-import { hasPhases, treeView } from "./tree";
-import { agentBranch, clean, dur } from "../util";
+import { AGENTS, type AgentName } from "../../agents";
+import type { Failure } from "../../agents/failure";
+import type { AuthState, BoardTask, FailureCause } from "../../protocol";
+import type { State } from "../../session/state";
+import type { PhaseStatus } from "../../review/phases";
+import type { Action } from "./index";
+import { authWord, label, sessionLook, type Row, WAITS } from "../status";
+import { fit, KIND } from "../tail";
+import { hasPhases, treeView } from "../tree";
+import { agentBranch, clean, dur } from "../../util";
 
 export interface Span {
   t: string;

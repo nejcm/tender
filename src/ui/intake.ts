@@ -8,7 +8,7 @@ import type { Config, IntakeRule, Io } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/launcher";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
 import { type WarningVolume, warningVolume, WARNINGS } from "../warnings";
-import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";
+import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash/view";
 
 const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;

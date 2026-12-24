@@ -11,7 +11,7 @@ import { status } from "../src/hub/status";
 import { claim, propose } from "../src/hub/tasks";
 import { LOCAL_HUB } from "../src/node/client";
 import type { AuthState } from "../src/protocol";
-import { header, palette } from "../src/ui/dash-view";
+import { header, palette } from "../src/ui/dash/view";
 import { teamPane } from "../src/ui/dash";
 import { hubChip, hubLines, hubStatus, team, teamLines, teamScreen } from "../src/ui/hub";
 import { authLines } from "../src/ui/status";
