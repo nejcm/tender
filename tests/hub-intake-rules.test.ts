@@ -190,6 +190,20 @@ test("a result's and a verdict's text is stored redacted, the rule's state kept 
   expect(db.query("SELECT pending_state FROM intake_runs").get()).toEqual({ pending_state: AWS });
 });
 
+test("a reported finding's happened is stored as toISOString writes it, and a malformed one refuses the report", async () => {
+  const db = memoryDb();
+  const agent = agentToken(db, T0);
+  const call = api(db);
+  const run = propose(db, T0, 1, { repo: "acme/web", title: "intake", body: JSON.stringify({ rule: "acme/web:errs", rechecks: [] }), kind: INTAKE_KIND, dedupeKey: "intake:x" }).task.id;
+  const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
+  const report = (happened: unknown) => call(agent, "POST", `/v1/tasks/T-${run}/report`, { attempt_id: g.attempt_id, fence: g.fence, result: { findings: [{ key: "a", title: "t", body: "", happened }], rechecks: [] } });
+  const bad = await report("2026-02-30T00:00:00Z");
+  expect([bad.status, JSON.stringify(bad.body)]).toEqual([400, expect.stringContaining("result.findings[0].happened")]);
+  expect((await report("2026-01-31T12:00:00Z")).status).toBe(200);
+  const stored = db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'result'").get()!.body;
+  expect(JSON.parse(stored).findings).toEqual([{ key: "a", title: "t", body: "", facts: {}, happened: "2026-01-31T12:00:00.000Z" }]);
+});
+
 test("a judge, guardrail or triage reply is checked before redaction: one over a cap stays unusable however much redaction would shorten it", async () => {
   const db = memoryDb();
   const agent = agentToken(db, T0);

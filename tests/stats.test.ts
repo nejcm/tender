@@ -105,6 +105,16 @@ test("stats: past a full page the window steps back to its oldest PR, so every P
   expect(r.repos[0]).toMatchObject({ truncated: false, paths: [{ path: "docs/**", merged: LIMIT + 1 }] });
 });
 
+test("stats: a ticket closed as not planned counts as closed for the judge, and each return's reopen as a recheck", async () => {
+  const s = setup([], (ev, db) => {
+    const rule = "acme/web:errs";
+    db.run("INSERT INTO intake_seen (rule, key, ticket_url, state) VALUES (?, 'k1', 'https://github.com/acme/web/issues/1', 'canceled')", [rule]);
+    ev("judge", "gh-1", { rule, labels: [] }, ago(2));
+    for (const happened of ["2026-01-02T00:00:00.000Z", "2026-02-02T00:00:00.000Z"]) ev("recheck", "gh-2", { rule, key: "k2", state: "still", happened });
+  });
+  expect((await s.go()).repos[0]).toMatchObject({ judge: { agreed: 1, disagreed: 0, ignored: 0 }, recheck: { rechecked: 2, reopened: 2 } });
+});
+
 test("stats: shadow agrees when would-merge was merged at that head, or not-merge was not", async () => {
   const s = setup(
     [pr(1), pr(2, { headRefOid: "pushed" }), pr(3, { state: "CLOSED", mergedAt: null }), pr(4), pr(5, { state: "CLOSED", mergedAt: null }), pr(6, { state: "OPEN", mergedAt: null }), pr(7), pr(8)],

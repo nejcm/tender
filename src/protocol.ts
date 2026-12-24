@@ -11,8 +11,8 @@ export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string
 export type JudgeRun = { ask: "verdict" | "proposal" | "triage"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string; externalId?: string; open?: boolean }[]; rows?: number[] };
 /** A judge task's `verdict` artifact: the agent's raw `reply`, which the hub parses, or `error` (`timeout` when the agent ran out of time). */
 export type JudgeResult = { reply: unknown } | { error: string; timeout?: true };
-/** A finding as the rule's script printed it. */
-export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string };
+/** A finding as the rule's script printed it; `happened`: when its problem last happened, as `toISOString` writes it. */
+export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string; happened?: string };
 /** An intake run's `result` artifact: `findings` from collect with the rule's next `state` (base64), or `error` when the run failed (`timeout` when a script ran out of time); with findings, one answer per asked recheck. */
 export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
 /** The `major.minor` of a tender version such as `0.28.0` or `0.28.0-3-g6d5472a`, which a hub and its machines must share; undefined for anything else. */

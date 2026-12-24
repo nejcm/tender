@@ -88,5 +88,7 @@ for (const [n, i] of issues.slice(0, 100).entries()) {
   ].filter(Boolean);
   const facts = { events: Number(i.count), users: i.userCount, level: String(i.level ?? "unknown"), firstSeen: String(i.firstSeen), ...(release ? { release } : {}) };
   const fixes = !a["no-fixes"] && /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/.test(i.shortId ?? "") ? { fixes: i.shortId } : {};
-  console.log(JSON.stringify({ key: `sentry:${i.id}`, title: `${i.shortId ?? "Sentry"}: ${i.title}`, body: body.join("\n\n"), facts, ...fixes }));
+  const last = Date.parse(i.lastSeen);
+  const happened = Number.isFinite(last) ? { happened: new Date(last).toISOString() } : {};
+  console.log(JSON.stringify({ key: `sentry:${i.id}`, title: `${i.shortId ?? "Sentry"}: ${i.title}`, body: body.join("\n\n"), facts, ...fixes, ...happened }));
 }

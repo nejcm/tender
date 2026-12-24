@@ -124,6 +124,8 @@ export interface IntakeRule {
   labels: string[];
   recheck: boolean;
   recheckAfter: string;
+  /** What a problem that happens again `recheckAfter` past Done gets: its ticket reopened, or a new one. Unset: nothing. */
+  onReturn?: "reopen" | "new";
   /** Files only into a private tracker: never a public GitHub repo. */
   private: boolean;
   /** The script gets its own network namespace with a usable loopback; egress still only through the `network` proxy. */
@@ -273,7 +275,7 @@ export interface Tracker {
   createTicket?(from: Ticket, title: string, body: string, go?: () => void, label?: string): Promise<string>;
   /** Creates a ticket for a repo, where its target `config` says when set; returns its URL ("" in dry-run). `go`, when given, runs after the labels are ensured, right before the create is sent. */
   fileTicket?(target: Target, title: string, body: string, labels: string[], go?: () => void): Promise<string>;
-  /** The URL of a ticket in any state whose body contains `marker`, if any. */
+  /** The URL of a ticket in any state with `marker` on a line of its body, if any. */
   findMarker?(target: Target, marker: string): Promise<string | undefined>;
   /** Every ticket in any state with `marker` on a line of its body, `own` when tender's tracker user wrote it. */
   markerTickets?(target: Target, marker: string): Promise<{ url: string; body: string; own: boolean }[]>;

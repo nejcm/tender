@@ -68,6 +68,18 @@ test("idempotence: a stored verdict stops a second call; with tender.db lost, th
   expect(JSON.parse(s.verdicts()[0]!.data)).toEqual({ rule: ID, fromComment: true });
 });
 
+test("a key's later filing is asked under its own key and never gets the first filing's verdict", async () => {
+  const s = setup({ rows: [1], reply: (p) => verdict(p.includes('"title":"Ticket gh-2"') ? { worth: 0.1 } : {}) });
+  await s.go();
+  s.db.run("UPDATE intake_seen SET ticket_url = ?, seq = 2", [url(2)]);
+  await s.go();
+  await s.go();
+  expect(s.prompts).toHaveLength(2);
+  expect(s.verdicts().map((v) => [v.ticket, JSON.parse(v.data).worth])).toEqual([["gh-1", 0.8], ["gh-2", 0.1]]);
+  expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(["label gh-1 [agent]"]);
+  expect(s.db.query<{ k: string }, []>("SELECT substr(dedupe_key, 1, instr(dedupe_key, '@')) AS k FROM tasks ORDER BY id").all().map((t) => t.k)).toEqual([`intake:judge:${ID}:k1@`, `intake:judge:${ID}:k1 2@`]);
+});
+
 test("invalid output or a failed call is logged, comments and labels nothing, and is retried next run", async () => {
   for (const bad of [verdict({ worth: 2 }), verdict({ size: "xl" }), verdict({ reason: "x".repeat(301) }), verdict({ extra: 1 }), "{}"]) {
     const s = setup({ rows: [1], reply: () => bad });

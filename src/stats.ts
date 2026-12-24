@@ -143,7 +143,7 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
     if (d.fromComment) continue;
     const worked = mine.some((e) => e.kind === "start" && e.ticket === v.ticket && e.id > v.id);
     const state = seen.get(`${d.rule}\0${v.ticket}`);
-    const closed = !worked && (state === "done" || state === "closed");
+    const closed = !worked && ["done", "closed", "canceled"].includes(state!);
     if (!worked && !closed) judge.ignored++;
     else if ((d.labels?.length > 0) === worked) judge.agreed++;
     else judge.disagreed++;

@@ -23,6 +23,7 @@ export const isOperatorRule = (id: string) => id.startsWith(OPERATOR_PREFIX);
 export const ruleRepo = (id: string) => id.slice(isOperatorRule(id) ? OPERATOR_PREFIX.length : 0, id.lastIndexOf(":"));
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 const SHORT_ID = /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/;
+const UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3})?Z$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export const ms = (d: string) => {
@@ -44,17 +45,24 @@ function parseFacts(v: unknown, at: string): Finding["facts"] {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? clean(x, 200) : x]));
 }
 
+// The round trip refuses what `Date` rolls over to another day, such as February 30 or 24:00.
+function parseTime(v: unknown, at: string) {
+  const full = typeof v === "string" && UTC.test(v) ? v.replace(/:(\d\d)Z$/, ":$1.000Z") : "";
+  if (!Number.isFinite(Date.parse(full)) || new Date(full).toISOString() !== full) throw new Error(`${at}: a UTC time like 2026-01-31T12:00:00Z`);
+  return full;
+}
+
 function parseFinding(o: unknown, at: string, keys: Set<string>): Finding {
-  if (!obj(o) || !Object.keys(o).every((k) => ["key", "title", "body", "facts", "fixes"].includes(k))) throw new Error(`${at}: must be { key, title, body, facts?, fixes? }`);
+  if (!obj(o) || !Object.keys(o).every((k) => ["key", "title", "body", "facts", "fixes", "happened"].includes(k))) throw new Error(`${at}: must be { key, title, body, facts?, fixes?, happened? }`);
   if (typeof o.key !== "string" || !KEY.test(o.key)) throw new Error(`${at}.key: [A-Za-z0-9.:/-], at most 128`);
   if (keys.has(o.key)) throw new Error(`${at}.key: ${o.key} repeated`);
   keys.add(o.key);
   if (typeof o.title !== "string" || !o.title.trim() || typeof o.body !== "string") throw new Error(`${at}: title must be a non-empty string, body a string`);
   if (o.fixes !== undefined && !(typeof o.fixes === "string" && SHORT_ID.test(o.fixes))) throw new Error(`${at}.fixes: an issue short ID like WEB-1A2`);
-  return { key: o.key, title: o.title, body: o.body, facts: parseFacts(o.facts, at), ...(o.fixes !== undefined && { fixes: o.fixes }) };
+  return { key: o.key, title: o.title, body: o.body, facts: parseFacts(o.facts, at), ...(o.fixes !== undefined && { fixes: o.fixes }), ...(o.happened !== undefined && { happened: parseTime(o.happened, `${at}.happened`) }) };
 }
 
-/** A script's collect output: at most 100 JSON lines of `{ key, title, body, facts?, fixes? }`; anything else throws. */
+/** A script's collect output: at most 100 JSON lines of `{ key, title, body, facts?, fixes?, happened? }`; anything else throws. */
 export function parseCollect(out: string): Finding[] {
   const lines = out.split("\n").filter((l) => l.trim());
   if (lines.length > LIMITS.lines) throw new Error(`${lines.length} lines, at most ${LIMITS.lines}`);
