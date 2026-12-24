@@ -50,7 +50,10 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig, Run } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, flock, passLocked, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
+import { COMPILED, dur, flock, json, passLocked, printable, processGroup, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
+
+const logOut = (m: string) => console.log(printable(m));
+const logErr = (m: string) => console.error(printable(m));
 
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
@@ -411,7 +414,7 @@ export function check(dir: string, print = console.log, fail = console.error, { 
     return false;
   }
   const { areas, ...rest } = c;
-  print(JSON.stringify({ ...rest, scopes: areas ?? {}, tracker: c.tracker ?? null, autoMerge: c.autoMerge ? `${c.autoMerge} (capped by the host's autoMerge)` : "unset (the host's autoMerge)", criticalPaths: [...CRITICAL_PATHS, ...c.criticalPaths], testPaths: [...TEST_PATHS, ...c.testPaths], profile: profile.dir }, null, 2));
+  print(json({ ...rest, scopes: areas ?? {}, tracker: c.tracker ?? null, autoMerge: c.autoMerge ? `${c.autoMerge} (capped by the host's autoMerge)` : "unset (the host's autoMerge)", criticalPaths: [...CRITICAL_PATHS, ...c.criticalPaths], testPaths: [...TEST_PATHS, ...c.testPaths], profile: profile.dir }, 2));
   const needs = c.types.flatMap((x) => x.needs ?? []);
   const files = [...new Set(needs.flatMap((n) => n.compose ?? []))];
   const problems = [
@@ -598,7 +601,7 @@ async function main(argv: string[]) {
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
   if (cmd === "check") {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
-    process.exit(check(resolve(id ?? "."), console.log, console.error, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);
+    process.exit(check(resolve(id ?? "."), console.log, logErr, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
   if (cmd === "auth") {
     const fromEnv = opts["--env"] !== undefined;
@@ -633,14 +636,14 @@ async function main(argv: string[]) {
       try {
         if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
         if (flow.expires !== undefined && !AGENTS[agent].auth[source]!.expires) throw new Error("this source takes no end date: --expires needs a token source");
-        console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, flow)}`);
+        console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, flow)}`);
         try {
           clearPauses(cfg, { home: homedir() }, agent);
         } catch (e) {
-          console.error(`${agent} ${source}: stored, but its pause was not cleared: ${(e as Error).message}`);
+          logErr(`${agent} ${source}: stored, but its pause was not cleared: ${(e as Error).message}`);
         }
       } catch (e) {
-        console.error(`auth ${agent} ${source}: ${(e as Error).message}`);
+        logErr(`auth ${agent} ${source}: ${(e as Error).message}`);
         failed = true;
       }
     }
@@ -656,7 +659,7 @@ async function main(argv: string[]) {
       try {
         return console.error(`${installHooks(file, command, AGENTS[cli].hooks.merge) ? "write" : "ok   "} ${file} (tender node hooks)`);
       } catch (e) {
-        console.error(`skip ${(e as Error).message}`);
+        logErr(`skip ${(e as Error).message}`);
         process.exit(1);
       }
     }
@@ -669,7 +672,7 @@ async function main(argv: string[]) {
         db.close();
       }
     } catch (e) {
-      console.error(`tender hook: ${(e as Error).message}`);
+      logErr(`tender hook: ${(e as Error).message}`);
       process.exit(1);
     }
   }
@@ -688,12 +691,12 @@ async function main(argv: string[]) {
     }
     migrateAtStart(hubDb, true);
     const db = opened(path, () => openHubDb(hubDb));
-    const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir(), event: hubEvents(db, cfg.host, console.error) };
+    const io: Io = { run: spawnRun, fetch, dry: false, log: logErr, home: homedir(), event: hubEvents(db, cfg.host, logErr) };
     let ws: Watch[];
     try {
       ws = watches(cfg, io);
     } catch (e) {
-      console.error(`${path}: ${(e as Error).message}`);
+      logErr(`${path}: ${(e as Error).message}`);
       process.exit(1);
     }
     const route = refRouter(cfg, io);
@@ -723,7 +726,7 @@ async function main(argv: string[]) {
       }
       return console.error(`${hubDb} restored from ${resolve(name!)}; event ${restore(resolve(name!), hubDb)} marks the restore, so node cursors past the backup are refused`);
     } catch (e) {
-      console.error((e as Error).message);
+      logErr((e as Error).message);
       process.exit(1);
     }
   }
@@ -731,7 +734,7 @@ async function main(argv: string[]) {
     let user = rest[2];
     let note = "";
     try {
-      const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
+      const io: Io = { run: spawnRun, fetch, dry: false, log: logErr, home: homedir() };
       if (id === "link") user = await linkUser(io, rest[1]!, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(adminRefused(hubDb));
@@ -746,7 +749,7 @@ async function main(argv: string[]) {
         db.close();
       }
     } catch (e) {
-      console.error((e as Error).message);
+      logErr((e as Error).message);
       process.exit(1);
     }
     if (cmd !== "hub" || id === "revoke-owner") return note && console.error(note);
@@ -758,9 +761,9 @@ async function main(argv: string[]) {
       console.error(adminRefused(hubDb));
       process.exit(1);
     }
-    const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: console.error, home: homedir() };
+    const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: logErr, home: homedir() };
     // No node: the local hub with its owner token only, so this never revokes a running run's node token.
-    const hub = local ? opened(path, () => localHub(cfg, console.error, hio, hubPolicy(cfg, hio, false))) : undefined;
+    const hub = local ? opened(path, () => localHub(cfg, logErr, hio, hubPolicy(cfg, hio, false))) : undefined;
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
@@ -779,22 +782,22 @@ async function main(argv: string[]) {
           try {
             reap(db, Date.now());
           } catch (e) {
-            console.error(`reap failed: ${(e as Error).message}`);
+            logErr(`reap failed: ${(e as Error).message}`);
           }
         }, REAP_MS);
         const holder = hubHolder({ fetch }, node);
         const look = () =>
           Promise.all([
-            holdQueued(db, console.error, holder).catch((e) => console.error(`queued messages not held: ${(e as Error).message}`)),
-            reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
+            holdQueued(db, logErr, holder).catch((e) => logErr(`queued messages not held: ${(e as Error).message}`)),
+            reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, db).catch((e) => logErr(`observed areas not sent: ${(e as Error).message}`)),
             // Presence after tend, so it carries the branch and claim this tick read.
-            tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db, cfg)
-              .catch((e) => void console.error(`sessions not tended: ${(e as Error).message}`))
-              .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => console.error(`presence not sent: ${(e as Error).message}`))),
+            tend({ run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, node, db, cfg)
+              .catch((e) => void logErr(`sessions not tended: ${(e as Error).message}`))
+              .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => logErr(`presence not sent: ${(e as Error).message}`))),
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
-        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, holder)));
+        return await follow({ fetch, log: logErr }, node, db, (e) => (console.log(json(e)), deliverEvent(db, native, e, logErr, holder)));
       }
       const nodeDb = join(cfg.workspaceRoot, NODE_DB);
       const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
@@ -822,10 +825,10 @@ async function main(argv: string[]) {
       if (cmd === "team") {
         const t = await team({ fetch }, node);
         if ("error" in t) throw new Error(teamLines(t)[0]);
-        const out = argv.includes("--json") ? JSON.stringify(t, null, 2) : teamLines(t).join("\n");
+        const out = argv.includes("--json") ? json(t, 2) : teamLines(t).join("\n");
         return out && console.log(out);
       }
-      if (cmd === "feed") return void (await feed({ fetch }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
+      if (cmd === "feed") return void (await feed({ fetch, log: logErr }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
       if (cmd === "msg" || (cmd === "task" && id === "status")) {
         const all = cmd === "msg" && id !== "ls" ? [id!, ...rest] : rest;
         const given = all.length === (cmd === "task" ? 2 : id === "ls" ? 1 : 3) ? all.shift() : undefined;
@@ -843,20 +846,20 @@ async function main(argv: string[]) {
         if (!existsSync(nodeDb)) return;
         try {
           const db = openNodeDb(nodeDb);
-          await bindClaim({ fetch, log: console.error, run: spawnRun }, taskNode, db, t, hold).finally(() => db.close());
+          await bindClaim({ fetch, log: logErr, run: spawnRun }, taskNode, db, t, hold).finally(() => db.close());
         } catch (e) {
-          console.error(`claimed, but not bound to this session: ${(e as Error).message}`);
+          logErr(`claimed, but not bound to this session: ${(e as Error).message}`);
         }
       };
       const out = await task({ fetch }, taskNode, id!, rest, opts, claimed);
       return out && console.log(out);
     } catch (e) {
-      console.error((e as Error).message);
+      logErr((e as Error).message);
       process.exit(TOKEN_EXIT[(e as { code?: string }).code ?? ""] ?? 1);
     }
   }
   const dry = argv.includes("--dry-run");
-  const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
+  const log = (m: string) => logOut(`${new Date().toISOString()} ${m}`);
   const lock = join(cfg.workspaceRoot, ".lock");
   if (cmd === "run" && !holdLock(lock)) {
     console.error(`another tender runner run holds ${lock}; stop it first`);
@@ -892,7 +895,7 @@ async function main(argv: string[]) {
       return start();
     } catch (e) {
       if (admin !== undefined) closeSync(admin);
-      console.error(`${path}: local hub not shown: ${said(e)}`);
+      logErr(`${path}: local hub not shown: ${said(e)}`);
     }
   })();
   if (cmd === "run") for (const w of localHubWarnings(cfg)) log(w);
@@ -906,28 +909,28 @@ async function main(argv: string[]) {
   if (cmd === "doctor") {
     const heard: { judge?: HubJudge; badClones?: string[] } = {};
     for (const w of localHubWarnings(cfg)) console.log(w);
-    return preflight(cfg, io, probeSources, console.log, heard)
+    return preflight(cfg, io, probeSources, logOut, heard)
       .then(async (ready) => {
         for (const l of pluginLines()) console.log(l);
-        return (await doctor(cfg, io, TENDER_DIR, console.log, process.platform, heard.judge, heard.badClones)) && ready;
+        return (await doctor(cfg, io, TENDER_DIR, logOut, process.platform, heard.judge, heard.badClones)) && ready;
       })
       .then(
         (ok) => process.exit(ok ? 0 : 1),
         (e) => {
-          console.error(`doctor: ${e.message}`);
+          logErr(`doctor: ${e.message}`);
           process.exit(1);
         },
       );
   }
   if (cmd === "stats") {
-    const r = await stats(cfg, { ...io, log: (m) => console.error(m) }, { days, by: opts["--by"] as "type" | "agent" | undefined }).catch(refusedStore(path));
-    return console.log(argv.includes("--json") ? JSON.stringify(r, null, 2) : statsTable(r));
+    const r = await stats(cfg, { ...io, log: logErr }, { days, by: opts["--by"] as "type" | "agent" | undefined }).catch(refusedStore(path));
+    return console.log(argv.includes("--json") ? json(r, 2) : statsTable(r));
   }
   if (cmd === "status") {
     if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt, undefined, argv.includes("--all")));
     const asked = viewer ? hubStatus(io, viewer, inProc) : Promise.resolve(undefined);
     const [worktrees, hub, crew, auth] = await Promise.all([snapshot(cfg, io), asked, viewer && team(io, viewer), localAuth(cfg, io, asked)]);
-    return console.log(JSON.stringify(hub || auth ? { worktrees, ...(hub && { hub, team: crew }), ...(auth && { auth }) } : worktrees, null, 2));
+    return console.log(json(hub || auth ? { worktrees, ...(hub && { hub, team: crew }), ...(auth && { auth }) } : worktrees, 2));
   }
   if (cmd === "watch")
     return watch({
@@ -945,17 +948,16 @@ async function main(argv: string[]) {
     });
   if (cmd === "tail")
     return tail(cfg, id!, n, !argv.includes("--no-follow")).catch((e) => {
-      console.error(e.message);
+      logErr(e.message);
       process.exit(1);
     });
   if (cmd === "open") {
     const env = process.env;
     const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
-    const err = (m: string) => console.error(m);
-    const eio = { ...io, log: err, event: record(err) };
+    const eio = { ...io, log: logErr, event: record(logErr) };
     const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
     const h = await handoff(cfg, eio, id!, tool === undefined ? undefined : toolNamed(tool), stores, env.VISUAL || env.EDITOR, nodePark(node), env.PATH).catch((e) => {
-      console.error(e.message);
+      logErr(e.message);
       process.exit(1);
     });
     const unpark = isNative(h.id) ? `; run \`tender task unpark ${h.id}\` once its PR may merge` : "; remove the needs-human label once its PR may merge";
@@ -970,7 +972,7 @@ async function main(argv: string[]) {
       const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
       await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open), () => node.seated(c.key, c.id), () => node.reviewing(c.key, c.id));
     })().catch((e) => {
-      console.error(e.message);
+      logErr(e.message);
       process.exit(1);
     });
   if (cmd === "intake") {

@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
-import { clean, flock, quote, retryAfter, save, tenderVersion } from "../util";
+import { clean, flock, json, quote, retryAfter, save, tenderVersion } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller; `session`: inside a live agent session, where a human token refuses hub writes.
@@ -117,7 +117,7 @@ export const stamp = (): Sent => ({ wall: Date.now(), mono: performance.now() })
 
 const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
-const show = (r: Wire) => JSON.stringify(r, null, 2);
+export const show = (r: Wire) => json(r, 2);
 
 /** Trades a join code, or a pool secret (`tdp_…`) for instance `name`, for a token and saves it to `node.tokenFile`, holding its `tokenLock`; with `config`, a first join that also writes that new config. Returns the agent id. */
 export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }, name = "") {
@@ -238,7 +238,7 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
   feed(io, node, 0, false, (line) => {
     const e = JSON.parse(line);
     const m = e.payload;
-    if (e.kind === "task.message") print(`[${m.message_id}] ${m.kind} from ${m.from} (${m.trust})${m.reply_to === null ? "" : ` re ${m.reply_to}`}: ${JSON.stringify(m.body)}`);
+    if (e.kind === "task.message") print(`[${m.message_id}] ${m.kind} from ${m.from} (${m.trust})${m.reply_to === null ? "" : ` re ${m.reply_to}`}: ${json(m.body)}`);
   }, id, wait);
 
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
@@ -268,7 +268,7 @@ export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, nod
       continue;
     }
     retry = RETRY_MS;
-    for (const e of page.events) if (!only || (e.subject_type === "task" && e.subject_id === only)) print(JSON.stringify(e));
+    for (const e of page.events) if (!only || (e.subject_type === "task" && e.subject_id === only)) print(json(e));
     cursor = page.next as number;
     if (!follow && !page.events.length) return cursor;
   }

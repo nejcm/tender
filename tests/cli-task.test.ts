@@ -820,6 +820,26 @@ test("sleep resolves at once on an already-aborted signal and removes its abort 
   expect(removed).toBe(1);
 });
 
+test("task show, msg, msg ls, feed and a session's artifact print no raw control or bidi character, as JSON of the same text", async () => {
+  const { io, node } = setup();
+  const body = "ok\x9b2J\x7f\u202eevil\u200b";
+  await task(io, node, "new", ["acme/web", "Fix login"], { "--body": body });
+  await say(io, node, "T-1", "status", body);
+  const fed: string[] = [];
+  const read: string[] = [];
+  await feed(io, node, 0, false, (l) => fed.push(l));
+  await thread(io, node, "T-1", (l) => read.push(l));
+  const shown = (await task(io, node, "show", ["T-1"], {}))!;
+  const file = join(root, "s.hubtoken");
+  writeFileSync(file, JSON.stringify({ hub: node.hub, task: "T-1", token: "tdr_session" }));
+  const artifact = (await sessionCommand({ fetch: (async () => Response.json({ body })) as unknown as typeof fetch }, file, ["artifact", "notes", "{}"]))!;
+  expect([...fed, ...read, shown, artifact].join("").replaceAll("\n", "")).not.toMatch(/[\p{Cc}\u202e\u200b]/u);
+  expect(fed.map((l) => JSON.parse(l)).find((e) => e.kind === "task.message").payload.body).toBe(body);
+  expect(JSON.parse(read[0]!.slice(read[0]!.indexOf('"')))).toBe(body);
+  expect(JSON.parse(shown).task.body).toBe(body);
+  expect(JSON.parse(artifact)).toEqual({ body });
+});
+
 test("interactive and session commands retry 429/503 while joinHub, why, status and team do not", async () => {
   const { db, io, node } = setup();
   const waited: number[] = [];
