@@ -180,12 +180,12 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
 
 const skillNote = (skills: string[]) => (skills.length ? `The ticket's labels ask you to load these skills before you start: ${skills.join(", ")}. If one is not available, say so in the PR body and carry on.` : "");
 
-const MIRROR = "The tool mirrors each phase as a sub-ticket\nof {{id}}, as history only. It is not a gate: never wait for it. ";
+const MIRROR = "The tool mirrors each phase as a sub-ticket\nof {{id}}, as history only: never wait for it. ";
 const NO_MIRROR = "Nothing mirrors it to the tracker. ";
 const filing = (types: TaskType[]) => {
   const names = Object.keys(findingLabels(types)).map((n) => `\`${n}\``);
-  const typed = names.length ? `Set an entry's optional \`type\` to the kind of problem it is, one of ${names.join(", ")},\nto give its ticket that type's label where the tracker supports it; leave it out when none fits. ` : "";
-  return `The tool files each one once as a new\nticket and links it from {{id}}; nobody works on it automatically. ${typed}`;
+  const typed = names.length ? `Set an entry's optional \`type\`, the kind of problem,\nto one of ${names.join(", ")} to label its ticket where the tracker supports it; leave it out when none fits.\n` : "";
+  return `The tool files each\none once as a new ticket and links it from {{id}}; nobody works on it automatically. ${typed}`;
 };
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 // Only a start writes these three files, with the prompt that describes them; a resume or an answered restart keeps both.
