@@ -193,7 +193,7 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   for (const p of [planned, bug, docs, def].map((p) => p.replace(/\s+/g, " "))) {
     const round = p.indexOf("The plan behind the PR is settled");
     expect(round).toBeGreaterThan(p.indexOf("Do these steps in order"));
-    for (const clause of ["skip only what clarifies the ticket, plans it or asks for approval", "do not stop for approval", "their other rules and their test, verify and review steps still apply"]) expect(p.indexOf(clause, round)).toBeGreaterThan(round);
+    for (const clause of ["skip only what clarifies the ticket, plans it or asks for approval", "do not stop for approval", "Their other rules and their test, verify and review steps still apply"]) expect(p.indexOf(clause, round)).toBeGreaterThan(round);
   }
   const header = read(join(TENDER_DIR, "prompts/header.md"));
   expect(header).toContain("- To ask the operator a question, write it to the question file (below) and stop.");
@@ -392,7 +392,7 @@ test("a start uses the type the base branch's types pick from the host's profile
   };
   const prompt = await start({ ...ticket(1), labels: ["Bug"] });
   expect(prompt).toStartWith("You are working on ticket gh-1 for the GitHub repository acme/web.");
-  expect(prompt).toContain("\n\nBUG gh-1 the project's checks (find how they run: README, CI config, package or build files)\n\nWhen the work is done:");
+  expect(prompt).toContain("\n\nBUG gh-1 the project's checks (find how they run: README, CI config, package or build files)\n\nWhen the work is done, do these steps in this order:");
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8"))).toEqual({ name: "bug", instructions: join(realpathSync(dir), "instructions/bug.md"), labels: { bug: "bug" } });
   expect(await start(ticket(3))).toContain("\n\nDEFAULT\n\n");
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-3.type"), "utf8")).name).toBe("default");

@@ -223,7 +223,7 @@ test("phases: a feedback round's fresh clone drops the sidecar, so no progress s
   expect(await openRound("a")).toBe("round");
   await a.run(tr);
   expect(a.starts()).toBe(2);
-  expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("Record the round as phases `feedback` and, if the instructions before");
+  expect(readFileSync(join(dir, "gh-1.prompt.md"), "utf8")).toContain("Record the round as phases `feedback` and, if those instructions have a review, `review`");
   expect(existsSync(join(dir, "gh-1.phases.json"))).toBe(false);
   expect(existsSync(join(dir, "gh-1.phase-times.json"))).toBe(false);
   expect(phaseProgress(dir, "gh-1")).toBeNull();

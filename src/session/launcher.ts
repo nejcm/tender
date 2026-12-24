@@ -180,12 +180,12 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
 
 const skillNote = (skills: string[]) => (skills.length ? `The ticket's labels ask you to load these skills before you start: ${skills.join(", ")}. If one is not available, say so in the PR body and carry on.` : "");
 
-const MIRROR = "A tool outside this session mirrors each phase as a sub-ticket of {{id}}, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. ";
-const NO_MIRROR = "It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. ";
+const MIRROR = "The tool mirrors each phase as a sub-ticket\nof {{id}}, as history only. It is not a gate: never wait for it. ";
+const NO_MIRROR = "Nothing mirrors it to the tracker. ";
 const filing = (types: TaskType[]) => {
   const names = Object.keys(findingLabels(types)).map((n) => `\`${n}\``);
-  const typed = names.length ? `Set an entry's optional \`type\` to the kind of problem it is, one of ${names.join(", ")},\nand its ticket gets that type's label where the tracker supports it; leave \`type\` out when none fits. ` : "";
-  return `A tool outside this session files each one once as a new ticket\nand links them from {{id}}; nobody works on them automatically. ${typed}`;
+  const typed = names.length ? `Set an entry's optional \`type\` to the kind of problem it is, one of ${names.join(", ")},\nto give its ticket that type's label where the tracker supports it; leave it out when none fits. ` : "";
+  return `The tool files each one once as a new\nticket and links it from {{id}}; nobody works on it automatically. ${typed}`;
 };
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 const HUB = "The `tender` command in this session reaches the coordination hub for {{id}} only, while this claim holds: `tender task show`, `tender task status <text>`, `tender msg <kind> <body>`, `tender msg ls`, `tender asks`, `tender ask <question>` (the same as writing `.tender/run/question.md`), `tender artifact <kind> <json>`, and `tender task new <repo> <title> --body <text>` to propose a follow-up task under {{id}} (refused when {{id}} is itself a follow-up or a planning task). The `.tender/run/` files below stay the way to report phases and findings and open the PR.\n\n";
@@ -194,7 +194,7 @@ const RESTART = "You are restarting ticket {{id}}: an earlier session worked on 
 
 const CONTINUE = "You are taking ticket {{id}} back after a human worked on it outside tender. Before changing anything, read `git status`, `git log origin/{{base}}..HEAD`, the PR for branch {{branch}} (" + forgeOf().prLookup + ") if there is one, and `.tender/run/`, then finish the task below from where it stands. Open the PR by writing `.tender/run/pr.md` (first line the title, the rest the body); " + forgeOf().noPrCreate + ".\n\n";
 
-const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `.tender/run/notes.md` if present, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback, push, update `.tender/run/handoff.md`, and as your last step write `.tender/run/pr.md` again (the PR keeps its title and body): that ends this round. The original task follows.\n\n";
+const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing anything, read `.tender/run/feedback.md`, `.tender/run/notes.md` if present, `git status`, `git log origin/{{base}}..HEAD` and the PR for branch {{branch}} (" + forgeOf().prLookup + "), then address the feedback as the feedback file section at the end says; writing `.tender/run/pr.md` again, as your last step, ends this round. The original task follows.\n\n";
 
 const ANSWERED = "You are continuing ticket {{id}}. An earlier session asked a question and was stopped while it waited. Its question is now answered: before changing anything, read `.tender/run/answer.md` (the question, then the operator's answer), the rest of `.tender/run/`, `git status` and `git log origin/{{base}}..HEAD`. The clone is as that session left it, with its uncommitted work. The answer is to the question asked before the stop, so do not ask it again: where the task below says to ask or to wait for an answer or an approval, this is that answer. If it answers a plan you asked to have approved, the plan is in `.tender/run/plan.md`; go on with the step that acts on the answer. Then finish the task from where it stands.\n\n";
 
