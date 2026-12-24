@@ -136,6 +136,16 @@ test("clickup writes through an explicit ref only to a task in the source's spac
   expect(clickupAdapter.ownsId(`ENG-${"1".repeat(62)}`)).toBe(false);
 });
 
+test("clickup reads a task named by a ref only in the source's space and lists: no title, labels, blockers, state or comments of another", async () => {
+  const w = clickupWorld([{ n: 1, list: "909999998", dependsOn: [3] }, { n: 2, space: "99", custom: null, status: "complete" }, { n: 3 }], { 1: [say("c-1", AT)], 2: [say("c-2", AT)], 3: [say("c-3", AT)] });
+  const tr = clickup(source(), w.io);
+  const at = (ref: string) => ({ id: ref, ref, title: "", body: "", url: "" });
+  for (const t of [at("ENG-1"), at(w.id(2))])
+    for (const read of [() => tr.view(t), () => tr.parked(t), () => tr.blockers(t), () => tr.closed(t.id, "acme/web"), () => tr.comments(t, 0), () => tr.ownComments(t, 0)]) await expect(read()).rejects.toThrow(`clickup ${t.ref}: not in space ${CU_SPACE} lists ${CU_LIST}; left alone`);
+  expect(reads(w).filter((p) => p.endsWith("/comment"))).toEqual([]);
+  expect((await tr.comments(at("ENG-3"), 0)).map((c) => c.id)).toEqual(["c-3"]);
+});
+
 test("clickup checks each covered list's effective statuses at first use, on a move and the hub poll, naming the list", async () => {
   const w = clickupWorld([{ n: 1 }]);
   const one = { id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" };

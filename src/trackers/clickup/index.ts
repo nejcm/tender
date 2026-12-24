@@ -118,12 +118,16 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
   const within = (i: any) => String(i?.space?.id) === l.space && (!l.lists || l.lists.includes(String(i?.list?.id)));
   // A workspace webhook sends every space's tasks; a listing is scoped by its query already.
   const mine = (i: any) => named(i) && within(i);
-  // A hub ref names any task of the workspace, so a write checks it is the source's first; listed tasks are known to be.
+  // A hub ref names any task of the workspace, so a read or write checks it is the source's first; listed tasks are known to be.
   const inScope = new Set<string>();
-  const outside = (ref: string) => new Error(`clickup ${ref}: not in space ${l.space}${l.lists ? ` lists ${l.lists.join(", ")}` : ""}; left alone`);
+  const own = async (ref: string) => {
+    const i = await item(ref);
+    if (!within(i)) throw new Kept(`clickup ${ref}: not in space ${l.space}${l.lists ? ` lists ${l.lists.join(", ")}` : ""}; left alone`);
+    return i;
+  };
   const scope = async (ref: string) => {
     if (inScope.has(ref)) return;
-    if (!within(await item(ref))) throw outside(ref);
+    await own(ref);
     inScope.add(ref);
   };
   const pages = async (extra: [string, unknown][], max = LIST_PAGES) => {
@@ -176,6 +180,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
   };
   // Newest first, 25 a page, each page keyed by the last comment of the one before; past `max` pages it throws rather than return part of the list.
   const comments = async (t: Ticket, since = 0, max = COMMENT_PAGES) => {
+    await scope(t.ref);
     const all: any[] = [];
     let from = "";
     for (let page = 0; page < max; page++) {
@@ -211,7 +216,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     describe: () => `clickup space ${l.space}`,
     // Only an explicit "deleted" 404 counts as deleted; other 404s and 401s may be out of the token's reach.
     async closed(id) {
-      const i = await item(id).catch((e) => (deletedTask(e) ? undefined : Promise.reject(/^clickup 40[14]:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e)));
+      const i = await own(id).catch((e) => (deletedTask(e) ? undefined : Promise.reject(/^clickup 40[14]:/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e)));
       return i ? closedOf(i) : "deleted";
     },
     async claim(t, by) {
@@ -240,8 +245,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       return (await comments(t, since)).filter((c) => c.authorId === bot);
     },
     async createTicket(from, title, description, go) {
-      const i = await item(from.ref);
-      if (!within(i)) throw outside(from.ref);
+      const i = await own(from.ref);
       go?.();
       return (await create(String(i.list?.id), content(title, description))).url;
     },
@@ -264,12 +268,12 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       await api("PUT", task(t.ref), { status: l.todo, assignees: { rem: [Number(bot)] } });
     },
     async view(t) {
-      const i = await item(t.ref);
+      const i = await own(t.ref);
       return { title: String(i.name ?? ""), body: body(i), labels: tags(i), open: !closedOf(i), authorId: creator(i) };
     },
     // A task's dependencies hold both directions; it waits on each `depends_on` other than itself. A blocker that cannot be read may still be open, so it throws.
     async blockers(t) {
-      const i = await item(t.ref);
+      const i = await own(t.ref);
       if (!Array.isArray(i?.dependencies)) throw new Error(`clickup blockers of ${t.id}: unreadable`);
       const on = [...new Set(i.dependencies.filter((d: any) => d?.depends_on && String(d.depends_on) !== String(i.id)).map((d: any) => String(d.depends_on)))] as string[];
       const bs = await Promise.all(on.map((id) => api("GET", task(id))));
@@ -281,8 +285,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       for (const n of ls) await api("DELETE", task(t.ref, `/tag/${encodeURIComponent(n)}`));
     },
     async createPhase(parent, title, description, go) {
-      const p = await item(parent.ref);
-      if (!within(p)) throw outside(parent.ref);
+      const p = await own(parent.ref);
       go?.();
       return (await create(String(p.list?.id), { ...content(title, description), parent: String(p.id) })).id;
     },
