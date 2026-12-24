@@ -207,7 +207,10 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         .map((i) => ({ ref: String(i.number), externalId: `${from.repo}#${i.number}`, url: String(i.html_url ?? ""), title: String(i.title ?? ""), body: String(i.body ?? ""), labels: (i.labels ?? []).map((x: any) => String(x.name ?? x)), open: i.state === "open", reason: i.state_reason === "completed" || i.state_reason === "not_planned" ? (i.state_reason as "completed" | "not_planned") : undefined }));
     },
     listPhases: async (parent) =>
-      (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
+      (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[])
+        // A sub-issue may be in another repo, where its number names some other issue here.
+        .filter((i) => !i.repository_url || sameRepo(String(i.repository_url).split("/").slice(-2).join("/"), parent.repo!))
+        .map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     async setPhase(parent, ref, status) {
       const label = (flag: string) => write(io, ["gh", "issue", "edit", ref, "--repo", parent.repo!, flag, l.inProgressLabel]);
       if (status !== "done") return void (await label("--add-label"));
