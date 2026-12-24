@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { parseCollect, parseRecheck } from "../src/intake-protocol";
+import { LIMITS, parseCollect, parseRecheck } from "../src/intake-protocol";
 
 const SCRIPT = join(import.meta.dir, "../intake/posthog-errors.ts");
 const DONE = "2026-01-10T00:00:00Z";
@@ -14,6 +14,7 @@ let reqs: { path: string; body: any }[] = [];
 let pages: any[][] = [];
 let events: any[] = [];
 let fail = false;
+let latest: object | undefined;
 const server = Bun.serve({
   port: 0,
   async fetch(req): Promise<Response> {
@@ -27,7 +28,7 @@ const server = Bun.serve({
       return Response.json({ results: pages[i] ?? [], hasMore: i + 1 < pages.length, limit: 100, offset: body.offset, ...(i + 1 < pages.length ? { nextOffset: body.offset + 100 } : {}) });
     }
     if (path === "/issue_events/" && body.include.includes("stacktrace"))
-      return Response.json({ results: [{ properties: { $exception_level: "error", $exception_release: { version: "web@2", timestamp: "2026-01-02T00:00:00Z" }, $exception_list: [{ type: "TypeError", stacktrace: { frames } }] } }], hasMore: false, limit: 1, offset: 0 });
+      return Response.json({ results: [{ properties: latest ?? { $exception_level: "error", $exception_release: { version: "web@2", timestamp: "2026-01-02T00:00:00Z" }, $exception_list: [{ type: "TypeError", stacktrace: { frames } }] } }], hasMore: false, limit: 1, offset: 0 });
     if (path === "/issue_events/") {
       const page = events.slice(body.offset, body.offset + body.limit);
       const more = body.offset + body.limit < events.length;
@@ -42,6 +43,7 @@ beforeEach(() => {
   pages = [];
   events = [];
   fail = false;
+  latest = undefined;
 });
 
 async function run(args: string[], env: Record<string, string> = {}) {
@@ -157,4 +159,16 @@ test("errors exit non-zero: an API error, a missing done time, a bad key or a mi
   expect((await run(["--recheck", `posthog:${ID}`])).code).not.toBe(0);
   expect((await run(["--recheck", "sentry:7"], { TENDER_DONE_AT: DONE })).code).not.toBe(0);
   expect((await run([], { POSTHOG_TOKEN: "" })).code).not.toBe(0);
+});
+
+test("collect: 100 issues with huge event-supplied text stay within the output limit", async () => {
+  const huge = "\u0001界".repeat(20_000);
+  pages = [Array.from({ length: 100 }, (_, n) => ({ ...issue(n + 1, 500, 40), name: huge, description: huge }))];
+  latest = { $exception_level: huge, $exception_release: { version: huge }, $exception_list: [{ stacktrace: { frames: frames.map((f) => ({ ...f, source: huge })) } }] };
+  const r = await run([]);
+  expect(r.code).toBe(0);
+  expect(Buffer.byteLength(r.out)).toBeLessThan(LIMITS.bytes);
+  const [f] = parseCollect(r.out);
+  expect(f!.body).toContain(`Message: ${" 界".repeat(1000)}\n`);
+  expect(f!.title).toHaveLength(300);
 });
