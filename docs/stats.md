@@ -6,7 +6,7 @@
 bun tender.ts stats [--days 90] [--by type|agent] [--json]
 ```
 
-`--json` prints the same data as the table, whose lines have control, escape and bidi characters removed. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
+`--json` prints the same data as the table, whose lines have control, escape and bidi characters removed; `--json` writes them as `\uXXXX`. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
 
 ## Window and bounds
 
