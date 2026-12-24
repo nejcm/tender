@@ -58,7 +58,7 @@ export function trespass(db: Database, at: number, repoId: number, taskId: numbe
 /** How long a node's report of its sessions' changed paths holds without a newer one. */
 export const OBSERVED_MS = 3 * 60_000;
 
-/** Who cut a report's paths to top-level directories, as bits: its node, over 100 paths, or the hub, for their characters alone. */
+/** Who cut a report's paths to top-level directories, as bits: its node, over 100 paths, or the hub, for the report as a whole. */
 export const CUT = { node: 1, hub: 2 };
 
 /** One session's or worker clone's changed paths; `ref` names a developer's session, `taskId` the task it works on, `attemptId` the clone's attempt, `truncated` the `CUT` bits of a report cut to top-level directories. */

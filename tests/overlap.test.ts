@@ -89,21 +89,21 @@ test("a full report is compared quickly however its paths repeat, nest or meet d
     return { rows: h.db.query<{ paths: string }, []>("SELECT DISTINCT paths FROM areas WHERE source = 'observed'").all().map((r) => JSON.parse(r.paths)), by: by.map((n) => [n.with, n.files, n.dirs, n.tops]) };
   };
   expect(await report([...Array(98).fill("a"), "A", "a"])).toEqual({ rows: [["/a", "/A"]], by: [["T-2", "2", ["./"], ["./"]]] });
-  const nested = Array.from({ length: 36 }, (_, i) => "a/".repeat(i + 1));
+  const nested = Array.from({ length: 27 }, (_, i) => "a/".repeat(i + 1));
   expect((await report([...nested, "a/a/x.ts"])).by).toEqual([["T-2", "1", ["a/a/", "a/", "a/a/a/"], ["a/"]]]);
-  const dirs = Array.from({ length: 100 }, (_, i) => `src/d${i}/`);
+  const dirs = Array.from({ length: 30 }, (_, i) => `src/d${i}/`);
   expect((await report(dirs, [...Array.from({ length: 99 }, (_, i) => `z/${i}/a`), "src/d7/*.ts"])).by).toEqual([["T-2", null, ["src/d0/", "src/d1/", "src/d10/"], ["src/"]], ...Array.from({ length: 8 }, (_, k) => [`T-${k + 3}`, null, ["src/d7/"], ["src/"]])]);
 });
 
-test("a report over 150,000 characters of paths is cut in its largest sessions only, and is fast against wide claims", async () => {
+test("a report over 80,000 characters or 3,000 paths is cut in its largest sessions only, and is fast against wide claims", async () => {
   const h = hubOf();
   const t = h.task("login");
   const wide = ["z", ...Array.from({ length: 16 }, (_, i) => `**/*a*${"a".repeat(230)}${i}`)];
   for (let k = 0; k < 8; k++) await h.post("w", `/v1/tasks/T-${h.task(`held ${k}`)}/claim`, { paths: wide, mode: "shared" });
   const entry = (s: number, paths: string[]) => ({ repo: "acme/web", session_ref: `claude:s${s}`, task: `T-${t}`, paths });
   const files = (s: number) => Array.from({ length: 100 }, (_, i) => `${i % 2 ? "src" : "lib"}/${"a".repeat(80)}${s}/${i}`);
-  const share = ["docs/a.md", `docs/${"b".repeat(745)}`, `docs/${"c".repeat(736)}`];
-  expect(share.join("")).toHaveLength(1500);
+  const share = ["docs/a.md", `docs/${"b".repeat(395)}`, `docs/${"c".repeat(386)}`];
+  expect(share.join("")).toHaveLength(800);
   const tops = Array.from({ length: 16 }, (_, i) => `${"d".repeat(100)}${i}/x`);
   const big = Array.from({ length: 97 }, (_, s) => entry(s, files(s)));
   const rows = () => h.db.query<{ ref: string; paths: string; truncated: number | null }, []>("SELECT session_ref AS ref, paths, truncated FROM areas WHERE source = 'observed' ORDER BY id").all().map((r) => [r.ref, JSON.parse(r.paths), r.truncated]);
@@ -113,11 +113,15 @@ test("a report over 150,000 characters of paths is cut in its largest sessions o
   expect(rows()).toEqual(stored);
   await fast(() => h.send("b", sessions.toReversed()));
   expect(rows()).toEqual(stored.toReversed());
+  const short = (n: number, dir: string) => Array.from({ length: n }, (_, i) => `${dir}${i}`);
+  const many = Array.from({ length: 98 }, (_, s) => entry(s, ["a/", ...short(99, `a/${s}/`)]));
+  await fast(() => h.send("b", [...many, entry(98, short(30, "b/")), entry(99, short(31, "c"))]));
+  expect(rows()).toEqual([...many.map((m) => [m.session_ref, ["/a/"], 2]), ["claude:s98", short(30, "/b/"), null], ["claude:s99", ["/**"], 2]]);
   await h.send("b", [entry(1, files(1)), entry(98, tops)]);
   expect(rows()).toEqual([["claude:s1", files(1).map((p) => `/${p}`), null], ["claude:s98", tops.map((p) => `/${p}`), null]]);
 });
 
-test("in a report over the character limit, sessions left exact keep their count, one the hub cut has none, and one its node cut stays 100+", async () => {
+test("in a report over the size limit, sessions left exact keep their count, one the hub cut has none, and one its node cut stays 100+", async () => {
   const h = hubOf();
   const [t1, t2] = [h.task("login"), h.task("signup", "bob")];
   const entry = (s: string, task: number, paths: string[], more = {}) => ({ repo: "acme/web", session_ref: `claude:${s}`, task: `T-${task}`, paths, ...more });

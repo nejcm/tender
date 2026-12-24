@@ -43,8 +43,9 @@ export const MAX_WAIT = 30;
 export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
 const MAX_OBSERVED_SESSIONS = 100;
-/** The most characters of paths a report keeps: matching them against the declared globs costs time in proportion. */
-const MAX_OBSERVED_CHARS = 150_000;
+/** The most paths, and characters of them, a report keeps: comparing them with other sessions and the declared globs costs time in proportion. */
+const MAX_OBSERVED_PATHS = 3000;
+const MAX_OBSERVED_CHARS = 80_000;
 /** Holds a renew or startup call takes, when twice the open claims is less: a runner's claims plus its grants not started yet. */
 export const MAX_HOLDS = 100;
 const MAX_TASK_NAME = 256;
@@ -289,10 +290,9 @@ const changedPaths = (v: unknown) => {
 };
 // A report over the limit is cut, not refused, since a node sends no other; sessions within an equal share stay exact.
 const cut = (seen: Observed[]) => {
-  const size = (s: Observed) => s.paths.join("").length;
-  if (seen.reduce((n, s) => n + size(s), 0) <= MAX_OBSERVED_CHARS) return seen;
-  const share = MAX_OBSERVED_CHARS / seen.length;
-  return seen.map((s) => (size(s) <= share ? s : { ...s, paths: topLevel(s.paths, share), truncated: (s.truncated ?? 0) | CUT.hub }));
+  const over = (all: Observed[], parts: number) => all.reduce((n, s) => n + s.paths.length, 0) > MAX_OBSERVED_PATHS / parts || all.reduce((n, s) => n + s.paths.join("").length, 0) > MAX_OBSERVED_CHARS / parts;
+  if (!over(seen, 1)) return seen;
+  return seen.map((s) => (over([s], seen.length) ? { ...s, paths: topLevel(s.paths, MAX_OBSERVED_PATHS / seen.length, MAX_OBSERVED_CHARS / seen.length), truncated: (s.truncated ?? 0) | CUT.hub } : s));
 };
 const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
   const v = str(b, k);
