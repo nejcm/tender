@@ -89,6 +89,8 @@ const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>,
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
+const AREAS_MS = 10_000;
+
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
 export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
@@ -100,13 +102,25 @@ export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
     console.error(`hub.githubApp.keyFile ${gh!.keyFile}: ${(e as Error).message}`);
     process.exit(1);
   }
+  // One fetch serves every request that names areas of a repo while it runs and for a while after.
+  const areas = new Map<string, { read: Promise<Record<string, string[]> | undefined>; until: number }>();
   return {
     app,
-    areasOf: async (slug: string) => {
+    areasOf: (slug: string) => {
       const r = cfg.repos[slug];
-      if (!r || !(await cloned(cfg, io, r))) return;
-      const ses = await loadSession(io, r);
-      return ses && (ses.areas ?? {});
+      if (!r) return Promise.resolve(undefined);
+      const kept = areas.get(slug);
+      if (kept && Date.now() < kept.until) return kept.read;
+      const read = (async () => {
+        if (!(await cloned(cfg, io, r))) return;
+        const ses = await loadSession(io, r);
+        return ses && (ses.areas ?? {});
+      })();
+      const look = { read, until: Infinity };
+      areas.set(slug, look);
+      const done = () => void (look.until = Date.now() + AREAS_MS);
+      read.then(done, done);
+      return read;
     },
     pace: (slug: string) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub?.staggerMs }),
     attribution: attributionOf(cfg),

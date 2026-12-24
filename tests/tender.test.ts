@@ -1,8 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import { configPath, execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
@@ -837,6 +837,31 @@ test("hubPolicy.attribution resolves configured repos ignoring case and returns 
   expect(policy.attribution("ACME/Web")).toBe(true);
   expect(policy.attribution("acme/api")).toBe(false);
   expect(policy.attribution("other/repo")).toBe(false);
+});
+
+test("hubPolicy.areasOf shares one read of a repo while it runs and for 10 seconds after, a failed one too", async () => {
+  const path = join(root, "web");
+  mkdirSync(path, { recursive: true });
+  const { io } = fakeIo();
+  let fetches = 0;
+  io.run = async (cmd) => {
+    if (cmd.includes("--git-common-dir")) return { code: 0, out: `${join(realpathSync(path), ".git")}\n`, err: "" };
+    if (cmd.includes("fetch")) return fetches++, { code: 1, out: "", err: "offline" };
+    return { code: 0, out: "", err: "" };
+  };
+  const { areasOf } = hubPolicy(config({ repos: [{ name: "acme/web", path, baseBranch: "main" }] }), io, false);
+  const t0 = Date.now();
+  try {
+    const both = await Promise.allSettled([areasOf("acme/web"), areasOf("acme/web")]);
+    expect(both.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    await expect(areasOf("acme/web")).rejects.toThrow("offline");
+    expect(fetches).toBe(1);
+    setSystemTime(t0 + 60_000);
+    await expect(areasOf("acme/web")).rejects.toThrow("offline");
+    expect(fetches).toBe(2);
+  } finally {
+    setSystemTime();
+  }
 });
 
 const version = (file: string) => {

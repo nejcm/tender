@@ -4,7 +4,7 @@ import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
-import { hub } from "../src/hub/api";
+import { hub, WRITES_PER_MINUTE } from "../src/hub/api";
 import { MAX_AREA_PATHS } from "../src/protocol";
 import { type Area, fixed, OBSERVED_MS, observe, overlapping, trespass } from "../src/hub/areas";
 import { prePush } from "../src/session/launcher";
@@ -207,6 +207,22 @@ test("the claim route declares named areas and globs; a conflict answers 409 and
   const none = hub(db, () => T0);
   const res = await none.fetch(new Request("http://hub/v1/tasks/T-2/claim", { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": "k6" }, body: JSON.stringify({ areas: ["api"] }) }));
   expect([res.status, ((await res.json()) as { message: string }).message]).toEqual([400, "the repo's named areas could not be read; declare paths"]);
+});
+
+test("a request that names areas is counted and needs its Idempotency-Key before the areas are read; a replay reads and counts nothing", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  for (const title of ["a", "b"]) propose(db, T0, 1, { repo: "acme/web", title });
+  let asked = 0;
+  const api = hub(db, () => T0, [], () => {}, async () => (asked++, { api: ["src/api/**"] }));
+  const call = async (id: number, key?: string) =>
+    (await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, ...(key && { "idempotency-key": key }) }, body: JSON.stringify({ areas: ["api"] }) }))).status;
+  expect([await call(1), asked]).toEqual([400, 0]);
+  expect([await call(1, "k"), asked]).toEqual([200, 1]);
+  for (let i = 0; i < WRITES_PER_MINUTE; i++) expect(await call(1, "k")).toBe(200);
+  expect(asked).toBe(1);
+  for (let i = 1; i < WRITES_PER_MINUTE; i++) expect(await call(2, `k${i}`)).toBe(409);
+  expect([await call(2, "over"), asked]).toEqual([429, WRITES_PER_MINUTE]);
 });
 
 test("a reserving claim refused for an overlapping area leaves no reservation; a granted one reserves", async () => {

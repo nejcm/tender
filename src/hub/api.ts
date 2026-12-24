@@ -1278,8 +1278,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
-    const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
-    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, named };
+    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       // A feed's wait may have outlived a revocation, so nothing is delivered to a credential refused now.
@@ -1300,9 +1299,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const hash = createHash("sha256").update(`${req.method} ${url.pathname} ${bound}\n${text}`).digest("hex");
     // A session token's keys are its own (KEY admits no newline), so it and its runner never replay or refuse each other's.
     const own = caller.bound ? `${caller.tokenId}\n${key}` : key;
+    // Counted before its git work; a replay needs neither.
+    const looked = !!areaRepo && Array.isArray(b.areas) && b.areas.length > 0 && !db.query("SELECT 1 FROM idempotency WHERE identity_id = ? AND key = ? AND created_at >= ?").get(caller.identityId, own, at - KEEP_KEYS);
+    if (looked) {
+      limit(bucket(caller), at);
+      c.named = (await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`))) || undefined;
+    }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), false, beat);
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), looked, beat);
   };
 
   const fetch = async (req: Request) => {
