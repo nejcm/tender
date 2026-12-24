@@ -349,8 +349,22 @@ tender records its own problems as `warning` events (codes from the registry in 
 }
 ```
 
+- **Codes:** `run_file.invalid`, `token_file.kept` (a claim's App, login or session token file was not emptied or removed), and one code per step and cause, `<step>.<cause>`:
+
+  | Step | What failed | Causes |
+  | --- | --- | --- |
+  | `session_start` | a session's start, or its restart after an answer | `file`, `store`, `crash`, `git`, `tool` |
+  | `clone_cleanup` | the check or cleanup of a session's clone; one kept on purpose, as for unpushed work, is no warning | `file`, `store`, `crash`, `git`, `tool` |
+  | `gate_check` | the gate's check of one task | `file`, `store`, `crash` |
+  | `source_pass` | the runner's whole pass over its tasks; `repo` is only its first one | `file`, `store`, `crash` |
+  | `event_record` | an event the hub's store did not take | `file`, `store`, `crash` |
+  | `intake_result` | an intake run's result that was not recorded | `crash`, `refused` |
+  | `tracker_write` | a tracker write at its 5th failed try, or one that ended unconfirmed | `file`, `store`, `crash` |
+
+  `file` is a file operation's error (`data.errno`), `store` a SQLite error (`data.sqlite`), `crash` a `TypeError`, `ReferenceError` or `RangeError` in tender's code (`data.error`), `git` and `tool` a local git, `rm` or `tmux` command (`data.how`, `data.tool`), and `refused` a result the hub answered `400`, but for a token in a name the rule's script chose.
+- **What is not recorded:** network errors, provider and tracker errors, logins, lost leases, canceled tasks, commands that may reach the network (`git fetch`, `git clone`, `gh`), a command that is missing or not executable, a tracker plugin's failures, and any other error whose cause tender cannot tell. Those are log lines only. The same failure repeated by each poll is one row per attempt, or per UTC hour with no attempt.
 - **Window and order:** every `warning` row at or after `since` (90 days back) whose `repo` is a valid `owner/name`, newest first, at most 10 000; when there were more, the snapshot also has `"truncated": true`.
-- **Fields:** `codes` is the whole registry with each code's `title` and `hint`. Each occurrence has exactly `code` and `data` (checked against the registry; any other stored row is left out), the exact `at`, `repo`, `ticket` (`T-<n>` when bound to a task, else `-`), `attempt_id` (or `null` when unbound), the recording `host`, and `ref`, the task's tracker ticket as `<system>:<id>`, only when it has one whose id has its tracker's shape (`<owner/name>#<n>` on GitHub, a key such as `ENG-12` elsewhere) and holds no token; another ref is left out, the occurrence kept.
+- **Fields:** `codes` is the whole registry with each code's `title` and `hint`. Each occurrence has exactly `code` and `data` (checked against the registry; any other stored row is left out), the exact `at`, `repo`, `ticket` (`T-<n>` when bound to a task or recorded by the hub about one, else `-`), `attempt_id` (or `null` when unbound, as each one the hub records itself), the recording `host`, and `ref`, the task's tracker ticket as `<system>:<id>`, only when it has one whose id has its tracker's shape (`<owner/name>#<n>` on GitHub, a key such as `ENG-12` elsewhere) and holds no token; another ref is left out, the occurrence kept.
 - **Where it goes:** the snapshot names repos, tasks and hosts. What the script prints becomes ticket text in `repo`'s tracker, so print only what that tracker's readers may see, and set `private: true` on a rule that prints detail.
 
 A minimal collect-only script that files one ticket per code seen in at least 3 attempts in the last 7 days. It answers no `--recheck`, so its rule sets `"recheck": false` next to `"inputs": ["warnings"]`; with the default `recheck: true`, each Done ticket's recheck would fail and stay due:

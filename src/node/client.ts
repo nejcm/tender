@@ -88,9 +88,11 @@ export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Databa
       if (sentWarnings.size >= 1000) sentWarnings.clear();
       sentWarnings.add(key);
     }
+    // An intake run's task is in no `attempts` row; the hub binds it only while this node holds it.
+    const task = a?.task ?? (kind === "warning" && /^T-\d+$/.test(ticket) ? ticket : undefined);
     // A stall binds to its attempt, which the hub counts it against alone.
     const hold = a && kind === "stall" ? { attempt_id: a.attempt_id } : {};
-    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task: a?.task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
   };
   return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
 }

@@ -15,10 +15,11 @@ import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { human as humanOf } from "./messages";
 import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
-import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route } from "./outbox";
+import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
+import { fault } from "../warnings";
 
 /** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, whether a forge user is the human who holds the claim, its ticket's tracker, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
@@ -361,7 +362,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     if (r && "error" in r) return unrouted(io, t.id, r), [];
     // A link on a task in a feedback round would stop its claim, so it only ever goes before others.
     const round = !REVIEWING.includes(t.state) && !t.pin;
-    return [{ ...t, round, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), n: 0, files: undefined as PrFile[] | undefined, unread: false }];
+    return [{ ...t, round, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), system: r?.ref.system, n: 0, files: undefined as PrFile[] | undefined, unread: false }];
   });
   for (const t of open) {
     if (stopped()) return 0;
@@ -384,7 +385,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
   for (const [newer, older] of holds) waits.get(newer)!.push(`T-${older}`);
-  for (const { id, slug, repo_id, rep, hit, files, state, pin } of open) {
+  for (const { id, slug, repo_id, rep, hit, system, files, state, pin } of open) {
     if (stopped()) return steps;
     const url = rep?.pr;
     const r = cfg.repos[slug];
@@ -471,6 +472,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       }
     } catch (e) {
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
+      if (!viaPlugin(system)) fault(io, "gate_check", slug, `T-${id}`, e);
     }
   }
   if (stopped()) return steps;
@@ -498,6 +500,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       else step("done");
     } catch (e) {
       io.log(`gate T-${p.id} failed: ${(e as Error).message}`);
+      if (!viaPlugin(ref?.system)) fault(io, "gate_check", p.slug, `T-${p.id}`, e);
     }
   }
   return steps;

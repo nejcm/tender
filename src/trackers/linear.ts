@@ -82,7 +82,7 @@ async function graphql(io: Io, query: string, variables: object, mutate = false)
     body: JSON.stringify({ query, variables }),
   });
   const j: any = await r.json().catch(() => ({}));
-  if (!r.ok || j.errors) throw new Error(`linear ${r.status}: ${JSON.stringify(j.errors ?? j).slice(0, 300)}`);
+  if (!r.ok || j?.errors || !j?.data) throw new Error(`linear ${r.status}: ${JSON.stringify(j?.errors ?? j).slice(0, 300)}`);
   return j.data;
 }
 

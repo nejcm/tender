@@ -13,7 +13,7 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, findBun, GIT, inDir, inRun, readIn, passLocked, put, quote, read, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
+import { agentBranch, findBun, GIT, inDir, inRun, notOurs, ours, passLocked, put, quote, read, readIn, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
 import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
@@ -376,16 +376,16 @@ async function ensureClone(cfg: Config, io: Io, r: Repo) {
 async function fetchBranch(io: Io, r: Pick<Session, "key" | "path">, branch: string) {
   const tip = `refs/remotes/origin/${branch}`;
   await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
-  return io.dry ? undefined : (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim();
+  return io.dry ? undefined : (await ours("git", read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip]))).trim();
 }
 
 const NO_LFS = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"];
 
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
 export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false, fetched?: string) {
-  const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
+  const url = (await ours("git", read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"]))).trim();
   const base = `refs/remotes/origin/${r.baseBranch}`;
-  await write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]);
+  await ours("git", write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]));
   // A feedback round on a runner without the clone goes on from the branch its PR was pushed with.
   const tip = `refs/remotes/origin/${branch}`;
   const from = pushed ? (fetched ?? (await fetchBranch(io, r, branch))) : undefined;
@@ -395,8 +395,8 @@ export async function cloneSession(io: Io, r: Session, wt: string, branch: strin
   try {
     // file:// only for this copy of tender's own clone; the session clone then pushes to the real origin.
     await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
-    for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await write(io, [...GIT, "-C", tmp, ...a]);
-    if (from) await write(io, [...GIT, "-C", tmp, "update-ref", tip, from]);
+    for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await ours("git", write(io, [...GIT, "-C", tmp, ...a]));
+    if (from) await ours("git", write(io, [...GIT, "-C", tmp, "update-ref", tip, from]));
     // The pushed branch's own .lfsconfig names the server a git-lfs filter would call from this host.
     await write(io, [...GIT, ...(from ? NO_LFS : []), "-C", tmp, "switch", "-q", "-c", branch, ...(from ? [from] : [])], undefined, SLOW_SECS);
   } catch (e) {
@@ -551,10 +551,10 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     const { binary, home } = AGENTS[n];
     const dir = home(wt);
     const listed = r.agentClis.includes(binary);
-    auth[n] = await source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed });
+    auth[n] = await notOurs(source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed }));
     if (nono && listed && source.helperEnv) helpers.set(binary, source.helperEnv(dir));
   }
-  const secrets = await repoSecrets(io, r, wt, nono, "primary");
+  const secrets = await notOurs(repoSecrets(io, r, wt, nono, "primary"));
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
   if (source !== undefined) remove(io, needsFile);
@@ -707,7 +707,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, grants), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
-  const open = () => write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]);
+  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
   if (await held(open)) return;
   if (source !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.

@@ -6,7 +6,7 @@ import { fileFindings } from "../src/review/findings";
 import { readPhaseTimes, recordPhaseTimes, savedType, syncPhases } from "../src/review/phases";
 import { parkPoll, readParked } from "../src/session/parked";
 import type { EventKind, Io } from "../src/types";
-import { warn } from "../src/warnings";
+import { warn, WARNINGS } from "../src/warnings";
 import { fakeIo, fakeTracker, nodeStore, phase, root, useTempRoot, writePhases } from "./helpers";
 
 useTempRoot();
@@ -120,7 +120,7 @@ test("warn: a throwing io.event or an unknown code leaves one log line and no se
   warn(io, "run_file.invalid", "acme/web", "gh-1", { file: "type" });
   warn(io, "nope" as never, "acme/web", "gh-1", {});
   expect(calls).toBe(1);
-  expect(logs).toEqual(["warning run_file.invalid acme/web/gh-1 not recorded: boom", 'warning nope acme/web/gh-1 not recorded: data.code must be one of run_file.invalid']);
+  expect(logs).toEqual(["warning run_file.invalid acme/web/gh-1 not recorded: boom", `warning nope acme/web/gh-1 not recorded: data.code must be one of ${Object.keys(WARNINGS).join(", ")}`]);
 });
 
 const nodeFixture = () => {

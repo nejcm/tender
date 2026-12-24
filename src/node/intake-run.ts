@@ -3,13 +3,25 @@ import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/launcher";
+import { redact, redactLeaves } from "../redact";
 import type { Config, Io } from "../types";
+import { fault, warn } from "../warnings";
 import { type Sent, stamp, type Wire } from "./cli";
 import type { Grant } from "./tender";
 
 // An attempt dir, running or finished (`.done`), whose removal failed.
 const LEFT = /^T-\d+\.\d+(\.done|\.tmp)?$/;
 type IntakeRun = { stop: AbortController; wall: number; mono: number; timer?: ReturnType<typeof setTimeout>; ended?: Promise<unknown> };
+
+// Whether the hub's token check takes the names in `r`, which it refuses rather than redacts; never throws, as `r` may be malformed.
+const tokenless = (r: any) => {
+  try {
+    redactLeaves(r);
+  } catch {
+    return false;
+  }
+  return [r?.findings, r?.rechecks].flat().flatMap((x) => [x?.key, x?.fixes]).every((v) => typeof v !== "string" || redact(v) === v);
+};
 
 /** The intake and judge grants this runner works in the background, each in its own attempt dir, and the answers it owes the hub. */
 export function intakeRunner(
@@ -71,12 +83,14 @@ export function intakeRunner(
     const e = await intakeReport(g, p.answer, p.key).then(() => undefined, (x: Wire) => x);
     if (!e) return io.log(`reported ${g.task.id}: ${reported(p.answer)}${p.fallback ? " in place of the refused answer" : ""}`), finish(g);
     if (e.status === 400 && !p.fallback) {
+      // A verdict is the agent's own reply; a result was checked here before it was sent, but for a token in a name its script chose.
+      if ("result" in p.answer && tokenless(p.answer.result)) warn(io, "intake_result.refused", g.task.repo, g.task.id, { by: "hub" });
       const error = `the hub refused the answer: ${e.message}`.slice(0, 500);
       unsent.set(g, { answer: "verdict" in p.answer ? { verdict: { error } } : { result: { error, rechecks: [] } }, key: `${p.key}:refused`, fallback: true });
       return deliver(g, again);
     }
-    if (!refused(e) || !again) return io.log(`intake ${g.task.id}: answer not recorded yet, sent again: ${e.message}`);
-    const back = await renew([grantOf(g)])[0]!.then(() => true, (x: Error) => (refused(x) ? false : (io.log(`intake ${g.task.id}: answer not recorded yet, renew failed: ${x.message}`), undefined)));
+    if (!refused(e) || !again) return io.log(`intake ${g.task.id}: answer not recorded yet, sent again: ${e.message}`), fault(io, "intake_result", g.task.repo, g.task.id, e);
+    const back = await renew([grantOf(g)])[0]!.then(() => true, (x: Error) => (refused(x) ? false : (io.log(`intake ${g.task.id}: answer not recorded yet, renew failed: ${x.message}`), fault(io, "intake_result", g.task.repo, g.task.id, x), undefined)));
     if (back === false) return io.log(`intake ${g.task.id}: answer lost, the hub took the task back: ${e.message}`), finish(g);
     if (back) return (p.key = crypto.randomUUID()), deliver(g, false);
   };
@@ -133,7 +147,7 @@ export function intakeRunner(
       if (answer instanceof Error) return io.log(`intake ${g.task.id}: failed: ${answer.message}`), finish(g), void (await giveBack(g, `intake run failed: ${answer.message}`));
       unsent.set(g, { answer, key: `intake:${g.task.id}:${g.attempt_id}` });
       await serial(() => deliver(g));
-    })().catch((e: Error) => io.log(`intake ${g.task.id}: ${e.message}`));
+    })().catch((e: Error) => (io.log(`intake ${g.task.id}: ${e.message}`), fault(io, "intake_result", g.task.repo, g.task.id, e)));
   };
   return { deliver, intake, intakeLease, intakeLeft, intakeReport, intakes, sweepIntake, unsent };
 }

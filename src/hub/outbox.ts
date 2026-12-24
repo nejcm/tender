@@ -9,6 +9,7 @@ import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
 import { plugins } from "../trackers/plugins";
 import { markerLookup, ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
+import { fault } from "../warnings";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, type Standing, standing } from "./tasks";
 
@@ -226,9 +227,11 @@ const keep = (db: Database, r: Row, result: string) => {
   // A ref settles this try too: a later failure in it (a `setPhase`) is retried, not ended unconfirmed.
   if (result) r.result = result;
 };
+/** Whether `system`'s adapter is an operator's plugin, whose own bugs are not tender's. */
+export const viaPlugin = (system: string | undefined) => plugins().some((p) => p.system === system);
 async function created(db: Database, r: Row, name: string, create: (go: () => void) => Promise<string>) {
   // A plugin may never call `go`, so its create counts as maybe sent from the call on.
-  if (plugins().some((p) => p.system === r.adapter_id)) keep(db, r, "");
+  if (viaPlugin(r.adapter_id)) keep(db, r, "");
   const ref: unknown = await create(() => keep(db, r, ""));
   if (typeof ref !== "string" || !ref) {
     keep(db, r, "");
@@ -436,6 +439,10 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     if (!r) return tried;
     let outcome: string | null = null;
     let why = "";
+    const report = (e: unknown) => {
+      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
+      if (repo && !viaPlugin(r.adapter_id)) fault({ event: io?.event, log }, "tracker_write", repo, `T-${r.task_id}`, e);
+    };
     try {
       await send(db, now, r, route, io, attribution);
     } catch (e) {
@@ -443,11 +450,13 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 - (r.maybe_try ?? 1) >= ALERT_AFTER - 1 && r.result === "")) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) unconfirmed: ${(e as Error).message}`);
         failed(db, now(), r, (e as Error).message, "unconfirmed");
+        report(e);
         continue;
       }
       if (!(e instanceof Superseded)) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) failed, try ${r.attempts + 1}: ${(e as Error).message}`);
         failed(db, now(), r, (e as Error).message);
+        if (r.attempts + 1 === ALERT_AFTER) report(e);
         continue;
       }
       outcome = e.outcome;

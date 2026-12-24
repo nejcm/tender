@@ -23,6 +23,7 @@ import { isOpen, nextChange } from "./start-window";
 import { INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
+import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
 import { agentBranch, TENDER_DIR, clean, Kept, GIT, hasLabel, localGit, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
 
@@ -160,6 +161,8 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       // The launch script reads the files after start returns, once its services are up.
       if (started) launchValues.set(wt, secretValues(cfg, wt));
     } catch (e) {
+      // Before the release, so it binds to this attempt.
+      fault(io, e instanceof KeptClone ? "clone_cleanup" : "session_start", key, t.id, e);
       if (e instanceof BrokenAuth) {
         await worker.waitFor(g.task.id, e.agent);
         held = e.until === undefined ? { broken: e.agent } : { paused: e.agent };
@@ -355,7 +358,7 @@ async function restartAnswered(cfg: Config, t: Ticket & { repo: string }, io: Io
 
 async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, tenderDir: string, parks: ParkPoll, worker: Worker) {
   await step(io, "list in-progress", async () => {
-    for (const t of await tr.listInProgress())
+    for (const t of await reporting(io, "source_pass", Object.keys(cfg.repos)[0]!, "-", () => tr.listInProgress()))
       await step(io, `check ${t.id}`, async () => {
         const key = SAFE_ID.test(t.id) && workRepo(cfg, s, t);
         if (!key) return;
@@ -425,7 +428,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           return step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
         }
         if (pending || handedOff(dir, t.id)) return;
-        if (existsSync(waitingFile(dir, t.id))) return step(io, `restart ${t.id}`, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker));
+        if (existsSync(waitingFile(dir, t.id))) return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker)));
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked) return;
         if (existsSync(ended) || (await tr.closed(t.id, key))) return;
@@ -550,23 +553,28 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           remove(x.io, join(dir, `${id}.kept`));
           return x.io.log(`stopped ${r.key}/${id}: ticket canceled; clone and files kept`);
         }
-        await dispose(x.io, r, dir, id, tenderDir, secretNames(cfg)).catch((e) => {
-          if (e instanceof KeptClone) put(x.io, join(dir, `${id}.kept`), e.reason);
-          throw e;
+        await reporting(x.io, "clone_cleanup", r.key, id, async () => {
+          await dispose(x.io, r, dir, id, tenderDir, secretNames(cfg)).catch((e) => {
+            if (e instanceof KeptClone) put(x.io, join(dir, `${id}.kept`), e.reason);
+            throw e;
+          });
+          // After the clone, so a delete that fails keeps the transcripts too.
+          for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) await removeTree(x.io, p);
+          // Before its files go: it revokes the App token in one of them.
+          worker.drop(r.key, id);
+          for (const f of readdirSync(dir)) {
+            if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
+          }
         });
-        // After the clone, so a delete that fails keeps the transcripts too.
-        for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) await removeTree(x.io, p);
-        // Before its files go: it revokes the App token in one of them.
-        worker.drop(r.key, id);
-        for (const f of readdirSync(dir)) {
-          if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
-        }
         launchValues.delete(join(dir, id));
       });
     }
   }
 
-  await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, tenderDir, parks, worker).catch((e) => x.io.log(`source failed: ${(e as Error).message}`));
+  await reconcileSource(cfg, x.s, x.tr, x.io, wins, state, tenderDir, parks, worker).catch((e) => {
+    x.io.log(`source failed: ${(e as Error).message}`);
+    fault(x.io, "source_pass", Object.keys(cfg.repos)[0]!, "-", e);
+  });
   await parks.reread();
   const reviewing = await countInReview(cfg, io, x, worker);
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
@@ -607,7 +615,7 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
       ? await Promise.resolve()
           .then(() => (busy() < cfg.maxConcurrent ? worker.intake(g, (root, signal, cap) => runTask(cfg, run(signal, cap), tenderDir, g.task, g.state, undefined, root)) : "this host is at its cap"))
           .catch((e: Error) => `start failed: ${e.message}`)
-      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => `start failed: ${e.message}`);
+      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), `start failed: ${e.message}`));
     if (intake ? !why : wins.size > open) {
       started++;
       continue;

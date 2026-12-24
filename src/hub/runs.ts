@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { releaseOnce } from "../db";
 import { INTAKE_KIND } from "../protocol";
 import type { EventKind, Io } from "../types";
+import { fault } from "../warnings";
 
 export type RunEvent = { kind: EventKind; repo: string; ticket: string; data?: object; once?: string; taskId?: number };
 
@@ -54,15 +55,17 @@ function insert(db: Database, at: number, host: string, actor: number | null, e:
 }
 
 /** The hub process's own `Io.event`, into its store. */
-export const hubEvents =
-  (db: Database, host: string, log: (m: string) => void): NonNullable<Io["event"]> =>
-  (kind, repo, ticket, data, once) => {
+export const hubEvents = (db: Database, host: string, log: (m: string) => void) => {
+  const event: NonNullable<Io["event"]> = (kind, repo, ticket, data, once) => {
     try {
       record(db, Date.now(), host, null, { kind, repo, ticket, data, once });
     } catch (e) {
       log(`event ${kind} ${repo}/${ticket} not recorded: ${(e as Error).message}`);
+      if (kind !== "warning") fault({ event, log }, "event_record", repo, ticket, e);
     }
   };
+  return event;
+};
 
 /** One line per attempt finished at or after `since` in `repos`, intake runs aside: ended, and for one that reached review, its task `done` or `canceled` since, or the feedback that opened the next round. */
 export function runs(db: Database, since: number, repos: string[]) {
