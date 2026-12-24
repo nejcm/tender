@@ -827,6 +827,17 @@ test("a declared dependency still holds the newer PR after the older one is clos
   expect([await unjudged.calls(7), unjudged.needs(), unjudged.merges()]).toEqual([[], [[1, 2]], []]);
 });
 
+test("a declared dependency stays when its task also has a link the gate made", async () => {
+  const over: Record<number, object> = { 8: { isDraft: true } };
+  const h = pair({ 7: ["src/b.ts"], 8: ["src/a.ts"], 9: ["src/a.ts"] }, over);
+  h.third();
+  h.db.run("INSERT INTO task_needs VALUES (3, 2)");
+  over[7] = { state: "CLOSED" };
+  await h.round();
+  await h.round();
+  expect([h.needs().sort(), h.merges()]).toEqual([[[3, 1], [3, 2]], []]);
+});
+
 test("a link the gate made holds while the older PR is anything but read as closed", async () => {
   const held: [object, ((h: ReturnType<typeof pair>) => unknown)?][] = [
     [{ isDraft: true }],
