@@ -10,7 +10,7 @@ import { plan } from "../src/hub/planner";
 import { claim, claimNext, findTask, follow, propose } from "../src/hub/tasks";
 import { PLANNER } from "../src/protocol";
 import type { Ticket } from "../src/types";
-import { config, FAKE_TOKEN, fakeIo, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, fast, fakeTracker, root, ticket, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -158,6 +158,24 @@ test("a plan's size limit counts the children's ids it is stored with", async ()
   expect(() => plan(h.db, T0, claimed_by, { taskId: 1, attemptId: c.body.attempt_id, fence: c.body.fence, plan: { summary: "x".repeat(pad), children } })).toThrow("with its task ids");
   expect(h.db.query("SELECT count(*) AS n FROM tasks").get()).toEqual({ n: 1 });
   expect(h.state(1)).toBe("claimed");
+});
+
+test("a full plan is compared quickly with many open tasks, one too large is refused as quickly, and a child's repeated needs count once", async () => {
+  const h = setup();
+  const globs = (n: number, dir: string) => Array.from({ length: n }, (_, i) => `${dir}/${i}`);
+  for (let t = 0; t < 100; t++) propose(h.db, T0, 1, { repo: "acme/web", title: `u${t}`, paths: globs(100, `t${t}`) });
+  h.db.run("UPDATE tasks SET title = 'Fix it' WHERE id > 1");
+  const c = await h.call("/v1/tasks/T-1/claim", {});
+  const report = (n: number) => {
+    const children = Array.from({ length: 50 }, (_, k) => ({ title: "Fix it", paths: globs(n, k === 49 ? "t99" : `${k}`), ...(k === 49 && { needs: Array(200_000).fill(0) }) }));
+    return fast(() => h.call("/v1/tasks/T-1/report", { attempt_id: c.body.attempt_id, fence: c.body.fence, outcome: "in_review", plan: { children } }));
+  };
+  expect(await report(100)).toMatchObject({ status: 400, body: { error: "bad_plan" } });
+  expect((await report(30)).status).toBe(200);
+  const last = findTask(h.db, "T-151")!;
+  expect([h.state(150), last.state]).toEqual(["open", "blocked"]);
+  expect(h.db.query("SELECT json_extract(data, '$.duplicate_of') AS of FROM events WHERE kind = 'task.blocked'").all()).toEqual([{ of: "[101]" }]);
+  expect(h.db.query("SELECT needs_task_id AS n FROM task_needs WHERE task_id = 151").all()).toEqual([{ n: 102 }]);
 });
 
 test("a plan over its size limit as sent is refused, however much redaction would shorten it", async () => {

@@ -10,7 +10,7 @@ import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, ty
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
 import { COMMENTS_PAGE, INTAKE_KIND, MAX_AREA_PATHS, MAX_REQUEST, START_LEASE } from "../src/protocol";
-import { FAKE_TOKEN, fakeTracker, ticket } from "./helpers";
+import { FAKE_TOKEN, fakeTracker, fast, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
@@ -274,6 +274,27 @@ test("propose declares named areas and globs, answers a possible duplicate with 
   db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] }), authenticate(db, T0, web).tokenId]);
   expect((await call({ repo: "acme/api", title: "x", areas: ["auth"] }, "k4", web)).error).toBe("scope_denied");
   expect(asked).toEqual(["acme/web"]);
+});
+
+test("a proposal's repeated needs and area names count once, and it has at most 100 needs and 100 refs", async () => {
+  const db = memoryDb();
+  const owner = ownerToken(db, T0, "nejc");
+  const globs = Array.from({ length: 100 }, (_, i) => `src/${i}/**`);
+  const api = hub(db, () => T0, [], () => {}, async () => ({ wide: Array(5).fill(globs).flat() }));
+  for (let i = 1; i <= 101; i++) propose(db, T0, 1, { repo: "acme/web", title: `t${i}` });
+  let n = 0;
+  const call = async (body: object) => {
+    const res = await fast(() => api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": `k${++n}` }, body: JSON.stringify({ repo: "acme/web", title: "x", ...body }) })));
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  const ids = Array.from({ length: 101 }, (_, i) => `T-${i + 1}`);
+  const refs = ids.map((external_id, i) => ({ system: "sentry", external_id: `E-${i}` }));
+  expect((await call({ needs: [...Array(100_000).fill("T-1"), "T-01", "T-2"] })).body.task.id).toBe("T-102");
+  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.created' AND subject_id = 102").get()!.data).needs).toEqual([1, 2]);
+  expect(await call({ needs: ids })).toEqual({ status: 400, body: { error: "bad_request", message: "a proposal has at most 100 needs" } });
+  expect(await call({ refs })).toEqual({ status: 400, body: { error: "bad_request", message: "a proposal has at most 100 refs" } });
+  expect((await call({ needs: ids.slice(1), refs: refs.slice(1) })).status).toBe(200);
+  expect(JSON.parse((await call({ areas: Array(100_000).fill("wide") })).body.task.paths)).toEqual(globs);
 });
 
 test("any authenticated request is its identity's heartbeat, so an orphaned task waits while its holder still calls", async () => {

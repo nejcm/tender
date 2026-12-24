@@ -11,7 +11,7 @@ import { runs } from "../src/hub/runs";
 import { enroll, newPool } from "../src/hub/pools";
 import { AUTHOR, authorOf, cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, ROUTED, ROUTED_HERE, routedHere, routedTo, routeOf, startup, sweep, unpark, whoIs } from "../src/hub/tasks";
 import { type FailureCause, INTAKE_KIND, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
-import { root, useTempRoot, refusal } from "./helpers";
+import { fast, root, useTempRoot, refusal } from "./helpers";
 import { userKey } from "../src/trackers";
 
 useTempRoot();
@@ -278,6 +278,17 @@ test(`titles match at DUPLICATE_TITLE (${DUPLICATE_TITLE}) of their words and no
   expect(propose(db, T0, agent, { repo: "acme/web", title: "cache feed pages", paths: ["src/feed/x.ts"] }).duplicateOf).toEqual([claimed]);
   cancel(db, T0, owner, id);
   expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery", paths: ["src/hub/**"] }).duplicateOf).toEqual([near.task.id]);
+});
+
+test("a proposal is compared quickly with many tasks of its title and long globs, and with titles of any length", async () => {
+  const { db, agent } = hub();
+  const deep = (t: number) => Array.from({ length: 100 }, (_, i) => `t${t}/${i}/${"a/".repeat(120)}b`);
+  for (let t = 1; t <= 60; t++) propose(db, T0, agent, { repo: "acme/web", title: `u${t}`, paths: deep(t) });
+  db.run("UPDATE tasks SET title = 'Fix login now'");
+  const same = await fast(() => propose(db, T0, agent, { repo: "acme/web", title: "Fix login now", paths: [...deep(0).slice(1), "t60/99/a/**"] }));
+  expect(same.duplicateOf).toEqual([60]);
+  const long = await fast(() => propose(db, T0, agent, { repo: "acme/web", title: `Fix login ${"now ".repeat(1_000_000)}once more`, paths: ["t7/3/**"] }));
+  expect(long.duplicateOf).toEqual([7]);
 });
 
 test("at its repo's cap of agent PRs in review, claim-next answers 204 for that repo and a claim there is refused until one closes", async () => {

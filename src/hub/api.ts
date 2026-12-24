@@ -11,7 +11,7 @@ import { parseTriage } from "../triage";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, strip } from "../util";
-import { type Area, observe, taken } from "./areas";
+import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
@@ -31,7 +31,7 @@ import { inbox, status, tokenEnd } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES } from "../protocol";
+import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -43,9 +43,13 @@ export const MAX_WAIT = 30;
 export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
 const MAX_OBSERVED_SESSIONS = 100;
+/** The most paths, and characters of them, a report keeps: comparing them with other sessions and the declared globs costs time in proportion. */
+const MAX_OBSERVED_PATHS = 3000;
+const MAX_OBSERVED_CHARS = 80_000;
 /** Holds a renew or startup call takes, when twice the open claims is less: a runner's claims plus its grants not started yet. */
 export const MAX_HOLDS = 100;
 const MAX_TASK_NAME = 256;
+const MAX_PROPOSAL_LINKS = 100;
 
 const MINUTE = 60_000;
 const KEEP_KEYS = 24 * 60 * MINUTE;
@@ -134,6 +138,10 @@ const NOTHING = Symbol("204");
 const list = (b: Body, k: string) => {
   if (b[k] !== undefined && !Array.isArray(b[k])) throw bad(`${k} must be an array`);
   return (b[k] ?? []) as unknown[];
+};
+const few = <T>(all: T[], what: "refs" | "needs") => {
+  if (all.length > MAX_PROPOSAL_LINKS) throw bad(`a proposal has at most ${MAX_PROPOSAL_LINKS} ${what}`);
+  return all;
 };
 const taskId = (v: unknown) => {
   const n = Number(typeof v === "string" ? /^T-(\d+)$/.exec(v)?.[1] : undefined);
@@ -245,7 +253,7 @@ const runSchema = (q: URLSearchParams) => {
   return v === null ? {} : { schema: 1 };
 };
 const area = (c: Ctx): Area | undefined => {
-  const names = list(c.body, "areas");
+  const names = [...new Set(list(c.body, "areas"))];
   const paths = list(c.body, "paths");
   const mode = optStr(c.body, "mode") ?? "exclusive";
   if (mode !== "exclusive" && mode !== "shared") throw bad("mode must be exclusive or shared");
@@ -278,7 +286,13 @@ const changedPaths = (v: unknown) => {
   if (s.session_ref !== undefined && s.session_ref !== null && !(typeof s.session_ref === "string" && SESSION_REF.test(s.session_ref))) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
   if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
   if (s.attempt !== undefined && s.attempt !== null && !(Number.isSafeInteger(s.attempt) && (s.attempt as number) > 0)) throw bad("attempt must be an attempt id");
-  return { repo: str(s, "repo"), paths: paths as string[], ref: (s.session_ref ?? undefined) as string | undefined, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt ?? undefined) as number | undefined, truncated: s.truncated === true };
+  return { repo: str(s, "repo"), paths: [...new Set(paths as string[])], ref: (s.session_ref ?? undefined) as string | undefined, task: (s.task ?? undefined) as string | undefined, attemptId: (s.attempt ?? undefined) as number | undefined, truncated: s.truncated === true ? CUT.node : 0 };
+};
+// A report over the limit is cut, not refused, since a node sends no other; sessions within an equal share stay exact.
+const cut = (seen: Observed[]) => {
+  const over = (all: Observed[], parts: number) => all.reduce((n, s) => n + s.paths.length, 0) > MAX_OBSERVED_PATHS / parts || all.reduce((n, s) => n + s.paths.join("").length, 0) > MAX_OBSERVED_CHARS / parts;
+  if (!over(seen, 1)) return seen;
+  return seen.map((s) => (over([s], seen.length) ? { ...s, paths: topLevel(s.paths, MAX_OBSERVED_PATHS / seen.length, MAX_OBSERVED_CHARS / seen.length), truncated: (s.truncated ?? 0) | CUT.hub } : s));
 };
 const oneOf = <T extends string>(b: Body, k: string, allowed: readonly T[]) => {
   const v = str(b, k);
@@ -333,7 +347,7 @@ const child = (v: unknown, n: number): Child => {
   if (paths.length > MAX_AREA_PATHS || !paths.every(validGlob)) throw bad(`a child's paths must be at most ${MAX_AREA_PATHS} globs (${GLOB_RULES})`);
   refuseTokens(paths, (i) => `children[${n}].paths[${i}]`);
   if (!needs.every(Number.isSafeInteger)) throw bad("a child's needs must be indexes of earlier children");
-  return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: needs as number[] };
+  return { title: str(c, "title"), body: optStr(c, "body"), paths: paths as string[], needs: [...new Set(needs as number[])] };
 };
 const planned = (b: Body): Plan => {
   if (b.outcome !== "in_review" || b.pr !== undefined || b.merge !== undefined) throw bad("a plan is reported with outcome in_review and no pr or merge");
@@ -609,7 +623,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...list(c.body, "refs").map(ref)], needs: list(c.body, "needs").map(taskId), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)], needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
@@ -987,14 +1001,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const seen = list(c.body, "sessions");
         if (seen.length > MAX_OBSERVED_SESSIONS) throw bad(`at most ${MAX_OBSERVED_SESSIONS} sessions`);
         const partial = c.body.partial === true;
-        const known = seen.map(changedPaths).flatMap(({ repo, task, ...s }) => {
+        const known = cut(seen.map(changedPaths).flatMap(({ repo, task, ...s }) => {
           if (partial && !grants(c.caller.scopes.repos, repo)) return [];
           inScope(c.caller, repo);
           const id = db.query<{ id: number }, [string]>("SELECT id FROM repos WHERE slug = ?").get(repo)?.id;
           // A task outside the entry's repo is dropped, as presence drops one outside the token's.
           const t = task === undefined ? undefined : findTask(db, task);
           return id === undefined || !s.paths.length ? [] : [{ ...s, repoId: id, taskId: t?.repo_id === id ? t.id : undefined }];
-        });
+        }));
         observe(db, c.at, c.caller.identityId, known);
         notice(db, c.at, known.map((k) => k.repoId));
       },

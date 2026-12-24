@@ -6,7 +6,7 @@ import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { MAX_AREA_PATHS } from "../src/protocol";
-import { type Area, OBSERVED_MS, observe, overlaps, trespass } from "../src/hub/areas";
+import { type Area, fixed, OBSERVED_MS, observe, overlapping, trespass } from "../src/hub/areas";
 import { prePush } from "../src/session/launcher";
 import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
@@ -24,6 +24,7 @@ useTempRoot();
 const T0 = Date.UTC(2026, 10, 1);
 const PR = "https://github.com/acme/web/pull/7";
 const ex = (...paths: string[]): Area => ({ paths, mode: "exclusive" });
+const overlaps = (a: string, b: string) => overlapping([a])(fixed(b));
 const state = (db: Database, id: number) => findTask(db, `T-${id}`)!.state;
 const setup = () => {
   const db = memoryDb();
@@ -51,6 +52,26 @@ test("overlap is decided on globs as globRe reads them, and never misses a path 
   const globs = ["src/**", "src/api", "src/api/*.ts", "src/*/x.ts", "**/x.ts", "*.md", "api", "/web/**", "src/a?.ts", "docs/", "src/**/b/*.md"];
   const paths = ["src/api/x.ts", "src/web/x.ts", "web/a/b.md", "a.md", "src/ab.ts", "docs/x", "x/api/y", "src/b/c.md", "src/q/b/r.md"];
   for (const a of globs) for (const b of globs) for (const p of paths) if (globRe(a).test(p) && globRe(b).test(p)) expect([a, b, p, overlaps(a, b)]).toEqual([a, b, p, true]);
+  const list = ["src-a/b", "src/api/**", "src/api/v1/x.ts", "src.b/c", "src/web/a", "web/**"];
+  for (const g of ["src-a/b/c", "src/api/v1/**", "src/api/v2/y", "src/x/y", "src/**/z", "src.b/d", "src/web/ab", "zoo/a", "/a/b", "*.md"]) expect([g, overlapping(list)(fixed(g))]).toEqual([g, list.some((l) => overlaps(l, g))]);
+  expect(overlapping([])(fixed("*.md"))).toBe(false);
+});
+
+test("a claim of a full area is checked quickly against many long observed paths and held areas", async () => {
+  const h = setup();
+  const node = createIdentity(h.db, T0, "agent", "laptop", h.owner);
+  const deep = (s: string) => Array.from({ length: 100 }, (_, i) => `${s}/${i}/${"a/".repeat(490)}b`);
+  observe(h.db, T0, node, Array.from({ length: 40 }, (_, s) => ({ repoId: 1, paths: deep(`x${s}`) })));
+  const [held, a, b] = ["held", "api", "web"].map(h.task) as [number, number, number];
+  for (let i = 0; i < 40; i++) claim(h.db, T0, h.agent, h.task(`t${i}`), false, { paths: deep(`y${i}`), mode: "shared" });
+  h.db.run("UPDATE areas SET mode = 'exclusive'");
+  claim(h.db, T0, h.agent, held, false, ex("z/held/**"));
+  const area = (last: string) => ex(...Array.from({ length: 99 }, (_, i) => `z/${i}/a`), last);
+  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, a, false, area("x39/99/a/**"))))).toBe("409 scope_conflict");
+  expect(state(h.db, a)).toBe("open");
+  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, b, false, area("z/held/b.ts"))))).toBe("409 scope_conflict");
+  expect(state(h.db, b)).toBe("blocked");
+  expect(await fast(() => claim(h.db, T0, h.agent, a, false, area("z/free")).task.state)).toBe("claimed");
 });
 
 test("only two overlapping exclusive areas conflict: the second claim is refused and its task waits blocked", () => {
