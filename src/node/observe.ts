@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
-import { MAX_AREA_PATHS } from "../protocol";
+import { MAX_AREA_PATHS, topLevel } from "../protocol";
 import { nonoRun, secretNames, withoutSessionSecrets } from "../session/launcher";
 import type { Config, Io } from "../types";
 import { GIT, localGit, read, TENDER_DIR } from "../util";
@@ -14,10 +14,7 @@ type Seen = { repo: string; paths: string[]; session_ref?: string; task?: string
 
 const entries = (out: string) => out.split("\0").filter(Boolean);
 // Over the cap a session reports its top-level directories, then the whole repo.
-const fit = (paths: string[]) => {
-  const top = [...new Set(paths.map((p) => p.replace(/\/.*/s, "/")))];
-  return paths.length <= MAX_AREA_PATHS ? paths : top.length <= MAX_AREA_PATHS ? top : ["**"];
-};
+const fit = (paths: string[]) => (paths.length <= MAX_AREA_PATHS ? paths : topLevel(paths));
 
 async function listed(io: Io, git: string[], ahead: boolean, env?: Record<string, string>) {
   const paths = entries(await read(io, [...git, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], undefined, undefined, { env })).map((e) => e.slice(3));

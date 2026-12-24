@@ -3,7 +3,7 @@ import { append, tx } from "../db";
 import { freeAreas } from "./areas";
 import { HubError } from "./auth";
 import { attach } from "./messages";
-import { endAttempt, held, type Hold, inSet, propose, REVIEWING } from "./tasks";
+import { endAttempt, held, type Hold, inSet, openAreas, propose, REVIEWING } from "./tasks";
 import { MAX_ARTIFACT, PLANNER } from "../protocol";
 
 export const MAX_CHILDREN = 50;
@@ -22,12 +22,18 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
   return tx(db, () => {
     const t = held(db, at, actor, h);
     if (t.kind !== PLANNER) throw new HubError("not_planner", 409, `T-${t.id} is a ${t.kind} task, not a planner`);
+    const sized = (tasks: string[]) => {
+      if (JSON.stringify({ ...(h.raw ?? h.plan), tasks }).length > MAX_ARTIFACT) throw new HubError("bad_plan", 400, `a plan with its task ids is at most ${MAX_ARTIFACT} characters of JSON`);
+    };
+    // Also before the children, whose ids are only known after, so a plan too large costs no queries.
+    sized([]);
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(t.repo_id)!.slug;
+    const open = openAreas(db, t.repo_id, t.id);
     const ids: number[] = [];
-    for (const c of children) ids.push(propose(db, at, actor, { repo, title: c.title, body: c.body, paths: c.paths, needs: (c.needs ?? []).map((n) => ids[n]!), parentId: t.id, reservedFor: t.reserved_for ?? undefined }).task.id);
+    for (const c of children) ids.push(propose(db, at, actor, { repo, title: c.title, body: c.body, paths: c.paths, needs: (c.needs ?? []).map((n) => ids[n]!), parentId: t.id, reservedFor: t.reserved_for ?? undefined }, open).task.id);
     const tasks = ids.map((id) => `T-${id}`);
     const body = { ...h.plan, tasks };
-    if (JSON.stringify({ ...(h.raw ?? h.plan), tasks }).length > MAX_ARTIFACT) throw new HubError("bad_plan", 400, `a plan with its task ids is at most ${MAX_ARTIFACT} characters of JSON`);
+    sized(tasks);
     const { artifact_id } = attach(db, at, actor, { ...h, kind: "plan", body });
     db.run("UPDATE tasks SET state = 'in_review', handoff_state = 'plan_ready', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
     endAttempt(db, at, h.attemptId, "completed");

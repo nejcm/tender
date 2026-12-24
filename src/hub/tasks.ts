@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
-import { type Area, conflicts, freeAreas, holdArea, observedBy, overlaps } from "./areas";
+import { type Area, conflicts, fixed, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { HubError } from "./auth";
 import { type AuthState, CLOSED, COMMENTS_PAGE, type FailureCause, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
 
@@ -111,22 +111,32 @@ export const awaiting = (db: Database, t: Task) => t.state === "blocked" && db.q
 /** The share of their words (Jaccard) at or above which two titles in overlapping areas make a new task a possible duplicate. */
 export const DUPLICATE_TITLE = 0.6;
 
-const words = (title: string) => new Set(title.toLowerCase().match(/[\p{L}\p{N}]+/gu));
-function similar(a: string, b: string) {
-  const [x, y] = [words(a), words(b)];
+// A title has no length limit, so only its start is compared.
+const TITLE_CHARS = 1000;
+const words = (title: string) => new Set(title.slice(0, TITLE_CHARS).toLowerCase().match(/[\p{L}\p{N}]+/gu));
+function similar(x: Set<string>, y: Set<string>) {
   const common = [...x].filter((w) => y.has(w)).length;
   return common / (x.size + y.size - common || 1);
 }
 
-// Open tasks in the repo with a similar title whose proposed paths or held declared area overlap `paths`; a planner's own children are not each other's or its.
-function lookalikes(db: Database, repoId: number, title: string, paths: string[], parentId = -1) {
-  const rows = db
+/** Each open task's proposed paths and held declared area in the repo, read once for all the children of a plan; a planner's own children are not each other's or its. */
+export const openAreas = (db: Database, repoId: number, parentId = -1) =>
+  db
     .query<{ id: number; title: string; paths: string }, [number, number]>(
       `SELECT id, title, paths FROM tasks WHERE repo_id = ?1 AND paths IS NOT NULL AND state NOT IN ${inSet(CLOSED)} AND ?2 NOT IN (id, ifnull(parent_id, 0)) UNION ALL SELECT t.id, t.title, a.paths FROM tasks t JOIN areas a ON a.task_id = t.id WHERE t.repo_id = ?1 AND a.source = 'declared' AND a.released_at IS NULL AND t.state NOT IN ${inSet(CLOSED)} AND ?2 NOT IN (t.id, ifnull(t.parent_id, 0))`,
     )
-    .all(repoId, parentId);
-  const hits = rows.filter((r) => similar(r.title, title) >= DUPLICATE_TITLE && (JSON.parse(r.paths) as string[]).some((g) => paths.some((p) => overlaps(g, p))));
-  return [...new Set(hits.map((r) => r.id))].sort((a, b) => a - b);
+    .all(repoId, parentId)
+    .map((r) => {
+      let starts: string[] | undefined;
+      return { id: r.id, words: words(r.title), starts: () => (starts ??= (JSON.parse(r.paths) as string[]).map(fixed)) };
+    });
+
+// The tasks of `open` with a similar title and an area overlapping `paths`.
+function lookalikes(open: ReturnType<typeof openAreas>, title: string, paths: string[]) {
+  const [own, meets] = [words(title), overlapping(paths)];
+  const hits = new Set<number>();
+  for (const o of open) if (!hits.has(o.id) && similar(o.words, own) >= DUPLICATE_TITLE && o.starts().some(meets)) hits.add(o.id);
+  return [...hits].sort((a, b) => a - b);
 }
 
 function must(db: Database, id: number) {
@@ -298,8 +308,8 @@ export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
 /** SQL for the newest task id this store, or a readable store `hub restore` replaced, handed out; `propose` numbers past it. */
 export const TASK_HEAD = "max(ifnull((SELECT max(id) FROM tasks), 0), ifnull((SELECT max(json_extract(data, '$.tasks')) FROM events WHERE kind = 'hub.restored'), 0))";
 
-/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each. */
-export function propose(db: Database, at: number, actor: number, p: Proposal) {
+/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each; `open` spares the read of `openAreas`. */
+export function propose(db: Database, at: number, actor: number, p: Proposal, open?: ReturnType<typeof openAreas>) {
   checkProposal(p);
   p.refs?.forEach(checkRef);
   return tx(db, () => {
@@ -313,7 +323,7 @@ export function propose(db: Database, at: number, actor: number, p: Proposal) {
     const dupe = p.dedupeKey && repoId !== undefined ? db.query<Task, [number, string]>("SELECT * FROM tasks WHERE repo_id = ? AND dedupe_key = ?").get(repoId, p.dedupeKey) : null;
     if (dupe) return { task: dupe, result: "existing" as const };
     for (const n of p.needs ?? []) must(db, n);
-    const like = p.paths?.length && repoId !== undefined ? lookalikes(db, repoId, p.title, p.paths, p.parentId) : [];
+    const like = p.paths?.length && repoId !== undefined ? lookalikes(open ?? openAreas(db, repoId, p.parentId), p.title, p.paths) : [];
     const repo = repoId ?? Number(db.run("INSERT INTO repos (slug) VALUES (?)", [p.repo]).lastInsertRowid);
     const id = Number(
       db.run(`INSERT INTO tasks (id, repo_id, title, body, kind, state, parent_id, dedupe_key, reserved_for, created_by, created_at, updated_at, paths, labels, priority) VALUES (${TASK_HEAD} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [repo, p.title, p.body ?? "", p.kind ?? "task", p.untilReady || like.length ? "blocked" : "open", p.parentId ?? null, p.dedupeKey ?? null, p.reservedFor ?? null, actor, at, at, p.paths?.length ? JSON.stringify(p.paths) : null, JSON.stringify(p.labels ?? []), p.priority ?? null]).lastInsertRowid,

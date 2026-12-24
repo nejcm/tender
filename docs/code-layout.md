@@ -11,7 +11,7 @@ The hub side is `src/hub/`, `src/trackers/` and the hub halves of intake, the ju
 
 The poll, intake and the helpers every folder shares.
 
-- `src/protocol.ts`: what the hub and its clients both read: task states (`State`, `CLOSED`), the planner kind, the `T-<n>` id shape, the claim timing (`START_LEASE`, `LAUNCH_MARGIN`), page and area limits, the version part both must share (`minorOf`), the backup's `ID_GAP`, `FeedEvent` and `HubStatus` (`GET /v1/status`).
+- `src/protocol.ts`: what the hub and its clients both read: task states (`State`, `CLOSED`), the planner kind, the `T-<n>` id shape, the claim timing (`START_LEASE`, `LAUNCH_MARGIN`), page and area limits, the cut of changed paths to top-level directories (`topLevel`), the version part both must share (`minorOf`), the backup's `ID_GAP`, `FeedEvent` and `HubStatus` (`GET /v1/status`).
 
 - `src/types.ts`: shared types (`Config`, `Repo`, `Source`, `Ticket`, `Tracker`, `Io`) and the closed `EVENT_KINDS`; `Tracker` is a required core plus optional capability groups (`PHASES`, `INTAKE`, `ownComments`, `createTicket`, `blockers`, `toReadyToMerge`, `linkPr`, the hub feed), which callers check before use: mostly with `can` in `src/util.ts` (logs the skip once per source and feature), elsewhere with `has` or a direct member test.
 - `src/intake-protocol.ts`: what intake's hub and runner halves share, with no tracker import: the script's bounds (`LIMITS`, `MAX_RECHECKS`, `MAX_STATE`, `MAX_RESULT`), the script protocol and the `result` contract (`parseCollect`, `parseRecheck`, `parseResult`), the judge's `verdict` contract (`parseJudgeResult`, `MAX_VERDICT`) and the verdict, proposal and triage schemas (`SPECS`), and `every` slots. It is a protocol module under `tests/boundary.test.ts`.
