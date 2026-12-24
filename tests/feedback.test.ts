@@ -7,7 +7,7 @@ import { apply } from "../src/hub/intake";
 import { drain, type Route } from "../src/hub/outbox";
 import { holdArea } from "../src/hub/areas";
 import { claimNext, follow, release, report, standing, unpark } from "../src/hub/tasks";
-import { config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
+import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
 
 useTempRoot();
 
@@ -156,20 +156,38 @@ test("feedback: a line comment drafted before the cursor goes in a round once it
   expect(d.task().feedback).toBe(`<feedback task="T-1" pr="${d.url}">\n<comment from="op" on="src/a.ts:3">\noff by one\n</comment>\n</feedback>\n`);
 });
 
-test("feedback: a comment last edited by someone other than its author is left out, its author's own edit is not", async () => {
+test("feedback: a comment last edited by someone other than its author is left out, its author's own edit is not, and a review requesting changes keeps only that", async () => {
   const d = gateRig();
   const op = { login: "op" };
   const at = ago(300_000);
   const edited = (id: string, editor: object | null) => ({ id, lastEditedAt: at, author: op, editor });
   d.gh.pr = prView({
     comments: [{ id: "IC_mine", author: op, body: "rename foo", createdAt: at, includesCreatedEdit: true }, { id: "IC_theirs", author: op, body: "altered comment", createdAt: at, includesCreatedEdit: true }],
-    reviews: [{ id: "PRR_theirs", author: op, state: "COMMENTED", body: "altered review", submittedAt: at, includesCreatedEdit: true }],
+    reviews: [{ id: "PRR_theirs", author: op, state: "COMMENTED", body: "altered review", submittedAt: at, includesCreatedEdit: true }, { id: "PRR_changes", author: op, state: "CHANGES_REQUESTED", body: "altered request", submittedAt: at, includesCreatedEdit: true }],
   });
   const line = (id: number, node_id: string, body: string) => ({ id, node_id, user: op, body, created_at: ago(400_000), updated_at: at, path: "src/a.ts", line: id });
-  d.gh.lines = [line(1, "PRRC_sent", "off by one"), line(2, "PRRC_theirs", "altered line"), line(3, "PRRC_ghost", "altered by a deleted user"), line(4, "PRRC_unread", "no node for it")];
-  d.gh.nodes = [edited("IC_mine", op), edited("IC_theirs", { login: "eve" }), edited("PRR_theirs", { login: "eve" }), { id: "PRRC_sent", lastEditedAt: null, author: op, editor: null }, edited("PRRC_theirs", { login: "eve" }), edited("PRRC_ghost", null), null];
+  d.gh.lines = [line(1, "PRRC_sent", "off by one"), line(2, "PRRC_theirs", "altered line"), line(3, "PRRC_ghost", "altered by a deleted user")];
+  d.gh.nodes = [edited("IC_mine", op), edited("IC_theirs", { login: "eve" }), edited("PRR_theirs", { login: "eve" }), edited("PRR_changes", { login: "eve" }), { id: "PRRC_sent", lastEditedAt: null, author: op, editor: null }, edited("PRRC_theirs", { login: "eve" }), edited("PRRC_ghost", null)];
   await d.round();
-  expect([...d.task().feedback!.matchAll(/<comment [^>]*>\n(.*)\n/g)].map((m) => m[1]).sort()).toEqual(["off by one", "rename foo"]);
+  expect([...d.task().feedback!.matchAll(/<comment [^>]*>\n(.*)\n/g)].map((m) => m[1]).sort()).toEqual(["(changes requested)", "off by one", "rename foo"]);
+  const why = "someone other than its author last edited it";
+  expect(d.logs.filter((l) => l.includes(why)).sort()).toEqual([
+    ...["2", "3"].map((id) => `${d.url}: comment ${id} left out: ${why}`),
+    `${d.url}: comment IC_theirs left out: ${why}`,
+    `${d.url}: comment PRR_changes given without its text: ${why}`,
+    `${d.url}: comment PRR_theirs left out: ${why}`,
+  ]);
+});
+
+test("feedback: a comment left out is logged once, however many rounds look it up", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ comments: [{ id: "IC_again", author: { login: "op" }, body: "altered comment", createdAt: ago(300_000), includesCreatedEdit: true }] });
+  d.gh.nodes = [{ id: "IC_again", lastEditedAt: ago(300_000), author: { login: "op" }, editor: { login: "eve" } }];
+  await d.round();
+  await d.round();
+  expect(d.cmds.filter((c) => c.includes("IC_again"))).toHaveLength(2);
+  expect(d.logs.filter((l) => l.includes("IC_again left out"))).toHaveLength(1);
+  expect(d.task()).toMatchObject({ state: "in_review", feedback: null });
 });
 
 test("feedback: only an edited comment is looked up, 100 a call, and a failed lookup opens no round", async () => {
@@ -180,10 +198,12 @@ test("feedback: only an edited comment is looked up, 100 a call, and a failed lo
   await d.round();
   expect(d.cmds.filter((c) => c.includes("graphql"))).toEqual([]);
   let fail = false;
-  const { io, cmds } = fakeIo(() => (fail ? { code: 1, err: "down" } : { out: "[]" }));
+  const { io, cmds } = fakeIo((a) => (fail ? { code: 1, err: "down" } : commentNodes(a, nodes)));
   const ids = Array.from({ length: 101 }, (_, i) => `IC_${i}`);
+  const nodes = ids.map((id) => ({ id, lastEditedAt: at, author: op, editor: { login: "eve" } }));
   expect(await editedByOther(io, ids)).toEqual(new Set(ids));
   expect(cmds).toHaveLength(2);
+  await expect(editedByOther(io, ["IC_gone"])).rejects.toThrow("Could not resolve to a node");
   fail = true;
   await expect(editedByOther(io, ids)).rejects.toThrow("down");
 });

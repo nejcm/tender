@@ -279,13 +279,16 @@ test("jira changes at the hub: a comment last edited by someone other than its a
   const issues: Issue[] = [{ key: "ENG-1" }];
   const notes: Record<string, Note[]> = {};
   const watch: Watch = { adapter: "jira", system: "jira", tracker: jira(source(), world(issues, notes).io, ["acme/web"]) as Watch["tracker"] };
-  const tick = () => poll(db, () => T0, watch, () => {});
+  const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
+  const logs: string[] = [];
   await tick();
   issues[0]!.updated = "2026-11-28T10:05:00.000+0000";
   const by = (id: string, body: string, editor: string) => ({ id, body, created: "2026-11-28T10:04:00.000+0000", author: { accountId: "acc-nejc", displayName: "Nejc" }, updateAuthor: { accountId: editor } });
   notes["ENG-1"] = [by("900", "altered", "acc-mallory"), by("901", "my own edit", "acc-nejc")];
   expect(await tick()).toBe(1);
   expect(db.query<{ body: string }, []>("SELECT json_extract(data, '$.body') AS body FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ body: "my own edit" }]);
+  await tick();
+  expect(logs).toEqual(["jira: comment 900 on ENG-1 left out: someone other than its author last edited it"]);
 });
 
 test("jira changes: an empty first poll starts the cursor at the poll, so the next poll reads comments", async () => {

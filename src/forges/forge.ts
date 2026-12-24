@@ -124,7 +124,7 @@ export interface Forge {
   /** `PRIVATE`, `INTERNAL` or `PUBLIC`. */
   visibility(io: Io, repo: string): Promise<string>;
   lineComments(io: Io, repo: string, n: string): Promise<any[]>;
-  /** Those of the PR comments and reviews `ids` that someone other than their author last edited; one the host does not answer for counts. */
+  /** Those of the PR comments and reviews `ids` that someone other than their author last edited; throws when the host does not know one. */
   editedByOther(io: Io, ids: string[]): Promise<Set<string>>;
   failedLog(io: Io, repo: string, run: string, lines: number): Promise<string>;
   /** Where a `failedLog` excerpt came from. */

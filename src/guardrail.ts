@@ -187,7 +187,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
-      const feedback = (await unaltered(io, forge, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
+      const feedback = (await unaltered(io, forge, c.pr, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
         .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));
       if (!feedback.length) {

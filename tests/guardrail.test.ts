@@ -8,7 +8,7 @@ import { SPECS } from "../src/intake-protocol";
 import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
 import { TENDER_DIR } from "../src/util";
-import { config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
+import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -33,13 +33,13 @@ const view = (o: object = {}) => ({
 });
 
 let dbs = 0;
-function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "2026-02-27T00:00:00Z", user: { login: "op" }, path: "src/save.ts", line: 3 }] as object[], nodes = [] as object[], source = {} as object, prs = [1], reply = (): object => proposal(), pr = (): object => view(), markers = {} as Record<string, string>, maxPerRun = 10, dry = false, guardrails: on = true } = {}) {
+function setup({ lines = [{ id: 4, body: "use the typed client", created_at: "2026-02-27T00:00:00Z", user: { login: "op" }, path: "src/save.ts", line: 3 }] as object[], nodes = [] as CommentNode[], source = {} as object, prs = [1], reply = (): object => proposal(), pr = (): object => view(), markers = {} as Record<string, string>, maxPerRun = 10, dry = false, guardrails: on = true } = {}) {
   const file = join(root, `tender-${++dbs}.db`);
   const db = openDb(file);
   const { io, logs, cmds } = fakeIo((argv) => {
     if (argv[1] === "pr" && argv[2] === "view") return { out: JSON.stringify({ headRefName: `agent/gh-${argv[3]}`, ...pr() }) };
     if (argv[1] === "api" && argv[2]!.includes("/pulls/")) return { out: JSON.stringify(lines) };
-    if (argv[2] === "graphql") return { out: JSON.stringify(nodes) };
+    if (argv[2] === "graphql") return commentNodes(argv, nodes);
   }, dry);
   const ev = recorder(file, "box", io.log);
   for (const n of prs) {

@@ -193,13 +193,13 @@ export async function lineComments(io: Io, repo: string, n: string) {
   throw new Error(`${repo}#${n}: over 1000 line comments`);
 }
 
-/** Those of `ids` (GraphQL node ids) last edited by someone other than their author, or that GitHub does not answer for. */
+/** Those of `ids` (GraphQL node ids) last edited by someone other than their author; gh fails when GitHub does not know one. */
 export async function editedByOther(io: Io, ids: string[]) {
   const out = new Set(ids);
   // GitHub takes at most 100 ids a query.
   for (let i = 0; i < ids.length; i += 100) {
     const nodes: any[] = JSON.parse(await read(io, ["gh", "api", "graphql", "-f", "query=query($ids:[ID!]!){nodes(ids:$ids){id ...on Comment{lastEditedAt author{login} editor{login}}}}", ...ids.slice(i, i + 100).flatMap((id) => ["-f", `ids[]=${id}`]), "--jq", ".data.nodes"]));
-    for (const c of nodes) if (c && (!c.lastEditedAt || (c.editor && c.editor.login === c.author?.login))) out.delete(c.id);
+    for (const c of nodes) if (!c.lastEditedAt || (c.editor && c.editor.login === c.author?.login)) out.delete(c.id);
   }
   return out;
 }

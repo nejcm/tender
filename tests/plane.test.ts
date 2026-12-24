@@ -226,13 +226,16 @@ test("plane changes at the hub: a comment last edited by someone other than its 
   const items: PlaneItem[] = [{ seq: 1 }];
   const notes: Record<number, PlaneNote[]> = {};
   const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), planeWorld(items, notes).io, ["acme/web"]) as Watch["tracker"] };
-  const tick = () => poll(db, () => T0, watch, () => {});
+  const tick = () => poll(db, () => T0, watch, (m) => logs.push(m));
+  const logs: string[] = [];
   await tick();
   items[0]!.updated_at = "2026-11-28T10:06:00.000000Z";
   const by = (id: string, text: string, editor: string) => ({ id, comment_html: `<p>${text}</p>`, created_at: "2026-11-28T10:05:00.000000Z", actor: NEJC, updated_by: editor });
   notes[1] = [by("c-1", "altered", PLANE_AUTHOR), by("c-2", "my own edit", NEJC)];
   expect(await tick()).toBe(1);
   expect(db.query<{ body: string }, []>("SELECT json_extract(data, '$.body') AS body FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ body: "my own edit" }]);
+  await tick();
+  expect(logs).toEqual(["plane: comment c-1 on ENG-1 left out: someone other than its author last edited it"]);
 });
 
 test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a retried issue_comment under a new delivery id posts its message once", async () => {

@@ -18,7 +18,7 @@ export class Kept extends Error {
 }
 
 export const warned = new Set<string>();
-export const once = (io: Io, msg: string, key = msg) => void (warned.has(key) || io.log(msg), warned.add(key));
+export const once = (io: Pick<Io, "log">, msg: string, key = msg) => void (warned.has(key) || io.log(msg), warned.add(key));
 
 export const has = <K extends keyof Tracker>(tr: Tracker, ...k: K[]): tr is With<K> => k.every((x) => tr[x] !== undefined);
 

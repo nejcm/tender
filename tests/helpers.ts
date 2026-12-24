@@ -428,6 +428,14 @@ export type PlaneItem = { seq: number; creator?: string; name?: string; descript
 export type PlaneNote = { id: string; comment_html: string; created_at: string; actor: string; updated_by?: string };
 const PLANE_STATES = [["Backlog", "backlog"], ["Todo", "unstarted"], ["In Progress", "started"], ["In Review", "started"], ["Ready to merge", "started"], ["Done", "completed"], ["Cancelled", "cancelled"]].map(([name, group], i) => ({ id: `st-${i}`, name: name!, group: group! }));
 
+export type CommentNode = { id: string; lastEditedAt: string | null; author: object; editor: object | null };
+/** `gh api graphql` over comment `nodes` by id; an unknown id fails the whole call, as gh does. */
+export function commentNodes(argv: string[], nodes: CommentNode[]) {
+  const ids = argv.flatMap((a) => (a.startsWith("ids[]=") ? a.slice(6) : []));
+  const lost = ids.find((id) => !nodes.some((n) => n.id === id));
+  return lost ? { code: 1, err: `gh: Could not resolve to a node with the global id of '${lost}'` } : { out: JSON.stringify(ids.map((id) => nodes.find((n) => n.id === id))) };
+}
+
 /** A Plane v1 API as v1.5.1 answers it, over `items` (labels and states by name), with every request in `reqs`. */
 export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]> = {}, users: Record<string, string> = { [PLANE_BOT]: "tender" }) {
   const reqs: { method: string; path: string; body?: any }[] = [];
@@ -830,7 +838,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   propose(db, clock.now, 1, { repo: "acme/web", title: "Fix thing 1", refs: o.noTicket ? [] : [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const c = claim(db, clock.now, runner, 1);
   report(db, clock.now, runner, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: GATE_PR });
-  const gh = { pr: prView(), lines: [] as object[], nodes: [] as (object | null)[], log: "" };
+  const gh = { pr: prView(), lines: [] as object[], nodes: [] as CommentNode[], log: "" };
   const t = { ...ticket(1), externalId: "acme/web#1" };
   const views: Record<string, { open?: boolean }> = {};
   const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
@@ -838,7 +846,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
-    : a[2] === "graphql" ? { out: JSON.stringify(gh.nodes) }
+    : a[2] === "graphql" ? commentNodes(a, gh.nodes)
     : a[0] === "sh" ? { out: gh.log }
     : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }) }
     : a[1] === "api" ? { out: "[]" } : undefined);
