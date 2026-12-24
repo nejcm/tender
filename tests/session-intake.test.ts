@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENTS } from "../src/agents";
@@ -64,9 +65,7 @@ test("a scratch dir that cannot be removed never replaces a script's timeout", a
   repoFiles["config.yaml"] = RULE;
   const late = { code: 124, err: "nono run timed out after 300s" };
   const { io, logs } = fakeIo((a) => (collecting(a) ? late : undefined));
-  const rm = spyOn(fs, "rmSync").mockImplementation(() => {
-    throw new Error("EBUSY");
-  });
+  const rm = spyOn(fsp, "rm").mockRejectedValue(new Error("EBUSY"));
   try {
     expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toMatchObject({ timeout: true });
   } finally {

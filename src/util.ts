@@ -1,5 +1,6 @@
 import { dlopen, FFIType, read as peek } from "bun:ffi";
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -231,6 +232,13 @@ export function remove(io: Io, path: string) {
   if (!existsSync(path)) return;
   io.log(`${io.dry ? "dry: " : ""}rm ${path}`);
   if (!io.dry) rmSync(path, { recursive: true, maxRetries: 3 });
+}
+
+/** `remove` off the event loop, for a tree a session filled. */
+export async function removeTree(io: Io, path: string) {
+  if (!existsSync(path)) return;
+  io.log(`${io.dry ? "dry: " : ""}rm ${path}`);
+  if (!io.dry) await rm(path, { recursive: true, maxRetries: 3 });
 }
 
 /** Labels compare case-insensitively, as GitHub resolves them. */

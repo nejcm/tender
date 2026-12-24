@@ -2,7 +2,7 @@ import { existsSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentName, AGENTS, recordedAgent } from "../agents";
-import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, withFile } from "../agents/agent";
+import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, recent, withFile } from "../agents/agent";
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
@@ -97,9 +97,9 @@ export function transcript(wt: string, agent?: AgentName, home = homedir(), sinc
 export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0) {
   const files = (agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => {
     const listed = new Set(a.transcripts(wt, home));
-    const owned = [...listed].filter((p) => (mtime(p) ?? -1) >= since && headCwd(p, a.cwd) === wt);
+    const owned = recent([...listed], since).filter((p) => headCwd(p, a.cwd) === wt);
     // A transcript the agent lists already had its cwd checked, so a nested one recorded for another worktree is not counted again.
-    return [...owned, ...owned.flatMap((p) => jsonl(p.replace(/\.jsonl$/, ""), true)).filter((f) => !listed.has(f))];
+    return [...owned, ...jsonl(owned.map((p) => p.replace(/\.jsonl$/, "")), true).filter((f) => !listed.has(f))];
   });
   const state = agent && AGENTS[agent].stateFile;
   const hook = state ? runMtime(wt, state) : undefined;

@@ -2535,7 +2535,9 @@ test.skipIf(process.getuid?.() === 0)("an attempt dir whose removal fails frees 
     expect(await settled(h, id)).toBe("done");
     await until(() => a.w.intakeRuns() === 0);
     expect([a.w.intakeRuns(), existsSync(done)]).toEqual([0, true]);
-    expect(a.logs.some((l) => l.startsWith(`intake T-${id}: its run dir not removed: EACCES`))).toBe(true);
+    const told = () => a.logs.some((l) => l.startsWith(`intake T-${id}: its run dir not removed: EACCES`));
+    await until(told);
+    expect(told()).toBe(true);
   } finally {
     if (existsSync(done)) chmodSync(join(done, "x"), 0o700);
   }

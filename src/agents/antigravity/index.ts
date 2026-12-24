@@ -245,7 +245,8 @@ export const antigravity: Agent = {
     // The known files first: a dir without read permission still unlinks them but cannot be listed.
     for (const f of [TOKEN_FILE, SESSION_FILE]) rmFile(join(home, f));
     const dir = join(home, dirname(TOKEN_FILE));
-    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)) rmFile(join(dir, f));
+    // agy leaves a few of these; the session can add any number, and this runs on the runner's event loop.
+    if (existsSync(dir)) for (const f of readdirSync(dir).filter((f) => f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)).slice(0, 1000)) rmFile(join(dir, f));
   },
   auth: {
     "api-key": {

@@ -227,20 +227,30 @@ export const nodeHooks = (command: string) => Object.fromEntries(["SessionStart"
 
 export const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter((k) => o?.[k] !== undefined).map((k) => [k, o[k]]));
 
+// A session can flood its own dirs, and these lookups run on the runner's event loop.
+const MAX_ENTRIES = 10_000;
+const MAX_HEADS = 100;
+const MAX_HEAD_LINES = 1000;
+
 // Hand-walked: Bun's recursive readdir follows symlinked dirs, so a planted link could loop or walk the whole disk.
-export function files(dir: string, ext: string, recursive = false): string[] {
-  try {
-    if (!lstatSync(dir).isDirectory()) return [];
-    return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-      const p = join(dir, e.name);
-      return recursive && e.isDirectory() ? files(p, ext, true) : e.isFile() && e.name.endsWith(ext) ? [p] : [];
-    });
-  } catch {
-    return [];
-  }
+export function files(roots: string | string[], ext: string, recursive = false): string[] {
+  const dirs = [roots].flat();
+  const out: string[] = [];
+  let seen = 0;
+  for (const dir of dirs)
+    try {
+      if (!lstatSync(dir).isDirectory()) continue;
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (++seen > MAX_ENTRIES) return out;
+        const p = join(dir, e.name);
+        if (recursive && e.isDirectory()) dirs.push(p);
+        else if (e.isFile() && e.name.endsWith(ext)) out.push(p);
+      }
+    } catch {}
+  return out;
 }
 
-export const jsonl = (dir: string, recursive = false) => files(dir, ".jsonl", recursive);
+export const jsonl = (roots: string | string[], recursive = false) => files(roots, ".jsonl", recursive);
 
 const prim = (v: unknown) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "");
 const KEYS = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "skill", "description", "prompt"];
@@ -287,21 +297,25 @@ export function withFile<T>(path: string, fn: (fd: number, st: Stats) => T): T |
 
 export function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
   const buf = Buffer.alloc(TAIL_CHUNK);
-  for (const l of buf.toString("utf8", 0, readSync(fd, buf, 0, TAIL_CHUNK, 0)).split("\n"))
+  for (const l of buf.toString("utf8", 0, readSync(fd, buf, 0, TAIL_CHUNK, 0)).split("\n", MAX_HEAD_LINES))
     try {
       const c = cwdOf(JSON.parse(l));
       if (typeof c === "string") return c;
     } catch {}
 }
 
-// A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
-export const ownedTranscript = (a: Agent, wt: string, home: string, since: number) =>
-  a
-    .transcripts(wt, home)
+/** The files of `paths` written since `since` (ms), newest first, as many as a lookup may open. */
+export const recent = (paths: string[], since: number) =>
+  paths
     .map((p) => ({ p, m: mtime(p) ?? -1 }))
     .filter((x) => x.m >= since)
     .sort((a, b) => b.m - a.m)
-    .find((x) => withFile(x.p, (fd) => fdCwd(fd, a.cwd)) === wt)?.p;
+    .slice(0, MAX_HEADS)
+    .map((x) => x.p);
+
+// A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
+export const ownedTranscript = (a: Agent, wt: string, home: string, since: number) =>
+  recent(a.transcripts(wt, home), since).find((p) => withFile(p, (fd) => fdCwd(fd, a.cwd)) === wt);
 
 export function readTail(a: Agent, wt: string, since: number): { records: any[]; mtimeMs: number } | undefined {
   const p = ownedTranscript(a, wt, "", since);

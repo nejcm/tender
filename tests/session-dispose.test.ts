@@ -440,3 +440,12 @@ test("checkFeedbackClone passes --no-show-signature on git log -g so hostile gpg
   expect(logCalls.length).toBeGreaterThan(0);
   expect(logCalls.every((argv) => argv.includes("--no-show-signature"))).toBe(true);
 });
+
+test("a directory over the scan's cap keeps the clone before its entries are sorted or read", async () => {
+  const { wts, outcomes } = await fixture([1]);
+  const flat = join(wts[0]!, "flat");
+  writeFileSync(join(wts[0]!, ".git/info/exclude"), "flat\n");
+  mkdirSync(join(flat, ".git"), { recursive: true });
+  for (let i = 0; i < 100_000; i++) writeFileSync(join(flat, `${i}`), "");
+  expect(await outcomes()).toEqual([`${wts[0]}: keeping clone, may hold a nested repository: more than 100000 entries`]);
+}, 30_000);

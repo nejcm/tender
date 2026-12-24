@@ -758,7 +758,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         // Once, after any command a crashed run left has run out.
         if (!io.dry && performance.now() - swept >= INTAKE_CMD_MS) {
           try {
-            sweepIntake();
+            await sweepIntake();
             swept = performance.now();
           } catch (e) {
             io.log(`intake: sweep failed, tried again next tick: ${(e as Error).message}`);

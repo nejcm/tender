@@ -1,4 +1,5 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
@@ -3631,4 +3632,27 @@ test("waiting: an answered session whose agent is paused waits for the pause's e
   clearPauses(r.cfg, r.io, "claude");
   await r.pass();
   restarted(r);
+});
+
+test("a start and a cleanup never delete a session's directories on the event loop", async () => {
+  const dir = join(root, "acme/web");
+  const own = [".claude", ".codex", ".antigravity", ".tmpdir"].map((x) => join(dir, `gh-1${x}`));
+  const fill = () => own.forEach((d) => (mkdirSync(d, { recursive: true }), writeFileSync(join(d, "stale"), "")));
+  const stale = () => own.filter((d) => existsSync(join(d, "stale")));
+  const onLoop: string[] = [];
+  const real = fs.rmSync;
+  const rm = spyOn(fs, "rmSync").mockImplementation((p, o) => (own.includes(String(p)) && existsSync(p) && onLoop.push(String(p)), real(p, o)));
+  try {
+    fill();
+    const { tr } = fakeTracker({ ready: [ticket(1)] });
+    await pass(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a))).io, () => tr, tenderFixture());
+    expect([stale(), existsSync(join(dir, "gh-1.claude/.claude.json"))]).toEqual([[], true]);
+    fill();
+    worktree("gh-1");
+    await pass(config(), fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a))).io, () => fakeTracker({ done: ["gh-1"] }).tr, tenderFixture());
+    expect(own.filter((d) => existsSync(d))).toEqual([]);
+  } finally {
+    rm.mockRestore();
+  }
+  expect(onLoop).toEqual([]);
 });

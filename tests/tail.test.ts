@@ -1,11 +1,12 @@
-import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { appendFileSync, chmodSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName } from "../src/agents";
 import { claudeDir, claudeHome } from "../src/agents/claude";
 import { antigravityHome } from "../src/agents/antigravity";
 import { codexHome } from "../src/agents/codex";
-import { argSummary } from "../src/agents/agent";
+import { argSummary, files } from "../src/agents/agent";
 import { events, fit, KIND, lastFailure, lastSay, newest, stamp, tail, transcript, worktreesFor } from "../src/ui/tail";
 import { clean } from "../src/util";
 import { claudeFile, config, root, useTempRoot, worktree } from "./helpers";
@@ -338,4 +339,32 @@ test("each agent parses only its own transcript shape, so the union matches the 
     }
   expect(AGENTS.claude.say(JSON.parse(claudeText))).toBe("Failures — check whether they're pre-existing.");
   expect(AGENTS.codex.say(JSON.parse(codexSay))).toBe("rc=1\nrc2=0");
+});
+
+test("a lookup opens at most 100 of a session's transcripts, reads the start of each, and lists a bounded number of files", () => {
+  const wt = join(root, "acme/web/PER-1");
+  const cd = claudeDir(wt);
+  const old = claudeFile(wt, "s.jsonl", claudeText);
+  utimesSync(old, 1000, 1000);
+  writeFileSync(join(cd, "0.jsonl"), "{}\n");
+  for (let i = 1; i < 300; i++) linkSync(join(cd, "0.jsonl"), join(cd, `${i}.jsonl`));
+  const open = spyOn(fs, "openSync");
+  try {
+    expect([stamp(wt, "claude", root), transcript(wt, "claude", root), lastSay(wt, "claude")]).toEqual([undefined, undefined, undefined]);
+    expect(open).toHaveBeenCalledTimes(300);
+    utimesSync(old, 4e9, 4e9);
+    expect([stamp(wt, "claude", root), transcript(wt, "claude", root)]).toEqual([4e12, old]);
+  } finally {
+    open.mockRestore();
+  }
+
+  const late = join(cd, "late.jsonl");
+  writeFileSync(late, `${"\n".repeat(1000)}${cwdLine(wt)}\n`);
+  utimesSync(late, 5e9, 5e9);
+  expect(transcript(wt, "claude", root)).toBe(old);
+
+  const many = join(root, "many");
+  mkdirSync(join(many, "sub"), { recursive: true });
+  for (let i = 0; i < 6000; i++) for (const d of [many, join(many, "sub")]) linkSync(old, join(d, `${i}.jsonl`));
+  expect(files(many, ".jsonl", true).length).toBe(9999);
 });
