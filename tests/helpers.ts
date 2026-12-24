@@ -37,7 +37,8 @@ import { forward, openNodeDb } from "../src/node/client";
 import { type Worker, worker } from "../src/node/worker";
 import { call } from "../src/node/cli";
 import type { Grant } from "../src/node/tender";
-import { pass, worktreeIds } from "../src/pass";
+import { pass } from "../src/pass";
+import { worktreeIds } from "../src/session/windows";
 import type { liveStates } from "../src/session/question";
 
 // Inside a nono sandbox, such as a tender session's: no nested nono, tmux socket, pty or /dev/shm.

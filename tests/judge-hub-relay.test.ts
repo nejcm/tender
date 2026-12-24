@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
 import { hubMarker } from "../src/hub/outbox";
 import type { IntakeRule, Session } from "../src/types";
-import { TENDER_DIR } from "../src/util";
 import { config, fakeIo, fakeTracker, gh, root, useTempRoot, judgeCycle } from "./helpers";
 
 useTempRoot();

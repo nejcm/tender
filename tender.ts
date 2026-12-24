@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { createPrivateKey } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig } from "./src/config/config";

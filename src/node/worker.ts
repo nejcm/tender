@@ -19,7 +19,7 @@ import { redact } from "../redact";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, type Sent, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
-import { once, remove, save } from "../util";
+import { remove } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 export type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };

@@ -9,7 +9,7 @@ import { LAUNCH_MARGIN } from "../src/protocol";
 import { handoff, nodePark } from "../src/session/handoff";
 import { resume } from "../src/session/launcher";
 import { winName } from "../src/session/windows";
-import { config, fakeTracker, onPath, root, src, useTempRoot, tenderFixture } from "./helpers";
+import { fakeTracker, onPath, root, useTempRoot, tenderFixture } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 
 useTempRoot();

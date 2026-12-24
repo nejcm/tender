@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { combine, parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
@@ -12,7 +11,7 @@ import { claim, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 

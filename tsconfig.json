@@ -5,6 +5,7 @@
     "moduleResolution": "bundler",
     "types": ["bun-types"],
     "strict": true,
+    "noUnusedLocals": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true

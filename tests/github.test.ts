@@ -7,8 +7,7 @@ import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { register } from "../src/trackers";
-import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases, prBranch, prRows } from "./helpers";
+import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 

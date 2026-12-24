@@ -11,7 +11,7 @@ import { markerLookup, ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -131,7 +131,7 @@ const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: at
 // An owner alert on a task with no ticket, posted on its bound PR only while that PR is still the task's own.
 async function onPr(db: Database, r: Row, p: { external_id: string; body: string; branch?: string }, io?: Io) {
   if (!io) throw new Error("no code host to comment on a PR here");
-  const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)!.slug;
+  const repo = repoOf(db, r.task_id)!;
   const forge = forgeOf(repo);
   const n = forge.prNumber(repo, p.external_id);
   if (!n || foreignPr(await forge.prOwner(io, repo, n), p.external_id, `T-${r.task_id}`, p.branch)) throw new Superseded(`outbox ${r.id} (T-${r.task_id} comment) dropped: ${p.external_id} is not T-${r.task_id}'s own PR`);
@@ -144,7 +144,7 @@ async function onPr(db: Database, r: Row, p: { external_id: string; body: string
 async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io, attribution?: (repo: string) => boolean) {
   const p = JSON.parse(r.payload);
   if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
-  const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
+  const repo = repoOf(db, r.task_id);
   const hit = route(r.adapter_id, p.external_id);
   // A comment that landed before the route changed counts as sent, so its finding is never filed too.
   if (r.op === "update" && (!repo || hit?.ticket.repo !== repo)) {
@@ -440,7 +440,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     let outcome: string | null = null;
     let why = "";
     const report = (e: unknown) => {
-      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)?.slug;
+      const repo = repoOf(db, r.task_id);
       if (repo && !viaPlugin(r.adapter_id)) fault({ event: io?.event, log }, "tracker_write", repo, `T-${r.task_id}`, e);
     };
     try {
@@ -475,7 +475,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     });
     if (refiled !== undefined && io?.event) {
       const to = safeRouted(db, route, r.task_id);
-      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(r.task_id)!.slug;
+      const repo = repoOf(db, r.task_id)!;
       io.event("triage", repo, to?.hit?.ticket.id ?? to?.ref.external_id ?? `T-${r.task_id}`, { action: "new", ref: null, reason: clean(why, 300), row: refiled }, `row ${refiled} refiled`);
     }
   }

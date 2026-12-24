@@ -2,7 +2,6 @@ import { expect, setSystemTime, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseConfig } from "../src/config/config";
 import { canonCache } from "../src/forges/github";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -19,9 +18,9 @@ import { pass } from "../src/pass";
 import { INTAKE_CMD_MS } from "../src/session/intake";
 import { INTAKE_OWNER } from "../src/session/windows";
 import type { Ticket, Tracker } from "../src/types";
-import { findBun, TENDER_DIR } from "../src/util";
+import { findBun } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
+import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 

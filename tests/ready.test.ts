@@ -5,7 +5,7 @@ import type { Pr } from "../src/forges/forge";
 import { prReady } from "../src/review/merge";
 import { reviewLimit, startLimits } from "../src/ui/status";
 import { github } from "../src/trackers/github";
-import { IN_REVIEW_FILE } from "../src/pass";
+import { IN_REVIEW_FILE } from "../src/session/windows";
 import { linear } from "../src/trackers/linear";
 import type { Ticket } from "../src/types";
 import { readyHead } from "../src/hub/outbox";

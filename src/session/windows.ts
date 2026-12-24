@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, authSource } from "../agents";
 import { repoDir, validRepo } from "../config/config";
 import { type Config, type Io } from "../types";
-import { read, SYSTEMD, write } from "../util";
+import { read, SAFE_ID, subdirs, SYSTEMD, write } from "../util";
 
 /** Removes the agents' login copies from `wt`'s sidecars, once its session no longer runs. */
 export function dropLogins(io: Io, wt: string) {
@@ -112,3 +112,12 @@ export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id
 export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
 /** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
 export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
+
+export const sourceOf = (dir: string, id: string) => {
+  const f = join(dir, `${id}.source`);
+  return existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
+};
+
+export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
+
+export const IN_REVIEW_FILE = ".in-review";

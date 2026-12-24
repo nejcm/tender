@@ -6,7 +6,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { projectMap } from "../src/local";
 import { watches } from "../src/trackers";
-import { config, fakeIo, hubMirror, lin, noPr, phase, root, setBaseSha, src, two, useTempRoot, windowsOut, withLinearKey, writePhases } from "./helpers";
+import { config, fakeIo, hubMirror, lin, noPr, phase, root, setBaseSha, src, two, useTempRoot, windowsOut, withLinearKey } from "./helpers";
 import { Kept } from "../src/util";
 import type { Config, Io, Tracker } from "../src/types";
 
