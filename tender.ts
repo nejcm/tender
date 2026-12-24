@@ -11,7 +11,7 @@ import { firstTask } from "./src/first-task";
 import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
-import { linkHuman, newAgent, ownerToken, revokeTokensOf, type Trust } from "./src/hub/auth";
+import { linkHuman, links, newAgent, ownerToken, revokeTokensOf, type Trust, trustOf, unlink } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, migratesFrom, migrateStore, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
@@ -263,6 +263,16 @@ function migrateAtStart(store: string, holdsStore: boolean) {
 const routeHint = (name: string) => `; route tickets here with runner:${name}${`runner:${name}`.length > 50 ? ` (warning: that label is over 50 characters, more than some trackers allow)` : ""}`;
 
 const revoked = (n: number, whose: string) => `${n} live token${n === 1 ? "" : "s"} of ${whose} revoked`;
+
+function isLinked(store: string, tracker: string, user: string) {
+  if (!existsSync(store)) return false;
+  const db = openHubDb(store);
+  try {
+    return trustOf(db, tracker, user) !== "other";
+  } finally {
+    db.close();
+  }
+}
 
 function agentCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, owner: string | undefined, argv: string[], opts: Record<string, string>) {
   if (sub === "revoke") return revoked(revokeTokensOf(db, at, "agent", name), `agent ${name}`);
@@ -732,15 +742,16 @@ async function main(argv: string[]) {
     let note = "";
     try {
       const io: Io = { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() };
-      if (id === "link") user = await linkUser(io, rest[1]!, user!);
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(adminRefused(hubDb));
+      // A linked user's stored id ends its link as it is: a lookup takes only a login or email.
+      if (id === "link" && !(rest[3] === "other" && isLinked(hubDb, rest[1]!, user!))) user = await linkUser(io, rest[1]!, user!);
       const db = openHubDb(hubDb);
       try {
         if (id === "link") linkHuman(db, Date.now(), name!, rest[1]!, user!, rest[3] as Trust);
         else if (cmd === "pool") note = poolCommand(db, Date.now(), id!, name!, rest[1], owner, opts);
         else if (cmd === "agent") note = agentCommand(db, Date.now(), id!, name!, owner, argv, opts);
-        else if (id === "revoke-owner") note = revoked(revokeTokensOf(db, Date.now(), "human", name!), `owner ${name}`);
+        else if (id === "revoke-owner") note = [revoked(revokeTokensOf(db, Date.now(), "human", name!), `owner ${name}`), ...links(db).filter((l) => l.name === name).map((l) => `${l.tracker} user ${l.user} is still linked to ${name}, trust ${l.trust}; ${unlink(l)}`)].join("\n");
         else console.log(ownerToken(db, Date.now(), name!));
       } finally {
         db.close();

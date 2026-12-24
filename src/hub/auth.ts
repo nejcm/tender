@@ -218,6 +218,15 @@ export function linkExternal(db: Database, at: number, by: number, identityId: n
 export const trustOf = (db: Database, tracker: string, externalUserId: string): Trust =>
   db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, userKey(tracker, externalUserId))?.trust ?? "other";
 
+export type Link = { name: string; tracker: string; user: string; trust: Trust };
+
+/** The tracker users whose comments count as a human's, `owner` or `allowlisted`. */
+export const links = (db: Database) =>
+  db.query<Link, []>("SELECT i.name, e.tracker, e.external_user_id AS user, e.trust FROM external_identities e JOIN identities i ON i.id = e.identity_id WHERE e.trust != 'other' ORDER BY e.rowid").all();
+
+/** The command that ends `l`. */
+export const unlink = (l: Link) => `to end it: tender hub link ${l.name} ${l.tracker} ${l.user} other`;
+
 /** Local bootstrap on the hub host: maps tracker user `user` to the human `name`, created if missing. */
 export const linkHuman = (db: Database, at: number, name: string, tracker: string, user: string, trust: Trust) =>
   tx(db, () => {
