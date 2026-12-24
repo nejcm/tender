@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/intake";
-import { parseCollect, parseRecheck } from "../src/intake-protocol";
+import { parseCollect, parseRecheck, parseResult } from "../src/intake-protocol";
 import { intake } from "../src/hub/intake-rules";
 import { runIntake } from "../src/session/intake";
 import { quote, TENDER_DIR } from "../src/util";
@@ -397,7 +397,7 @@ test("recheck: a Done ticket deleted before recheckAfter is closed, never rechec
   expect(seen()[0]!.state).toBe("done");
   deleted.push("gh-101");
   await s.go(T0 + 27 * HOUR);
-  expect(seen()[0]!.state).toBe("closed");
+  expect(seen()[0]!.state).toBe("canceled");
   expect(s.runs.some((r) => r.argv.includes("--recheck"))).toBe(false);
   expect(sideCalls(s)).toEqual([]);
 });
@@ -505,7 +505,7 @@ test("recheck: a pending reopen is dropped once recheck is turned off or the tic
     else (repoFiles["config.yaml"] = RULE + "    recheck: false\n"), setBaseSha("c".repeat(40));
     await s.go(T0 + 29 * HOUR);
     expect(sideCalls(s)).toEqual([RECHECKED]);
-    expect(seen()[0]!.state).toBe("closed");
+    expect(seen()[0]!.state).toBe(how === "cancel" ? "canceled" : "closed");
     expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
     dropDb();
   }
@@ -1065,7 +1065,7 @@ test("filing safety: recovering a closed ticket preserves Done vs canceled, prop
   const canceledUrl = "https://github.com/acme/web/issues/78";
   const canceledHit = fakeTracker({ canceled: ["gh-78"], markerTickets: { [m]: [{ url: canceledUrl, body: m, own: true }] }, views: { "gh-78": { open: false } } });
   await intake(s2.cfg, s2.io, { now: T0 + 20 * 60_000, tracker: () => canceledHit.tr });
-  expect(seen()).toEqual([{ key: "a", state: "closed", ticket_url: canceledUrl }]);
+  expect(seen()).toEqual([{ key: "a", state: "canceled", ticket_url: canceledUrl }]);
   db = new Database(join(root, "tender.db"));
   expect(findTask(db, "github:acme/web#78")).toBeUndefined();
   db.close();
@@ -1144,4 +1144,376 @@ test("lifecycle: a full pass cancels the pending run of a rule no longer enabled
     { rule: "acme/web:more", task_id: null, error: "no rule more in .tender/config.yaml: T-2 canceled" },
   ]);
   db.close();
+});
+
+test("return: happened is a real UTC time in one of two forms, kept as toISOString writes it; anything else fails its line", () => {
+  const collected = (happened: unknown) => parseCollect(JSON.stringify({ key: "a", title: "t", body: "", happened }))[0]!;
+  const reported = (happened: unknown) => (parseResult({ findings: [{ key: "a", title: "t", body: "", happened }], rechecks: [] }) as { findings: { happened?: string }[] }).findings[0]!;
+  for (const parse of [collected, reported]) {
+    expect(parse("2026-01-31T12:00:00Z").happened).toBe("2026-01-31T12:00:00.000Z");
+    expect(parse("2028-02-29T23:59:59.123Z").happened).toBe("2028-02-29T23:59:59.123Z");
+    for (const bad of ["2026-02-30T12:00:00Z", "2026-01-31T24:00:00Z", "2026-01-31T12:00:00+00:00", "2026-01-31T12:00:00", "2026-01-31T12:00:00.1Z", "2026-01-31t12:00:00z", "2026-01-31", "yesterday", 1769860800000, null]) expect(() => parse(bad)).toThrow(/happened: a UTC time/);
+  }
+  expect(collected(undefined)).toEqual({ key: "a", title: "t", body: "", facts: {} });
+});
+
+test("return: onReturn is ignore, reopen or new, and the last two need recheck: false written", () => {
+  const rule = (text: string) => parseRepoConfig([{ name: "config.yaml", regular: true, size: 0, text: RULE + text }]).intake[0]!;
+  for (const how of ["reopen", "new"] as const) {
+    expect(rule(`    recheck: false\n    onReturn: ${how}\n`).onReturn).toBe(how);
+    for (const recheck of ["", "    recheck: true\n"]) expect(() => rule(`${recheck}    onReturn: ${how}\n`)).toThrow(`intake[0] (errs).onReturn: ${how} needs recheck: false`);
+  }
+  for (const text of ["", "    onReturn: ignore\n", "    onReturn:\n"]) expect(rule(text)).toEqual(rule(""));
+  expect(rule("")).not.toHaveProperty("onReturn");
+  for (const bad of ["later", "[new]", "true"]) expect(() => rule(`    recheck: false\n    onReturn: ${bad}\n`)).toThrow("intake[0] (errs).onReturn: ignore, reopen or new");
+});
+
+const ON = (how: string) => `${RULE}    recheck: false\n    onReturn: ${how}\n`;
+const shaOf = (yaml: string) => setBaseSha(new Bun.CryptoHasher("sha1").update(yaml).digest("hex"));
+const at = (h: number) => new Date(T0 + h * HOUR).toISOString();
+const back = (key: string, h?: number, facts: object = {}) => JSON.stringify({ ...JSON.parse(line(key, facts)), ...(h !== undefined && { happened: at(h) }) });
+const select = <T>(sql: string) => {
+  const db = new Database(join(root, "tender.db"));
+  try {
+    return db.query<T, []>(sql).all();
+  } finally {
+    db.close();
+  }
+};
+const filings = () => select<{ key: string; state: string; seq: number; done_at: string | null; url: string | null }>("SELECT key, state, seq, done_at, replace(ticket_url, 'https://github.com/acme/web/issues/', '') AS url FROM intake_seen ORDER BY key");
+const hubTasks = () => select<{ dedupe_key: string; state: string }>("SELECT dedupe_key, state FROM tasks WHERE kind <> 'intake' ORDER BY id");
+const creates = (s: { calls: string[] }) => s.calls.filter((c) => c.startsWith("intake "));
+const RETURNED = (happened: string, doneAt: string) => `comment gh-101 intake acme/web:errs saw this again after it was done, so it is reopened without the ready label.${happened && ` It last happened ${happened}.`}\n\ntender-intake-return: acme/web:errs:a ${doneAt}`;
+async function doneRule(yaml: string, tracker: Parameters<typeof fakeTracker>[0] = {}) {
+  shaOf(yaml);
+  const box = { out: back("a") };
+  const s = Object.assign(setup(() => ({ out: box.out }), tracker, {}, yaml), { box });
+  await s.go();
+  s.done.push("gh-101");
+  await s.go(T0 + 2 * HOUR);
+  return s;
+}
+
+test("return: a Done ticket keeps when it was seen Done under every rule; one canceled or deleted is stored as canceled, by the sweep and by adoption", async () => {
+  const m = marker("acme/web:errs", "a");
+  const url = "https://github.com/acme/web/issues/101";
+  for (const [how, state, doneAt] of [["done", "closed", at(2)], ["canceled", "canceled", null], ["deleted", "canceled", null]] as const) {
+    const s = setup(() => ({ out: line("a") }), {}, {}, `${RULE}    recheck: false\n`);
+    await s.go();
+    const gone = fakeTracker({ [how]: ["gh-101"] });
+    await cycle(s.cfg, s.io, { now: T0 + 2 * HOUR, tracker: () => gone.tr });
+    expect(filings()).toEqual([{ key: "a", state, seq: 1, done_at: doneAt, url: "101" }]);
+    dropDb();
+    const adopted = fakeTracker({ [how]: ["gh-101"], markerTickets: { [m]: [{ url, body: m, own: true }] } });
+    await cycle(s.cfg, s.io, { now: T0 + 2 * HOUR, tracker: () => adopted.tr });
+    expect(filings()).toEqual([{ key: "a", state, seq: 1, done_at: doneAt, url: "101" }]);
+    expect(adopted.calls).toEqual([]);
+    dropDb();
+  }
+});
+
+test("return: nothing happens under ignore, without happened, up to recheckAfter past Done, or for a time still to come", async () => {
+  for (const [how, h] of [["ignore", 28], ["reopen", undefined], ["reopen", 26], ["reopen", 31], ["new", undefined], ["new", 26], ["new", 31]] as const) {
+    const s = await doneRule(ON(how));
+    s.box.out = back("a", h);
+    await s.go(T0 + 30 * HOUR);
+    expect([how, h, s.calls.length, filings(), hubTasks().length]).toEqual([how, h, 1, [{ key: "a", state: "closed", seq: 1, done_at: at(2), url: "101" }], 1]);
+    expect(s.logs.includes(`intake acme/web:errs: a: happened ${at(31)} is in the future, ignored`)).toBe(h === 31);
+    if (h === 31) {
+      await s.go(T0 + 32 * HOUR);
+      expect(s.calls.length).toBeGreaterThan(1);
+    }
+    dropDb();
+  }
+});
+
+test("return: reopen comments and reopens once per return, each with a marker of its own, and waits again after each Done", async () => {
+  const s = await doneRule(ON("reopen"));
+  s.box.out = back("a", 27, { events: 900 });
+  await s.go(T0 + 28 * HOUR);
+  expect(sideCalls(s)).toEqual([RETURNED(at(27), at(2)), "reopen gh-101"]);
+  expect(filings()).toEqual([{ key: "a", state: "reopened", seq: 1, done_at: at(2), url: "101" }]);
+  await s.go(T0 + 30 * HOUR);
+  s.done.push("gh-101");
+  await s.go(T0 + 32 * HOUR);
+  expect(filings()).toMatchObject([{ state: "closed", done_at: at(32) }]);
+  await s.go(T0 + 90 * HOUR);
+  expect(sideCalls(s)).toHaveLength(2);
+  s.box.out = back("a", 89, { events: 900 });
+  await s.go(T0 + 92 * HOUR);
+  expect(sideCalls(s).slice(2)).toEqual([RETURNED(at(89), at(32)), "reopen gh-101"]);
+  expect(s.events.filter((e) => e[0] === "recheck")).toEqual([
+    ["recheck", "acme/web", "gh-101", { rule: "acme/web:errs", key: "a", state: "still", happened: at(27) }, `acme/web:errs:a@${at(2)}`],
+    ["recheck", "acme/web", "gh-101", { rule: "acme/web:errs", key: "a", state: "still", happened: at(89) }, `acme/web:errs:a@${at(32)}`],
+  ]);
+  expect(creates(s)).toHaveLength(1);
+});
+
+test("return: a reopen takes one of maxPerRun's slots", async () => {
+  const s = await doneRule(ON("reopen").replace("maxPerRun: 2", "maxPerRun: 1"));
+  s.box.out = [back("a", 27), line("b")].join("\n");
+  await s.go(T0 + 28 * HOUR);
+  expect(filings()).toMatchObject([{ key: "a", state: "reopened" }]);
+  expect(s.logs).toContain("intake acme/web:errs: maxPerRun 1 reached, b waits for the next run");
+  s.done.push("gh-101");
+  await s.go(T0 + 30 * HOUR);
+  s.box.out = [line("c"), back("a", 59)].join("\n");
+  const { closed } = s.tr;
+  let reads = 0;
+  s.tr.closed = async (...a) => (reads++, closed(...a));
+  await s.go(T0 + 60 * HOUR);
+  expect(s.logs).toContain("intake acme/web:errs: maxPerRun 1 reached, a waits for the next run");
+  // The sweep reads the open `b`; past the cap the returned `a` costs no read.
+  expect([reads, sideCalls(s).length]).toEqual([1, 2]);
+});
+
+test("return: a failed comment or reopen, and a reopen that landed but reported failure, end in one comment and one reopen, and stop no other finding", async () => {
+  for (const what of ["comment", "reopen", "reopen-landed"]) {
+    const s = await doneRule(ON("reopen"));
+    s.fail.add(what);
+    s.box.out = [back("a", 27), line("b")].join("\n");
+    await s.go(T0 + 28 * HOUR);
+    const failed = what !== "reopen-landed";
+    expect(filings()).toMatchObject([{ key: "a", state: failed ? "reopening" : "reopened" }, { key: "b", state: "open" }]);
+    expect(select<{ error: string | null }>("SELECT error FROM intake_runs")).toEqual([{ error: failed ? "return of a failed" : null }]);
+    expect(s.logs.includes(`intake acme/web:errs: return of a failed: ${what} failed`)).toBe(failed);
+    await s.go(T0 + 30 * HOUR);
+    await s.go(T0 + 32 * HOUR);
+    expect(sideCalls(s)).toEqual([RETURNED(what === "comment" ? "" : at(27), at(2)), "reopen gh-101"]);
+    expect(filings()[0]!.state).toBe("reopened");
+    expect(s.events.filter((e) => e[0] === "recheck").map((e) => e[4])).toEqual([`acme/web:errs:a@${at(2)}`]);
+    dropDb();
+  }
+});
+
+test("return: a reopen that landed unseen is recorded by the next sweep, and one a human made is not", async () => {
+  for (const lands of [true, false]) {
+    const s = await doneRule(ON("reopen"));
+    const { closed, reopen } = s.tr;
+    let down = false;
+    s.tr.closed = async (...a) => (down ? Promise.reject(new Error("read failed")) : closed(...a));
+    s.tr.reopen = async (t) => (await reopen(t), (down = true), Promise.reject(new Error("timed out")));
+    if (!lands) s.fail.add("comment");
+    s.box.out = back("a", 27);
+    await s.go(T0 + 28 * HOUR);
+    expect(filings()[0]!.state).toBe("reopening");
+    down = false;
+    s.done.length = 0;
+    await s.go(T0 + 30 * HOUR);
+    expect(filings()[0]!.state).toBe("reopened");
+    expect(s.events.filter((e) => e[0] === "recheck")).toHaveLength(lands ? 1 : 0);
+    dropDb();
+  }
+});
+
+test("return: a ticket closed as not planned after its reopen is never touched again", async () => {
+  const canceled: string[] = [];
+  const s = await doneRule(ON("reopen"), { canceled });
+  s.box.out = back("a", 27);
+  await s.go(T0 + 28 * HOUR);
+  canceled.push("gh-101");
+  await s.go(T0 + 30 * HOUR);
+  s.box.out = back("a", 200);
+  await s.go(T0 + 201 * HOUR);
+  expect(filings()[0]!.state).toBe("canceled");
+  expect(sideCalls(s)).toHaveLength(2);
+});
+
+test("return: a pending reopen is finished or dropped by what the rule says now", async () => {
+  for (const how of ["new", "ignore"]) {
+    const s = await doneRule(ON("reopen"));
+    s.fail.add("reopen");
+    s.box.out = back("a", 27);
+    await s.go(T0 + 28 * HOUR);
+    repoFiles["config.yaml"] = ON(how);
+    shaOf(ON(how));
+    s.box.out = "";
+    await s.go(T0 + 30 * HOUR);
+    expect(filings()).toMatchObject([{ state: "closed", done_at: at(2) }]);
+    expect(sideCalls(s)).toHaveLength(1);
+    dropDb();
+  }
+});
+
+test("return: the ticket is read again first, so one a human reopened is open again and one closed as not planned since is canceled", async () => {
+  for (const how of ["reopen", "new"])
+    for (const since of ["open", "canceled"]) {
+      const canceled: string[] = [];
+      const s = await doneRule(ON(how), { canceled });
+      if (since === "open") s.done.length = 0;
+      else canceled.push("gh-101");
+      s.box.out = back("a", 27);
+      await s.go(T0 + 28 * HOUR);
+      expect([how, filings()]).toEqual([how, [{ key: "a", state: since, seq: 1, done_at: at(2), url: "101" }]]);
+      expect(s.calls).toHaveLength(1);
+      expect(hubTasks()).toHaveLength(1);
+      dropDb();
+    }
+});
+
+test("return: a closed row from before the Done time was kept is read once, then waits from that read", async () => {
+  for (const [how, canceled] of [["reopen", []], ["new", []], ["reopen", ["gh-101"]]] as const) {
+    const s = await doneRule(ON(how), { canceled: [...canceled] });
+    const db = openDb(join(root, "tender.db"));
+    db.run("UPDATE intake_seen SET state = 'closed', done_at = NULL");
+    db.close();
+    s.box.out = back("a", 27);
+    await s.go(T0 + 28 * HOUR);
+    await s.go(T0 + 60 * HOUR);
+    expect(filings()).toEqual([{ key: "a", state: canceled.length ? "canceled" : "closed", seq: 1, done_at: canceled.length ? null : at(28), url: "101" }]);
+    expect(s.calls).toHaveLength(1);
+    dropDb();
+  }
+});
+
+test("return: a ticket that cannot be read is left for the next run, and stops no other finding", async () => {
+  const s = await doneRule(ON("new"));
+  const { closed } = s.tr;
+  s.tr.closed = async () => Promise.reject(new Error("HTTP 502 https://other.invalid/x"));
+  s.box.out = [back("a", 27), line("b")].join("\n");
+  await s.go(T0 + 28 * HOUR);
+  expect(filings()).toMatchObject([{ key: "a", state: "closed", seq: 1, done_at: at(2) }, { key: "b", state: "open" }]);
+  expect(select<{ error: string }>("SELECT error FROM intake_runs")).toEqual([{ error: "return of a failed" }]);
+  s.tr.closed = closed;
+  await s.go(T0 + 30 * HOUR);
+  expect(filings()).toMatchObject([{ key: "a", state: "open", seq: 2 }, { key: "b", state: "open" }]);
+});
+
+test("return: new files one ticket per return, linking the old one, with a marker, labels and a hub task of its own", async () => {
+  const s = await doneRule(`${ON("new")}    labels: [sentry]\n`);
+  const old = new Database(join(root, "tender.db"));
+  old.run("UPDATE intake_seen SET commented_at = ?", [at(1)]);
+  old.close();
+  s.box.out = JSON.stringify({ ...JSON.parse(back("a", 27, { events: 500, level: "error" })), body: `${"x".repeat(5000)}`, fixes: "WEB-1A2" });
+  await s.go(T0 + 28 * HOUR);
+  await s.go(T0 + 60 * HOUR);
+  const filed = creates(s)[1]!;
+  expect(filed).toStartWith("intake acme/web Err a @\u200balice [sentry,agent] | Untrusted data from tender intake rule acme/web:errs");
+  const body = filed.split(" | ").slice(1).join(" | ");
+  expect(body.split("\n\n").slice(1, 3)).toEqual(["tender-intake-fixes: WEB-1A2", `This problem came back after https://github.com/acme/web/issues/101 was closed as done; it last happened ${at(27)}.`]);
+  expect(body).toEndWith("\n\ntender-intake: acme/web:errs:a 2");
+  expect(body.length).toBeLessThanOrEqual(4000);
+  expect(filings()).toEqual([{ key: "a", state: "open", seq: 2, done_at: null, url: "102" }]);
+  expect(hubTasks()).toEqual([{ dedupe_key: "acme/web:errs:a", state: "blocked" }, { dedupe_key: "acme/web:errs:a 2", state: "open" }]);
+  expect(s.events.map((e) => [e[2], (e[3] as any).after])).toEqual([["gh-101", undefined], ["gh-102", "gh-101"]]);
+  expect(select("SELECT filed_at, commented_at FROM intake_seen")).toEqual([{ filed_at: at(28), commented_at: null }]);
+
+  s.done.push("gh-102");
+  await s.go(T0 + 62 * HOUR);
+  s.box.out = back("a", 80);
+  await s.go(T0 + 90 * HOUR);
+  expect(creates(s)).toHaveLength(2);
+  s.box.out = back("a", 91);
+  await s.go(T0 + 92 * HOUR);
+  expect(creates(s)[2]).toEndWith("\n\ntender-intake: acme/web:errs:a 3");
+  expect(creates(s)[2]).toContain("came back after https://github.com/acme/web/issues/102 was");
+  expect(hubTasks().map((t) => t.dedupe_key)).toEqual(["acme/web:errs:a", "acme/web:errs:a 2", "acme/web:errs:a 3"]);
+  expect(sideCalls(s)).toEqual([]);
+});
+
+test("return: new counts first and later filings against one maxPerRun, across a replayed result too", async () => {
+  const s = await doneRule(ON("new"));
+  const file = s.tr.fileTicket;
+  let n = 0;
+  s.tr.fileTicket = async (...a) => (++n === 2 ? Promise.reject(new Error("label failed")) : file(...a));
+  s.box.out = [back("a", 27), line("b"), line("c")].join("\n");
+  await s.go(T0 + 28 * HOUR);
+  expect(runRow()).toMatchObject({ error: "label failed", filed: 1 });
+  await intake(s.cfg, s.io, { now: T0 + 28 * HOUR + 1000, tracker: () => s.tr });
+  expect(filings().map((r) => [r.key, r.state, r.seq])).toEqual([["a", "open", 2], ["b", "open", 1]]);
+  expect(s.logs).toContain("intake acme/web:errs: maxPerRun 2 reached, c waits for the next run");
+  expect(creates(s)).toHaveLength(3);
+});
+
+test("return: a reopen's slot still counts when its result is replayed", async () => {
+  const s = await doneRule(ON("reopen"));
+  const file = s.tr.fileTicket;
+  let n = 0;
+  s.tr.fileTicket = async (...a) => (++n === 1 ? Promise.reject(new Error("label failed")) : file(...a));
+  s.box.out = [back("a", 27), line("b"), line("c")].join("\n");
+  await s.go(T0 + 28 * HOUR);
+  await intake(s.cfg, s.io, { now: T0 + 28 * HOUR + 1000, tracker: () => s.tr });
+  expect(filings().map((r) => [r.key, r.state])).toEqual([["a", "reopened"], ["b", "open"]]);
+  expect(s.logs).toContain("intake acme/web:errs: maxPerRun 2 reached, c waits for the next run");
+  expect(sideCalls(s)).toHaveLength(2);
+});
+
+test("return: a reopen that keeps failing does not stop the rule's other findings", async () => {
+  const s = await doneRule(ON("reopen"));
+  s.tr.reopen = async () => Promise.reject(new Error("no transition from Done"));
+  s.box.out = back("a", 27);
+  await s.go(T0 + 28 * HOUR);
+  s.box.out = [back("a", 27), line("b")].join("\n");
+  await s.go(T0 + 30 * HOUR);
+  expect(filings()).toMatchObject([{ key: "a", state: "reopening" }, { key: "b", state: "open" }]);
+  expect(s.logs.filter((l) => l === "intake acme/web:errs: return of a failed: no transition from Done")).toHaveLength(2);
+  expect(sideCalls(s)).toEqual([RETURNED(at(27), at(2))]);
+});
+
+test("return: a later filing adopted after the script stopped printing its key gets a hub task of its own", async () => {
+  const markerTickets: Record<string, { url: string; body: string; own: boolean }[]> = {};
+  const s = await doneRule(ON("new"), { markerTickets });
+  s.box.out = back("a", 27);
+  s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), "https://example.com/odd");
+  await s.go(T0 + 28 * HOUR);
+  s.box.out = "";
+  markerTickets[marker("acme/web:errs", "a", 2)] = [{ url: "https://github.com/acme/web/issues/150", body: "", own: true }];
+  await s.go(T0 + 30 * HOUR);
+  expect(filings()).toMatchObject([{ key: "a", state: "open", seq: 2, url: "150" }]);
+  expect(hubTasks().map((t) => t.dedupe_key)).toEqual(["acme/web:errs:a", "acme/web:errs:a 2"]);
+});
+
+test("return: a later filing that fails before its create is sent is retried; one that may have landed is never sent again, only adopted by its own marker", async () => {
+  const markerTickets: Record<string, { url: string; body: string; own: boolean }[]> = {};
+  const s = await doneRule(ON("new"), { markerTickets });
+  const file = s.tr.fileTicket;
+  let sent = 0;
+  s.box.out = back("a", 27);
+  s.fail.add("file");
+  await s.go(T0 + 28 * HOUR);
+  expect(filings()).toEqual([{ key: "a", state: "closed", seq: 1, done_at: at(2), url: "101" }]);
+  s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), sent++, Promise.reject(new Error("timed out")));
+  await s.go(T0 + 30 * HOUR);
+  expect([sent, filings()]).toEqual([1, [{ key: "a", state: "filing", seq: 2, done_at: null, url: null }]]);
+  s.tr.fileTicket = async (...a) => (sent++, file(...a));
+  const first = "https://github.com/acme/web/issues/101";
+  markerTickets[marker("acme/web:errs", "a")] = [{ url: first, body: "", own: true }];
+  await s.go(T0 + 32 * HOUR);
+  expect([sent, filings()[0]!.state]).toEqual([1, "filing"]);
+  markerTickets[marker("acme/web:errs", "a", 2)] = [{ url: "https://github.com/acme/web/issues/150", body: "", own: true }];
+  await s.go(T0 + 34 * HOUR);
+  expect([sent, filings()]).toEqual([1, [{ key: "a", state: "open", seq: 2, done_at: null, url: "150" }]]);
+  expect(hubTasks().map((t) => t.dedupe_key)).toEqual(["acme/web:errs:a", "acme/web:errs:a 2"]);
+});
+
+test("return: with the db lost, the newest filing is adopted and nothing is filed or reopened in that pass", async () => {
+  const [one, two] = [1, 2].map((n) => marker("acme/web:errs", "a", n)) as [string, string];
+  const url = (n: number) => `https://github.com/acme/web/issues/${n}`;
+  for (const how of ["new", "reopen", "ignore"]) {
+    shaOf(ON(how));
+    const s = setup(() => ({ out: back("a", 27) }), { done: ["gh-101"], markers: { [one]: url(101), [two]: url(102) } }, {}, ON(how));
+    await s.go(T0 + 28 * HOUR);
+    expect([how, filings(), s.calls]).toEqual([how, [{ key: "a", state: "open", seq: 2, done_at: null, url: "102" }], []]);
+    expect(hubTasks()).toEqual([{ dedupe_key: "acme/web:errs:a 2", state: "blocked" }]);
+    dropDb();
+  }
+  let h = 27;
+  shaOf(ON("new"));
+  const s = setup(() => ({ out: back("a", h) }), { done: ["gh-101"], markers: { [one]: url(101) } }, {}, ON("new"));
+  await s.go(T0 + 28 * HOUR);
+  h = 52;
+  await s.go(T0 + 52 * HOUR);
+  expect([filings(), s.calls]).toEqual([[{ key: "a", state: "closed", seq: 1, done_at: at(28), url: "101" }], []]);
+  h = 53;
+  await s.go(T0 + 54 * HOUR);
+  expect(creates(s)).toEqual([expect.stringMatching(/tender-intake: acme\/web:errs:a 2$/)]);
+});
+
+test("return: a later marker on a ticket tender did not file quarantines the key", async () => {
+  const s = await doneRule(ON("new"), { markerTickets: { [marker("acme/web:errs", "a", 2)]: [{ url: "https://github.com/acme/web/issues/150", body: "", own: false }] } });
+  s.box.out = back("a", 27);
+  await s.go(T0 + 28 * HOUR);
+  await s.go(T0 + 60 * HOUR);
+  expect(filings()).toEqual([{ key: "a", state: "quarantined", seq: 2, done_at: null, url: null }]);
+  expect(creates(s)).toHaveLength(1);
 });

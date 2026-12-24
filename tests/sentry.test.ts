@@ -65,6 +65,12 @@ test("collect: thresholds filter, pages stop below minEvents, and only the top N
   expect(found[2]!.facts).toEqual({ events: 50, users: 5, level: "error", firstSeen: "2026-01-01T00:00:00Z" });
 });
 
+test("collect: happened is the issue's last seen time, left out when it does not parse", async () => {
+  pages = [[{ ...issue(1, 500, 40), lastSeen: "2026-01-12T03:04:05.678901Z" }, { ...issue(2, 400, 40), lastSeen: "soon" }, { ...issue(3, 300, 40), lastSeen: null }]];
+  const r = await run(["--top", "0"]);
+  expect([r.code, parseCollect(r.out).map((f) => f.happened)]).toEqual([0, ["2026-01-12T03:04:05.678Z", undefined, undefined]]);
+});
+
 test("collect: argument thresholds apply and the body has the frames, counts, dates, release and link", async () => {
   pages = [[issue(1, 500, 40), issue(2, 30, 5)]];
   const [f, ...rest] = parseCollect((await run(["--min-events", "100", "--min-users", "10", "--period-days", "7"])).out);

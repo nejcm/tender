@@ -3,7 +3,7 @@ import { sanitized, unmention } from "./review/findings";
 import { securityFact } from "./config/repo-config";
 import type { Config, IntakeRule, Io, Session, Source, Ticket, Tracker } from "./types";
 import { can, clean, defang, hasLabel } from "./util";
-import { ticketAt } from "./intake";
+import { filingKey, ticketAt } from "./intake";
 import { SPECS } from "./intake-protocol";
 import { CLOSED, INTAKE_KIND, type JudgeResult, type JudgeRun } from "./protocol";
 import { fromHub } from "./hub/outbox";
@@ -69,7 +69,7 @@ export function decide(rule: IntakeRule, v: Verdict, facts: Record<string, unkno
   return { labels: ready, why: `Meets the rule's thresholds, so it gets ${ready.join(", ")}.` };
 }
 
-type Row = { key: string; ticket_url: string; facts: string | null };
+type Row = { key: string; ticket_url: string; facts: string | null; seq: number };
 
 /** The latest judge or guardrail task scheduled under dedupe-key prefix `key`. */
 export const lastAsk = (db: Database, key: string) => {
@@ -93,7 +93,7 @@ export function ask(cfg: Config, db: Database, now: number, repo: string, title:
 /** Judges this rule's open shadow tickets that have no verdict yet: files each verdict a runner returned, and asks a runner for at most `budget.left` new ones across the whole pass. Never calls an agent itself. */
 export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, s: Source, tr: Tracker, budget: { left: number }, now = Date.now()) {
   if (!can(io, tr, s.name, "judge", "ownComments", "addLabels")) return;
-  const rows = db.query<Row, [string]>("SELECT key, ticket_url, facts FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL AND state IN ('open', 'reopened') ORDER BY filed_at").all(id);
+  const rows = db.query<Row, [string]>("SELECT key, ticket_url, facts, seq FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL AND state IN ('open', 'reopened') ORDER BY filed_at").all(id);
   const open = rows.flatMap((row) => {
     const t = ticketAt(row.ticket_url, r.key, [s]);
     return t ? [{ row, t, facts: JSON.parse(row.facts ?? "{}") as Record<string, unknown> }] : [];
@@ -120,7 +120,7 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
   };
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;
-    const key = `${ASKS[0]}${id}:${row.key}@`;
+    const key = `${ASKS[0]}${filingKey(id, row.key, row.seq)}@`;
     const last = lastAsk(db, key);
     if (last && !CLOSED.includes(last.state)) continue;
     // Before any tracker read: with no verdict to file, a ticket past the budget costs nothing.

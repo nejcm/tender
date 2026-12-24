@@ -133,13 +133,14 @@ test("config: hub.intake.rules validates shared repo-rule keys plus repo and abs
             network: ["api.example.com"],
             loopback: true,
             judge: { minWorth: 0.7, minFixable: 0.8 },
+            onReturn: "new",
           },
         ],
       },
       judge: { agent: "claude", model: "sonnet" },
     },
   });
-  expect(full.intake?.rules?.[0]).toMatchObject({ args: ["--days", "7"], every: "15m", maxPerRun: 2, labels: ["ops"], private: true, loopback: true, judge: { minWorth: 0.7, minFixable: 0.8 } });
+  expect(full.intake?.rules?.[0]).toMatchObject({ args: ["--days", "7"], every: "15m", maxPerRun: 2, labels: ["ops"], private: true, loopback: true, judge: { minWorth: 0.7, minFixable: 0.8 }, onReturn: "new" });
   expect(judgeOf(full)?.repos).toEqual(["acme/web"]);
 
   const cases: [unknown, string][] = [
@@ -170,6 +171,10 @@ test("config: hub.intake.rules validates shared repo-rule keys plus repo and abs
     [[{ ...base, private: "yes" }], "hub.intake.rules[0] (audit).private: boolean"],
     [[{ ...base, recheck: null }], "hub.intake.rules[0] (audit).recheck: boolean"],
     [[{ ...base, judge: { minWorth: 2, minFixable: 0.5 } }], "hub.intake.rules[0] (audit).judge:"],
+    [[{ ...base, onReturn: null }], "hub.intake.rules[0] (audit).onReturn: ignore, reopen or new"],
+    [[{ ...base, onReturn: "later" }], "hub.intake.rules[0] (audit).onReturn: ignore, reopen or new"],
+    [[{ ...base, onReturn: "reopen" }], "hub.intake.rules[0] (audit).onReturn: reopen needs recheck: false"],
+    [[{ ...base, recheck: true, onReturn: "new" }], "hub.intake.rules[0] (audit).onReturn: new needs recheck: false"],
     [Array.from({ length: 21 }, (_, i) => ({ ...base, name: `r-${i}` })), "hub.intake.rules: list of at most 20 rules"],
   ];
   for (const [rules, msg] of cases) expect(() => config({ hub: { intake: { rules } } }), msg).toThrow(msg);
@@ -204,7 +209,7 @@ test("tender check --config accepts valid operator rules and rejects relative ru
   const writeCfg = (rules: unknown[]) =>
     writeFileSync(cfgFile, JSON.stringify({ host: "box", workspaceRoot: join(root, "ws"), reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: repoDir }], hub: { sources: [{ name: "gh", tracker: "github" }], intake: { rules } } }));
 
-  writeCfg([{ name: "audit", repo: "acme/web", run: script }]);
+  writeCfg([{ name: "audit", repo: "acme/web", run: script }, { name: "back", repo: "acme/web", run: script, recheck: false, onReturn: "reopen" }]);
   const ok = await spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), "check", repoDir, "--config", cfgFile, "--no-plugins"], root, 15);
   expect(ok.code, ok.err).toBe(0);
 
@@ -214,6 +219,7 @@ test("tender check --config accepts valid operator rules and rejects relative ru
     [[{ name: "audit", repo: "acme/web", run: join(root, "nope.ts") }], "does not exist or is not a regular file"],
     [[{ name: "audit", repo: "acme/web", run: script }, { name: "audit", repo: "acme/web", run: script }], "rule names must be unique"],
     [[{ name: "audit", repo: "acme/web", run: script, inputs: ["nope"] }], ".inputs: list of warnings"],
+    [[{ name: "audit", repo: "acme/web", run: script, onReturn: "new" }], ".onReturn: new needs recheck: false"],
   ] as [unknown[], string][]) {
     writeCfg(rules);
     const bad = await spawnRun([process.execPath, join(TENDER_DIR, "tender.ts"), "check", repoDir, "--config", cfgFile, "--no-plugins"], root, 15);
@@ -801,4 +807,41 @@ test("i view shows operator rules under host:<repo>:<name> with counts, unresolv
   const brokenView = intakeScreen(broken, 0, "", T0, 120, 24, P).lines.map(plain).join("\n");
   expect(brokenView).toContain("✕");
   expect(brokenView).toContain(".tender/ invalid:");
+});
+
+test("an operator rule's returned problem reopens its ticket or files a new one, with happened kept on its pending result", async () => {
+  const at = (h: number) => new Date(T0 + h * HOUR).toISOString();
+  const query = <T>(sql: string) => {
+    const db = new Database(join(root, "tender.db"));
+    try {
+      return db.query<T, []>(sql).all();
+    } finally {
+      db.close();
+    }
+  };
+  for (const onReturn of ["reopen", "new"]) {
+    let out = line("k1");
+    const s = setupOp(() => ({ out }), { rule: { name: `on-${onReturn}`, recheck: false, onReturn, recheckAfter: "1h" } });
+    const id = `host:acme/web:on-${onReturn}`;
+    await s.go(T0);
+    s.done.push("gh-101");
+    await s.go(T0 + 2 * HOUR);
+    out = [JSON.stringify({ ...JSON.parse(line("k1")), happened: "2026-01-01T04:00:00Z" }), line("k2")].join("\n");
+    const { fileTicket } = s.tr;
+    s.tr.fileTicket = async (_t, title, ...a) => (title === "Op k2" ? Promise.reject(new Error("label failed")) : fileTicket(_t, title, ...a));
+    await s.go(T0 + 5 * HOUR);
+    const [{ pending_state }] = query<{ pending_state: string }>(`SELECT pending_state FROM intake_runs WHERE rule = '${id}'`) as [{ pending_state: string }];
+    expect(JSON.parse(pending_state).result.findings[0].happened).toBe(at(4));
+    s.tr.fileTicket = fileTicket;
+    await s.go(T0 + 5 * HOUR + 1000);
+    const k1 = `SELECT state, seq FROM intake_seen WHERE rule = '${id}' AND key = 'k1'`;
+    if (onReturn === "reopen") {
+      expect(query(k1)).toEqual([{ state: "reopened", seq: 1 }]);
+      expect(s.calls.filter((c) => /^(comment|reopen) /.test(c))).toEqual([expect.stringMatching(new RegExp(`\n\ntender-intake-return: ${id}:k1 ${at(2)}$`)), "reopen gh-101"]);
+    } else {
+      expect(query(k1)).toEqual([{ state: "open", seq: 2 }]);
+      expect(s.calls.filter((c) => c.endsWith(`\n\ntender-intake: ${id}:k1 2`))).toHaveLength(1);
+      expect(query("SELECT dedupe_key FROM tasks WHERE dedupe_key LIKE '%:k1 2'")).toEqual([{ dedupe_key: `${id}:k1 2` }]);
+    }
+  }
 });

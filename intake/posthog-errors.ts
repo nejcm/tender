@@ -101,5 +101,7 @@ for (const [n, i] of issues.slice(0, 100).entries()) {
   ].filter(Boolean);
   const facts = { events: count(i, "occurrences"), users: count(i, "users"), firstSeen: String(i.first_seen), ...(typeof i.severity === "string" ? { severity: i.severity } : {}), ...(level ? { level } : {}), ...(release ? { release } : {}) };
   const title = text(`PostHog: ${[i.name, i.description].filter(Boolean).join(": ") || i.id}`, 300);
-  console.log(JSON.stringify({ key: `posthog:${i.id}`, title, body: body.join("\n\n"), facts }));
+  const last = Date.parse(i.last_seen);
+  const happened = Number.isFinite(last) ? { happened: new Date(last).toISOString() } : {};
+  console.log(JSON.stringify({ key: `posthog:${i.id}`, title, body: body.join("\n\n"), facts, ...happened }));
 }

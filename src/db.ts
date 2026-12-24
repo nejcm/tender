@@ -22,7 +22,7 @@ function refuseNameClashes(db: Database) {
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 24,
+  version: 25,
   floor: 20,
   // A released step never changes, even when `sql` does: existing stores have already run it.
   migrations: [
@@ -38,10 +38,11 @@ export const SCHEMA: Schema = {
       db.run("ALTER TABLE tasks ADD COLUMN author_id TEXT");
     },
     (db) => void db.run("ALTER TABLE external_refs ADD COLUMN completed INTEGER"),
+    (db) => void db.run("ALTER TABLE intake_seen ADD COLUMN seq INTEGER NOT NULL DEFAULT 1"),
   ],
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
-    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE intake_seen (rule TEXT NOT NULL, key TEXT NOT NULL, ticket_url TEXT, filed_at TEXT, last_seen_at TEXT, state TEXT, facts TEXT, commented_at TEXT, done_at TEXT, seq INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (rule, key)); CREATE TABLE intake_runs (rule TEXT PRIMARY KEY, ran_at TEXT NOT NULL, error TEXT, task_id INTEGER, state TEXT, pending_state TEXT, filed INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE identities (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('human', 'agent', 'node', 'adapter')), name TEXT NOT NULL, owner_id INTEGER, created_at INTEGER NOT NULL, disabled_at INTEGER, last_seen_at INTEGER, pool_id INTEGER, auth TEXT, accept TEXT, CHECK (kind <> 'agent' OR owner_id IS NOT NULL)); CREATE UNIQUE INDEX identities_name ON identities (kind, ifnull(owner_id, 0), ifnull(pool_id, 0), name); CREATE INDEX identities_pool ON identities (pool_id) WHERE pool_id IS NOT NULL; CREATE UNIQUE INDEX identities_runner ON identities (lower(name)) WHERE kind = 'agent' AND pool_id IS NULL",
     "CREATE TABLE pools (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner_id INTEGER NOT NULL, secret_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, max_instances INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER); CREATE UNIQUE INDEX pools_name ON pools (lower(name)) WHERE revoked_at IS NULL",
     "CREATE TABLE tokens (id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, session_key TEXT, attempt_id INTEGER, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, idle_expires_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER); CREATE INDEX tokens_identity ON tokens (identity_id); CREATE INDEX tokens_attempt ON tokens (attempt_id) WHERE attempt_id IS NOT NULL",

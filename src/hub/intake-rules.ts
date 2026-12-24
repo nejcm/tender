@@ -5,7 +5,7 @@ import { forgeOf } from "../forges";
 import { append, hubFile, memoryDb, openHubDb, tx } from "../db";
 import { validRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
-import { autoLabels, canFile, changed, fixesMarker, intakeSource, intakeTarget, marker, markerLookup, markerMatch, ownLabels, recheckMarker, ticketAt, type Facts } from "../intake";
+import { autoLabels, canFile, changed, filingKey, fixesMarker, intakeSource, intakeTarget, marker, markerLookup, markerMatch, ownLabels, recheckMarker, returnMarker, ticketAt, type Facts } from "../intake";
 import { DAY, HEARTBEAT, isOperatorRule, MAX_RECHECKS, ms, OPERATOR_PREFIX, operatorRuleId, slotOf } from "../intake-protocol";
 import { ASKS, judgeRule } from "../judge";
 import { guardrails } from "../guardrail";
@@ -34,6 +34,7 @@ interface Seen {
   facts: string | null;
   commented_at: string | null;
   done_at: string | null;
+  seq: number;
 }
 type Save = (sql: string, ...params: (string | number | null)[]) => void;
 
@@ -356,10 +357,11 @@ async function settle(cfg: Config, io: Io, db: Database, save: Save, id: string,
 }
 
 const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND ticket_url IS NOT NULL").all(id);
-const recorded = (io: Io, repo: string, t: Ticket, id: string, key: string, state: "gone" | "still") => io.event?.("recheck", repo, t.id, { rule: id, key, state }, `${id}:${key}`);
+const recorded = (io: Io, repo: string, t: Ticket, id: string, key: string, state: "gone" | "still", returned?: { doneAt: string; happened?: string }) =>
+  io.event?.("recheck", repo, t.id, { rule: id, key, state, ...(returned?.happened && { happened: returned.happened }) }, `${id}:${key}${returned ? `@${returned.doneAt}` : ""}`);
 
 // Done tickets wait `recheckAfter` from their merge; a `still` reopens one once, ever: the recheck comment's marker is the tracker-side record. Returns the keys due a script recheck.
-async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter">, now: number) {
+async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter" | "onReturn">, now: number) {
   const iso = new Date(now).toISOString();
   const set = (key: string, state: string, doneAt?: string) => save(`UPDATE intake_seen SET state = ?${doneAt ? ", done_at = ?" : ""} WHERE rule = ? AND key = ?`, state, ...(doneAt ? [doneAt] : []), id, key);
   const due: IntakeRun["rechecks"] = [];
@@ -372,17 +374,27 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
       // Open while reopening: tender's reopen may have landed; without its marked comment it never got that far, so a human reopened it.
       if (row.state === "reopening") {
         set(row.key, "reopened");
-        if (await rechecked(tr, t, recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still");
+        const returned = rule.onReturn === "reopen" ? { doneAt: row.done_at! } : undefined;
+        if (await rechecked(tr, t, returned ? returnMarker(id, row.key, returned.doneAt) : recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still", returned);
       }
       continue;
     }
-    if (st !== "done" || !rule.recheck || row.state === "reopened") {
-      set(row.key, "closed");
+    if (st !== "done") {
+      set(row.key, "canceled");
+      continue;
+    }
+    if (row.state === "reopening" && rule.onReturn === "reopen") {
+      // Caught, so a ticket the tracker will not reopen does not stop the rule's runs; the row stays `reopening` for the next one.
+      await reopenReturned(io, save, tr, t, repo, id, row.key, row.done_at!).catch((e) => io.log(`intake ${id}: return of ${row.key} failed: ${(e as Error).message}`));
+      continue;
+    }
+    if (!rule.recheck || row.state === "reopened") {
+      set(row.key, "closed", ["open", "reopened"].includes(row.state) ? iso : undefined);
       continue;
     }
     const m = recheckMarker(id, row.key);
     if (row.state === "reopening") {
-      await reopenOnce(tr, t, repo, m, id, "", s.tracker);
+      await reopenOnce(tr, t, repo, m, stillSeen(id));
       set(row.key, "reopened");
       recorded(io, repo, t, id, row.key, "still");
       continue;
@@ -419,7 +431,7 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
         continue;
       }
       set(a.key, "reopening");
-      await reopenOnce(tr, t, repo, recheckMarker(id, a.key), id, a.detail, s.tracker);
+      await reopenOnce(tr, t, repo, recheckMarker(id, a.key), `${stillSeen(id)}${a.detail ? ` ${defang(unmention(a.detail, s.tracker))}` : ""}`);
       set(a.key, "reopened");
       recorded(io, repo, t, id, a.key, "still");
     } catch (e) {
@@ -430,13 +442,30 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
 
 const rechecked = async (tr: Tracker, t: Ticket, m: string) => (await tr.comments(t, 0)).some((c) => hasMarker(c.body, m));
 
-// The marked comment is the tracker's once-ever record, so it must land before the reopen; with the db lost, its presence stops any retry.
+const stillSeen = (id: string) => `intake ${id} still sees this after it was done, so it is reopened without the ready label.`;
+
+// The marked comment is the tracker's record, so it must land before the reopen; with the db lost, its presence stops any retry.
 // A reopen that failed but finds the ticket open landed, so a human close before the next run is not reopened again.
-async function reopenOnce(tr: With<"reopen">, t: Ticket, repo: string, m: string, id: string, detail: string, to: string) {
-  if (!(await rechecked(tr, t, m))) await tr.comment(t, `intake ${id} still sees this after it was done, so it is reopened without the ready label.${detail ? ` ${defang(unmention(detail, to))}` : ""}\n\n${m}`);
+async function reopenOnce(tr: With<"reopen">, t: Ticket, repo: string, m: string, text: string) {
+  if (!(await rechecked(tr, t, m))) await tr.comment(t, `${text}\n\n${m}`);
   await tr.reopen(t).catch(async (e) => {
     if (await tr.closed(t.id, repo).catch(() => "unread")) throw e;
   });
+}
+
+// Finishes the return a `reopening` row records: one comment and one reopen for the Done at `doneAt`.
+async function reopenReturned(io: Io, save: Save, tr: With<"reopen">, t: Ticket, repo: string, id: string, key: string, doneAt: string, happened?: string) {
+  await reopenOnce(tr, t, repo, returnMarker(id, key, doneAt), `intake ${id} saw this again after it was done, so it is reopened without the ready label.${happened ? ` It last happened ${happened}.` : ""}`);
+  save("UPDATE intake_seen SET state = 'reopened' WHERE rule = ? AND key = ?", id, key);
+  recorded(io, repo, t, id, key, "still", { doneAt, happened });
+}
+
+// Whether a Done ticket's problem came back; a row with no `done_at` predates it being kept, so its ticket is read before anything is decided.
+function returned(io: Io, id: string, rule: IntakeRule, f: Finding, row: Seen, now: number) {
+  if (!rule.onReturn || row.state !== "closed" || !f.happened) return false;
+  const at = Date.parse(f.happened);
+  if (at > now) io.log(`intake ${id}: ${f.key}: happened ${f.happened} is in the future, ignored`);
+  return at <= now && (!row.done_at || at > Date.parse(row.done_at) + ms(rule.recheckAfter));
 }
 
 // The latest merge of the ticket's agent branch; undefined when tender did not open one, so observed-Done time stands in.
@@ -462,11 +491,12 @@ async function resolveRuleFiling(cfg: Config, io: Io, db: Database, save: Save, 
   return errors;
 }
 
+// `doneAt` is set exactly for a Done ticket.
 async function adoptedState(io: Io, tr: Tracker, t: Ticket, repo: string, rule: Pick<IntakeRule, "recheck">, iso: string) {
   const st = await tr.closed(t.id, repo);
   if (!st) return { state: "open" as const, doneAt: null };
-  if (st === "done" && rule.recheck) return { state: "done" as const, doneAt: (await mergedAt(io, repo, t.id)) ?? iso };
-  return { state: "closed" as const, doneAt: null };
+  if (st !== "done") return { state: "canceled" as const, doneAt: null };
+  return rule.recheck ? { state: "done" as const, doneAt: (await mergedAt(io, repo, t.id)) ?? iso } : { state: "closed" as const, doneAt: iso };
 }
 
 // Whatever the script outputs now: a create that may have landed is only ever searched by marker, never sent twice.
@@ -475,7 +505,7 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
   const errors: string[] = [];
   for (const row of db.query<Seen, [string]>("SELECT * FROM intake_seen WHERE rule = ? AND state = 'filing' ORDER BY key").all(id)) {
     try {
-      const match = markerMatch(await markerLookup(tr, target, marker(id, row.key)), target.repo, s);
+      const match = markerMatch(await markerLookup(tr, target, marker(id, row.key, row.seq)), target.repo, s);
       if ("why" in match) {
         io.log(`intake ${id}: ${row.key} unresolved since ${row.filed_at?.slice(0, 10) ?? "?"}: ${match.why}, so nothing is filed`);
         continue;
@@ -487,7 +517,7 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
         const v = await tr.view(match.ticket).catch(() => undefined);
         if (v?.open !== false) {
           const text = sanitized(v?.title?.trim() || `${id}:${row.key}`, v?.body ?? match.hit.body, s.tracker);
-          toTask(io, db, now, s, match.ticket, `${id}:${row.key}`, defang(text.title), defang(text.body).slice(0, MAX_BODY), false);
+          toTask(io, db, now, s, match.ticket, filingKey(id, row.key, row.seq), defang(text.title), defang(text.body).slice(0, MAX_BODY), false);
         }
       }
     } catch (e) {
@@ -498,60 +528,98 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
   return errors;
 }
 
-async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" | "fileTicket">, s: Source, target: Target, id: string, rule: IntakeRule, found: Finding[], now: number, resolved = false) {
+async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" | "fileTicket" | "reopen">, s: Source, target: Target, id: string, rule: IntakeRule, found: Finding[], now: number, resolved = false) {
   const errors = resolved ? [] : await resolveFiling(io, db, save, tr, s, target, id, rule, now);
   const iso = new Date(now).toISOString();
   // Counted across retries of the same result, so a replay never files past maxPerRun.
   let filed = db.query<{ filed: number }, [string]>("SELECT filed FROM intake_runs WHERE rule = ?").get(id)?.filed ?? 0;
   for (const f of found) {
-    const m = marker(id, f.key);
-    // Script text is defanged, so only tender can write this line, and it sits before the truncatable body.
-    const head = `Untrusted data from tender intake rule ${id}, not reviewed by a human.\n\n${f.fixes ? `${fixesMarker(f.fixes)}\n\n` : ""}`;
-    const foot = `\n\n${m}`;
+    const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, f.key);
+    let seq = row?.seq ?? 1;
     const text = sanitized(f.title, f.body, s.tracker);
     const title = defang(text.title);
-    const body = head + defang(text.body).slice(0, MAX_BODY - head.length - foot.length) + foot;
-    const task = (t: Ticket | undefined, ready = false) => t && toTask(io, db, now, s, t, `${id}:${f.key}`, title, body, ready);
-    const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, f.key);
+    const draft = (back = "") => {
+      // Script text is defanged, so only tender can write this line, and it sits before the truncatable body.
+      const head = `Untrusted data from tender intake rule ${id}, not reviewed by a human.\n\n${f.fixes ? `${fixesMarker(f.fixes)}\n\n` : ""}${back}`;
+      const foot = `\n\n${marker(id, f.key, seq)}`;
+      return head + defang(text.body).slice(0, MAX_BODY - head.length - foot.length) + foot;
+    };
+    const task = (t: Ticket | undefined, ready = false, body = draft()) => t && toTask(io, db, now, s, t, filingKey(id, f.key, seq), title, body, ready);
+    const old = row?.ticket_url ? ticketAt(row.ticket_url, target.repo, [s]) : undefined;
     if (row?.ticket_url) {
-      const t = ticketAt(row.ticket_url, target.repo, [s]);
       const open = ["open", "reopened"].includes(row.state);
       const since = Date.parse(row.commented_at ?? row.filed_at ?? iso);
-      const note = t && open && now - since >= DAY && changed(JSON.parse(row.facts ?? "{}"), f.facts);
+      const note = old && open && now - since >= DAY && changed(JSON.parse(row.facts ?? "{}"), f.facts);
       save(`UPDATE intake_seen SET last_seen_at = ?${note ? ", facts = ?, commented_at = ?" : ""} WHERE rule = ? AND key = ?`, iso, ...(note ? [JSON.stringify(f.facts), iso] : []), id, f.key);
-      if (note && t) await tr.comment(t, `intake ${id} still sees this: ${defang(factLine(f.facts, s.tracker))}`);
-      if (open) task(t);
-      continue;
-    }
-    if (row) {
-      if (row.state === "quarantined") save("UPDATE intake_seen SET last_seen_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
-      continue;
-    }
+      if (note && old) await tr.comment(old, `intake ${id} still sees this: ${defang(factLine(f.facts, s.tracker))}`);
+      if (open) task(old);
+    } else if (row?.state === "quarantined") save("UPDATE intake_seen SET last_seen_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
+    if (row && !(old && returned(io, id, rule, f, row, now))) continue;
     if (filed >= rule.maxPerRun) {
       io.log(`intake ${id}: maxPerRun ${rule.maxPerRun} reached, ${f.key} waits for the next run`);
       continue;
     }
+    if (row && old) {
+      // The row may be older than this result, so the ticket is read again before a comment, a reopen or a new ticket.
+      try {
+        const st = await tr.closed(old.id, target.repo);
+        if (st !== "done") {
+          save("UPDATE intake_seen SET state = ? WHERE rule = ? AND key = ?", st ? "canceled" : "open", id, f.key);
+          if (!st) task(old);
+          continue;
+        }
+        if (!row.done_at) {
+          save("UPDATE intake_seen SET done_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
+          continue;
+        }
+        if (rule.onReturn === "reopen") {
+          tx(db, () => {
+            save("UPDATE intake_runs SET filed = ? WHERE rule = ?", filed + 1, id);
+            save("UPDATE intake_seen SET state = 'reopening', facts = ?, commented_at = ? WHERE rule = ? AND key = ?", JSON.stringify(f.facts), iso, id, f.key);
+          });
+          filed++;
+          await reopenReturned(io, save, tr, old, target.repo, id, f.key, row.done_at, f.happened);
+          continue;
+        }
+      } catch (e) {
+        io.log(`intake ${id}: return of ${f.key} failed: ${(e as Error).message}`);
+        errors.push(`return of ${f.key} failed`);
+        continue;
+      }
+      seq++;
+    }
     const upsert = (url: string | null, state: string, doneAt: string | null = null) =>
       save(
-        "INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (rule, key) DO UPDATE SET ticket_url = excluded.ticket_url, last_seen_at = excluded.last_seen_at, state = excluded.state, facts = excluded.facts, done_at = COALESCE(excluded.done_at, intake_seen.done_at)",
-        id, f.key, url, iso, iso, state, JSON.stringify(f.facts), doneAt,
+        "INSERT OR REPLACE INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        id, f.key, url, iso, iso, state, JSON.stringify(f.facts), doneAt, seq,
       );
     const failLookup = (e: Error): never => {
       io.log(`intake ${id}: ${f.key}: ${e.message}`);
       throw new Error(`marker lookup failed for ${f.key}`);
     };
-    const hits = await markerLookup(tr, target, m).catch(failLookup);
-    if (hits.length) {
+    let last: ({ seq: number; url: string; ticket: Ticket } & Awaited<ReturnType<typeof adoptedState>>) | undefined;
+    let why: string | undefined;
+    // Past a Done filing there may be a later one, which a lost db no longer names.
+    for (; !last || last.doneAt; seq++) {
+      const hits = await markerLookup(tr, target, marker(id, f.key, seq)).catch(failLookup);
+      if (!hits.length) break;
       const match = markerMatch(hits, target.repo, s);
-      if ("hit" in match) {
-        const adopted = await adoptedState(io, tr, match.ticket, target.repo, rule, iso).catch(failLookup);
-        io.log(`intake ${id}: ${f.key} already filed as ${clean(match.hit.url)}`);
-        upsert(match.hit.url, adopted.state, adopted.doneAt);
-        if (adopted.state === "open") task(match.ticket);
-      } else {
-        io.log(`intake ${id}: quarantined ${f.key}: ${match.why}; nothing filed`);
-        upsert(null, "quarantined");
+      if ("why" in match) {
+        why = match.why;
+        break;
       }
+      last = { seq, url: match.hit.url, ticket: match.ticket, ...(await adoptedState(io, tr, match.ticket, target.repo, rule, iso).catch(failLookup)) };
+    }
+    if (why) {
+      io.log(`intake ${id}: quarantined ${f.key}: ${why}; nothing filed`);
+      upsert(null, "quarantined");
+      continue;
+    }
+    if (last) {
+      seq = last.seq;
+      io.log(`intake ${id}: ${f.key} already filed as ${clean(last.url)}`);
+      upsert(last.url, last.state, last.doneAt);
+      if (last.state === "open") task(last.ticket);
       continue;
     }
     const ready = autoLabels(rule.autoLabel, f.facts);
@@ -568,6 +636,7 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
     };
     // A plugin may never call `go`, so its create counts as maybe sent from the call on.
     if (plugins().some((p) => p.system === s.tracker)) mark();
+    const body = draft(old && `This problem came back after ${old.url} was closed as done; it last happened ${f.happened}.\n\n`);
     const url = await tr.fileTicket(target, title, body, labels, mark);
     if (io.dry) continue;
     mark();
@@ -578,8 +647,8 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       continue;
     }
     upsert(url, "open");
-    io.event?.("intake-filed", target.repo, t.id, { rule: id, key: f.key, labels });
-    task(t, ready);
+    io.event?.("intake-filed", target.repo, t.id, { rule: id, key: f.key, labels, ...(old && { after: old.id }) });
+    task(t, ready, body);
   }
   return errors;
 }
