@@ -9,7 +9,7 @@ import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal,
 import { claim, propose, renew } from "../src/hub/tasks";
 import { linkUser } from "../src/trackers";
 import { parseArgs } from "../tender";
-import { CLI_TIMEOUT, fakeIo, raw, root, useTempRoot, refusal } from "./helpers";
+import { CLI_TIMEOUT, fakeIo, onPath, raw, root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();
 
@@ -394,13 +394,16 @@ test("agent revoke and hub revoke-owner work from the CLI, each on its own kind 
 }, CLI_TIMEOUT);
 
 test("hub revoke-owner names the tracker users still linked to the owner, each with a command that ends the link", async () => {
+  writeFileSync(path(onPath("gh"), "gh"), "#!/bin/sh\necho 99\n", { mode: 0o755 });
   writeFileSync(path(root, "tender.json"), JSON.stringify(raw()));
   let db = openHubDb(path(root, "tender.db"));
   for (const [name, user, trust] of [["alice", "583231", "owner"], ["alice", "42", "allowlisted"], ["alice", "43", "other"], ["bob", "44", "owner"]] as const) linkHuman(db, T0, name, "github", user, trust);
   db.close();
   const { code, err } = await tenderCli("hub", "revoke-owner", "alice");
   expect([code, err]).toEqual([0, ["0 live tokens of owner alice revoked", "github user 583231 is still linked to alice, trust owner; to end it: tender hub link alice github 583231 other", "github user 42 is still linked to alice, trust allowlisted; to end it: tender hub link alice github 42 other"].join("\n")]);
-  expect(await tenderCli("hub", "link", "alice", "github", "583231", "other")).toMatchObject({ code: 0, err: "github user 583231 is alice, trust other" });
+  for (const _ of ["first", "again"]) expect(await tenderCli("hub", "link", "alice", "github", "583231", "other")).toMatchObject({ code: 0, err: "github user 583231 is alice, trust other" });
+  // Any other trust looks the user up, also one spelled like a linked id.
+  expect(await tenderCli("hub", "link", "alice", "github", "42", "owner")).toMatchObject({ code: 0, err: "github user 42 (id 99) is alice, trust owner" });
   db = openHubDb(path(root, "tender.db"));
   expect(["583231", "42", "44"].map((u) => trustOf(db, "github", u))).toEqual(["other", "allowlisted", "owner"]);
   db.close();

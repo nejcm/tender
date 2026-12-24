@@ -11,7 +11,7 @@ import { firstTask } from "./src/first-task";
 import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
-import { linkHuman, links, newAgent, ownerToken, revokeTokensOf, type Trust, trustOf, unlink } from "./src/hub/auth";
+import { linkHuman, links, newAgent, ownerToken, revokeTokensOf, type Trust, unlink } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
 import { backup, migratesFrom, migrateStore, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
@@ -268,7 +268,7 @@ function isLinked(store: string, tracker: string, user: string) {
   if (!existsSync(store)) return false;
   const db = openHubDb(store);
   try {
-    return trustOf(db, tracker, user) !== "other";
+    return !!db.query("SELECT 1 FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, user);
   } finally {
     db.close();
   }
