@@ -1,4 +1,4 @@
-import type { HubStatus } from "../protocol";
+import type { Board, HubStatus } from "../protocol";
 import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
@@ -17,6 +17,16 @@ const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes
 export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
   call(io, node, "GET", "/v1/status", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
+    (e) => ({ error: (e as Error).message }),
+  );
+
+/** The hub's `GET /v1/board` for this node's token; a failure is `{error}`. */
+export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Board | { error: string }> =>
+  call(io, node, "GET", "/v1/board", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
+    (r) => {
+      const ok = [r.queued, r.finished].every((ts) => Array.isArray(ts) && ts.every((t) => [t?.id, t?.repo, t?.title, t?.state].every((x) => typeof x === "string")));
+      return ok && typeof r.finished_total === "number" ? (r as Board) : { error: "hub: malformed answer for the task lists" };
+    },
     (e) => ({ error: (e as Error).message }),
   );
 

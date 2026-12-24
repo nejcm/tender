@@ -4,11 +4,11 @@ import { dirname, join, resolve } from "node:path";
 import type { KeyEvent, MouseEvent, Selection } from "@opentui/core";
 import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
-import { authChip, helpOverlay, type HelpView, type Line, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
-import { hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
+import { authChip, helpOverlay, type HelpView, isRow, isWide, type Item, type Line, type ListPane, type ListRect, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
+import { board, hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, type Warnings, warningInfo } from "./intake";
 import { forgeOf } from "../forges";
-import type { AuthState } from "../protocol";
+import type { AuthState, Board, BoardTask } from "../protocol";
 import { agentLogins, type Row, snapshot, startLimits } from "./status";
 import { follower } from "./tail";
 import { agentBranch, clean } from "../util";
@@ -23,6 +23,9 @@ export interface Filter {
 }
 export interface View {
   sel: number;
+  /** The selected history row; `from` is set while that row, not `sel`, is the selected ticket: history had the focus last. */
+  hist?: number;
+  from?: "history";
   pane: Pane;
   max: boolean;
   tree: boolean;
@@ -91,10 +94,31 @@ function scrollTree(v: View, range: { offset: number; max: number } | undefined,
   return next === v.treeScroll ? v : { ...v, treeScroll: next };
 }
 
-/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), transcript scroll bounded by `maxBack`, or maximised tree scroll bounded by `tree`. */
-export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string, tree?: TreeScrollRange): View {
+/** Focuses a list, resetting the transcript scroll when that changes the selected ticket. */
+function focusList(v: View, pane: ListPane): View {
+  if (v.pane === pane && !v.max) return v;
+  const from = pane === "history" ? pane : undefined;
+  return { ...v, pane, from, max: false, treeScroll: undefined, ...(from !== v.from && { back: 0, unseen: undefined }) };
+}
+
+/** Moves the focused list of `n` rows to row `i`. */
+function select(v: View, n: number, i: number): View {
+  const at = Math.max(0, Math.min(n - 1, i));
+  const past = v.pane === "history";
+  if (at === (past ? v.hist ?? 0 : v.sel)) return v;
+  return { ...v, ...(past ? { hist: at } : { sel: at }), back: 0, unseen: undefined, treeScroll: undefined };
+}
+
+/** `v` on a screen without the history list, whose ticket list has `n` rows. */
+export function unsplit(v: View, n: number): View {
+  const sel = Math.max(0, Math.min(n - 1, v.sel));
+  if (!v.from && sel === v.sel) return v;
+  return { ...v, sel, from: undefined, pane: v.pane === "history" ? "list" : v.pane, back: 0, unseen: undefined, treeScroll: undefined };
+}
+
+/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), transcript scroll bounded by `maxBack`, or maximised tree scroll bounded by `tree`; `past` is the history list's length, unset while it is not shown. */
+export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string, tree?: TreeScrollRange, past?: number): View {
   v = settled(v, errored);
-  const last = Math.max(0, n - 1);
   if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, team: undefined };
   if (a === "team") return { ...v, team: v.team ? undefined : { sel: 0 }, intake: undefined };
   if (v.team) {
@@ -139,25 +163,27 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
     const step = Math.max(1, tree?.step ?? 1);
     return scrollTree(v, tree, a === "treeDown" ? step : -step);
   }
-  if (a === "filter") return v.max || v.help ? v : { ...v, pane: "list", filter: { text: v.filter?.text ?? "", editing: true } };
-  const move = (i: number) => {
-    const sel = Math.max(0, Math.min(last, i));
-    return sel === v.sel ? v : { ...v, sel, back: 0, unseen: undefined, treeScroll: undefined };
-  };
+  if (a === "filter") return v.max || v.help ? v : { ...v, pane: v.from ?? "list", filter: { text: v.filter?.text ?? "", editing: true } };
+  const len = v.pane === "history" ? past ?? 0 : n;
+  const at = v.pane === "history" ? v.hist ?? 0 : v.sel;
   const scrollTo = (b: number) => {
     const back = Math.max(0, Math.min(maxBack, b));
     return { ...v, back, unseen: back ? v.unseen : undefined };
   };
   const tail = v.pane === "tail";
-  if (a === "down") return tail ? scrollTo(v.back - 1) : move(v.sel + 1);
-  if (a === "up") return tail ? scrollTo(v.back + 1) : move(v.sel - 1);
-  if (a === "first") return tail ? scrollTo(maxBack) : move(0);
-  if (a === "last") return tail ? scrollTo(0) : move(last);
-  if (a === "focus") return v.max ? { ...v, max: false, pane: "list", treeScroll: undefined } : { ...v, max: true, pane: "tail" };
-  if (a === "tab" || a === "prev") return { ...v, max: false, pane: tail ? "list" : "tail", treeScroll: undefined };
+  if (a === "down") return tail ? scrollTo(v.back - 1) : select(v, len, at + 1);
+  if (a === "up") return tail ? scrollTo(v.back + 1) : select(v, len, at - 1);
+  if (a === "first") return tail ? scrollTo(maxBack) : select(v, len, 0);
+  if (a === "last") return tail ? scrollTo(0) : select(v, len, len - 1);
+  if (a === "focus") return v.max ? focusList(v, "list") : v.from && !past ? v : { ...v, max: true, pane: "tail" };
+  if (a === "tab" || a === "prev") {
+    const ring: Pane[] = past === undefined ? ["list", "tail"] : ["list", "history", "tail"];
+    const to = ring[(ring.indexOf(v.pane) + (a === "tab" ? 1 : ring.length - 1)) % ring.length]!;
+    return to === "tail" ? { ...v, pane: to } : focusList(v, to);
+  }
   if (a === "right") return v.max ? v : { ...v, pane: "tail" };
-  if (a === "left") return { ...v, max: false, pane: "list", treeScroll: undefined };
-  if (a === "back") return v.help ? { ...v, help: false } : v.max ? { ...v, max: false, pane: "list", treeScroll: undefined } : v.filter ? { ...v, filter: undefined } : v;
+  if (a === "left") return focusList(v, v.from ?? "list");
+  if (a === "back") return v.help ? { ...v, help: false } : v.max ? focusList(v, "list") : v.filter ? { ...v, filter: undefined } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
 }
@@ -168,6 +194,7 @@ export interface WheelArea {
   maxTreeScroll: number;
   tailRect: { x: number; y: number; h: number };
   maxBack: number;
+  lists?: ListRect[];
 }
 
 export function wheelScroll(
@@ -175,9 +202,16 @@ export function wheelScroll(
   ev: { x: number; y: number; scroll?: { direction: string; delta?: number } },
   area: WheelArea,
 ): View {
-  if (!v.max || v.help || v.team || v.intake || v.filter?.editing) return v;
+  if (v.help || v.team || v.intake || v.filter?.editing) return v;
   const dir = ev.scroll?.direction;
   if (dir !== "up" && dir !== "down") return v;
+  if (!v.max) {
+    const over = area.lists?.find((l) => ev.x < l.w && ev.y >= l.y && ev.y < l.y + l.h);
+    if (!over) return v;
+    const rows = Math.max(1, Math.round(ev.scroll?.delta ?? 1));
+    const at = over.pane === "history" ? v.hist ?? 0 : v.sel;
+    return select(focusList(v, over.pane), over.n, at + (dir === "down" ? rows : -rows));
+  }
   const step = Math.max(1, (ev.scroll?.delta ?? 1) * 3);
   if (v.tree && area.treeH > 0 && ev.y >= 1 && ev.y < 1 + area.treeH) {
     return scrollTree(v, { offset: area.treeOffset, max: area.maxTreeScroll }, dir === "down" ? step : -step);
@@ -208,6 +242,11 @@ const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "c
 /** Keys that act on the selected ticket, which the team and intake views hide. */
 export const inert = (v: View, a: Action) => !!(v.team || v.intake) && TICKET_ACTIONS.has(a);
 
+const CLONE_ACTIONS = new Set<Action>(["focus", "attach", "copyBranch", "copyWorktree"]);
+
+/** Why `a` does nothing on `i`, a hub task with no clone here; undefined when it can act. */
+export const refused = (a: Action, i: Item | undefined) => (i && !isRow(i) && CLONE_ACTIONS.has(a) ? `${clean(i.id, 40)} has no clone on this machine` : undefined);
+
 type TeamView = Team | { error: string };
 
 /** The team view's reads: one on opening, then one per `tick` while open and none is in flight; only the current opening's result reaches `show`. */
@@ -235,23 +274,54 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
 }
 
 /** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
-export const animates = (v: View, r: Row | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
-  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && !!r && treeLive(r) && hasPhases(r);
+export const animates = (v: View, r: Item | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
+  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && treeLive(r) && hasPhases(r);
 
-const key = (r: Row | undefined) => (r ? `${r.repo}/${r.id}` : undefined);
+// The hub and tender.json may spell a repo in different case.
+const key = (r: Item | undefined) => (r ? `${r.repo.toLowerCase()}/${r.id}` : undefined);
 
 /** The index of the previously selected ticket in `next`, else the old index clamped. */
-export function reselect(prev: string | undefined, next: Row[], sel: number) {
+export function reselect(prev: string | undefined, next: Item[], sel: number) {
   const i = next.findIndex((r) => key(r) === prev);
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
-/** Tickets whose ID, repo or agent contain `text` (case-insensitive substring); empty text returns `rs`. */
-export function filtered(rs: Row[], text?: string): Row[] {
+/** Tickets whose ID, repo, agent or (for a hub task) title contain `text` (case-insensitive substring); empty text returns `rs`. */
+export function filtered<T extends Item>(rs: T[], text?: string): T[] {
   const q = text?.toLowerCase() ?? "";
   if (!q) return rs;
-  return rs.filter((r) => r.id.toLowerCase().includes(q) || r.repo.toLowerCase().includes(q) || r.agent.toLowerCase().includes(q));
+  return rs.filter((r) => [r.id, r.repo, ...(isRow(r) ? [r.agent] : [r.cli ?? "", r.title])].some((x) => x.toLowerCase().includes(q)));
 }
+
+export interface Lists {
+  active: Item[];
+  history: BoardTask[];
+}
+
+/** The ticket and history lists under the filter `text`: the local tickets, then the hub's tasks with no clone here. */
+export function lists(rs: Row[], b: Board | undefined, text?: string): Lists {
+  const here = new Set(rs.map(key));
+  const away = (ts: BoardTask[] = []) => ts.filter((t) => !here.has(key(t)));
+  return { active: filtered([...rs, ...away(b?.queued)], text), history: filtered(away(b?.finished), text) };
+}
+
+/** The ticket the detail, transcript and ticket keys act on. */
+export const picked = (v: View, l: Lists): Item | undefined => (v.from ? l.history[v.hist ?? 0] : l.active[v.sel]);
+
+/** `next` with each list's selection kept on the ticket it had in `v`; the scroll resets when the selected ticket changes. */
+function follow(v: View, was: Lists, next: View, now: Lists): View {
+  const to = { ...next, sel: reselect(key(was.active[v.sel]), now.active, v.sel), ...(now.history.length && { hist: reselect(key(was.history[v.hist ?? 0]), now.history, v.hist ?? 0) }) };
+  const same = key(picked(v, was)) === key(picked(to, now));
+  return { ...to, back: same ? next.back : 0, unseen: same ? next.unseen : undefined, treeScroll: same ? next.treeScroll : undefined };
+}
+
+export interface Tasks {
+  board?: Board;
+  error?: string;
+}
+
+/** The hub's lists after a read: a failed one keeps the last good lists. */
+export const keepLists = (was: Tasks, got: Board | { error: string }): Tasks => ("error" in got ? { ...was, error: got.error } : { board: got });
 
 export interface KeyLike {
   name: string;
@@ -269,38 +339,27 @@ const printable = (k: KeyLike): string | undefined => {
   return undefined;
 };
 
-/** Keeps the previously selected ticket in `rs` after a filter change, resetting scroll if it changes. */
-export function reselectFilter(v: View, next: View, rs: Row[]): View {
-  const before = filtered(rs, v.filter?.text);
-  const after = filtered(rs, next.filter?.text);
-  const prev = key(before[v.sel]);
-  const sel = reselect(prev, after, v.sel);
-  const same = prev === key(after[sel]);
-  return { ...next, sel, back: same ? next.back : 0, unseen: same ? next.unseen : undefined, treeScroll: same ? next.treeScroll : undefined };
-}
+/** Keeps each list's selected ticket after a filter change, resetting scroll if it changes. */
+export const reselectFilter = (v: View, next: View, rs: Row[], b?: Board): View => follow(v, lists(rs, b, v.filter?.text), next, lists(rs, b, next.filter?.text));
 
 /** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
-export function filterKey(v: View, k: KeyLike, rs: Row[]): View {
+export function filterKey(v: View, k: KeyLike, rs: Row[], b?: Board): View {
   if (!v.filter?.editing) return v;
-  if (k.name === "escape") return reselectFilter(v, { ...v, filter: undefined }, rs);
+  if (k.name === "escape") return reselectFilter(v, { ...v, filter: undefined }, rs, b);
   if (k.name === "return" || k.name === "linefeed") return { ...v, filter: v.filter.text ? { text: v.filter.text, editing: false } : undefined };
   if (k.name === "backspace") {
     const text = [...v.filter.text].slice(0, -1).join("");
-    return text === v.filter.text ? v : reselectFilter(v, { ...v, filter: { text, editing: true } }, rs);
+    return text === v.filter.text ? v : reselectFilter(v, { ...v, filter: { text, editing: true } }, rs, b);
   }
   const ch = printable(k);
   if (!ch) return v;
-  return reselectFilter(v, { ...v, filter: { text: v.filter.text + ch, editing: true } }, rs);
+  return reselectFilter(v, { ...v, filter: { text: v.filter.text + ch, editing: true } }, rs, b);
 }
 
-/** `next` sorted and reselected; a changed ticket resets scroll like a manual selection change. */
-export function refreshed(v: View, rs: Row[], next: Row[]): { rs: Row[]; view: View } {
-  const prev = key(filtered(rs, v.filter?.text)[v.sel]);
+/** `next` sorted, with the hub's lists going from `was` to `b`, and reselected; a changed ticket resets scroll like a manual selection change. */
+export function refreshed(v: View, rs: Row[], next: Row[], was?: Board, b = was): { rs: Row[]; view: View } {
   const sorted = sortRows(next);
-  const listed = filtered(sorted, v.filter?.text);
-  const sel = reselect(prev, listed, v.sel);
-  const same = prev === key(listed[sel]);
-  return { rs: sorted, view: { ...v, sel, back: same ? v.back : 0, unseen: same ? v.unseen : undefined, treeScroll: same ? v.treeScroll : undefined } };
+  return { rs: sorted, view: follow(v, lists(rs, was, v.filter?.text), v, lists(sorted, b, v.filter?.text)) };
 }
 
 /** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
@@ -520,6 +579,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let info: IntakeInfo | undefined;
   let warnings: Warnings | undefined;
   let hub: HubView | undefined;
+  let tasks: Tasks = {};
   let auth: Partial<Record<AgentName, AuthState>> | undefined;
   let crew: TeamView | undefined;
   const runners = () => (crew && !("error" in crew) && hub && !("error" in hub) ? { ...crew, instances: hub.nodes } : crew);
@@ -564,22 +624,28 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     paint();
   }
 
-  const listed = () => filtered(rs, view.filter?.text);
+  const split = () => !!node && !view.max && isWide(r.width, r.height);
+  // Without the history list the queued tasks are hidden too; history still follows its selection.
+  const seen = () => tasks.board && (split() ? tasks.board : { ...tasks.board, queued: [] });
+  const listed = () => lists(rs, seen(), view.filter?.text);
+  const selected = () => picked(view, listed());
 
   function pump() {
-    const p = listed()[view.sel]?.transcript ?? null;
+    const sel = selected();
+    const p = isRow(sel) ? sel.transcript : null;
     const { switched, events: add } = read(p);
     ({ tail, view } = appendTail(tail, view, p, switched, add, tailW, tailH, P, memo));
   }
 
   function paint() {
     if (exiting) return;
+    if (!split()) view = unsplit(view, listed().active.length);
     pump();
     draw();
   }
 
   function animate() {
-    const on = !exiting && !held && animates(view, listed()[view.sel], focused);
+    const on = !exiting && !held && animates(view, selected(), focused);
     if (on && !anim)
       anim = setInterval(() => {
         frame++;
@@ -591,17 +657,20 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     }
   }
 
-  const wtOf = (row: Row | undefined) => (row ? join(repoDir(cfg, row.repo), row.id) : "");
+  const wtOf = (row: Item | undefined) => (isRow(row) ? join(repoDir(cfg, row.repo), row.id) : "");
 
   function draw() {
     if (exiting) return;
     if (memo.size > 4 * MAX_TAIL) memo.clear();
     const { width, height } = r;
-    const rows = listed();
-    const sel = rows[view.sel];
+    const l = listed();
+    const sel = picked(view, l);
+    const all = lists(rs, seen());
+    const older = tasks.board ? tasks.board.finished_total - tasks.board.finished.length : 0;
+    const history = split() ? { items: tasks.board && l.history, total: all.history.length + (view.filter ? 0 : older), error: tasks.error } : undefined;
     const now = Date.now();
     const { chip, short } = headerChips(hub, info, auth, now, P);
-    const model = { ...view, rs: rows, total: view.filter ? rs.length : undefined, host: cfg.host, at, every: interval, note, chip, short, msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
+    const model = { ...view, rs: l.active, total: view.filter ? all.active.length : undefined, history, host: cfg.host, at, every: interval, note, chip, short, msg, events: tail.lines, empty: tail.path ? "no events yet" : "no transcript yet", ctx: { now, home, wt: wtOf(sel), auth }, frame: motion ? frame : undefined };
     const overlay = (lines: Line[], which: HelpView) => (view.help ? helpOverlay(lines, width, P, which, msg) : lines);
     let lines: Line[];
     if (view.team) {
@@ -619,7 +688,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
       maxBack = o.maxBack;
       tailW = o.tailW;
       tailH = o.tailH;
-      area = { treeH: o.treeH, treeOffset: o.treeOffset, maxTreeScroll: o.maxTreeScroll, tailRect: o.tailRect, maxBack: o.maxBack };
+      area = { treeH: o.treeH, treeOffset: o.treeOffset, maxTreeScroll: o.maxTreeScroll, tailRect: o.tailRect, maxBack: o.maxBack, lists: o.lists };
       if (view.back > o.maxBack) view = { ...view, back: o.maxBack, unseen: o.maxBack ? view.unseen : undefined };
       if (view.treeScroll !== undefined) {
         if (o.maxTreeScroll <= 0) view = { ...view, treeScroll: undefined };
@@ -637,12 +706,18 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   const local = exclusive(async () => {
     try {
       const next = await snapshot(cfg, io);
-      ({ rs, view } = refreshed(view, rs, next));
+      ({ rs, view } = refreshed(view, rs, next, seen()));
       at = new Date().toTimeString().slice(0, 8);
       note = startLimits(cfg).join("; ");
       info = await intakeInfo(cfg, io);
       warnings = warningInfo(cfg);
-      if (node) hub = await hubStatus(io, node, inProc);
+      if (node) {
+        const [status, got] = await Promise.all([hubStatus(io, node, inProc), board(io, node)]);
+        hub = status;
+        const was = seen();
+        tasks = keepLists(tasks, got);
+        ({ view } = refreshed(view, rs, rs, was, seen()));
+      }
       const heard = !!hub && !("error" in hub);
       if (hub && !("error" in hub)) hearHub(hub.logins);
       try {
@@ -665,8 +740,8 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   const startTimer = () => (timer = setInterval(refresh, interval * 1000));
 
   async function attach() {
-    const row = listed()[view.sel];
-    if (!row) return say("no ticket selected");
+    const row = selected();
+    if (!isRow(row)) return say("no ticket selected");
     const cmd = attachCmd(cfg.tmuxSession, row.window, !!process.env.TMUX);
     if (!cmd) return say(`${clean(row.id)} has no tmux window`);
     if (!cmd.suspend) {
@@ -698,7 +773,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   }
 
   function open() {
-    const url = listed()[view.sel]?.pr ?? null;
+    const url = selected()?.pr ?? null;
     if (!openable(url)) return say("no PR for this ticket");
     try {
       Bun.spawn(["xdg-open", url], { stdio: ["ignore", "ignore", "ignore"], detached: true }).unref();
@@ -710,7 +785,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
 
   r.keyInput.on("keypress", (k: KeyEvent) => {
     if (view.filter?.editing) {
-      view = filterKey(view, k, rs);
+      view = filterKey(view, k, rs, seen());
       paint();
       return;
     }
@@ -718,16 +793,19 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (!a) return;
     if (a === "quit") return void exit(0);
     if (inert(view, a)) return say(`ticket keys do nothing here; leave the ${view.team ? "team" : "intake"} view first`);
+    const visible = listed();
+    const sel = picked(view, visible);
+    const no = view.team || view.intake ? undefined : refused(a, sel);
+    if (no) return say(no);
     if (a === "attach") return void attach();
     if (a === "open") return open();
-    const visible = listed();
-    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, visible[view.sel], wtOf(visible[view.sel]), say);
+    if (a === "copyId" || a === "copyPr" || a === "copyBranch" || a === "copyWorktree") return void copyTicket(r, a, sel, wtOf(sel), say);
     if (a === "refresh") return void refresh().then((ran) => ran || say("refresh already running"));
     const wasTeam = !!view.team;
     const rows = view.team ? (crew && !("error" in crew) ? teamLines(runners()!).length : 0) : info?.rules.length ?? 0;
     const tree = { offset: area.treeOffset, max: area.maxTreeScroll, step: Math.max(1, Math.floor(area.treeH / 2)) };
-    const next = reduce(view, a, visible.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0), tree);
-    view = next.filter?.text !== view.filter?.text ? reselectFilter(view, next, rs) : next;
+    const next = reduce(view, a, visible.active.length, maxBack, rows, errorOf(info, view.intake?.sel ?? 0), tree, split() ? visible.history.length : undefined);
+    view = next.filter?.text !== view.filter?.text ? reselectFilter(view, next, rs, seen()) : next;
     if (view.team && !wasTeam) void crewPane.open();
     if (wasTeam && !view.team) {
       crewPane.close();

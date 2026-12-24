@@ -6,7 +6,7 @@ import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection }
 import { createTestRenderer } from "@opentui/core/testing";
 import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
 import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
-import { IN_NONO, statusRow as row } from "./helpers";
+import { boardTask, IN_NONO, statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
 
@@ -508,7 +508,8 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
   const evs = Array.from({ length: 60 }, (_, i) => `11:58:${String(i % 60).padStart(2, "0")} say    Event ${i}`);
   const makeModel = (view: View): Model => ({
     ...view,
-    rs: [many],
+    rs: [many, ...Array.from({ length: 5 }, (_, i) => boardTask({ id: `gh-${i}` }))],
+    history: { items: Array.from({ length: 60 }, (_, i) => boardTask({ id: `gh-${100 + i}`, state: "done", finished_at: 0 })), total: 60 },
     host: "devbox",
     at: "12:00:00",
     every: 2,
@@ -550,6 +551,7 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
       maxTreeScroll: out.maxTreeScroll,
       tailRect: out.tailRect,
       maxBack: out.maxBack,
+      lists: out.lists,
     });
     const paint = () => {
       out = screen(makeModel(view), width, height, P);
@@ -605,6 +607,21 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     await mockMouse.scroll(out.tailRect.x + 5, out.tailRect.y + 2, "up");
     await renderOnce();
     expect(view.back).toBe(0);
+
+    const [top, bottom] = out.lists;
+    await mockMouse.scroll(5, bottom!.y + 2, "down");
+    await mockMouse.scroll(5, bottom!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 0, hist: 2, pane: "history", from: "history" });
+    await renderOnce();
+    expect(captureCharFrame()).toContain("▌✓ gh-102");
+    await mockMouse.scroll(5, top!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 1, hist: 2, pane: "list" });
+    expect(view.from).toBeUndefined();
+    await mockMouse.scroll(5, bottom!.y + 2, "up");
+    expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history" });
+    view = { ...view, filter: { text: "", editing: true } };
+    await mockMouse.scroll(5, top!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history" });
 
     view = v({ max: true, pane: "tail", tree: true });
     active = false;

@@ -1,6 +1,6 @@
 import { AGENTS, type AgentName } from "../agents";
 import type { Failure } from "../agents/failure";
-import type { AuthState, FailureCause } from "../protocol";
+import type { AuthState, BoardTask, FailureCause } from "../protocol";
 import type { State } from "../session/state";
 import type { PhaseStatus } from "../review/phases";
 import type { Action } from "./dash";
@@ -20,7 +20,11 @@ export interface Span {
 }
 export type Line = Span[];
 export type Look = State | "handoff" | "awaiting" | "answered" | "orphan" | "parked";
-export type Pane = "list" | "tail";
+export type ListPane = "list" | "history";
+export type Pane = ListPane | "tail";
+/** A list entry: a ticket with a clone here, or a hub task without one. */
+export type Item = Row | BoardTask;
+export const isRow = (i: Item | undefined): i is Row => !!i && "agent" in i;
 
 const COLORS = {
   fg: "#d1d7e0",
@@ -237,6 +241,38 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
   return [row(spread(topLeft, [x("dim", r.agent)], inner, st)), row(spread(bottom, [times], inner, st))];
 }
 
+const prNumber = (url: string) => `#${/\d+$/.exec(url)?.[0] ?? "?"}`;
+
+function taskLook(t: BoardTask): { glyph: string; tone: Tone; word: string } {
+  if (t.finished_at === null) {
+    const word = t.state === "blocked" ? "blocked" : t.paused ? "paused" : "queued";
+    return { glyph: "·", tone: word === "queued" ? "dim" : "warn", word };
+  }
+  const word = t.pr && t.pr_state === "merged" ? `merged ${prNumber(t.pr)}` : clean(t.state, 16);
+  return t.state === "done" ? { glyph: "✓", tone: "ok", word } : { glyph: "✕", tone: t.state === "failed" ? "bad" : "gone", word };
+}
+
+/** A hub task's list card, sized as `card`: a queued one's label or a finished one's result and age. */
+export function taskCard(t: BoardTask, n: number, two: boolean, selected: boolean, P: Palette, idW: number, now: number): Line[] {
+  const { glyph, tone, word } = taskLook(t);
+  const st = { bg: selected ? P.sel : undefined, r: selected && P.mono ? true : undefined };
+  const x = (tone: Tone, text: string, o: Omit<Span, "t"> = {}) => s(P, tone, text, { ...st, ...o });
+  const inner = n - 2;
+  const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
+  const past = t.finished_at !== null;
+  const right = past ? x("dim", `${/^\d+\D/.exec(dur(Math.max(0, now - t.finished_at!)))?.[0] ?? "?"} ago`) : x(tone, word);
+  const rightW = Bun.stringWidth(right.t);
+  const result = past ? `${word}  ` : "";
+  const full = clean(t.id, 40);
+  const idMax = Math.max(6, inner - rightW - result.length - 5);
+  const id = Bun.stringWidth(full) > idMax ? fit(full, idMax) : full;
+  const left = [x(tone, glyph), x("fg", " "), x(past ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, Math.min(idW, idMax) - Bun.stringWidth(id)) + 2)), x(tone, result)];
+  const repo = clean(t.repo, 80);
+  const room = inner - w(left) - rightW - 1;
+  const top = spread(clip([...left, ...(past && Bun.stringWidth(repo) > room ? [] : [x("dim", repo)])], inner - rightW - 1, st), [right], inner, st);
+  return two ? [row(top), row([x("dim", `  ${clean(t.title, 200)}`)])] : [row(top)];
+}
+
 interface Box {
   title: Line;
   foot?: Line;
@@ -265,6 +301,7 @@ export interface Layout {
   body: number;
   listW: number;
   listH: number;
+  histH: number;
   treeH: number;
   detailH: number;
   tailH: number;
@@ -273,10 +310,13 @@ export interface Layout {
 
 const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
 
-/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max). */
-export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0): Layout {
+/** Whether a `width`×`height` screen has the sidebar, the only layout with room for the history list. */
+export const isWide = (width: number, height: number) => width >= 110 && height >= 14;
+
+/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max); `history` halves the wide sidebar. */
+export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0, history = false): Layout {
   const body = Math.max(0, height - 2);
-  const base = { body, listW: width, listH: 0, treeH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
+  const base = { body, listW: width, listH: 0, histH: 0, treeH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
   if (max) {
     const top = maxTop(body);
     const usedTree = Math.min(Math.max(0, treeH), top);
@@ -287,9 +327,10 @@ export function layout(width: number, height: number, n: number, max: boolean, n
     const listH = Math.min(Math.max(n, 1), body > 4 ? Math.ceil(body / 2) : body);
     return { ...base, mode: "tiny", listH, tailH: body - listH };
   }
-  if (width >= 110) {
+  if (isWide(width, height)) {
+    const listH = history ? Math.ceil(body / 2) : body;
     const detailH = Math.max(0, Math.min(need + 2, body - Math.max(6, Math.ceil(body * 0.4))));
-    return { ...base, mode: "wide", listW: Math.max(38, Math.min(54, Math.round(width * 0.28))), listH: body, detailH, tailH: body - detailH, cardH: n * 2 <= body - 2 ? 2 : 1 };
+    return { ...base, mode: "wide", listW: Math.max(38, Math.min(54, Math.round(width * 0.28))), listH, histH: body - listH, detailH, tailH: body - detailH, cardH: n * 2 <= listH - 2 ? 2 : 1 };
   }
   const listH = Math.min(Math.max(n, 1) + 2, Math.max(3, Math.floor(body * 0.35)));
   const rest = body - listH;
@@ -367,6 +408,9 @@ interface Hints {
   max: boolean;
   help: boolean;
   ticket: boolean;
+  /** The selected hub task has no clone here, so the keys that need one are left out. */
+  remote: boolean;
+  history: boolean;
   window: boolean;
   pr: boolean;
   filter?: { text: string; editing: boolean };
@@ -383,8 +427,8 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
     ? [k("?/esc", "close help", 1), k("q", "quit", 1)]
     : [
         ...(h.pane === "tail" ? [k("j/k", "scroll", 1), k("g/G", "top/end", 2)] : [k("j/k", "select", 1)]),
-        k("tab", h.pane === "tail" ? "list" : "transcript", h.max ? 3 : 2),
-        k("⏎", h.max ? "restore" : "maximise", 1),
+        k("tab", h.pane === "tail" ? "list" : h.pane === "list" && h.history ? "history" : "transcript", h.max ? 3 : 2),
+        ...(h.remote ? [] : [k("⏎", h.max ? "restore" : "maximise", 1)]),
         ...(h.max ? [k("t", "tree", 1)] : []),
         ...(h.treeScroll ? [k("pgup/dn", "scroll tree", 2)] : []),
         ...(h.window ? [k("a", "attach", 2)] : []),
@@ -394,7 +438,7 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         k("q", "quit", 1),
         k("i", "intake", 3),
         k("w", "team", 3),
-        ...(h.ticket ? [k("y/u/b/p", "copy", 3)] : []),
+        ...(h.ticket ? [k(h.remote ? "y/u" : "y/u/b/p", "copy", 3)] : []),
         ...(!h.max ? [k("/", "filter", 3)] : []),
       ];
   if (msg) return hintBar(items, n, [s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│")]);
@@ -414,7 +458,7 @@ export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
   tickets: [
     { key: "j k ↓ ↑", what: "select ticket / scroll transcript", actions: ["down", "up"] },
     { key: "g G", what: "first / last (top / follow in tail)", actions: ["first", "last"] },
-    { key: "tab ⇧tab", what: "switch list ↔ transcript", actions: ["tab", "prev"] },
+    { key: "tab ⇧tab", what: "switch list ↔ history ↔ transcript", actions: ["tab", "prev"] },
     { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
     { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
     { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
@@ -506,18 +550,36 @@ export interface DetailCtx {
   auth?: Partial<Record<AgentName, AuthState>>;
 }
 
+const badgeSpan = (P: Palette, t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
+
+function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[] {
+  const { glyph, tone, word } = taskLook(t);
+  const kv = (k: string, v: string | null): Line => [s(P, "dim", k.padEnd(9)), s(P, v ? "fg" : "dim", v || "-")];
+  const cols = (...ls: Line[]) => ls.flatMap((l) => clip(l, Math.floor(n / ls.length)));
+  const at = (ms: number | null) => (ms === null ? null : when(ms, ctx.now));
+  return [
+    [s(P, "fg", clean(t.id, 40), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
+    [s(P, "fg", clean(t.title, 300))],
+    kv("PR", t.pr && `${clean(t.pr, 300)}${t.pr_state ? `  ${clean(t.pr_state, 16)}` : ""}`),
+    kv("ticket", t.url && clean(t.url, 300)),
+    cols(kv("agent", [t.cli, t.model].filter((x) => !!x).map((x) => clean(x!, 64)).join("  ")), kv("attempts", `${t.attempts}`)),
+    cols(kv("created", at(t.created_at)), kv("started", at(t.started_at)), kv("finished", at(t.finished_at))),
+  ];
+}
+
 /** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
-export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
+export function detail(r: Item | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
   if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
+  if (!isRow(r)) return taskDetail(r, n, ctx, P).slice(0, Math.max(0, rows));
   const look = label(r);
-  const badge = (t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
+  const badge = (t: string, tone: Tone) => badgeSpan(P, t, tone);
   const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
   const ses = sessionLook(r);
   if (look === "parked" && r.session !== "running") title.push({ t: " " }, badge(`${GLYPH[ses]} ${ses}`, TONE[ses]));
-  const pr: Line = r.pr ? [s(P, "accent", `#${/\d+$/.exec(r.pr)?.[0] ?? "?"}`, { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [s(P, "dim", "-")];
+  const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [s(P, "dim", "-")];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];
   const pairs: [string, Line][] = [
@@ -673,8 +735,22 @@ function tailStatus(back: number, unseen: number, hasEvents: boolean, room: numb
   return hasEvents ? [s(P, "dim", " following ")] : undefined;
 }
 
+export interface ListRect {
+  pane: ListPane;
+  w: number;
+  y: number;
+  h: number;
+  n: number;
+}
+
 export interface Model {
-  rs: Row[];
+  rs: Item[];
+  /** The hub's finished tasks, shown in the wide view: `items` unset until the first read, `error` the last read's. */
+  history?: { items?: BoardTask[]; total: number; error?: string };
+  /** The selected history row. */
+  hist?: number;
+  /** Set while the detail and transcript show the history selection, not the ticket list's. */
+  from?: "history";
   /** Unfiltered ticket count while a filter is active. */
   total?: number;
   filter?: { text: string; editing: boolean };
@@ -707,17 +783,19 @@ export interface Model {
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
-  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 } };
-  const sel = m.rs[m.sel];
+  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, lists: [] as ListRect[] };
+  const history = !m.max && isWide(n, h) ? m.history : undefined;
+  const sel = history && m.from ? history.items?.[m.hist ?? 0] : m.rs[m.sel];
+  const row = isRow(sel) ? sel : undefined;
   const bodyH = Math.max(0, h - 2);
-  const showTree = m.max && m.tree && hasPhases(sel);
+  const showTree = m.max && m.tree && hasPhases(row);
   const pad = m.max && n >= 4 ? 2 : 0;
   const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - 4);
   const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
   const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
-  const tree = treeCap > 0 ? treeView(sel, n, treeCap, P, m.frame, m.treeScroll) : { lines: [] as Line[], offset: 0, maxScroll: 0 };
+  const tree = treeCap > 0 ? treeView(row, n, treeCap, P, m.frame, m.treeScroll) : { lines: [] as Line[], offset: 0, maxScroll: 0 };
   const treeLines = tree.lines;
-  const L = layout(n, h, m.rs.length, m.max, need, treeLines.length);
+  const L = layout(n, h, m.rs.length, m.max, need, treeLines.length, !!history);
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
   let maxBack = 0;
@@ -727,6 +805,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
 
   const emptyTail = () => {
     if (!sel) return m.filter?.text ? "no transcript — press esc to clear the filter" : "no transcript — select a ticket or start tender runner run";
+    if (!isRow(sel)) return sel.finished_at !== null ? "no transcript: the clone was cleaned up" : sel.attempts ? "no transcript: no clone on this machine" : "not started yet";
     const why = AGENTS[sel.agent].noTranscript;
     if (why) return sel.window ? `no transcript (${why}) — press a to attach` : `no transcript (${why}) — session is not running`;
     return sel.window ? `${m.empty} — press a to attach` : `${m.empty} — session is not running; press r to refresh`;
@@ -747,30 +826,38 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     return box({ title, foot, focused: m.pane === "tail", pad: true }, content, bw, bh, P);
   };
 
-  const listBox = (bw: number, bh: number, cardH: 1 | 2, borderless = false): Line[] => {
+  const listBox = (pane: ListPane, bw: number, bh: number, cardH: 1 | 2, borderless = false): Line[] => {
+    const past = pane === "history" ? history : undefined;
+    const items: Item[] = past ? past.items ?? [] : m.rs;
+    const at = past ? m.hist ?? 0 : m.sel;
+    const total = past ? past.total : m.filter ? m.total : undefined;
     const inner = borderless ? bw : bw - 2;
-    const vis = Math.max(1, Math.floor((borderless ? bh : bh - 2) / cardH));
-    const start = scroll(m.sel, m.rs.length, vis);
-    const shownRows = m.rs.slice(start, start + vis);
+    const rows = borderless ? bh : bh - 2;
+    const vis = Math.max(1, Math.floor(rows / cardH));
+    const start = scroll(at, items.length, vis);
+    const shownRows = items.slice(start, start + vis);
     const idW = Math.min(12, Math.max(0, ...shownRows.map((r) => Bun.stringWidth(clean(r.id, 40)))));
     const emptyList = (): Line[] => {
-      const rows = borderless ? bh : bh - 2;
+      if (past && !past.items) return wrap(past.error ? clean(past.error, 200) : "loading from the hub…", Math.max(1, inner - 2)).map((l) => [past.error ? s(P, "warn", `  ${l}`) : bar(`  ${l}`)]);
       if (!m.filter?.text) {
+        if (past) return [[bar("  no finished tasks yet")]];
+        const none = history ? "no active tickets" : "no worktrees";
         const hint = "start tender runner run or press r to refresh";
-        const one = `  no worktrees — ${hint}`;
-        return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar("  no worktrees")], ...wrap(hint, Math.max(1, inner - 2)).map((l) => [bar(`  ${l}`)])];
+        const one = `  ${none} — ${hint}`;
+        return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  ${none}`)], ...wrap(hint, Math.max(1, inner - 2)).map((l) => [bar(`  ${l}`)])];
       }
       const q = clean(m.filter.text, 40);
       const one = `  no tickets match "${q}"  esc clears`;
       return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  no tickets match "${q}"`)], [bar("  esc clears")]];
     };
-    const content = m.rs.length ? shownRows.flatMap((r, i) => card(r, inner, cardH === 2, start + i === m.sel, P, idW)) : emptyList();
+    const content = items.length ? shownRows.flatMap((r, i) => (isRow(r) ? card(r, inner, cardH === 2, start + i === at, P, idW) : taskCard(r, inner, cardH === 2, start + i === at, P, idW, m.ctx.now))) : emptyList();
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
-    const countText = m.filter && m.total !== undefined ? `${m.rs.length}/${m.total}` : `${m.rs.length}`;
+    const countText = total !== undefined && (m.filter || total !== items.length) ? `${items.length}/${total}` : `${items.length}`;
     const tag = m.filter?.text ? [s(P, "accent", ` /${clean(m.filter.text, 24)} `)] : [];
-    const title: Line = [s(P, m.pane === "list" ? "fg" : "dim", " tickets ", { b: m.pane === "list" }), bar(`${countText} `), ...tag];
-    const foot: Line | undefined = m.rs.length > vis ? [bar(` ${m.sel + 1}/${m.rs.length} `)] : undefined;
-    return box({ title, foot, focused: m.pane === "list", pad: false }, content, bw, bh, P);
+    const focused = m.pane === pane;
+    const title: Line = [s(P, focused ? "fg" : "dim", past ? " history " : history ? " active " : " tickets ", { b: focused }), ...(past && !past.items ? [] : [bar(`${countText} `)]), ...tag];
+    const foot: Line | undefined = past?.error && past.items ? [s(P, "warn", ` ${clean(past.error, 200)} `)] : items.length > vis ? [bar(` ${at + 1}/${items.length} `)] : undefined;
+    return box({ title, foot, focused, pad: false }, content, bw, bh, P);
   };
 
   const detailBox = (bw: number, bh: number): Line[] => box({ title: [bar(" detail ")], focused: false, pad: true }, detail(sel, bw - 4, bh - 2, m.ctx, P), bw, bh, P);
@@ -797,15 +884,15 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
         rule.push([...head, s(P, "faint", "─".repeat(Math.max(0, n - w(head))))]);
       }
     }
-    body = [...listBox(n, L.listH, 1, true), ...rule, ...tailLines];
-  } else if (L.mode === "narrow") body = [...listBox(n, L.listH, 1), ...detailBox(n, L.detailH), ...tailBox(n, L.tailH)];
+    body = [...listBox("list", n, L.listH, 1, true), ...rule, ...tailLines];
+  } else if (L.mode === "narrow") body = [...listBox("list", n, L.listH, 1), ...detailBox(n, L.detailH), ...tailBox(n, L.tailH)];
   else {
-    const left = listBox(L.listW, L.listH, L.cardH);
+    const left = [...listBox("list", L.listW, L.listH, L.cardH), ...(L.histH ? listBox("history", L.listW, L.histH, 1) : [])];
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, window: !!sel?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: tree.maxScroll > 0 };
-  let lines = [header(m.rs, m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, remote: !!sel && !row, history: !!history, window: !!row?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: tree.maxScroll > 0 };
+  let lines = [header(m.rs.filter(isRow), m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   if (h >= 2) lines.push(footer(hints, m.msg, n, P));
   lines = lines.slice(0, h);
@@ -814,6 +901,10 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     y: L.mode === "max" ? 1 + L.treeH + L.detailH : L.mode === "wide" ? 1 + L.detailH : L.mode === "narrow" ? 1 + L.listH + L.detailH : 1 + L.listH,
     h: L.tailH,
   };
+  const lists: ListRect[] = [
+    { pane: "list", w: L.listW, y: 1, h: L.listH, n: m.rs.length },
+    { pane: "history", w: L.listW, y: 1 + L.listH, h: L.histH, n: history?.items?.length ?? 0 },
+  ];
   return {
     lines: m.help ? helpOverlay(lines, n, P, "tickets", m.msg) : lines,
     maxBack,
@@ -823,5 +914,6 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     treeOffset: tree.offset,
     maxTreeScroll: tree.maxScroll,
     tailRect,
+    lists,
   };
 }

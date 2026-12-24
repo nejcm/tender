@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { type Action, action, appendTail, filtered, filterKey, headerChips, inert, KEYS, reduce, refreshed, reselectFilter, type TailState, type View } from "../src/ui/dash";
+import { type Action, action, appendTail, filtered, filterKey, headerChips, inert, KEYS, reduce, refreshed, refused, reselectFilter, type TailState, unsplit, type View } from "../src/ui/dash";
 import { HELP_ROWS, helpOverlay, type HelpView, palette, tailView } from "../src/ui/dash-view";
 import { teamScreen } from "../src/ui/hub";
 import { intakeScreen } from "../src/ui/intake";
 import type { Row } from "../src/ui/status";
-import { statusRow } from "./helpers";
+import { boardTask, statusRow } from "./helpers";
 
 const v: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
 
@@ -396,4 +396,52 @@ test("treeScroll steps from auto-centred offset, clamps to range, and resets on 
   expect(refreshed(down, rs, [rs[1]!]).view.treeScroll).toBeUndefined();
   expect(reselectFilter(down, { ...down, filter: { text: "web", editing: false } }, rs).treeScroll).toBe(29);
   expect(reselectFilter(down, { ...down, filter: { text: "api", editing: false } }, rs).treeScroll).toBeUndefined();
+});
+
+const press = (view: View, a: Action, n = 3, past?: number) => reduce(view, a, n, Infinity, 0, undefined, undefined, past);
+
+test("tab goes list, history, transcript and shift+tab back, skipping history where it is not shown", () => {
+  const panes = (a: Action, past?: number) => {
+    let view = v;
+    return Array.from({ length: 3 }, () => (view = press(view, a, 3, past)).pane);
+  };
+  expect(panes("tab", 5)).toEqual(["history", "tail", "list"]);
+  expect(panes("prev", 5)).toEqual(["tail", "history", "list"]);
+  expect(panes("tab", 0)).toEqual(["history", "tail", "list"]);
+  expect(panes("tab")).toEqual(["tail", "list", "tail"]);
+  expect(panes("prev")).toEqual(["tail", "list", "tail"]);
+});
+
+test("j k g G move the focused list alone, and the transcript keeps the list it came from", () => {
+  let view = press(press({ ...v, sel: 1, back: 4, unseen: 2 }, "tab", 3, 5), "down", 3, 5);
+  expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history", from: "history", back: 0 });
+  view = press(view, "last", 3, 5);
+  expect([view.sel, view.hist, press(view, "down", 3, 5).hist]).toEqual([1, 4, 4]);
+  view = press(view, "right", 3, 5);
+  expect(view).toMatchObject({ pane: "tail", from: "history", hist: 4 });
+  expect(press(view, "up", 3, 5)).toMatchObject({ sel: 1, hist: 4, back: 1 });
+  view = press(view, "left", 3, 5);
+  expect(view).toMatchObject({ pane: "history", from: "history" });
+  expect(press(view, "filter", 3, 5)).toMatchObject({ pane: "history", from: "history" });
+  view = press(press(view, "prev", 3, 5), "up", 3, 5);
+  expect(view).toMatchObject({ sel: 0, hist: 4, pane: "list" });
+  expect(view.from).toBeUndefined();
+  expect(press(press(view, "right", 3, 5), "left", 3, 5).pane).toBe("list");
+  expect(press(press(v, "tab", 3, 0), "focus", 3, 0).max).toBe(false);
+});
+
+test("losing the history list moves its focus to the tickets and the selection onto one still shown", () => {
+  expect(unsplit({ ...v, sel: 1, pane: "history", from: "history", hist: 4, back: 3 }, 3)).toEqual({ ...v, sel: 1, hist: 4 });
+  expect(unsplit({ ...v, pane: "tail", from: "history", back: 3 }, 3)).toEqual({ ...v, pane: "tail" });
+  expect(unsplit({ ...v, sel: 9 }, 3).sel).toBe(2);
+  expect(unsplit({ ...v, sel: 9 }, 0).sel).toBe(0);
+  const kept: View = { ...v, sel: 2, pane: "tail", back: 5 };
+  expect(unsplit(kept, 3)).toBe(kept);
+});
+
+test("a hub task refuses the keys that need its clone and takes the others", () => {
+  const no = (i?: Parameters<typeof refused>[1]) => [...new Set(KEYS.values())].filter((a) => refused(a, i));
+  expect(no(boardTask())).toEqual(["focus", "attach", "copyBranch", "copyWorktree"]);
+  expect(refused("attach", boardTask({ id: "gh-7" }))).toBe("gh-7 has no clone on this machine");
+  expect([no(statusRow()), no()]).toEqual([[], []]);
 });
