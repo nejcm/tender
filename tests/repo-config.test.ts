@@ -182,9 +182,10 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
     expect(promptFor(t)).toContain("{{verify}}");
     expect(promptFor(t)).not.toContain("{{tests}}");
   }
+  const flat = (ps: string[]) => ps.map((p) => p.replace(/\s+/g, " "));
   const [planned, bug, docs, def] = types.map((t) => promptFor(t));
   expect(planned).toContain("3. Ask for approval. Write the plan to the question file");
-  expect(bug).toContain("Reproduce the bug first with a test that fails for the reported reason");
+  expect(flat([bug!])[0]).toContain("Reproduce the bug first with a test that fails for the reported reason");
   expect(docs).toContain("Change docs only.");
   expect(def).toContain("whatever the instructions below say:\n\n- Work in this clone only.");
   expect(def).toContain("Do these steps in order:\n\n1. Clarify.");
@@ -195,7 +196,6 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
   for (const gone of ["Do not guess", "causes or exposes", "ordinary obstacles", "Add no attribution"]) expect(header).not.toContain(gone);
   const protocol = read(join(TENDER_DIR, "prompts/protocol.md")).replace(/\s+/g, " ");
   for (const gone of ["Conventional Commits", "who reviewed it", "Skipped review", "neither caused nor exposed", "which one you recommend", "real blocker", "different family"]) expect(protocol).not.toContain(gone);
-  const flat = (ps: string[]) => ps.map((p) => p.replace(/\s+/g, " "));
   const shipped = ["you hit a real blocker", "Do not guess.", "which one you recommend and why, so a one-word reply can answer it", "Work through ordinary obstacles", "Record the review as its own phase", "`Skipped review: <short reason>`", "The PR title is a Conventional Commits subject; the PR body is a summary of the change and how it was tested and verified.", "list it in the findings file (below) instead."];
   for (const p of flat([planned, bug, docs, def])) for (const text of shipped) expect(p).toContain(text);
   for (const text of ["problems you notice but do not fix in this change", "an independent review of the final diff, as your instructions require, ran and you addressed its confirmed findings", "required when `reviewed` is `true`, omitted otherwise", "There is no `skipped` status: mark a skipped phase `done` and say why in its title."]) expect(protocol).toContain(text);
@@ -215,7 +215,7 @@ test("prompt: tender's header, the type's instruction file, then tender's protoc
     expect(p).not.toContain("in passing");
     expect(p).toContain("leave TODO comments for, any other problem");
   }
-  expect(docs).toContain("Change no code: if the code is wrong, list it in the\n   findings file.");
+  expect(flat([docs!])[0]).toContain("Change no code: if the code is wrong, list it in the findings file.");
 });
 
 test("typeFor: the first type in file order with a label the ticket has, case-insensitively; default otherwise", () => {
