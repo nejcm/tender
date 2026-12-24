@@ -5,7 +5,7 @@ import { repoDir } from "./config/config";
 import { HUB_BUSY_MS, hubFile, NODE_DB } from "./db";
 import { sourceOf, worktreeIds } from "./pass";
 import { JOBS } from "./service";
-import { windows, winName } from "./session/launcher";
+import { windows, winName } from "./session/windows";
 import type { Config, Io } from "./types";
 import { clean, diskRepos, dur, mtime, SYSTEMD } from "./util";
 

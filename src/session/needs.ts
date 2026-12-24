@@ -7,7 +7,7 @@ import { repoDir } from "../config/config";
 import { isCritical } from "../review/merge";
 import type { Config, Io } from "../types";
 import { GIT, Kept, read, SLOW_SECS } from "../util";
-import { scopePrefix } from "./launcher";
+import { scopePrefix } from "./windows";
 
 /** What `<ID>.compose/job.json` records before `up`, so a crash still knows what to tear down. */
 export type ComposeJob = { project: string; repo: string; sha: string; file: string; ports: number[]; critical: string[] };

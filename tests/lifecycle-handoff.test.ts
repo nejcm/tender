@@ -7,7 +7,8 @@ import { readBlockers } from "../src/hub/intake";
 import { cancel, exited, LEASE, propose } from "../src/hub/tasks";
 import { LAUNCH_MARGIN } from "../src/protocol";
 import { handoff, nodePark } from "../src/session/handoff";
-import { resume, winName } from "../src/session/launcher";
+import { resume } from "../src/session/launcher";
+import { winName } from "../src/session/windows";
 import { config, fakeTracker, onPath, root, src, useTempRoot, tenderFixture } from "./helpers";
 import { gateSetup, nodeSetup, PR, QUEUE_ERR, T0, t1 } from "./lifecycle";
 

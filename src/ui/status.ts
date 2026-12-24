@@ -6,7 +6,7 @@ import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
-import { handedOff, running, waitingFile, windows, winName } from "../session/launcher";
+import { handedOff, running, waitingFile, windows, winName } from "../session/windows";
 import { IN_REVIEW_FILE, worktreeIds } from "../pass";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";

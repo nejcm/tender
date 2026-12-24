@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { AGENT_NAMES, AGENTS, authSource } from "../agents";
+import { repoDir, validRepo } from "../config/config";
+import { type Config, type Io } from "../types";
+import { read, SYSTEMD, write } from "../util";
+
+/** Removes the agents' login copies from `wt`'s sidecars, once its session no longer runs. */
+export function dropLogins(io: Io, wt: string) {
+  if (io.dry) return;
+  for (const a of Object.values(AGENTS))
+    try {
+      a.dropLogin?.(wt);
+    } catch (e) {
+      io.log(`${wt}: login copy not removed: ${(e as Error).message}`);
+    }
+}
+
+export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").update(cfg.workspaceRoot).digest("hex").slice(0, 8)}`;
+
+/** The session's systemd user scope, prefixed per workspace; ':' is in no repo key or ticket id, so names never collide. */
+export const scopeUnit = (cfg: Config, key: string, id: string) => `${scopePrefix(cfg)}:${key.replace("/", ":")}:${id}.scope`;
+
+/** SIGKILLs the session's scope, setsid'd children included (kill-window leaves them); throws if systemd --user is unreachable. */
+export const stopScope = (cfg: Config, io: Io, key: string, id: string) => (!SYSTEMD ? Promise.resolve() : killScope(io, scopeUnit(cfg, key, id)));
+
+const killScope = (io: Io, unit: string) =>
+  write(io, ["systemctl", "--user", "kill", "--signal=KILL", unit]).catch((e) => {
+    if (!/ not loaded\.$/.test(e.message)) throw e;
+  });
+
+const cgroupOf = (pid: string) => {
+  try {
+    return readFileSync(`/proc/${pid}/cgroup`, "utf8");
+  } catch {
+    return "";
+  }
+};
+
+/** Stops this workspace's scopes that hold no pane of its tmux session; must run before any start this pass. */
+export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
+  if (!SYSTEMD) return;
+  // Units first: a scope listed already holds its pane's pid, so a session starting meanwhile is never taken for an orphan.
+  const out = await read(io, ["systemctl", "--user", "list-units", "--type=scope", "--plain", "--no-legend", `${scopePrefix(cfg)}:*`]);
+  const pids = await read(io, ["tmux", "list-panes", "-s", "-t", `=${cfg.tmuxSession}`, "-F", "#{pane_pid}"]);
+  const live = new Set(pids.split("\n").filter(Boolean).map((pid) => /\/(tender-[^/]+\.scope)$/m.exec(cgroup(pid))?.[1]));
+  for (const unit of out.split("\n").map((l) => l.trim().split(/\s+/)[0])) if (unit && !live.has(unit)) await killScope(io, unit);
+}
+
+/** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
+export async function stopSession(cfg: Config, io: Io, key: string, id: string, wins: Map<string, string>) {
+  await stopScope(cfg, io, key, id);
+  const w = wins.get(winName(key, id));
+  // Killing the scope usually closes the window first.
+  if (w)
+    await write(io, ["tmux", "kill-window", "-t", w]).catch((e) => {
+      if (!/can't find window/.test(e.message)) throw e;
+    });
+  wins.delete(winName(key, id));
+  dropLogins(io, join(repoDir(cfg, key), id));
+}
+
+// Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
+export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
+
+// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start or stop counts at once.
+export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
+/** Where a runner keeps one dir per intake attempt in flight, `T-<n>.<attempt>`, with its sandboxes; a `resume` beside it counts them too. */
+export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
+export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
+/** The record a runner writes into each attempt dir it makes; its sweep removes only dirs that hold one. */
+export const INTAKE_OWNER = ".tender-attempt";
+/** Whether the intake root is a real dir or absent: no attempt is made, counted or swept through a symlink. */
+export const intakeRootOk = (cfg: Config) => lstatSync(intakeRoot(cfg), { throwIfNoEntry: false })?.isDirectory() ?? true;
+/** Whether this runner takes intake work: not with `runner.accept`, as intake runs and judge tasks are unrouted and have no human author, nor with an agent source whose login the hub holds, which serves no judge (judge and intake tasks are claimed alike). */
+export const takesIntake = (cfg: Config) => !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker);
+/** Intake runs in flight on this host, each holding one of its `maxConcurrent` slots. */
+export const intakeRuns = (cfg: Config) => {
+  if (!takesIntake(cfg)) return 0;
+  if (!intakeRootOk(cfg)) return 0;
+  try {
+    return readdirSync(intakeRoot(cfg)).filter((f) => INTAKE_ATTEMPT.test(f)).length;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw e;
+  }
+};
+export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(wins) + inFlight < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+
+/** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
+export async function windows(cfg: Config, io: Io, secs?: number) {
+  const r = await io.run(["tmux", "list-windows", "-t", `=${cfg.tmuxSession}`, "-F", "#{window_id} #{window_activity} #{window_name}"], undefined, secs);
+  const m = new Map<string, string>();
+  const activity = new Map<string, number>();
+  let listed = r.code === 0;
+  for (const l of listed ? r.out.split("\n").filter(Boolean) : []) {
+    const [, id, at, name] = /^(@\d+) (\S*) (.*)$/.exec(l) ?? [];
+    if (name === undefined) {
+      listed = false;
+      continue;
+    }
+    m.set(name, id!);
+    activity.set(name, /^\d+$/.test(at!) ? Number(at) : NaN);
+  }
+  return Object.assign(m, { listed, activity, absent: r.code !== 0 && NO_SESSION.test(r.err.trim()) });
+}
+
+export const winName = (key: string, id: string) => `${key}/${id}`;
+
+export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
+export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
+/** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
+export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));

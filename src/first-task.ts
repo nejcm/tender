@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { why } from "./node/cli";
 import { INTAKE_KIND, PLANNER } from "./protocol";
-import { windows } from "./session/launcher";
+import { windows } from "./session/windows";
 import type { Config, Io } from "./types";
 import { hostWhy } from "./ui/status";
 import { clean, dur, once } from "./util";

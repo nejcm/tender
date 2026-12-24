@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writ
 import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { INTAKE_CMD_MS } from "../session/intake";
-import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/launcher";
+import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/windows";
 import { redact, redactLeaves } from "../redact";
 import type { Config, Io } from "../types";
 import { fault, warn } from "../warnings";

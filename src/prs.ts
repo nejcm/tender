@@ -4,7 +4,7 @@ import type { OpenPr } from "./forges/forge";
 import { redact } from "./redact";
 import { unmention } from "./review/findings";
 import { adapter, makeTracker } from "./trackers";
-import { handedOff, NO_SESSION, setAside, windows, winName } from "./session/launcher";
+import { handedOff, NO_SESSION, setAside, windows, winName } from "./session/windows";
 import { sourceOf } from "./pass";
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./node/tender";

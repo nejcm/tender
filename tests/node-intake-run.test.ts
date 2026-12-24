@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { intakeRunner } from "../src/node/intake-run";
 import type { Grant } from "../src/node/tender";
 import { INTAKE_CMD_MS } from "../src/session/intake";
-import { INTAKE_OWNER } from "../src/session/launcher";
+import { INTAKE_OWNER } from "../src/session/windows";
 import { config, fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
