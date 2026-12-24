@@ -126,6 +126,14 @@ test("critical paths: agent config, manifests and infra, dot dirs at any depth",
   for (const p of ["src/claude.ts", "docs/agents/intro.md", "src/codex/run.ts", "mcp.json", "Gemfile.md", "x.tfstate.ts", "src/k8s.ts", "helmet/x.ts"]) expect([p, isCritical(p)]).toEqual([p, false]);
 });
 
+test("critical paths: other names the same tools read, and no ordinary file with a similar name", () => {
+  for (const p of ["Containerfile", "svc/Containerfile.dev", "compose.yml", "compose.yaml", "svc/compose.prod.yaml", "npm-shrinkwrap.json", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".yarnrc", ".yarnrc.yml", ".yarn/releases/yarn-4.cjs", "web/.yarn/plugins/x.cjs",
+    "setup.py", "GNUmakefile", "makefile", ".justfile", "lefthook.yaml", "lefthook-local.yaml", ".lefthook.yml", ".lefthook-local.yaml"])
+    expect([p, isCritical(p)]).toEqual([p, true]);
+  for (const p of ["composer.yaml", "src/composer.ts", "src/components/a.tsx", "src/compose.ts", "compose.md", "src/compose/x.yml", "decompose.yml", "src/containerfile-parser.ts", "docs/containers.md", "src/setup.ts", "docs/setup.py.md", "src/yarn.ts", "docs/lefthook.md", "src/pnpmfile.ts"])
+    expect([p, isCritical(p)]).toEqual([p, false]);
+});
+
 test("test paths: built-ins, config extends", () => {
   for (const p of ["src/a.test.ts", "web/b.spec.tsx", "tests/x.ts", "pkg/test/x.rb", "src/__tests__/a.js", "e2e/login.ts", "app/test_api.py", "srv/h_test.go", "m_test.py", "Tests/X.ts"])
     expect([p, isTest(p)]).toEqual([p, true]);
