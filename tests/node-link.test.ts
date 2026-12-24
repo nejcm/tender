@@ -12,7 +12,7 @@ import { bindClaim, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
 import { hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
 import { branchTicket, refRouter } from "../src/trackers";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
 import { TENDER_DIR } from "../src/util";
 import { CLI_TIMEOUT, config, fakeIo, liveCheckoutEnv, repoSecret, root, SESSION_SECRETS, src, useTempRoot, withEnv, withOdd, nodeStore } from "./helpers";

@@ -8,7 +8,7 @@ import { hubFile, memoryDb, openHubDb } from "../src/db";
 import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { claim, propose, renew } from "../src/hub/tasks";
 import { linkUser } from "../src/trackers";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { CLI_TIMEOUT, fakeIo, onPath, raw, root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();

@@ -16,7 +16,7 @@ import { pass } from "../src/pass";
 import { POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment, Tracker } from "../src/types";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { config, fakeIo, fakeTracker, noPr, root, src, ticket, useTempRoot, windowsOut, worktree, nodeStore, nodeWorker, claimFor, tenderFixture } from "./helpers";
 import { watches } from "../src/trackers";
 

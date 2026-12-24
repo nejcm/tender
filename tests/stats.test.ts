@@ -6,7 +6,7 @@ import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { hubEvents } from "../src/hub/runs";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
 
 useTempRoot();

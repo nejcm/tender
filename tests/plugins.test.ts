@@ -17,7 +17,7 @@ import { launcher } from "../src/session/launcher";
 import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trackers";
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { checkoutCopy, CLI_TIMEOUT, fakeIo, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
 
 useTempRoot();
