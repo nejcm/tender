@@ -1,6 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file
 // tender intake example: one ticket per frequent unresolved Sentry issue. Needs SENTRY_TOKEN (project:read, event:read) and the Sentry host in `network`.
 // Copy to .tender/intake/sentry.ts (executable) and add a rule with `labels: [sentry]` and `args: [--org, <org>, --project, <project>]`; see docs/intake.md.
+// Auto-label by these counts only if outsiders cannot send events: a browser DSN is public.
 import { parseArgs } from "node:util";
 
 const { values: a } = parseArgs({
