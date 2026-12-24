@@ -5,7 +5,7 @@ description: Set up a repo for tender. Checks that CI gates its PRs, writes .ten
 
 # tender setup
 
-Work in the root of the repo being set up. Write only under `.tender/`; the `create-verification` hand-off in step 6 writes its own files. Never edit `tender.json`, `.env` or anything outside this repo. Ask the user for the path to their tender clone, the directory that holds `tender.ts`, and to their `tender.json`. They are called `<tender>` and `<tender.json>` below.
+Work in the root of the repo being set up. Write only under `.tender/`; the `create-verification` hand-off in step 6 writes its own files. Never edit `tender.json`, `.env` or anything outside this repo. Ask the user for the path to their tender clone, the directory that holds `tender.ts`, and to their `tender.json`. They are called `<tender>` and `<tender.json>` below. `tender` is `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null <tender>/tender.ts`; keep the flags: without them bun loads the `bunfig.toml`, `.env` and `tsconfig.json` of the directory you are in, and a repo's can run its code on this machine.
 
 tender reads `.tender/` only from `origin/<base branch>`, so nothing takes effect until it is committed and pushed there. The keys and their validation live in tender's `src/config/repo-config.ts`; `docs/config.md` documents them under "Repo config".
 
@@ -73,7 +73,7 @@ The placeholders are `{{id}} {{title}} {{body}} {{url}} {{branch}} {{base}} {{ve
 
 ## 5. Validate
 
-Run `bun <tender>/tender.ts check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `dev.sshAliases`; tell the user to add it there, never edit it yourself.
+Run `tender check . --config <tender.json>` from the root of the repo being set up, so `types` are checked against the host's profile. tender installs no `tender` command. With an `origin` on an SSH host alias (`git@github-work:owner/name`), the check finds this repo's entry only when `<tender.json>` lists the alias in `dev.sshAliases`; tell the user to add it there, never edit it yourself.
 
 The check prints the settings with defaults filled in, or lists every problem and exits non-zero. Fix the problems and run it again until it passes. The check does not apply the host ceiling or the host's `criticalPaths`.
 

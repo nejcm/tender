@@ -6,6 +6,7 @@
   "scripts": {
     "setup": "scripts/setup.sh",
     "start": "scripts/run.sh",
+    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig tender.ts --outfile dist/tender",
     "service": "scripts/run.sh service",
     "status": "bun tender.ts status",
     "watch": "bun tender.ts watch",

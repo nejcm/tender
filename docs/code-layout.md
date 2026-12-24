@@ -1,7 +1,7 @@
 # Code layout
 
 - `tender.ts`: CLI entry (`runner run`, `runner tail`, `runner open`, `runner resume`, `runner doctor`, `runner notify-test`, `auth`, `status`, `watch`, `intake`, `prs`, `stats`, `check`, `hub serve`, `hub owner-token`, `hub revoke-owner`, `hub link`, `hub backup`, `hub restore`, `agent new`, `agent revoke`, `pool`, `join` (and the dev-only `tender.json` it writes with `--hub`), `task`, `msg`, `feed`, `node`, `hook`, `service`, `asks`, `inbox`, `team`, `why`, `private`, `share`).
-- `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun build --compile tender.ts --outfile dist/tender` resolves; `dist/` is ignored.
+- `bunfig.toml`: pins `@opentui/core` to its glibc build, so `bun run build` (`dist/tender`) resolves; `dist/` is ignored.
 
 ## Roles
 

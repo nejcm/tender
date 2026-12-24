@@ -145,7 +145,7 @@ test("with TENDER_CONFIG, the config check and its recheck use the repo's profil
     expect(await recheck("contract:config:check")).toBe("gone");
     rmSync(join(profile, "instructions/ui.md"));
     const [found] = await collect();
-    expect(found!.body).toStartWith("`bun <tender>/tender.ts check . --config <tender.json>` reports:");
+    expect(found!.body).toStartWith("`tender check . --config <tender.json>` reports:");
     expect(await recheck("contract:config:check")).toBe("still");
   } finally {
     if (prev === undefined) delete process.env.TENDER_CONFIG;

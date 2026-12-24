@@ -429,7 +429,7 @@ The header and protocol only say what tender needs; an instruction file says how
 
 | variable | where | |
 |---|---|---|
-| `LINEAR_API_KEY` | `.env` in tender's working directory | required with a Linear source, see [Auth](auth.md) |
+| `LINEAR_API_KEY` | `.env` in tender's working directory (for the compiled binary, only when `tender.json` is there too) | required with a Linear source, see [Auth](auth.md) |
 | `JIRA_EMAIL`, `JIRA_API_TOKEN` | `.env` in tender's working directory | required with a Jira source: the bot user's email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) |
 | `PLANE_API_KEY` | `.env` in tender's working directory | required with a Plane source: an API token of the tender user, see [Plane](trackers/plane.md) |
 | `CLICKUP_API_KEY` | `.env` in tender's working directory | required with a ClickUp source: a personal API token of the tender user, see [ClickUp](trackers/clickup.md) |
@@ -492,6 +492,8 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   hook install claude | codex | antigravity
   service run | intake | prs | hub | node | backup [--print]
 ```
+
+From any directory but tender's checkout, run `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null <tender>/tender.ts <command>` or the binary `bun run build` makes: plain `bun` loads the `bunfig.toml`, `.env` and `tsconfig.json` of the directory it runs in, so a repo's files could run code as you.
 
 | flag | | |
 |---|---|---|
