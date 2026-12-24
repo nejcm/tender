@@ -148,7 +148,7 @@ test("treeView fits tiny terminals, strips hostile text, honors NO_COLOR and kee
 
 test("NO_COLOR keeps empty progress tracks visible and secondary text dim", () => {
   const spans = render(row(), 120, 16, palette({ NO_COLOR: "1" })).flat();
-  expect(spans.some((s) => s.t.includes("░"))).toBe(true);
+  expect(spans[spans.findIndex((s) => /^━+$/.test(s.t)) + 1]!.t).toMatch(/^─+$/);
   expect(spans.find((s) => s.t === "a")?.d).toBe(true);
   expect(spans.find((s) => s.t.includes("1/3"))?.d).toBe(true);
 });
@@ -159,7 +159,7 @@ test("phases read Todo / Active / Done and an unknown ticket's bar is not red", 
   const capture = spans.map((s) => s.t).join("");
   expect(capture).toContain("◐ Active");
   expect(capture).not.toContain("Working");
-  expect(spans.find((s) => s.t.startsWith("███████"))?.fg).toBe(P.idle);
+  expect(spans.find((s) => s.t.startsWith("━━━━━━━"))?.fg).toBe(P.idle);
 });
 
 test("working tickets spin their pill, active phase and edge dot only while a frame is given", () => {

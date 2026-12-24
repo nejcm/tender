@@ -113,27 +113,12 @@ export function spread(left: Line, right: Line, n: number, pad: Omit<Span, "t"> 
   return gap >= 1 ? [...left, { ...pad, t: " ".repeat(gap) }, ...right] : clip(left, n, pad);
 }
 
-const EIGHTHS = "▏▎▍▌▋▊▉";
-
-/** A `width`-cell bar `done/total` full in eighth blocks; the unfilled track is spaces. */
-export function bar(done: number, total: number, width: number) {
-  if (width <= 0) return "";
-  const e = total > 0 ? Math.round((Math.max(0, Math.min(done, total)) / total) * width * 8) : 0;
-  const full = Math.floor(e / 8);
-  const part = e % 8 ? EIGHTHS[(e % 8) - 1]! : "";
-  return "█".repeat(full) + part + " ".repeat(width - full - (part ? 1 : 0));
-}
-
 export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "idle", answered: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
 
-function barSpan(P: Palette, r: Row, width: number, bg?: string): Span {
-  if (!r.phases) return { t: " ".repeat(Math.max(0, width)), bg: P.mono ? undefined : bg };
-  const p = r.phases;
-  if (P.mono) {
-    const full = p.total ? Math.round((Math.min(p.done, p.total) / p.total) * width) : 0;
-    return { t: "█".repeat(full) + "░".repeat(width - full) };
-  }
-  return { t: bar(p.done, p.total, width), fg: P[barTone(r)], bg: P.track ?? bg };
+/** A thin `width`-cell meter; a part-done one never reads as empty or full. */
+export function meter(P: Palette, tone: Tone, done: number, total: number, width: number, st: Omit<Span, "t"> = {}): Line {
+  const full = done <= 0 || total <= 0 ? 0 : done >= total ? width : Math.min(width, Math.max(1, Math.min(width - 1, Math.round((done / total) * width))));
+  return [s(P, tone, "━".repeat(Math.max(0, full)), st), s(P, "faint", (P.mono ? "─" : "━").repeat(Math.max(0, width - full)), st)];
 }
 
 export const counts = (rs: Row[]) => {
@@ -201,15 +186,43 @@ export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined
   return [s(P, tone, text, { bg: P.head, b: true })];
 }
 
-/** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar, IDs padded to `idW`. */
-export function card(r: Row, n: number, two: boolean, selected: boolean, P: Palette, idW = 0): Line[] {
+/** Column widths shared by every row of both lists. */
+export interface Cols {
+  id: number;
+  pr: number;
+}
+export type Pick = "on" | "quiet" | false;
+
+/** `id` without the owner of an `owner/repo#n`, which the detail pane has. */
+const shortId = (id: string) => clean(id, 200).replace(/^[^/#]+\/(?=[^/#]+#\d+$)/, "");
+
+/** `id` padded or cut to `width`; a cut one keeps its `#number`. */
+function idCell(id: string, width: number): string {
+  const num = /#\d+$/.exec(id)?.[0] ?? "";
+  const cut = Bun.stringWidth(id) > width && num.length < width - 1 ? fit(id.slice(0, id.length - num.length), width - num.length) + num : id;
+  return fit(cut, width);
+}
+
+const rowStyle = (P: Palette, pick: Pick): Omit<Span, "t"> => (pick === "on" ? { bg: P.sel, ...(P.mono && { r: true, d: undefined }) } : {});
+
+const pickRow = (body: Line, n: number, pick: Pick, P: Palette): Line => {
+  const st = rowStyle(P, pick);
+  return clip([pick ? s(P, pick === "on" ? "accent" : "dim", "▌", { ...st, b: pick === "on" }) : s(P, "fg", " ", st), ...clip(body, n - 2, st), s(P, "fg", " ", st)], n, st);
+};
+
+/** `left`, `text` cut to the room between, then `right` flush to column `n`. */
+function gridRow(left: Line, text: Line, right: Line, n: number, st: Omit<Span, "t">): Line {
+  const gap = right.length ? 2 : 0;
+  return [...left, ...clip(text, n - w(left) - w(right) - gap, st), { ...st, t: " ".repeat(gap) }, ...right];
+}
+
+/** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar. */
+export function card(r: Row, n: number, two: boolean, pick: Pick, P: Palette, cols: Cols): Line[] {
   const look = label(r);
   const gone = ["ended", "orphan"].includes(sessionLook(r));
-  const bg = selected ? P.sel : undefined;
-  const st = { bg, r: selected && P.mono ? true : undefined };
+  const st = rowStyle(P, pick);
   const x = (tone: Tone, t: string, o: Omit<Span, "t"> = {}) => s(P, tone, t, { ...st, ...o });
   const inner = n - 2;
-  const id = clean(r.id, 40);
   const keptNote = r.session !== "running" && !r.parked && r.kept ? rowNote(r) : null;
   const cardNote: [Tone, string] | undefined =
     look === "parked" && r.parked
@@ -221,24 +234,25 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
             ? ["bad", FAILURE_NOTE[r.failure.cause]]
             : ["warn", "limit wait"]
           : rowNote(r)
-            ? ["warn", clean(rowNote(r)!, 24)]
+            ? ["warn", clean(rowNote(r)!, 24).trim()]
             : undefined;
-  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, idW - Bun.stringWidth(id)) + 2)), ...(cardNote ? [x(cardNote[0], `${cardNote[1]}  `)] : []), x("dim", clean(r.repo, 80))];
-  const count = x(gone ? "dim" : "fg", ` ${frac(r).padEnd(5)}`);
-  const times = x("dim", `${dur(r.idleMs)} · ${dur(r.runtimeMs)}`.padStart(11));
-  const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
+  const left = [x(TONE[look], GLYPH[look]), x("fg", " "), x(gone ? "dim" : "fg", idCell(shortId(r.id), cols.id), { b: true }), x("fg", "  ")];
+  const repo = clean(r.repo, 80);
+  const text = (room: number): Line => {
+    if (!cardNote) return [x("dim", repo)];
+    const both = Bun.stringWidth(cardNote[1]) + 2 + Bun.stringWidth(repo) <= room;
+    return [x(cardNote[0], cardNote[1]), ...(both ? [x("dim", `  ${repo}`)] : [])];
+  };
+  const progress = (bw: number): Line => (r.phases && bw >= 4 ? meter(P, barTone(r), r.phases.done, r.phases.total, bw, st) : [x("fg", " ".repeat(Math.max(0, bw)))]);
+  const count = x(!r.phases ? "faint" : gone ? "dim" : "fg", frac(r).padStart(5));
+  const times = x("dim", `${dur(r.idleMs).padStart(7)}${dur(r.runtimeMs).padStart(7)}`);
+  const line = (right: Line) => pickRow(gridRow(left, text(inner - w(left) - w(right) - 2), right, inner, st), n, pick, P);
   if (!two) {
-    const right = inner >= 80 ? [x("dim", `${r.agent}  `), barSpan(P, r, 16, bg), count, x("fg", "  "), times] : inner >= 30 ? [barSpan(P, r, Math.min(10, inner - 26), bg), count] : [count];
-    return [row(spread(left, right, inner, st))];
+    const bw = Math.min(16, inner - w(left) - 12 - 2 - 6);
+    return [line(inner >= 80 ? [x("dim", `${r.agent}  `), ...progress(16), x("fg", " "), count, times] : bw >= 6 ? [...progress(Math.min(8, bw)), x("fg", " "), count] : [count])];
   }
-  const timesW = Bun.stringWidth(times.t);
-  const countW = Bun.stringWidth(count.t);
-  const bw = Math.max(0, Math.min(18, inner - 2 - countW - 2 - timesW));
-  const bottom = bw >= 4 ? [x("fg", "  "), barSpan(P, r, bw, bg), count] : [x("fg", "  "), count];
-  const agentW = Bun.stringWidth(r.agent);
-  const clipForAgent = (!cardNote || cardNote[0] === "dim") && inner - agentW - 1 >= 6;
-  const topLeft = clipForAgent ? clip(left, Math.min(w(left), inner - agentW - 1), st) : left;
-  return [row(spread(topLeft, [x("dim", r.agent)], inner, st)), row(spread(bottom, [times], inner, st))];
+  const bw = Math.max(4, Math.min(20, inner - 2 - 6 - w([times])));
+  return [line([x("dim", r.agent)]), pickRow([x("fg", "  "), ...clip([...progress(bw), x("fg", " "), count], inner - 2 - w([times]), st), times], n, pick, P)];
 }
 
 const prNumber = (url: string) => `#${/\d+$/.exec(url)?.[0] ?? "?"}`;
@@ -252,26 +266,24 @@ function taskLook(t: BoardTask): { glyph: string; tone: Tone; word: string } {
   return t.state === "done" ? { glyph: "✓", tone: "ok", word } : { glyph: "✕", tone: t.state === "failed" ? "bad" : "gone", word };
 }
 
-/** A hub task's list card, sized as `card`: a queued one's label or a finished one's result and age. */
-function taskCard(t: BoardTask, n: number, two: boolean, selected: boolean, P: Palette, idW: number, now: number): Line[] {
+const mergedPr = (t: BoardTask) => (t.pr && t.pr_state === "merged" ? prNumber(t.pr) : "");
+
+/** A hub task's list card, sized as `card`: its title, then a queued one's state or a finished one's merged PR and age. */
+function taskCard(t: BoardTask, n: number, two: boolean, pick: Pick, P: Palette, cols: Cols, now: number): Line[] {
   const { glyph, tone, word } = taskLook(t);
-  const st = { bg: selected ? P.sel : undefined, r: selected && P.mono ? true : undefined };
+  const st = rowStyle(P, pick);
   const x = (tone: Tone, text: string, o: Omit<Span, "t"> = {}) => s(P, tone, text, { ...st, ...o });
   const inner = n - 2;
-  const row = (body: Line) => clip([selected ? x("accent", "▌", { b: true }) : x("fg", " "), ...clip(body, inner, st), x("fg", " ")], n, st);
   const past = t.finished_at !== null;
-  const right = past ? x("dim", `${/^\d+\D/.exec(dur(Math.max(0, now - t.finished_at!)))?.[0] ?? "?"} ago`) : x(tone, word);
-  const rightW = Bun.stringWidth(right.t);
-  const result = past ? `${word}  ` : "";
-  const full = clean(t.id, 200);
-  const num = /#\d+$/.exec(full)?.[0] ?? "";
-  const idMax = Math.max(6, inner - rightW - result.length - 5);
-  const id = Bun.stringWidth(full) > idMax ? fit(full.slice(0, full.length - num.length), idMax - num.length) + num : full;
-  const left = [x(tone, glyph), x("fg", " "), x(past ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, Math.min(idW, idMax) - Bun.stringWidth(id)) + 2)), x(tone, result)];
-  const repo = clean(t.repo, 80);
-  const room = inner - w(left) - rightW - 1;
-  const top = spread(clip([...left, ...(past && Bun.stringWidth(repo) > room ? [] : [x("dim", repo)])], inner - rightW - 1, st), [right], inner, st);
-  return two ? [row(top), row([x("dim", `  ${clean(t.title, 200)}`)])] : [row(top)];
+  const left = [x(tone, glyph), x("fg", " "), x(past && pick !== "on" ? "dim" : "fg", idCell(shortId(t.id), cols.id)), x("fg", "  ")];
+  const title = clean(t.title, 200);
+  if (past) {
+    const age = /^\d+\D/.exec(dur(Math.max(0, now - t.finished_at!)))?.[0] ?? "?";
+    const text = [...(t.state === "done" ? [] : [x(tone, `${word}  `)]), x("idle", title)];
+    return [pickRow(gridRow(left, text, [x("dim", mergedPr(t) && mergedPr(t).padStart(cols.pr)), x("dim", age.padStart(5))], inner, st), n, pick, P)];
+  }
+  if (!two) return [pickRow(gridRow(left, [x("dim", title)], [x(tone, word)], inner, st), n, pick, P)];
+  return [pickRow(gridRow(left, [x("dim", clean(t.repo, 80))], [x(tone, word)], inner, st), n, pick, P), pickRow([x("dim", `  ${title}`)], n, pick, P)];
 }
 
 interface Box {
@@ -314,7 +326,7 @@ const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
 /** Whether a `width`×`height` screen has the sidebar, the only layout with room for the history list. */
 export const isWide = (width: number, height: number) => width >= 110 && height >= 14;
 
-const sidebarW = (width: number) => Math.max(38, Math.min(54, Math.round(width * 0.28)));
+const sidebarW = (width: number) => Math.max(42, Math.min(64, Math.round(width * 0.32)));
 
 /** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max); `history` halves the wide sidebar. */
 export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0, history = false): Layout {
@@ -536,11 +548,11 @@ export function segments(items: { status: PhaseStatus }[], n: number, P: Palette
   const toneOf = (st: PhaseStatus): Tone => (st === "done" ? "ok" : st === "in-progress" ? "accent" : "faint");
   if (size < 1) {
     const done = items.filter((x) => x.status === "done").length;
-    return [s(P, "ok", bar(done, items.length, n).replace(/ /g, P.mono ? "░" : " "), { bg: P.track })];
+    return meter(P, "ok", done, items.length, n);
   }
   const extra = n - gap * (items.length - 1) - size * items.length;
   const out: Line = items.flatMap((x, i) => {
-    const ch = P.mono ? (x.status === "done" ? "█" : x.status === "in-progress" ? "▓" : "░") : "━";
+    const ch = P.mono && x.status !== "done" ? (x.status === "in-progress" ? "╍" : "─") : "━";
     return [...(i && gap ? [{ t: " " }] : []), s(P, toneOf(x.status), ch.repeat(size + (i < extra ? 1 : 0)))];
   });
   return clip(out, n);
@@ -829,6 +841,11 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     return box({ title, foot, focused: m.pane === "tail", pad: true }, content, bw, bh, P);
   };
 
+  const both = [...m.rs, ...(history?.items ?? [])];
+  const cols: Cols = {
+    id: Math.min(n >= 80 && !isWide(n, h) ? 24 : 10, Math.max(0, ...both.map((i) => Bun.stringWidth(shortId(i.id))))),
+    pr: Math.max(0, ...(history?.items ?? []).map((i) => mergedPr(i).length)),
+  };
   const listBox = (pane: ListPane, bw: number, bh: number, cardH: 1 | 2, borderless = false): Line[] => {
     const past = pane === "history" ? history : undefined;
     const items: Item[] = past ? past.items ?? [] : m.rs;
@@ -839,7 +856,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const vis = Math.max(1, Math.floor(rows / cardH));
     const start = scroll(at, items.length, vis);
     const shownRows = items.slice(start, start + vis);
-    const idW = Math.min(12, Math.max(0, ...shownRows.map((r) => Bun.stringWidth(clean(r.id, 40)))));
+    const pick = (i: number): Pick => i === at && (!!past === !!(history && m.from) ? "on" : "quiet");
     const emptyList = (): Line[] => {
       if (past && !past.items) return wrap(past.error ? clean(past.error, 200) : "loading from the hub…", Math.max(1, inner - 2)).map((l) => [past.error ? s(P, "warn", `  ${l}`) : bar(`  ${l}`)]);
       if (!m.filter?.text) {
@@ -853,7 +870,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
       const one = `  no tickets match "${q}"  esc clears`;
       return Bun.stringWidth(one) <= inner || rows < 2 ? [[bar(one)]] : [[bar(`  no tickets match "${q}"`)], [bar("  esc clears")]];
     };
-    const content = items.length ? shownRows.flatMap((r, i) => (isRow(r) ? card(r, inner, cardH === 2, start + i === at, P, idW) : taskCard(r, inner, cardH === 2, start + i === at, P, idW, m.ctx.now))) : emptyList();
+    const content = items.length ? shownRows.flatMap((r, i) => (isRow(r) ? card(r, inner, cardH === 2, pick(start + i), P, cols) : taskCard(r, inner, cardH === 2, pick(start + i), P, cols, m.ctx.now))) : emptyList();
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
     const countText = total !== undefined && (m.filter || total !== items.length) ? `${items.length}/${total}` : `${items.length}`;
     const tag = m.filter?.text ? [s(P, "accent", ` /${clean(m.filter.text, 24)} `)] : [];

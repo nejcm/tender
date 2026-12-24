@@ -250,7 +250,7 @@ test("parked: a listing that shows needs-human gets no fresh read, so a lagging 
 
 test("parked: the dashboard card shows the park reason in both heights at the exact width, not for a waiting ticket", () => {
   const P = palette({});
-  const text = (r: ReturnType<typeof statusRow>, n: number, two: boolean) => card(r, n, two, false, P).map((l) => l.map((x) => x.t).join(""));
+  const text = (r: ReturnType<typeof statusRow>, n: number, two: boolean) => card(r, n, two, false, P, { id: 1, pr: 0 }).map((l) => l.map((x) => x.t).join(""));
   const parked = statusRow({ id: "P", parked: { reason: "feedback rounds", since: 0 } });
   for (const two of [true, false]) expect(text(parked, 60, two)[0]).toContain("P  feedback rounds  acme/web");
   for (const n of [20, 40, 60]) for (const two of [true, false]) for (const l of text(parked, n, two)) expect(Bun.stringWidth(l)).toBe(n);
@@ -260,7 +260,7 @@ test("parked: the dashboard card shows the park reason in both heights at the ex
 test("parked: the reason survives a long repo at the list widths a 110-column and a 40-column dashboard give a card", () => {
   const P = palette({});
   const r = statusRow({ id: "gh-1234", repo: "acme/payments-service", parked: { reason: "feedback rounds", since: 0 } });
-  for (const n of [36, 38]) for (const two of [true, false]) expect(card(r, n, two, false, P, 7)[0]!.map((x) => x.t).join("")).toContain("gh-1234  feedback rounds  acme/");
+  for (const n of [36, 38]) for (const two of [true, false]) expect(card(r, n, two, false, P, { id: 7, pr: 0 })[0]!.map((x) => x.t).join("")).toMatch(/gh-1234  feedback rounds +(claude|1\/3) $/);
 });
 
 test("parked: status and the dashboard show ⏸ parked with its reason and age, after waiting and question; a bad file is not parked", () => {
@@ -288,10 +288,10 @@ test("parked: the tree still moves with a working session, and an ended or orpha
   for (const [session, glyph] of [["ended", "✕"], ["orphan", "◌"]] as const) {
     const r = statusRow({ id: "P", session, state: "ended", parked: { reason: "stall", since: 0 } });
     expect([label(r), treeLive(r), ticketTree(r).motion]).toEqual(["parked", false, undefined]);
-    expect(card(r, 40, false, false, P)[0]!.find((x) => x.t === "P")!.fg).toBe(P.dim);
+    expect(card(r, 40, false, false, P, { id: 1, pr: 0 })[0]!.find((x) => x.t === "P")!.fg).toBe(P.dim);
     expect(detail(r, 80, Infinity, { now: 0, wt: "/w", home: "/h" }, P)[0]!.map((x) => x.t).join("")).toContain(`⏸ parked  stall 0s  ${glyph} ${session} `);
   }
-  expect(card(working, 40, false, false, P)[0]!.find((x) => x.t === "P")!.fg).toBe(P.fg);
+  expect(card(working, 40, false, false, P, { id: 1, pr: 0 })[0]!.find((x) => x.t === "P")!.fg).toBe(P.fg);
 });
 
 test("notify: a TERM-ignoring worker left by a leader that already exited is killed at the deadline, logged once", async () => {

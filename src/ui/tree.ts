@@ -1,4 +1,4 @@
-import { bar, barTone, box, clip, GLYPH, put, s, spread, TONE, type Line, type Look, type Palette, type Tone } from "./dash-view";
+import { meter, barTone, box, clip, GLYPH, put, s, spread, TONE, type Line, type Look, type Palette, type Tone } from "./dash-view";
 import { label, prLabel, sessionLook, type Row } from "./status";
 import { clean } from "../util";
 
@@ -156,7 +156,7 @@ function card(node: TreeCard, rect: CardRect, P: Palette, frame?: number): Line[
     const pr: Line = node.pr ? [s(P, "accent", node.pr)] : [];
     const p = node.progress;
     const progress: Line = p
-      ? [s(P, node.bar, bar(p.done, p.total, Math.max(1, n - 8)).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }), s(P, "dim", ` ${p.done} / ${p.total}`)]
+      ? [...meter(P, node.bar, p.done, p.total, Math.max(1, n - 8)), s(P, "dim", ` ${p.done} / ${p.total}`)]
       : [s(P, "dim", "Progress unavailable")];
     content = [title, spread([s(P, "dim", sub)], pr, n), [], [s(P, "fg", node.activity)], progress];
   } else if (node.phase) {
@@ -172,7 +172,7 @@ function card(node: TreeCard, rect: CardRect, P: Palette, frame?: number): Line[
     const showPr = withPr >= 4 && !!pr;
     const bw = showPr ? withPr : Math.max(1, n - Bun.stringWidth(frac));
     const second: Line = [
-      s(P, node.bar, bar(p.done, p.total, bw).replace(/ /g, P.mono ? "░" : " "), { bg: P.track }),
+      ...meter(P, node.bar, p.done, p.total, bw),
       s(P, "dim", frac),
       ...(showPr ? [s(P, "accent", pr)] : []),
     ];
