@@ -12,7 +12,7 @@ import { notifying } from "./notify";
 import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
 import { attributionOf, judgeOf } from "./config/config";
-import { cloned } from "./session/launcher";
+import { cloned } from "./session/clone";
 import type { Config, Io, Session } from "./types";
 import { save } from "./util";
 

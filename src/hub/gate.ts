@@ -8,7 +8,7 @@ import { baseBranch, foreignPr, forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
 import { type Assessment, mergeDecision, parseAssessment, policyBlocked, policyHoldMayBeOff, prField, prHatch, prMode, prReady, WOULD } from "../review/merge";
 import { unmention } from "../review/findings";
-import { cloned } from "../session/launcher";
+import { cloned } from "../session/clone";
 import type { Config, Io, NotifyAbout, Repo, Session, Ticket, Tracker } from "../types";
 import { agentBranch, clean, defang, put, remove } from "../util";
 import { freeAreas, trespass } from "./areas";

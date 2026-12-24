@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cloneAll } from "../src/session/launcher";
+import { cloneAll } from "../src/session/clone";
 import type { Pr } from "../src/forges/forge";
 import { isCritical, isTest, mergeDecision, trustRule } from "../src/review/merge";
 import { checkTarget } from "../src/config/config";

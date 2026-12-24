@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkFeedbackClone, dispose, KeptClone, rmTree } from "../src/session/dispose";
-import { cloneSession } from "../src/session/launcher";
+import { cloneSession } from "../src/session/clone";
 import { secretNames } from "../src/session/grants";
 import type { Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
