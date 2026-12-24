@@ -89,4 +89,4 @@ Early and used by one person. Linux only; [macOS](docs/setup.md#1-requirements) 
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
