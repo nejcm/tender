@@ -7,10 +7,10 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
-import { adapterIdentity } from "../src/hub/intake";
+import { adapterIdentity, linkPr } from "../src/hub/intake";
 import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
-import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
+import { cancel, claim, findTask, follow, linkRef, park, propose, reopen, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
@@ -600,17 +600,18 @@ test("the gate re-reads a PR's files before it merges, so a push after the round
 const pair = (files: Record<number, string[]>, over: Record<number, object> = {}, autoMerge = "all") => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const pr = (id: number) => (id === 1 ? 8 : 7);
-  const tickets = [1, 2].map((id) => ({ ...ticket(id), externalId: `acme/web#${id}` }));
-  for (const id of [1, 2]) {
+  const pr = (id: number) => [8, 7, 9][id - 1]!;
+  const tickets = [1, 2, 3].map((id) => ({ ...ticket(id), externalId: `acme/web#${id}` }));
+  const enter = (id: number) => {
     propose(db, T0, 1, { repo: "acme/web", title: `Fix thing ${id}`, refs: [{ system: "github", externalId: `acme/web#${id}`, kind: "ticket" }] });
     const c = claim(db, T0, 1, id);
     report(db, T0, 1, { taskId: id, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${pr(id)}` });
-  }
+  };
+  for (const id of [1, 2]) enter(id);
   const merged = new Set<string>();
   // PR numbers whose next file list read fails; `over[n].error` fails its view instead.
   const once = new Set<string>();
-  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${n === "8" ? 1 : 2}`, headRefOid: n.repeat(40), changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
+  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${"879".indexOf(n) + 1}`, headRefOid: n.repeat(40), changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
   // A PR's head SHA is its number repeated, so a compare names its PR too.
   const fileNo = (a: string[]) => Number(/pulls\/(\d+)\/|\.\.\.(\d)/.exec(a.join(" "))!.slice(1).find(Boolean));
   const { io, cmds } = fakeIo((a) =>
@@ -626,6 +627,14 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
   return {
     db,
     once,
+    // T-3 on PR 9, in review from here on.
+    third: () => enter(3),
+    // The forge calls a round makes about PR `n`, by number or head SHA.
+    calls: async (n: number) => {
+      const from = cmds.length;
+      await gate(db, () => T0, cfg, io, route);
+      return cmds.slice(from).filter((c) => new RegExp(`pr \\w+ ${n} |pulls/${n}\\b|${n}{40}`).test(c));
+    },
     round: () => gate(db, () => T0, cfg, io, route),
     merges: () => cmds.filter((c) => c.startsWith("gh pr merge")).map((c) => c.split(" ")[3]),
     needs: () => db.query("SELECT task_id, needs_task_id FROM task_needs").values(),
@@ -688,6 +697,166 @@ test("a closed PR that opens again never merges in one round with a PR it overla
     expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
     await h.round();
     expect(h.merges()).toEqual(["7", "8"]);
+  }
+});
+
+// Two linked PRs, then the older (PR 7, T-2) is closed after `before` and the newer one's checks pass.
+const PENDING = { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] };
+const OLDER = "https://github.com/acme/web/pull/7";
+const closing = async (before: (h: ReturnType<typeof pair>, over: Record<number, object>) => unknown = () => {}) => {
+  const over: Record<number, object> = { 7: PENDING, 8: PENDING };
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"], 9: ["src/a.ts"] }, over);
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+  await before(h, over);
+  over[7] = { state: "CLOSED" };
+  over[8] = {};
+  return { h, over, events: () => h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n };
+};
+
+const session = (h: ReturnType<typeof pair>) => h.db.run("UPDATE attempts SET session = 1 WHERE task_id = 2");
+// What PR intake does with an observation of the older PR, by webhook or poll.
+const intake = (h: ReturnType<typeof pair>, state: "open" | "closed", draft = false) => linkPr(h.db, T0, 1, { repo: "acme/web", url: OLDER, state, branch: "agent/gh-2", draft, onBase: true }, () => {});
+const intakeCloses = (h: ReturnType<typeof pair>) => (session(h), expect(intake(h, "closed")).toBe(true));
+const closes: Record<string, Parameters<typeof closing>[0]> = {
+  "in review": undefined,
+  verifying: (h) => h.db.run("UPDATE tasks SET state = 'verifying' WHERE id = 2"),
+  "in an unclaimed feedback round": async (h, over) => {
+    over[7] = { statusCheckRollup: [greenCheck, red] };
+    await h.round();
+    expect(findTask(h.db, "T-2")!.state).toBe("open");
+  },
+  "in a claimed feedback round": async (h, over) => {
+    over[7] = { statusCheckRollup: [greenCheck, red] };
+    await h.round();
+    claim(h.db, T0, 1, 2);
+  },
+  "a session's, in review": session,
+  "a session's, blocked by intake first": intakeCloses,
+  "a session's, blocked by intake and reopened by its owner first": (h) => (intakeCloses(h), reopen(h.db, T0, 1, 2)),
+};
+for (const [how, before] of Object.entries(closes))
+  test(`a link the gate made stops holding the newer PR once the older one is closed: ${how}`, async () => {
+    const { h, over } = await closing(before);
+    over[8] = PENDING;
+    // The release alone is a step, so the hub wakes a claim it freed.
+    if (how.endsWith("first")) expect(await h.round()).toBe(1);
+    over[8] = {};
+    await h.round();
+    expect([h.needs(), h.merges()]).toEqual([[], ["8"]]);
+  });
+
+for (const [how, before] of [["a worker's", undefined], ["a session's, once intake sees it", intakeCloses]] as const)
+  test(`the wait comes back when the closed older PR is reopened before the newer one merged, and idle rounds add no events: ${how}`, async () => {
+    const { h, over, events } = await closing(before);
+    over[8] = PENDING;
+    await h.round();
+    expect(h.needs()).toEqual([]);
+    const idle = events();
+    await h.round();
+    expect([await h.round(), events()]).toEqual([0, idle]);
+    over[7] = PENDING;
+    over[8] = {};
+    if (before) expect(intake(h, "open")).toBe(true);
+    await h.round();
+    expect([h.needs(), h.linked().length, h.merges()]).toEqual([[[1, 2]], 2, []]);
+    const back = events();
+    await h.round();
+    expect([events(), h.merges()]).toEqual([back, []]);
+  });
+
+test("an older PR read as closed that opens again within the round waits for the next one", async () => {
+  const { h, over } = await closing();
+  let views = 0;
+  // The fake reads `over[7]` twice a view.
+  Object.defineProperty(over, 7, { get: () => (views++ < 2 ? { state: "CLOSED" } : {}) });
+  await h.round();
+  expect(h.merges()).toEqual(["8"]);
+  await h.round();
+  expect(h.merges()).toEqual(["8", "7"]);
+});
+
+test("an older task the gate does not judge is read once a round, only while its link stands and both tasks are unfinished", async () => {
+  const blocked = async () => {
+    const c = await closing((h) => (session(h), intake(h, "open", true)));
+    c.over[7] = { isDraft: true };
+    c.over[8] = PENDING;
+    expect(await c.h.calls(7)).toEqual([expect.stringMatching(/^gh pr view 7 /)]);
+    return c;
+  };
+  const { h, over } = await blocked();
+  over[7] = { state: "CLOSED" };
+  expect((await h.calls(7)).length).toBe(1);
+  expect([h.needs(), await h.calls(7)]).toEqual([[], []]);
+  for (const id of [1, 2]) {
+    const c = await blocked();
+    cancel(c.h.db, T0, 1, id);
+    expect([c.h.needs(), await c.h.calls(7)]).toEqual([[[1, 2]], []]);
+  }
+});
+
+test("an older task the gate does not judge holds and links no third PR, readable or not", async () => {
+  const older = { draft: { isDraft: true }, unread: { error: "HTTP 502" } };
+  for (const [how, view] of Object.entries(older)) {
+    const { h, over } = await closing((h) => (session(h), intake(h, "open", true)));
+    over[7] = view;
+    over[8] = { error: "GraphQL: Could not resolve to a PullRequest with the number of 8." };
+    h.third();
+    await h.round();
+    expect([how, h.needs(), h.merges()]).toEqual([how, [[1, 2]], ["9"]]);
+  }
+});
+
+test("a released newer PR's feedback round can be claimed", async () => {
+  const { h, over } = await closing();
+  over[8] = { statusCheckRollup: [greenCheck, red] };
+  await h.round();
+  expect(claim(h.db, T0, 1, 1).task.state).toBe("claimed");
+});
+
+test("a declared dependency still holds the newer PR after the older one is closed", async () => {
+  const over: Record<number, object> = { 7: { state: "CLOSED" } };
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, over);
+  h.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  await h.round();
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+  const unjudged = pair({ 7: ["src/a.ts"], 8: ["src/b.ts"] });
+  unjudged.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  intakeCloses(unjudged);
+  expect([await unjudged.calls(7), unjudged.needs(), unjudged.merges()]).toEqual([[], [[1, 2]], []]);
+});
+
+test("a declared dependency stays when its task also has a link the gate made", async () => {
+  const over: Record<number, object> = { 8: { isDraft: true } };
+  const h = pair({ 7: ["src/b.ts"], 8: ["src/a.ts"], 9: ["src/a.ts"] }, over);
+  h.third();
+  h.db.run("INSERT INTO task_needs VALUES (3, 2)");
+  over[7] = { state: "CLOSED" };
+  await h.round();
+  await h.round();
+  expect([h.needs().sort(), h.merges()]).toEqual([[[3, 1], [3, 2]], []]);
+});
+
+test("a link the gate made holds while the older PR is anything but read as closed", async () => {
+  const held: [object, ((h: ReturnType<typeof pair>) => unknown)?][] = [
+    [{ isDraft: true }],
+    [{ isDraft: true }, (h) => (session(h), intake(h, "open", true))],
+    [{ labels: [{ name: "no-automerge" }] }],
+    [{ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }],
+    [{ statusCheckRollup: [greenCheck, red] }],
+    [{ state: "MERGED", mergedAt: "2020-01-01T00:00:00Z" }],
+    [{ state: "SOMETHING" }],
+    [{ state: "CLOSED", headRefName: "agent/gh-9" }],
+    [{ error: "HTTP 502" }],
+    [{ error: "GraphQL: Could not resolve to a PullRequest with the number of 7." }],
+  ];
+  for (const [older, before] of held) {
+    const { h, over } = await closing(before);
+    over[7] = older;
+    await h.round();
+    await h.round();
+    expect([older, h.needs(), h.merges()]).toEqual([older, [[1, 2]], []]);
   }
 });
 
