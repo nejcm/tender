@@ -190,12 +190,12 @@ const trackerOp = (b: Body): Op => {
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
   const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
-  const holding = (s: Standing) => s.as === "holder" && s.live && s.mine;
+  const mineLive = (s: Standing) => s.as === "holder" && s.live && s.mine;
   const pr = reportedPr(db, h);
   const s = standing(db, at, actor, h);
-  const holds = holding(s);
+  const holds = mineLive(s);
   const { task: _, ...wire } = s;
-  return { holds, launch_ok: holds && holding(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
+  return { holds, launch_ok: holds && mineLive(standing(db, at + LAUNCH_MARGIN - 1, actor, h)), pr, standing: { ...wire, pr: undefined } };
 };
 // A session's own last words for its owner alert: untrusted, kept as text and quoted when posted.
 const sessionNote = (v: unknown) => (typeof v === "string" ? noteExcerpt(v) : undefined);

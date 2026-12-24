@@ -260,7 +260,7 @@ export function reportResult(db: Database, at: number, actor: number, h: Hold & 
     const t = held(db, at, actor, h);
     if (t.kind !== INTAKE_KIND) throw new HubError("not_intake", 409, `T-${t.id} is a ${t.kind} task, not an intake run`);
     const judge = "ask" in JSON.parse(t.body);
-    if (judge !== "verdict" in h) throw new HubError("bad_result", 400, `T-${t.id} is ${judge ? "a judge task: it reports a verdict" : "an intake run: it reports a result"}`);
+    if (judge !== ("verdict" in h)) throw new HubError("bad_result", 400, `T-${t.id} is ${judge ? "a judge task: it reports a verdict" : "an intake run: it reports a result"}`);
     const out = "verdict" in h ? h.verdict : h.result;
     if ("timeout" in out && out.timeout) return void requeue(db, at, actor, t, "timed_out");
     if ("verdict" in h) return finish(db, at, actor, h, t, { kind: "verdict", body: h.verdict });
