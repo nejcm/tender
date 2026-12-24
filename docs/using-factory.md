@@ -26,7 +26,7 @@ The factory never reads `tender.json`, `.env` or the token value: the user puts 
 
 ## Repo config from the profile
 
-`.tender/config.yaml` is tender's, so the factory proposes nothing for it. Map profile facts by hand, then run `bun tender.ts check .`; a repo whose config fails it gets no tickets started:
+`.tender/config.yaml` is tender's, so the factory proposes nothing for it. Map profile facts by hand, then run `bun tender.ts check <path to the repo>` from tender's checkout; a repo whose config fails it gets no tickets started:
 
 | Profile fact | `.tender/config.yaml` key |
 | --- | --- |
