@@ -114,6 +114,10 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
         free(`${ref.system}:${ref.id} routes to no tracker that lists recent issues`);
         continue;
       }
+      if (hit.ticket.repo !== held[0]!.repo) {
+        free(`${ref.system}:${ref.id} is not an issue of ${held[0]!.repo}`);
+        continue;
+      }
       const findings = held.map((r) => JSON.parse(r.payload));
       try {
         triagePrompt(findings, []);

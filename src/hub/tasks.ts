@@ -154,10 +154,24 @@ export const checkRef = (r: Ref) => {
   return r;
 };
 
+/** The one refusal of a ticket or PR not known to be `repo`'s, the same whether or not another repo's task has it. */
+export const foreignRef = (r: Ref, repo: string) => new HubError("scope_denied", 403, `${r.system}:${r.externalId} is not known to be in ${repo}`);
+
+/** Whether `r` is a PR of another repo than `repo`. */
+export const otherRepoPr = (r: Ref, repo: string) => {
+  const pr = r.system === "pr" ? forgeOf().parsePr(forgeOf().prKey(r.externalId)) : undefined;
+  return !!pr && !forgeOf().sameRepo(pr.repo, repo);
+};
+
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
   checkRef(r);
   if (r.system === "pr" && get(db, task)?.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${task} is an intake run: it reports its result, not a PR`);
-  if (r.system === "pr") r = { ...r, externalId: forgeOf().prKey(r.externalId), url: r.url && forgeOf().prKey(r.url) };
+  if (r.system === "pr") {
+    const key = forgeOf().prKey(r.externalId);
+    const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(task)!.slug;
+    if (otherRepoPr(r, repo)) throw foreignRef(r, repo);
+    r = { ...r, externalId: key, url: r.url && forgeOf().prKey(r.url) };
+  }
   const owner = refTask(db, r.system, r.externalId);
   if (owner === task) return false;
   if (owner !== undefined) throw new HubError("ref_taken", 409, `${r.system}:${r.externalId} already links T-${owner}`);

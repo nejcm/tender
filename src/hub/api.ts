@@ -20,7 +20,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
@@ -28,7 +28,7 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, type RunEvent, runs } from "./runs";
 import { inbox, status, tokenEnd } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
@@ -438,11 +438,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
     if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
   };
-  // A token for the live fenced holder's run, which a developer session's claim never gets; `allowed` checks the holder again later.
+  // A token for the live fenced holder's run, which a developer session's claim and an interactive token never get; `allowed` checks the holder again later.
   const minting = (c: Ctx, refused: string) => {
     const h = hold(c);
     const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
     allowed(c.at);
+    // `not_configured`, on which an interactive runner uses its host's own gh login.
+    if (c.caller.scopes.claim === "reserved") throw new HubError("not_configured", 404, `an interactive token gets no ${refused}`);
     if (sessionAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, `a session's claim gets no ${refused}`);
     return allowed;
   };
@@ -572,6 +574,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     throw new HubError("ticket_unknown", 404, `no task or tracker source of this hub has ticket ${ticket} for ${repo}`);
   };
+  // `r` for a task in `repo`: its ticket's title, labels and comments would reach whoever reads that repo.
+  const refIn = (c: Caller, repo: string, r: Ref) => {
+    const t = findTask(db, `${r.system}:${r.externalId}`);
+    const hit = t ? undefined : route(r.system, r.externalId);
+    // A ticket that names no repo is taken only from a token with no repo restriction.
+    const ok = t ? grants(c.scopes.repos, slug(t.repo_id)) : !hit || (hit.ticket.repo === undefined ? grants(c.scopes.repos, "*") : hit.ticket.repo === repo);
+    if (!ok || otherRepoPr(r, repo)) throw foreignRef(r, repo);
+    return r;
+  };
   const found = (ref: string) => {
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
@@ -623,7 +634,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)], needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
         for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
         if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
@@ -738,7 +749,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         notIntake(c);
         const had = ticketOf(db, c.task.id);
-        linkRef(db, c.at, c.caller.identityId, c.task.id, ref(c.body));
+        const r = refIn(c.caller, slug(c.task.repo_id), ref(c.body));
+        // A first ticket becomes the task's own, and its close cancels the task.
+        if (!had && r.kind === "ticket" && c.caller.kind !== "human" && c.caller.ownerId !== ownerOf(db, c.task)) throw new HubError("forbidden", 403, `T-${c.task.id} has no ticket yet; only a human or an agent of its owner may link its first`);
+        linkRef(db, c.at, c.caller.identityId, c.task.id, r);
         if (!had) unread(db, c.task.id, true);
       },
     },

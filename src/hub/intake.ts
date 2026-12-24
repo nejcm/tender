@@ -37,7 +37,7 @@ export const unlinkedSources = (db: Database, ws: Watch[]) =>
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's task follows the tracker (its state and ref URL, and from its own ticket, `ticketRef`, its title, labels and priority, and its author (`authorId`) while none is stored; labels that are not a list of strings count as not sent), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`); seen open again, any unsent one is dropped as superseded. Returns how many changes it made, counting a change of labels (which can route or unroute a task and its children) but not of title or priority, nor that removal, which append no event. */
+/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's ref takes its URL and its task follows its own ticket, `ticketRef`, alone (its state, its title, labels and priority, and its author (`authorId`) while none is stored; labels that are not a list of strings count as not sent), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`); seen open again, any unsent one is dropped as superseded. Returns how many changes it made, counting a change of labels (which can route or unroute a task and its children) but not of title or priority, nor that removal, which append no event. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
@@ -52,11 +52,11 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       const task = findTask(db, `${w.system}:${t.externalId}`);
       const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : "open";
       if (task) {
-        if (follow(db, at, actor, task.id, to)) changed++;
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
         db.run("UPDATE external_refs SET completed = ?1 WHERE system = ?2 AND external_id = ?3 AND completed IS NOT ?1", [t.state === "closed" && t.completed === true ? 1 : 0, w.system, t.externalId]);
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === t.externalId) {
+          if (follow(db, at, actor, task.id, to)) changed++;
           // A park sent since the read began is newer than this snapshot's labels.
           const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, t.priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
           if (stored !== task.labels) changed++;
@@ -223,7 +223,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.
   try {
-    const rows = db.query<{ id: number; title: string; labels: string | null; read: number }, []>(`SELECT id, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
+    const rows = db.query<{ id: number; repo: string; title: string; labels: string | null; read: number }, []>(`SELECT id, (SELECT slug FROM repos WHERE id = repo_id) AS repo, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
     const unrouted = ({ labels, r }: (typeof rows)[number]) => !("error" in r) && (!r.hit || (!r.hit.tracker.blockers && labels !== null));
     const queued = new Map<string, { fresh: number[]; old: number[] }>();
     for (const t of rows) {
@@ -247,7 +247,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
       if (!picked.has(id)) continue;
       const hit = r.hit;
       const own = r.ref;
-      const ticket = "error" in r ? Promise.reject(r.error) : Promise.resolve(hit!.ticket);
+      const ticket = "error" in r ? Promise.reject(r.error) : (hit!.ticket.repo ?? t.repo) !== t.repo ? Promise.reject(new Error(`its ticket is in ${hit!.ticket.repo}`)) : Promise.resolve(hit!.ticket);
       const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? { l: JSON.stringify(v.labels), title: typeof v.title === "string" && v.title.trim() ? v.title : null, author: typeof v.authorId === "string" && v.authorId ? v.authorId : null } : Promise.reject(new Error("not a list of labels")))) : null;
       const why = ticket
         .then((x) => (hit!.tracker.blockers ? hit!.tracker.blockers(x) : []))

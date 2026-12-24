@@ -6,7 +6,7 @@ import { memoryDb } from "../src/db";
 import { appTokenFile } from "../src/forges/github";
 import { openPr } from "../src/pass";
 import { hub } from "../src/hub/api";
-import { join as redeem, linkHuman, newAgent, ownerToken } from "../src/hub/auth";
+import { join as redeem, linkHuman, narrowed, newAgent, ownerToken } from "../src/hub/auth";
 import type { GithubApp } from "../src/forges/github/app";
 import { readBlockers } from "../src/hub/intake";
 import type { Route } from "../src/hub/outbox";
@@ -72,6 +72,15 @@ test("the hub mints a token per claim for the claim's repo alone, push and PR ri
   expect(h.db.query("SELECT body FROM idempotency WHERE body LIKE '%ghs_%'").all()).toEqual([]);
   expect(JSON.stringify(got.body)).not.toContain("PRIVATE KEY");
   expect((await h.mint({ attempt_id: c.attemptId, fence: c.fence })).body.token).toBe("ghs_2");
+});
+
+test("an interactive token's claim gets no App token, and GitHub is not asked", async () => {
+  const gh = fakeGithub();
+  const h = setup({ fetch: gh.fetch });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = ?", [JSON.stringify(narrowed({ interactive: true })), h.agentId]);
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 404, body: { error: "not_configured", message: "an interactive token gets no App token; use your own gh login" } });
+  expect(gh.calls).toEqual([]);
 });
 
 test("a stale fence is refused before GitHub is asked; a human with no linked GitHub user gets no trailer", async () => {
