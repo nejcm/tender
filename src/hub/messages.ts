@@ -60,9 +60,10 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const needing = p.kind === "finding" && !c.bound ? db.query<{ task_id: number }, [number]>(NEEDING).all(task.id).map((r) => `T-${r.task_id}`) : [];
   const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
   append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, owner_id: owner, mentions: roles, to: [`T-${task.id}`, ...needing] } });
+  const { slug: repo } = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!;
   for (const who of new Set(to)) {
     db.run("INSERT INTO mentions (message_id, identity_id) VALUES (?, ?)", [id, who]);
-    append(db, { at, actorId: c.identityId, kind: "message.mentioned", subjectType: "identity", subjectId: who, payload: { task: `T-${task.id}`, ...said } });
+    append(db, { at, actorId: c.identityId, kind: "message.mentioned", subjectType: "identity", subjectId: who, payload: { task: `T-${task.id}`, ...said }, repo });
   }
   return { message_id: id, trust };
 }

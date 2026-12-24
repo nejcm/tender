@@ -162,6 +162,14 @@ test("a mention reaches only the task's holder or its owner", async () => {
   for (const t of [h.peer, h.laptop, h.other, h.stranger]) expect(mentioned(t)).toEqual([]);
 });
 
+test("a token's feed shows a mention only while the token covers the task's repo", async () => {
+  const h = setup();
+  await h.call(h.worker, "/v1/tasks/T-1/claim", {});
+  await h.say(h.peer, { kind: "question", body: "which endpoint?", mentions: ["holder"] });
+  const seen = (repos: string[]) => (h.db.run("UPDATE tokens SET scopes = json_set(scopes, '$.repos', json(?)) WHERE identity_id = ?", [JSON.stringify(repos), h.who(h.worker).identityId]), h.events(h.worker).filter((e) => e.kind === "message.mentioned").length);
+  expect([seen(["acme/web"]), seen(["acme/api"]), seen(["*"])]).toEqual([1, 0, 1]);
+});
+
 test("a finding on a task reaches the session holding a task that needs it; other kinds stay on their task", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Use the api", needs: [1] });
