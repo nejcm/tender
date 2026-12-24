@@ -310,7 +310,7 @@ test("POST /v1/events accepts phase events into the hub store for tender stats -
   ]);
 });
 
-test("stats: a gate or merged event a token posts is stored but never counts toward shadow agreement; the hub's own do", async () => {
+test("stats: a gate, merged or judge event a token posts is stored but never counts; the hub's own do", async () => {
   const file = join(root, "hub.db");
   const db = openHubDb(file);
   ownerToken(db, NOW, "nejc");
@@ -320,14 +320,17 @@ test("stats: a gate or merged event a token posts is stored but never counts tow
     api.fetch(new Request("http://hub/v1/events", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ kind, repo: "acme/web", ticket: `gh-${n}`, data }) }));
   const verdict = (n: number, merge: boolean) => ({ pr: url(n), head: `sha${n}`, mode: "shadow", merge, reason: "r" });
   for (const n of [1, 2]) hubEvents(db, "hub", () => {})("gate", "acme/web", `gh-${n}`, verdict(n, n === 1));
-  for (const res of [await post("gate", 2, verdict(2, true)), await post("gate", 3, verdict(3, true)), await post("merged", 1, { pr: url(1), auto: true })]) expect(res.status).toBe(200);
-  expect(db.query("SELECT count(*) AS n FROM events WHERE kind IN ('gate', 'merged')").get()).toEqual({ n: 5 });
+  hubEvents(db, "hub", () => {})("judge", "acme/web", "gh-1", { rule: "r", labels: [] });
+  for (const res of [await post("judge", 2, { rule: "r", labels: [] }), await post("gate", 2, verdict(2, true)), await post("gate", 3, verdict(3, true)), await post("merged", 1, { pr: url(1), auto: true })]) expect(res.status).toBe(200);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind IN ('gate', 'merged', 'judge')").get()).toEqual({ n: 7 });
   db.close();
 
   repoFiles["config.yaml"] = "autoMerge: shadow\n";
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }], hub: { db: file } });
   const { io } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1), pr(2), pr(3)]) } : undefined));
-  expect((await stats(cfg, io, { now: NOW })).repos[0]!.paths[0]!.shadow).toEqual({ agreed: 1, total: 2 });
+  const r = (await stats(cfg, io, { now: NOW })).repos[0]!;
+  expect(r.paths[0]!.shadow).toEqual({ agreed: 1, total: 2 });
+  expect(r.judge).toEqual({ agreed: 0, disagreed: 0, ignored: 1 });
 });
 
 test("stats --by type: a hub type with control or escape characters prints on one row, and one with nothing left is (unknown)", async () => {

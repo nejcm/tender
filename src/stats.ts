@@ -284,7 +284,7 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
   try {
     if (!isStore(db, SCHEMA, file)) return none;
     // Only the hub writes these kinds, so one with an actor is a token's claim.
-    const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? AND (actor_id IS NULL OR kind NOT IN ('gate', 'merged')) ORDER BY id").all(since);
+    const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? AND (actor_id IS NULL OR kind NOT IN ('gate', 'merged', 'judge')) ORDER BY id").all(since);
     const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(
       rows.flatMap((r) => {
