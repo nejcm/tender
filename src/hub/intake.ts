@@ -7,6 +7,7 @@ import type { Changes, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { enqueue, fromHub, type Route, safeRouted, ticketRef } from "./outbox";
+import { alive } from "./pools";
 import { STALE_MS } from "./presence";
 import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
@@ -141,8 +142,8 @@ export function settle(db: Database, at: number, actor: number, repo: string, br
   const inRepo = (id: number) => (repoId === undefined ? db.query("SELECT 1 FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ? AND lower(r.slug) = lower(?)").get(id, repo) !== null : findTask(db, `T-${id}`)!.repo_id === repoId);
   let changed = 0;
   const bySession = db
-    .query<{ id: number }, [string, string, number]>("SELECT DISTINCT p.task_id AS id FROM presence p JOIN tasks t ON t.id = p.task_id WHERE p.branch = ? AND lower(p.repo) = lower(?) AND t.claimed_by = p.identity_id AND p.attempt_id = t.attempt_id AND p.last_seen_at > ? AND EXISTS (SELECT 1 FROM tokens k JOIN identities i ON i.id = k.identity_id WHERE k.identity_id = p.identity_id AND k.attempt_id IS NULL AND k.revoked_at IS NULL AND i.disabled_at IS NULL)")
-    .all(branch, repo, at - STALE_MS)
+    .query<{ id: number }, [string, string, number, number]>(`SELECT DISTINCT p.task_id AS id FROM presence p JOIN tasks t ON t.id = p.task_id JOIN identities i ON i.id = p.identity_id WHERE p.branch = ?1 AND lower(p.repo) = lower(?2) AND t.claimed_by = p.identity_id AND p.attempt_id = t.attempt_id AND p.last_seen_at > ?3 AND ${alive("?4")}`)
+    .all(branch, repo, at - STALE_MS, at)
     .map((r) => r.id);
   const ticket = branchTicket(branch);
   const byTicket = ticket ? ticketRefs(repo, ticket).flatMap(([system, id]) => findTask(db, `${system}:${id}`)?.id ?? []) : [];

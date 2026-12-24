@@ -1083,6 +1083,8 @@ test("a revoked holder's leftover presence links no PR", async () => {
   const t = h.task("Login loops");
   const c = h.sessionClaim(t);
   await h.here(t, "fix-login", c.attemptId);
+  // An expired token is never marked revoked.
+  h.db.run("INSERT INTO tokens (identity_id, hash, scopes, created_at, last_used_at, idle_expires_at, expires_at) SELECT identity_id, hash || '-old', scopes, 0, 0, 1, 1 FROM tokens WHERE attempt_id IS NULL");
   revokeTokensOf(h.db, h.now(), "agent", "laptop");
   h.prs.set(7, pr(7, "fix-login"));
   await h.send("opened", 7);
