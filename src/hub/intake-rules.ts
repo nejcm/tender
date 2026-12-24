@@ -369,44 +369,48 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
     const t = ticketAt(row.ticket_url!, repo, [s]);
     if (!t) continue;
     const st = await tr.closed(t.id, repo);
-    if (!st) {
-      if (row.state === "done") set(row.key, "open");
-      // Open while reopening: tender's reopen may have landed; without its marked comment it never got that far, so a human reopened it.
-      if (row.state === "reopening") {
-        set(row.key, "reopened");
-        const returned = rule.onReturn === "reopen" ? { doneAt: row.done_at! } : undefined;
-        if (await landed(tr, t, 0, returned ? returnMarker(id, row.key, returned.doneAt) : recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still", returned);
+    try {
+      if (!st) {
+        if (row.state === "done") set(row.key, "open");
+        // Open while reopening: tender's reopen may have landed; without its marked comment it never got that far, so a human reopened it.
+        if (row.state === "reopening") {
+          set(row.key, "reopened");
+          const returned = rule.onReturn === "reopen" ? { doneAt: row.done_at! } : undefined;
+          if (await landed(tr, t, 0, returned ? returnMarker(id, row.key, returned.doneAt) : recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still", returned);
+        }
+        continue;
       }
-      continue;
+      if (st !== "done") {
+        set(row.key, "canceled");
+        continue;
+      }
+      if (row.state === "reopening" && rule.onReturn === "reopen") {
+        await reopenReturned(io, save, tr, t, repo, id, row.key, row.done_at!);
+        continue;
+      }
+      if (!rule.recheck || row.state === "reopened") {
+        set(row.key, "closed", ["open", "reopened"].includes(row.state) ? iso : undefined);
+        continue;
+      }
+      const m = recheckMarker(id, row.key);
+      if (row.state === "reopening") {
+        await reopenOnce(tr, t, repo, m, stillSeen(id));
+        set(row.key, "reopened");
+        recorded(io, repo, t, id, row.key, "still");
+        continue;
+      }
+      const doneAt = row.state === "done" ? row.done_at! : ((await mergedAt(io, repo, t.id)) ?? iso);
+      if (row.state !== "done") set(row.key, "done", doneAt);
+      if (now - Date.parse(doneAt) < ms(rule.recheckAfter)) continue;
+      if (await landed(tr, t, 0, m)) {
+        set(row.key, "closed");
+        continue;
+      }
+      due.push({ key: row.key, done_at: doneAt });
+    } catch (e) {
+      // A ticket the tracker will not reopen must not stop the rule's runs; its row stays as it is for the next one.
+      io.log(`intake ${id}: ${row.state === "reopening" && rule.onReturn === "reopen" ? "return of" : "recheck"} ${row.key} failed: ${(e as Error).message}`);
     }
-    if (st !== "done") {
-      set(row.key, "canceled");
-      continue;
-    }
-    if (row.state === "reopening" && rule.onReturn === "reopen") {
-      // Caught, so a ticket the tracker will not reopen does not stop the rule's runs; the row stays `reopening` for the next one.
-      await reopenReturned(io, save, tr, t, repo, id, row.key, row.done_at!).catch((e) => io.log(`intake ${id}: return of ${row.key} failed: ${(e as Error).message}`));
-      continue;
-    }
-    if (!rule.recheck || row.state === "reopened") {
-      set(row.key, "closed", ["open", "reopened"].includes(row.state) ? iso : undefined);
-      continue;
-    }
-    const m = recheckMarker(id, row.key);
-    if (row.state === "reopening") {
-      await reopenOnce(tr, t, repo, m, stillSeen(id));
-      set(row.key, "reopened");
-      recorded(io, repo, t, id, row.key, "still");
-      continue;
-    }
-    const doneAt = row.state === "done" ? row.done_at! : ((await mergedAt(io, repo, t.id)) ?? iso);
-    if (row.state !== "done") set(row.key, "done", doneAt);
-    if (now - Date.parse(doneAt) < ms(rule.recheckAfter)) continue;
-    if (await landed(tr, t, 0, m)) {
-      set(row.key, "closed");
-      continue;
-    }
-    due.push({ key: row.key, done_at: doneAt });
   }
   return due;
 }

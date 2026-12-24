@@ -591,6 +591,10 @@ test("repo config: no env var a session or push profile passes through or sets c
   for (const n of names) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain("intake[0] (errs).secrets: env var names");
 });
 
+test("repo config: no bash special variable can be a secret name", () => {
+  for (const n of ["SHELLOPTS", "BASHOPTS", "IFS", "UID", "RANDOM", "PIPESTATUS"]) expect(errors([file("config.yaml", `intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [${n}]\n`)])).toContain(`reserved: ${n}`);
+});
+
 test("repo config: no env var nono sets for its proxy, CA bundles or browser helper can be a secret name, and the error names it", () => {
   // Probed under env -i: nono 0.81.0 with a credential route and a GET-only host; BROWSER with the composed tender-codex profile.
   const nono = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "AWS_CA_BUNDLE", "GIT_SSL_CAINFO", "BROWSER", "NONO_PROXY_TOKEN", "NONO_NO_PROXY", "NONO_CAP_FILE"];

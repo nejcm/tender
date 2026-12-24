@@ -527,7 +527,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const w = writes.get(identityId);
     const n = w?.window === window ? w.n + 1 : 1;
     writes.set(identityId, { window, n });
-    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token); wait a minute and retry`);
+    if (n > WRITES_PER_MINUTE) throw new Limited(Math.ceil(((window + 1) * MINUTE - at) / 1000), `more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token)`);
   };
 
   const poll = (c: Ctx) => {

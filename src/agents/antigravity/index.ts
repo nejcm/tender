@@ -1,4 +1,4 @@
-import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { type Agent, type AuthHealth, type AuthSource, files, hookState, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
@@ -61,7 +61,11 @@ function readToken(store: string) {
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.nlink !== 1 || st.mode & 0o077 || st.size > MAX_LOGIN_FILE) throw bad("must be a private regular file (mode 600, one link) of at most 64 KiB");
-    const text = readFileSync(fd, "utf8");
+    // Read into a capped buffer: the file can grow after the stat.
+    const buf = Buffer.alloc(MAX_LOGIN_FILE + 1);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    if (n > MAX_LOGIN_FILE) throw bad("grew past 64 KiB while it was read");
+    const text = buf.toString("utf8", 0, n);
     let token: any;
     try {
       token = JSON.parse(text)?.token;
