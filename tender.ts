@@ -59,6 +59,10 @@ import { CMD_FLAGS, parseArgs, same, USAGE, USER_CONFIG, VALUED } from "./src/ar
 const logOut = (m: string) => console.log(printable(m));
 const logErr = (m: string) => console.error(printable(m));
 
+const cliIo = (fetch = globalThis.fetch): Io => ({ run: spawnRun, fetch, dry: false, log: logErr, home: homedir() });
+
+const nodeWorker = (cfg: Config, io: Io) => worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+
 /** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
@@ -181,6 +185,12 @@ export const hubStore = (file: string) => ({
 /** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
+function lockOrExit(file: string, why: string, shared = false) {
+  if (holdLock(file, shared)) return;
+  console.error(why);
+  process.exit(1);
+}
+
 const adminHeld = (store: string) => `a hub owner-token, agent new, pool, hub link or intake, or on a local hub a task, asks, msg, why, prs, status, watch, runner open or runner resume, holds ${store}.admin.lock; let it finish first`;
 
 const adminRefused = (store: string) => `hub restore is replacing ${store}, or a starting hub serve or runner run is migrating it; run this again after it`;
@@ -287,6 +297,177 @@ export function check(dir: string, print = console.log, fail = console.error, { 
   return !problems.length;
 }
 
+async function authCommand(cfg: Config, id: string | undefined, opts: Record<string, string>) {
+  const fromEnv = opts["--env"] !== undefined;
+  const refuse = async (): Promise<never> => {
+    throw new Error("nothing in env");
+  };
+  let failed = false;
+  for (const agent of fromEnv && id === undefined ? AGENT_NAMES.filter((n) => optedIn(cfg, n)) : [id as AgentName]) {
+    const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
+    if (fromEnv && source === "hub" && cfg.runner) {
+      console.error(`${agent} hub: the hub holds this login, nothing to import`);
+      continue;
+    }
+    const flow = {
+      ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
+      env: process.env,
+      tty: !fromEnv && !!process.stdin.isTTY,
+      deviceAuth: opts["--device-auth"] !== undefined,
+      expires: opts["--expires"],
+      exec: fromEnv ? refuse : (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
+      paste: fromEnv ? refuse : async (ask: string) => {
+        if (!flow.tty) return await Bun.stdin.text();
+        Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
+        try {
+          return prompt(ask) ?? "";
+        } finally {
+          Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
+          console.log();
+        }
+      },
+    };
+    try {
+      if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
+      if (flow.expires !== undefined && !AGENTS[agent].auth[source]!.expires) throw new Error("this source takes no end date: --expires needs a token source");
+      console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store(cliIo(), flow)}`);
+      try {
+        clearPauses(cfg, { home: homedir() }, agent);
+      } catch (e) {
+        logErr(`${agent} ${source}: stored, but its pause was not cleared: ${(e as Error).message}`);
+      }
+    } catch (e) {
+      logErr(`auth ${agent} ${source}: ${(e as Error).message}`);
+      failed = true;
+    }
+  }
+  return failed ? process.exit(1) : undefined;
+}
+
+async function hookCommand(cfg: Config, id: string, rest: string[], argv: string[], path: string, plugins: boolean) {
+  const cli = (id === "install" ? rest[0] : id) as Cli;
+  // From `/`, so bun reads no bunfig.toml or .env from the session's project.
+  const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}${plugins ? "" : " --no-plugins"}`;
+  if (argv.includes("--print")) return console.log(AGENTS[cli].hooks.print(command));
+  if (id === "install") {
+    const file = join(AGENTS[cli].userHome(process.env, homedir()), AGENTS[cli].hooks.file);
+    try {
+      return console.error(`${installHooks(file, command, AGENTS[cli].hooks.merge) ? "write" : "ok   "} ${file} (tender node hooks)`);
+    } catch (e) {
+      logErr(`skip ${(e as Error).message}`);
+      process.exit(1);
+    }
+  }
+  try {
+    mkdirSync(cfg.workspaceRoot, { recursive: true });
+    const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+    try {
+      return void process.stdout.write(hook(db, Date.now(), cli, JSON.parse(await Bun.stdin.text()), undefined, undefined, (dir) => originRepo(dir, cfg)));
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    logErr(`tender hook: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+
+async function hubServe(cfg: Config, hubDb: string, path: string) {
+  mkdirSync(dirname(hubDb), { recursive: true });
+  lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
+  migrateAtStart(hubDb, true);
+  const db = opened(path, () => openHubDb(hubDb));
+  const io: Io = { ...cliIo(), event: hubEvents(db, cfg.host, logErr) };
+  let ws: Watch[];
+  try {
+    ws = watches(cfg, io);
+  } catch (e) {
+    logErr(`${path}: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  const route = refRouter(cfg, io);
+  const { areasOf, pace, app, attribution } = hubPolicy(cfg, io);
+  const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
+  const logins = hubLogins(hubDb, brokers, io, lockFd);
+  const version = tenderVersion();
+  const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, app, io, logins, judge: judgeOf(cfg), attribution, version });
+  let asked = false;
+  // A second signal does not wait for the loops' running work.
+  const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
+  console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
+  if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
+  if (!app) console.error(NO_APP);
+  return;
+}
+
+async function nodeDaemon(cfg: Config, node: NonNullable<Config["node"]>, fetch: typeof globalThis.fetch) {
+  const held = join(cfg.workspaceRoot, ".node.lock");
+  if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
+  const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+  reap(db, Date.now());
+  setInterval(() => {
+    try {
+      reap(db, Date.now());
+    } catch (e) {
+      logErr(`reap failed: ${(e as Error).message}`);
+    }
+  }, REAP_MS);
+  const holder = hubHolder({ fetch }, node);
+  const look = () =>
+    Promise.all([
+      holdQueued(db, logErr, holder).catch((e) => logErr(`queued messages not held: ${(e as Error).message}`)),
+      reportObserved({ ...cfg, node }, cliIo(fetch), db).catch((e) => logErr(`observed areas not sent: ${(e as Error).message}`)),
+      // Presence after tend, so it carries the branch and claim this tick read.
+      tend(cliIo(fetch), node, db, cfg)
+        .catch((e) => void logErr(`sessions not tended: ${(e as Error).message}`))
+        .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => logErr(`presence not sent: ${(e as Error).message}`))),
+    ]).finally(() => setTimeout(look, OBSERVE_MS));
+  void look();
+  const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
+  return await follow({ fetch, log: logErr }, node, db, (e) => (console.log(json(e)), deliverEvent(db, native, e, logErr, holder)));
+}
+
+async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | undefined) {
+  await cloneAll(cfg, io);
+  const remote = !cfg.judge && cfg.node ? await hubStatus(io, cfg.node) : undefined;
+  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} }, remote && !("error" in remote) ? remote.judge : undefined)) io.log(w);
+  if (process.platform === "linux" && !SYSTEMD) io.log("sessions run without systemd scopes: no user manager ($XDG_RUNTIME_DIR/systemd/private missing), so a stop kills only the tmux window");
+  // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
+  hub?.start();
+  mkdirSync(cfg.workspaceRoot, { recursive: true });
+  const node = nodeWorker(cfg, io);
+  // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
+  // A refused token ends the run, its held sessions stopped, so a supervisor's restart can join again.
+  let ending: Promise<never> | undefined;
+  const ended = () => {
+    const code = node.refusedToken();
+    // Exits only once every session is stopped, holding up passes and pulls meanwhile: a revoked instance cannot rejoin to retry.
+    return code
+      ? (ending ??= node.stopAll().then(() => {
+          console.error(`the hub refused this node's token (${code}); sessions stopped`);
+          return process.exit(TOKEN_EXIT[code]);
+        }))
+      : undefined;
+  };
+  const tick = () => ending ?? node.tick().catch((e) => io.log(`tick failed: ${e.message}`)).then(ended);
+  const renew = () => ending ?? node.renew().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
+  // Checked again under the lock: a token refused while this waited for it starts no pass.
+  const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
+  // Its own timer: a pass can block for minutes, longer than a 5-minute lease.
+  setInterval(tick, RENEW_MS);
+  // Apart from the tick, so its slow upkeep never holds a renew up.
+  setInterval(renew, RENEW_MS);
+  const showFirst = firstTask(cfg, io, hub);
+  void showFirst();
+  for (;;) {
+    await poll();
+    void showFirst();
+    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; void showFirst())
+      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
+  }
+}
+
 async function main(argv: string[]) {
   const first = argv.find((a, i) => !a.startsWith("-") && !VALUED.includes(argv[i - 1]!));
   if (first && first !== "help" && !CMD_FLAGS[first]) {
@@ -353,79 +534,8 @@ async function main(argv: string[]) {
     for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
     process.exit(check(resolve(id ?? "."), console.log, logErr, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);
   }
-  if (cmd === "auth") {
-    const fromEnv = opts["--env"] !== undefined;
-    const refuse = async (): Promise<never> => {
-      throw new Error("nothing in env");
-    };
-    let failed = false;
-    for (const agent of fromEnv && id === undefined ? AGENT_NAMES.filter((n) => optedIn(cfg, n)) : [id as AgentName]) {
-      const source = cfg.hub && !cfg.runner && AGENTS[agent].auth.hub ? "hub" : authName(cfg, agent);
-      if (fromEnv && source === "hub" && cfg.runner) {
-        console.error(`${agent} hub: the hub holds this login, nothing to import`);
-        continue;
-      }
-      const flow = {
-        ...(cfg.hub && { hubStore: hubStore(loginFile(hubFile(cfg), agent)) }),
-        env: process.env,
-        tty: !fromEnv && !!process.stdin.isTTY,
-        deviceAuth: opts["--device-auth"] !== undefined,
-        expires: opts["--expires"],
-        exec: fromEnv ? refuse : (argv: string[], env?: Record<string, string>) => Bun.spawn(argv, { env: { ...process.env, ...env }, stdio: ["inherit", "inherit", "inherit"] }).exited,
-        paste: fromEnv ? refuse : async (ask: string) => {
-          if (!flow.tty) return await Bun.stdin.text();
-          Bun.spawnSync(["stty", "-echo"], { stdin: "inherit" });
-          try {
-            return prompt(ask) ?? "";
-          } finally {
-            Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
-            console.log();
-          }
-        },
-      };
-      try {
-        if (flow.deviceAuth && !AGENTS[agent].auth[source]!.deviceAuth) throw new Error("this source has no device login: --device-auth needs a login source");
-        if (flow.expires !== undefined && !AGENTS[agent].auth[source]!.expires) throw new Error("this source takes no end date: --expires needs a token source");
-        console.error(`${agent} ${source}: stored ${await AGENTS[agent].auth[source]!.store({ run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, flow)}`);
-        try {
-          clearPauses(cfg, { home: homedir() }, agent);
-        } catch (e) {
-          logErr(`${agent} ${source}: stored, but its pause was not cleared: ${(e as Error).message}`);
-        }
-      } catch (e) {
-        logErr(`auth ${agent} ${source}: ${(e as Error).message}`);
-        failed = true;
-      }
-    }
-    return failed ? process.exit(1) : undefined;
-  }
-  if (cmd === "hook") {
-    const cli = (id === "install" ? rest[0] : id) as Cli;
-    // From `/`, so bun reads no bunfig.toml or .env from the session's project.
-    const command = `cd / && exec ${quote(process.execPath)}${COMPILED ? "" : ` --no-env-file ${quote(join(TENDER_DIR, "tender.ts"))}`} hook ${cli} --config ${quote(path)}${plugins ? "" : " --no-plugins"}`;
-    if (argv.includes("--print")) return console.log(AGENTS[cli].hooks.print(command));
-    if (id === "install") {
-      const file = join(AGENTS[cli].userHome(process.env, homedir()), AGENTS[cli].hooks.file);
-      try {
-        return console.error(`${installHooks(file, command, AGENTS[cli].hooks.merge) ? "write" : "ok   "} ${file} (tender node hooks)`);
-      } catch (e) {
-        logErr(`skip ${(e as Error).message}`);
-        process.exit(1);
-      }
-    }
-    try {
-      mkdirSync(cfg.workspaceRoot, { recursive: true });
-      const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
-      try {
-        return void process.stdout.write(hook(db, Date.now(), cli, JSON.parse(await Bun.stdin.text()), undefined, undefined, (dir) => originRepo(dir, cfg)));
-      } finally {
-        db.close();
-      }
-    } catch (e) {
-      logErr(`tender hook: ${(e as Error).message}`);
-      process.exit(1);
-    }
-  }
+  if (cmd === "auth") return await authCommand(cfg, id, opts);
+  if (cmd === "hook") return await hookCommand(cfg, id!, rest, argv, path, plugins);
   if (cmd === "service") {
     // The compiled binary runs itself; a checkout runs bun from the checkout, where bun reads its bunfig.toml.
     const tender: [string, ...string[]] = COMPILED ? [process.execPath] : [process.execPath, "--no-env-file", join(TENDER_DIR, "tender.ts")];
@@ -433,37 +543,7 @@ async function main(argv: string[]) {
     return;
   }
   const hubDb = hubFile(cfg);
-  if (cmd === "hub" && id === "serve") {
-    mkdirSync(dirname(hubDb), { recursive: true });
-    if (!holdLock(`${hubDb}.lock`)) {
-      console.error(`another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
-      process.exit(1);
-    }
-    migrateAtStart(hubDb, true);
-    const db = opened(path, () => openHubDb(hubDb));
-    const io: Io = { run: spawnRun, fetch, dry: false, log: logErr, home: homedir(), event: hubEvents(db, cfg.host, logErr) };
-    let ws: Watch[];
-    try {
-      ws = watches(cfg, io);
-    } catch (e) {
-      logErr(`${path}: ${(e as Error).message}`);
-      process.exit(1);
-    }
-    const route = refRouter(cfg, io);
-    const { areasOf, pace, app, attribution } = hubPolicy(cfg, io);
-    const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
-    const logins = hubLogins(hubDb, brokers, io, lockFd);
-    const version = tenderVersion();
-    const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, app, io, logins, judge: judgeOf(cfg), attribution, version });
-    let asked = false;
-    // A second signal does not wait for the loops' running work.
-    const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
-    for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
-    console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
-    if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
-    if (!app) console.error(NO_APP);
-    return;
-  }
+  if (cmd === "hub" && id === "serve") return await hubServe(cfg, hubDb, path);
   if (cmd === "hub" && (id === "backup" || id === "restore")) {
     try {
       if (id === "backup") return console.error(`${hubDb} backed up to ${backup(hubDb)}`);
@@ -484,7 +564,7 @@ async function main(argv: string[]) {
     let user = rest[2];
     let note = "";
     try {
-      const io: Io = { run: spawnRun, fetch, dry: false, log: logErr, home: homedir() };
+      const io = cliIo();
       mkdirSync(dirname(hubDb), { recursive: true });
       if (!holdLock(`${hubDb}.admin.lock`, true)) throw new Error(adminRefused(hubDb));
       // A linked user's stored id ends its link as it is: a lookup takes only a login or email.
@@ -508,11 +588,8 @@ async function main(argv: string[]) {
   }
   if (cmd === "join" || cmd === "task" || cmd === "feed" || cmd === "node" || cmd === "asks" || cmd === "inbox" || cmd === "team" || cmd === "msg" || cmd === "why" || cmd === "private" || cmd === "share") {
     const local = runsLocal(cfg) && (cmd === "task" || cmd === "asks" || cmd === "msg" || cmd === "why");
-    if (local && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(adminRefused(hubDb));
-      process.exit(1);
-    }
-    const hio: Io = { run: spawnRun, fetch: globalThis.fetch, dry: false, log: logErr, home: homedir() };
+    if (local) lockOrExit(`${hubDb}.admin.lock`, adminRefused(hubDb), true);
+    const hio = cliIo();
     // No node: the local hub with its owner token only, so this never revokes a running run's node token.
     const hub = local ? opened(path, () => localHub(cfg, logErr, hio, hubPolicy(cfg, hio, false))) : undefined;
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
@@ -524,32 +601,7 @@ async function main(argv: string[]) {
     try {
       if (cmd === "join" && opts["--hub"] !== undefined && opts["--hub"].replace(/\/$/, "") !== node.hub) throw new Error(`${path} already names hub ${node.hub}; edit it or pass another --config`);
       if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, await credential(), undefined, cfg.host)}; token saved to ${node.tokenFile}`);
-      if (cmd === "node") {
-        const held = join(cfg.workspaceRoot, ".node.lock");
-        if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
-        const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
-        reap(db, Date.now());
-        setInterval(() => {
-          try {
-            reap(db, Date.now());
-          } catch (e) {
-            logErr(`reap failed: ${(e as Error).message}`);
-          }
-        }, REAP_MS);
-        const holder = hubHolder({ fetch }, node);
-        const look = () =>
-          Promise.all([
-            holdQueued(db, logErr, holder).catch((e) => logErr(`queued messages not held: ${(e as Error).message}`)),
-            reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, db).catch((e) => logErr(`observed areas not sent: ${(e as Error).message}`)),
-            // Presence after tend, so it carries the branch and claim this tick read.
-            tend({ run: spawnRun, fetch, dry: false, log: logErr, home: homedir() }, node, db, cfg)
-              .catch((e) => void logErr(`sessions not tended: ${(e as Error).message}`))
-              .then((verified) => reportPresence({ fetch }, node, db, verified).catch((e) => logErr(`presence not sent: ${(e as Error).message}`))),
-          ]).finally(() => setTimeout(look, OBSERVE_MS));
-        void look();
-        const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
-        return await follow({ fetch, log: logErr }, node, db, (e) => (console.log(json(e)), deliverEvent(db, native, e, logErr, holder)));
-      }
+      if (cmd === "node") return await nodeDaemon(cfg, node, fetch);
       const nodeDb = join(cfg.workspaceRoot, NODE_DB);
       const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
         if (!existsSync(nodeDb)) return fn();
@@ -612,29 +664,16 @@ async function main(argv: string[]) {
   const dry = argv.includes("--dry-run");
   const log = (m: string) => logOut(`${new Date().toISOString()} ${m}`);
   const lock = join(cfg.workspaceRoot, ".lock");
-  if (cmd === "run" && !holdLock(lock)) {
-    console.error(`another tender runner run holds ${lock}; stop it first`);
-    process.exit(1);
-  }
+  if (cmd === "run") lockOrExit(lock, `another tender runner run holds ${lock}; stop it first`);
   // A run reads its token per call: a join swapping it underneath would read as that token refused and end the run.
-  if (cmd === "run" && cfg.node && !holdLock(tokenLock(cfg.node.tokenFile))) {
-    console.error(`a tender join or another tender runner run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
-    process.exit(1);
-  }
+  if (cmd === "run" && cfg.node) lockOrExit(tokenLock(cfg.node.tokenFile), `a tender join or another tender runner run holds ${tokenLock(cfg.node.tokenFile)}; stop it first`);
   // open and resume work the local hub as a node host's do; their node token is minted only when dead, which a live run never lets it be.
   const solo = runsLocal(cfg);
   const shown = solo && (cmd === "status" || cmd === "watch");
   const local = solo && (cmd === "run" || cmd === "open" || cmd === "resume" || shown);
-  if (local && cmd === "run" && !holdLock(`${hubDb}.lock`)) {
-    console.error(`a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to its URL and runner.token, then tender join, to work its tasks`);
-    process.exit(1);
-  }
+  if (local && cmd === "run") lockOrExit(`${hubDb}.lock`, `a hub serve or restore holds ${hubDb}.lock; stop it first, or set runner.hub to its URL and runner.token, then tender join, to work its tasks`);
   if (cmd === "run") migrateAtStart(hubDb, local);
-  const restoring = () => {
-    console.error(adminRefused(hubDb));
-    process.exit(1);
-  };
-  if (local && cmd !== "run" && !shown && !holdLock(`${hubDb}.admin.lock`, true)) restoring();
+  if (local && cmd !== "run" && !shown) lockOrExit(`${hubDb}.admin.lock`, adminRefused(hubDb), true);
   const hio: Io = { run: spawnRun, fetch, dry, log, home: homedir() };
   const start = () => localHub(cfg, log, hio, { node: !shown, ...hubPolicy(cfg, hio, !shown) });
   // status and watch still show the worktrees when the local hub cannot open.
@@ -642,7 +681,10 @@ async function main(argv: string[]) {
     let admin: number | undefined;
     try {
       admin = lockFd(`${hubDb}.admin.lock`, true);
-      if (admin === undefined) return restoring();
+      if (admin === undefined) {
+        console.error(adminRefused(hubDb));
+        process.exit(1);
+      }
       return start();
     } catch (e) {
       if (admin !== undefined) closeSync(admin);
@@ -706,7 +748,7 @@ async function main(argv: string[]) {
     const env = process.env;
     const stores = Object.fromEntries(AGENT_NAMES.map((n) => [n, AGENTS[n].userHome(env, io.home)])) as Record<AgentName, string>;
     const eio = { ...io, log: logErr, event: record(logErr) };
-    const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+    const node = nodeWorker(cfg, io);
     const h = await handoff(cfg, eio, id!, tool === undefined ? undefined : toolNamed(tool), stores, env.VISUAL || env.EDITOR, nodePark(node), env.PATH).catch((e) => {
       logErr(e.message);
       process.exit(1);
@@ -720,7 +762,7 @@ async function main(argv: string[]) {
   if (cmd === "resume")
     return (async () => {
       const c = ticketClone(cfg, id!);
-      const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
+      const node = nodeWorker(cfg, io);
       await resume(cfg, io, c, TENDER_DIR, (open) => node.resumed(c.key, c.id, open), () => node.seated(c.key, c.id), () => node.reviewing(c.key, c.id)).catch(async (e) => {
         await node.settled();
         throw e;
@@ -731,29 +773,17 @@ async function main(argv: string[]) {
     });
   if (cmd === "intake") {
     // Keyed to the store, so two workspaces on one hub.db never file the same result twice.
-    if (!io.dry && !holdLock(`${hubDb}.intake.lock`)) {
-      console.error(`another tender intake holds ${hubDb}.intake.lock`);
-      process.exit(1);
-    }
-    if (!io.dry && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(adminRefused(hubDb));
-      process.exit(1);
-    }
+    if (!io.dry) lockOrExit(`${hubDb}.intake.lock`, `another tender intake holds ${hubDb}.intake.lock`);
+    if (!io.dry) lockOrExit(`${hubDb}.admin.lock`, adminRefused(hubDb), true);
     for (const key of intakeRepos(cfg))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
     return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) }).catch(refusedStore(path));
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");
-    if (!io.dry && !holdLock(held)) {
-      console.error(`another tender prs holds ${held}`);
-      process.exit(1);
-    }
+    if (!io.dry) lockOrExit(held, `another tender prs holds ${held}`);
     const own = !io.dry && runsLocal(cfg);
-    if (own && !holdLock(`${hubDb}.admin.lock`, true)) {
-      console.error(adminRefused(hubDb));
-      process.exit(1);
-    }
+    if (own) lockOrExit(`${hubDb}.admin.lock`, adminRefused(hubDb), true);
     // The owner token on a local hub, so prs never re-mints the node token a run holds.
     let hub: ReturnType<typeof localHub> | undefined;
     try {
@@ -764,43 +794,7 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
-  await cloneAll(cfg, io);
-  const remote = !cfg.judge && cfg.node ? await hubStatus(io, cfg.node) : undefined;
-  for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} }, remote && !("error" in remote) ? remote.judge : undefined)) io.log(w);
-  if (process.platform === "linux" && !SYSTEMD) io.log("sessions run without systemd scopes: no user manager ($XDG_RUNTIME_DIR/systemd/private missing), so a stop kills only the tmux window");
-  // After the clones, so a hub poll's project lookup never clones a repo beside cloneAll.
-  hub?.start();
-  mkdirSync(cfg.workspaceRoot, { recursive: true });
-  const node = worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
-  // Renewing first finds a claim lost while tender was down before reconcile writes anything for it.
-  // A refused token ends the run, its held sessions stopped, so a supervisor's restart can join again.
-  let ending: Promise<never> | undefined;
-  const ended = () => {
-    const code = node.refusedToken();
-    // Exits only once every session is stopped, holding up passes and pulls meanwhile: a revoked instance cannot rejoin to retry.
-    return code
-      ? (ending ??= node.stopAll().then(() => {
-          console.error(`the hub refused this node's token (${code}); sessions stopped`);
-          return process.exit(TOKEN_EXIT[code]);
-        }))
-      : undefined;
-  };
-  const tick = () => ending ?? node.tick().catch((e) => io.log(`tick failed: ${e.message}`)).then(ended);
-  const renew = () => ending ?? node.renew().catch((e) => io.log(`renew failed: ${e.message}`)).then(ended);
-  // Checked again under the lock: a token refused while this waited for it starts no pass.
-  const poll = async () => (await tick(), await passLocked(cfg, io.log, async () => (node.refusedToken() ? undefined : pass(cfg, io, node))), ended());
-  // Its own timer: a pass can block for minutes, longer than a 5-minute lease.
-  setInterval(tick, RENEW_MS);
-  // Apart from the tick, so its slow upkeep never holds a renew up.
-  setInterval(renew, RENEW_MS);
-  const showFirst = firstTask(cfg, io, hub);
-  void showFirst();
-  for (;;) {
-    await poll();
-    void showFirst();
-    for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; void showFirst())
-      await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);
-  }
+  return await runLoop(cfg, io, hub);
 }
 
 if (import.meta.main) await main(Bun.argv.slice(2));
