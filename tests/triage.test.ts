@@ -170,6 +170,16 @@ test("a dropped update records a triage event for its refile, and one that alrea
   expect(s.events().slice(2)).toEqual([{ ticket: "gh-12", action: "new", ref: null, reason: "outbox 3 (T-1 update) dropped, its finding filed as new: github:acme/web#5 is closed", row: 1 }]);
 });
 
+test("a session whose ticket is another repo's gets no ask, and that repo's issues are not read", async () => {
+  const s = setup();
+  s.db.run("UPDATE external_refs SET external_id = 'acme/api#12'");
+  let read = 0;
+  s.f.tr.listRecent = async () => (read++, [issue(5)]);
+  await s.post("A");
+  await triageCycle(s.cfg, s.io, s.db, { left: 10 }, () => ({ tracker: s.f.tr, ticket: ticket(12, "acme/api") }), s.call, T0 + 1);
+  expect([read, s.asks().length, s.logs.filter((l) => l.includes("is not an issue of acme/web")).length]).toEqual([0, 0, 1]);
+});
+
 test("findings that alone overflow the prompt are filed as new at once, with no tracker read", async () => {
   const s = setup({ body: () => "\ud800".repeat(4000) });
   await s.post("A", "B", "C", "D", "E");

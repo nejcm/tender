@@ -223,7 +223,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.
   try {
-    const rows = db.query<{ id: number; title: string; labels: string | null; read: number }, []>(`SELECT id, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
+    const rows = db.query<{ id: number; repo: string; title: string; labels: string | null; read: number }, []>(`SELECT id, (SELECT slug FROM repos WHERE id = repo_id) AS repo, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
     const unrouted = ({ labels, r }: (typeof rows)[number]) => !("error" in r) && (!r.hit || (!r.hit.tracker.blockers && labels !== null));
     const queued = new Map<string, { fresh: number[]; old: number[] }>();
     for (const t of rows) {
@@ -247,7 +247,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
       if (!picked.has(id)) continue;
       const hit = r.hit;
       const own = r.ref;
-      const ticket = "error" in r ? Promise.reject(r.error) : Promise.resolve(hit!.ticket);
+      const ticket = "error" in r ? Promise.reject(r.error) : (hit!.ticket.repo ?? t.repo) !== t.repo ? Promise.reject(new Error(`its ticket is in ${hit!.ticket.repo}`)) : Promise.resolve(hit!.ticket);
       const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? { l: JSON.stringify(v.labels), title: typeof v.title === "string" && v.title.trim() ? v.title : null, author: typeof v.authorId === "string" && v.authorId ? v.authorId : null } : Promise.reject(new Error("not a list of labels")))) : null;
       const why = ticket
         .then((x) => (hit!.tracker.blockers ? hit!.tracker.blockers(x) : []))

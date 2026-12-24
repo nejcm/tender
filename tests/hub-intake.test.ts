@@ -220,6 +220,15 @@ test("a ticket intake makes a task of waits unread until the blocker pass reads 
   expect(await as(id)).toBe("granted");
 });
 
+test("a blocker pass never reads a ticket that is another repo's; its task waits", async () => {
+  const { db, agent } = hub();
+  const f = fakeTracker({});
+  const { task } = propose(db, T0, agent, { repo: "acme/web", title: "Fix", refs: [{ system: "github", externalId: "acme/api#1", kind: "ticket" }] });
+  db.run("UPDATE tasks SET blocked = ?, labels = NULL", [UNREAD]);
+  await readBlockers(db, () => T0 + 1, () => ({ tracker: f.tr, ticket: ticket(1, "acme/api") }), () => {});
+  expect([f.asked, findTask(db, `T-${task.id}`)]).toMatchObject([[], { title: "Fix", labels: null, blocked: "blockers unknown: its ticket is in acme/api" }]);
+});
+
 test("a blocker pass reads at most BLOCKER_READS tickets per tracker, then the rest next pass", async () => {
   const { db, agent } = hub();
   const f = fakeTracker({});

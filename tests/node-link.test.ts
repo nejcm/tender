@@ -575,6 +575,7 @@ test("tend verifies a session's repo against its origin as it reads the branch, 
 
 test("a branch refused in one repo is proposed again once its origin moves to another", async () => {
   const h = setup();
+  propose(h.hubDb, T0, h.cloud, { repo: "acme/api", title: "theirs", refs: [ref] });
   writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });
@@ -604,6 +605,7 @@ test("a proposal whose answer was lost is not replayed under its key once the or
 
 test("a hook that re-registers the session under its new origin's repo between ticks drops the old repo's refusal", async () => {
   const h = setup();
+  propose(h.hubDb, T0, h.cloud, { repo: "acme/api", title: "theirs", refs: [ref] });
   writeFileSync(h.node.tokenFile, redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "narrow", "nejc", { interactive: true, repos: ["acme/api"] })).token);
   await h.run();
   expect(h.row()).toMatchObject({ task: null });

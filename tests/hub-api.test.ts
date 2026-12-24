@@ -259,6 +259,32 @@ test("propose never returns a task outside the caller's repos, and auth comes be
   expect(await garbled(h.owner)).toBe(400);
 });
 
+test("propose, refs and report take only the task's own repo's tickets and PRs, with one refusal whether or not another task has them", async () => {
+  const { tr: tracker } = fakeTracker({});
+  const route: Route = (system, id) => (system === "github" ? { tracker, ticket: ticket(12, id.split("#")[0]) } : system === "linear" ? { tracker, ticket: { ...ticket(12), repo: undefined } } : undefined) as ReturnType<Route>;
+  const h = setup(route);
+  const pull = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
+  const narrow = join(h.db, T0, newAgent(h.db, T0, "narrow")).token;
+  h.scoped(narrow, { repos: ["acme/web"], actions: ["*"] });
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/api", title: "Theirs", refs: [{ system: "github", external_id: "acme/api#1", kind: "ticket" }, { system: "linear", external_id: "ENG-1", kind: "ticket" }, { system: "pr", external_id: pull("acme/api", 1), kind: "pr" }] });
+  await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Mine" });
+  const { attempt_id, fence } = (await h.call(narrow, "POST", "/v1/tasks/T-2/claim", {})).body;
+  const tasks = h.count("tasks");
+  const refs = h.count("external_refs");
+  for (const n of [1, 2]) {
+    for (const [system, external_id] of [["github", `acme/api#${n}`], ["linear", `ENG-${n}`], ["pr", pull("acme/api", n)]]) {
+      const refusal = { status: 403, body: { error: "scope_denied", message: `${system}:${external_id} is not known to be in acme/web` } };
+      expect(await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Probe", refs: [{ system, external_id }] })).toMatchObject(refusal);
+      expect(await h.call(narrow, "POST", "/v1/tasks/T-2/refs", { system, external_id })).toMatchObject(refusal);
+    }
+    for (const outcome of ["working", "in_review"]) expect((await h.call(narrow, "POST", "/v1/tasks/T-2/report", { attempt_id, fence, outcome, pr: pull("acme/api", n) })).body).toMatchObject({ error: "scope_denied" });
+  }
+  expect(await h.call(h.owner, "POST", "/v1/tasks/T-2/refs", { system: "github", external_id: "acme/api#2" })).toMatchObject({ status: 403 });
+  expect([h.count("tasks"), h.count("external_refs")]).toEqual([tasks, refs]);
+  for (const [token, system, external_id] of [[narrow, "github", "acme/web#5"], [h.owner, "linear", "ENG-5"], [narrow, "pr", pull("Acme/Web", 5)], [narrow, "sentry", "WEB-9"]] as const) expect(await h.call(token, "POST", "/v1/tasks/T-2/refs", { system, external_id })).toMatchObject({ status: 200 });
+  expect((await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Again", refs: [{ system: "linear", external_id: "ENG-5" }] })).body).toMatchObject({ result: "existing", task: { id: "T-2" } });
+});
+
 test("propose declares named areas and globs, answers a possible duplicate with its match, and reads areas only for a repo in scope", async () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
