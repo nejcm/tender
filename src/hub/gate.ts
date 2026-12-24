@@ -163,7 +163,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     if (!(await merge(true).catch(async (e) => {
       // Without -d the PR is enqueued, so it is held again first.
       if (!forge.queueNoDelete?.test(e.message)) throw e;
-      return (await merge(false)) || void io.log(`merge ${t.id}: parked or closed during ${forge.mergeCmd}, so not enqueued`);
+      return (await merge(false)) || void io.log(`merge ${t.id}: held, parked or closed during ${forge.mergeCmd}, so not enqueued`);
     }))) return;
     const state = io.dry ? "merged" : (await forge.prState(io, r.key, n)).state;
     if (state !== "merged") return void io.log(`merge ${t.id}: ${pr.url} is ${state.toUpperCase()} after ${forge.mergeCmd}, rechecking next poll`);
