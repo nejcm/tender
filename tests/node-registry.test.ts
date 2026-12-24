@@ -407,6 +407,37 @@ test("the node's observed report asks the hub to drop sessions outside its token
   expect(bodies).toEqual([{ sessions: [], partial: true }]);
 });
 
+test("the node's observed report stays within what the hub takes: 100 sessions, 1024 characters a path, 1 MiB", async () => {
+  const h = memoryDb();
+  const token = ownerToken(h, NOW, "nejc");
+  propose(h, NOW, 1, { repo: "acme/web", title: "x" });
+  const api = hub(h, () => NOW);
+  writeFileSync(join(root, "t"), token);
+  const cfg = config({ runner: { hub: "http://h:1", token: `file:${join(root, "t")}` } }) as Config & { node: NonNullable<Config["node"]> };
+  const stored = () => h.query<{ ref: string; paths: string; truncated: number | null }, []>("SELECT session_ref AS ref, paths, truncated FROM areas WHERE source = 'observed' ORDER BY id").all().map((r) => [r.ref, JSON.parse(r.paths), r.truncated]);
+  const report = async (sessions: Record<string, string[]>) => {
+    const d = db();
+    d.run("DELETE FROM sessions");
+    for (const id of Object.keys(sessions)) register(d, NOW, { cli: "codex", id, address: null, repo: "acme/web", mode: null, cwd: `/w/${id}` });
+    const f = fakeIo((argv) => (argv.includes("status") ? { out: sessions[argv[argv.indexOf("-C") + 1]!.slice(3)]!.map((p) => ` M ${p}\0`).join("") } : { code: 128 }));
+    await reportObserved(cfg, { ...f.io, fetch: api.fetch as typeof fetch }, d);
+    return f.logs;
+  };
+  const long = `src/${"d/".repeat(600)}x.ts`;
+  await report({ a: [long, "lib/a.ts"], b: ["y".repeat(1025)], c: ["z.ts"] });
+  expect(stored()).toEqual([["codex:a", ["/src/", "/lib/"], 1], ["codex:b", ["/**"], 1], ["codex:c", ["/z.ts"], null]]);
+
+  const many = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`s${String(i).padStart(3, "0")}`, [`f${i}.ts`]]));
+  expect(await report(many)).toEqual(["observe: 101 sessions have changed files; the last 100 are reported"]);
+  expect(stored()).toHaveLength(100);
+
+  const deep = Array.from({ length: 100 }, (_, i) => `src/${i}/${"\u0001/".repeat(490)}x`);
+  await report({ ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`big${i}`, deep])), small: ["lib/a.ts"] });
+  expect(stored()).toHaveLength(21);
+  expect(stored()).toContainEqual(["codex:big0", ["/src/"], 1]);
+  expect(stored()).toContainEqual(["codex:small", ["/lib/a.ts"], null]);
+});
+
 test("without /proc, as on macOS, ps gives a process's parent, start time and name", () => {
   const me = psStat(process.pid);
   expect(me.ppid).toBe(process.ppid);

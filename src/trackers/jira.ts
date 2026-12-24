@@ -32,6 +32,7 @@ export const JIRA_FIELDS = ["summary", "description", "labels", "status", "assig
 const LIST_PAGES = 10;
 // JQL takes the window relative to now on the hub's clock, so the look-back also covers skew against Jira's.
 const OVERLAP = 5 * 60_000;
+const COMMENT_PAGES = 20;
 const KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 const PRIORITY: Record<string, number> = { highest: 1, high: 2, medium: 3, low: 4, lowest: 4 };
 const isDone = (i: any) => i?.fields?.status?.statusCategory?.key === "done";
@@ -108,16 +109,21 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
   };
   const comment = async (t: Ticket, body: string) => void (await api("POST", `${issue(t.ref)}/comment`, { body: `tender: ${body}` }));
   // Callers treat the list as complete, so past 20 pages it throws rather than return part of it.
-  const comments = async (t: Ticket): Promise<(TicketComment & { externalId: string })[]> => {
+  // Newest first, so a read stops at the first comment not after `since`.
+  const comments = async (t: Ticket, since = 0, max = COMMENT_PAGES): Promise<(TicketComment & { externalId: string })[]> => {
     const all: any[] = [];
-    for (let page = 0; page < 20; page++) {
-      const r = await api("GET", `${issue(t.ref)}/comment?orderBy=created&maxResults=100&startAt=${all.length}`);
+    for (let page = 0; page < max; page++) {
+      const r = await api("GET", `${issue(t.ref)}/comment?orderBy=-created&maxResults=100&startAt=${all.length}`);
       const cs: any[] = r.comments ?? [];
       all.push(...cs);
-      if (!cs.length || all.length >= (r.total ?? 0))
-        return all.map((c) => ({ id: String(c.id), body: String(c.body ?? ""), createdAt: iso(c.created), author: c.author?.displayName ?? c.author?.emailAddress ?? undefined, authorId: c.author?.accountId ?? undefined, externalId: t.ref }));
+      const old = (c: any) => Date.parse(c.created) <= since;
+      if (!cs.length || all.length >= (r.total ?? 0) || cs.some(old))
+        return all
+          .filter((c) => !old(c))
+          .map((c) => ({ id: String(c.id), body: String(c.body ?? ""), createdAt: iso(c.created), author: c.author?.displayName ?? c.author?.emailAddress ?? undefined, authorId: c.author?.accountId ?? undefined, externalId: t.ref }))
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     }
-    throw new Error(`jira comments: more than 2000 on ${t.id}`);
+    throw new Error(`jira comments: more than ${max * 100} on ${t.id}`);
   };
   // Jira moves an issue only along its workflow, so the target status is reached through the transition that leads to it.
   const move = async (key: string, status: string, go?: () => void) => {
@@ -175,9 +181,9 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     parked: async (t) => hasLabel((await fields(t, "labels")).labels, l.needsHumanLabel),
     comment,
     comments,
-    async ownComments(t) {
+    async ownComments(t, since) {
       const me = await viewer();
-      return (await comments(t)).filter((c) => c.authorId === me);
+      return (await comments(t, since)).filter((c) => c.authorId === me);
     },
     createPhase: (parent, title, description, go) => create({ summary: title, description, parent: { key: parent.ref } }, true, go),
     async createTicket(_from, title, description, go, label) {
@@ -234,7 +240,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
         const issues = all.filter((i) => KEY.test(i.key));
         const tickets = await Promise.all(issues.map(seen));
         // A new comment bumps its issue's `updated`, so only listed issues can have one.
-        const notes = from === undefined ? [] : (await Promise.all(tickets.map(comments))).flat().filter((c) => Date.parse(c.createdAt) > from);
+        const notes = from === undefined ? [] : (await Promise.all(tickets.map((t) => comments(t, from, Infinity)))).flat();
         if (more) io.log(`jira ${l.project}: ${issues.length} changed issues listed, the rest next poll`);
         // Issues come oldest change first, so a listing cut short resumes after its last one.
         const last = issues.map((i) => iso(i.fields?.updated)).sort().at(-1);

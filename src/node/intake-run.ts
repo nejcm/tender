@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/launcher";
@@ -41,10 +42,10 @@ export function intakeRunner(
   };
   const lease = (w: unknown): w is { state: string; requeue_ms: number } => typeof (w as Wire | null)?.state === "string" && Number.isFinite((w as Wire).requeue_ms);
   // Out of the counted names first, so a removal that fails frees the slot all the same; the owner record goes last, so the sweep can try again.
-  const removeAttempt = (dir: string) => {
+  const removeAttempt = async (dir: string) => {
     const done = INTAKE_ATTEMPT.test(basename(dir)) ? `${dir}.done` : dir;
     if (done !== dir) renameSync(dir, done);
-    for (const e of readdirSync(done)) if (e !== INTAKE_OWNER) rmSync(join(done, e), { recursive: true, force: true });
+    for (const e of readdirSync(done)) if (e !== INTAKE_OWNER) await rm(join(done, e), { recursive: true, force: true });
     rmSync(done, { recursive: true, force: true });
   };
   const attemptDir = (g: Grant) => join(intakeRoot(cfg), `${g.task.id}.${g.attempt_id}`);
@@ -61,11 +62,7 @@ export function intakeRunner(
     clearTimeout(intakes.get(g)?.timer);
     intakes.delete(g);
     if (granted.get(g.task.id) === g) granted.delete(g.task.id);
-    try {
-      removeAttempt(attemptDir(g));
-    } catch (e) {
-      io.log(`intake ${g.task.id}: its run dir not removed: ${(e as Error).message}`);
-    }
+    void removeAttempt(attemptDir(g)).catch((e: Error) => io.log(`intake ${g.task.id}: its run dir not removed: ${e.message}`));
   };
   // An unsure send goes again under its key, so a report the hub recorded is answered, not redone; a refused one goes once more after a renew, under a new key, since the hub keeps the refusal under the old.
   const deliver = async (g: Grant, again = true): Promise<void> => {
@@ -84,20 +81,13 @@ export function intakeRunner(
     if (back) return (p.key = crypto.randomUUID()), deliver(g, false);
   };
   // The attempt dirs a crashed run or a failed removal left, once any command a crashed run started has run out; only real dirs this runner marked, never through a symlink.
-  const sweepIntake = () => {
+  const sweepIntake = async () => {
     const root = intakeRoot(cfg);
     if (!intakeRootOk(cfg)) return io.log(`intake: ${root} is not a dir, so its attempts were left alone`);
     if (!existsSync(root)) return;
     const live = new Set([...intakes.keys()].map((g) => `${g.task.id}.${g.attempt_id}`));
-    for (const a of readdirSync(root)) {
-      const dir = join(root, a);
-      if (!LEFT.test(a) || live.has(a) || !lstatSync(dir).isDirectory() || !lstatSync(join(dir, INTAKE_OWNER), { throwIfNoEntry: false })?.isFile()) continue;
-      try {
-        removeAttempt(dir);
-      } catch (e) {
-        io.log(`intake: ${dir} not removed: ${(e as Error).message}`);
-      }
-    }
+    const left = readdirSync(root).filter((a) => LEFT.test(a) && !live.has(a) && lstatSync(join(root, a)).isDirectory() && lstatSync(join(root, a, INTAKE_OWNER), { throwIfNoEntry: false })?.isFile());
+    await Promise.all(left.map((a) => removeAttempt(join(root, a)).catch((e: Error) => io.log(`intake: ${join(root, a)} not removed: ${e.message}`))));
   };
   const intake = (g: Grant, work: (root: string, signal: AbortSignal, secs: (secs: number) => number) => Promise<{ result: object } | { verdict: object }>) => {
     const root = attemptDir(g);

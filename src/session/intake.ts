@@ -1,4 +1,5 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AGENTS, authName, authSource, type AgentName, MODEL } from "../agents";
@@ -103,12 +104,12 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
       await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
       return await runBoxed(io, dir, clone, join(clone, rule.run), r.sandbox, run.rule, rule, tenderDir, run.rechecks, state, [["--read", join(r.path, ".git", "objects")]], secrets, rechecks);
     } finally {
-      scrap(io, dir);
+      await scrap(io, dir);
     }
   } catch (e) {
     return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   } finally {
-    if (io.dry) scrap(io, work);
+    if (io.dry) await scrap(io, work);
   }
 }
 
@@ -142,7 +143,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
       }
       return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, grants, vars, rechecks);
     } finally {
-      scrap(io, dir);
+      await scrap(io, dir);
     }
   } catch (e) {
     return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
@@ -150,9 +151,9 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
 }
 
 // A scratch dir left is the attempt dir's to remove, so it never replaces the run's own answer.
-const scrap = (io: Io, dir: string) => {
+const scrap = async (io: Io, dir: string) => {
   try {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   } catch (e) {
     io.log(`intake: ${dir} not removed: ${(e as Error).message}`);
   }
@@ -230,7 +231,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   } finally {
-    scrap(io, dir);
+    await scrap(io, dir);
   }
 }
 

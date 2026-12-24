@@ -31,7 +31,7 @@ import { inbox, status, tokenEnd } from "./status";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
+import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -42,7 +42,6 @@ export const OPEN_CLAIMS = 8;
 export const MAX_WAIT = 30;
 export const MAX_PULL_WAIT = 25;
 const PULL_RETRY_MS = 50;
-const MAX_OBSERVED_SESSIONS = 100;
 /** The most paths, and characters of them, a report keeps: comparing them with other sessions and the declared globs costs time in proportion. */
 const MAX_OBSERVED_PATHS = 3000;
 const MAX_OBSERVED_CHARS = 80_000;
@@ -61,6 +60,9 @@ const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
 const MAX_NOTE = 60_000;
 const MAX_EVENT_DATA = 4096;
+const MAX_REFUSAL = 2000;
+// GitHub's own limits: 39 for an owner, 100 for a name.
+const MAX_REPO = 140;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
@@ -72,6 +74,11 @@ const bad = (message: string) => new HubError("bad_request", 400, message);
 const str = (b: Body, k: string) => {
   const v = b[k];
   if (typeof v !== "string") throw bad(`${k} must be a string`);
+  return v;
+};
+const repoIn = (b: Body) => {
+  const v = str(b, "repo");
+  if (!validRepo(v) || v.length > MAX_REPO) throw bad("repo must be owner/name");
   return v;
 };
 const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
@@ -282,7 +289,7 @@ const reported = (v: unknown): Omit<Reported, "taskId"> & { task?: string } => {
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
   const paths = list(s, "paths");
-  if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && /^[^/\0][^\0]{0,1023}$/.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
+  if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && AREA_PATH.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
   if (s.session_ref !== undefined && s.session_ref !== null && !(typeof s.session_ref === "string" && SESSION_REF.test(s.session_ref))) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
   if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
   if (s.attempt !== undefined && s.attempt !== null && !(Number.isSafeInteger(s.attempt) && (s.attempt as number) > 0)) throw bad("attempt must be an attempt id");
@@ -384,7 +391,7 @@ const decode = (s: string) => {
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 // Kept in the idempotency table: a message may echo the refused input.
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message), ...e.extra });
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message).slice(0, MAX_REFUSAL), ...e.extra });
 const skewOf = (hub: string | undefined, sent: string | null) => {
   const minor = hub && minorOf(hub);
   if (!minor || (sent && minorOf(sent) === minor)) return undefined;
@@ -626,7 +633,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/propose",
       action: "tasks:propose",
       run: (c) => {
-        const repo = str(c.body, "repo");
+        const repo = repoIn(c.body);
         inScope(c.caller, repo);
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
@@ -975,7 +982,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const kind = str(c.body, "kind");
         if (!(EVENT_KINDS as readonly string[]).includes(kind)) throw bad(`kind must be one of ${EVENT_KINDS.join(", ")}`);
-        const repo = str(c.body, "repo");
+        const repo = repoIn(c.body);
         inScope(c.caller, repo);
         const ticket = str(c.body, "ticket");
         if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
@@ -1270,8 +1277,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
-    const named = areaRepo && Array.isArray(b.areas) && b.areas.length ? await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`)) : undefined;
-    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, named };
+    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       // A feed's wait may have outlived a revocation, so nothing is delivered to a credential refused now.
@@ -1292,9 +1298,15 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const hash = createHash("sha256").update(`${req.method} ${url.pathname} ${bound}\n${text}`).digest("hex");
     // A session token's keys are its own (KEY admits no newline), so it and its runner never replay or refuse each other's.
     const own = caller.bound ? `${caller.tokenId}\n${key}` : key;
+    // Counted before its git work; a replay needs neither.
+    const looked = !!areaRepo && Array.isArray(b.areas) && b.areas.length > 0 && !db.query("SELECT 1 FROM idempotency WHERE identity_id = ? AND key = ? AND created_at >= ?").get(caller.identityId, own, at - KEEP_KEYS);
+    if (looked) {
+      limit(bucket(caller), at);
+      c.named = (await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`))) || undefined;
+    }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), false, beat);
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), looked, beat);
   };
 
   const fetch = async (req: Request) => {

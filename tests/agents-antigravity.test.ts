@@ -931,3 +931,12 @@ test("resuming after a broken login discards a stale copy and replaces the sessi
   expect(existsSync(sidecarToken())).toBe(false);
   expect(existsSync(`${sidecarToken()}-session`)).toBe(false);
 });
+
+test("dropLogin removes at most 1000 tmp files a call", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  mkdirSync(dirname(copy), { recursive: true });
+  for (let i = 0; i < 1010; i++) writeFileSync(`${copy}.tmp-${i}`, "");
+  agy.dropLogin!(wt);
+  expect(readdirSync(dirname(copy)).length).toBe(10);
+});

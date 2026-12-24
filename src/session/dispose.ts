@@ -55,9 +55,10 @@ function nestedGit(wt: string) {
   while (dirs.length) {
     const d = dirs.pop()!;
     const kinds = new Map<string, boolean>();
+    const entries = readdirSync(d, { withFileTypes: true });
+    if ((seen += entries.length) > SCAN_CAP) return `more than ${SCAN_CAP} entries`;
     // Sorted so the same tree always reports the same repo, whatever the filesystem's order.
-    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-      if (++seen > SCAN_CAP) return `more than ${SCAN_CAP} entries`;
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (e.name === ".git" && d !== wt) return relative(wt, join(d, e.name));
       kinds.set(e.name, e.isDirectory());
       if (e.isDirectory() && e.name !== ".git") dirs.push(join(d, e.name));

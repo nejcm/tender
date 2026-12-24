@@ -6,7 +6,7 @@ import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
 import { sanitized } from "../src/review/findings";
 import { jira } from "../src/trackers/jira";
-import type { JiraSource } from "../src/types";
+import type { JiraSource, Ticket } from "../src/types";
 import { Kept } from "../src/util";
 import { config, fakeIo, src, useTempRoot } from "./helpers";
 
@@ -63,7 +63,13 @@ function world(issues: Issue[], notes: Record<string, Note[]> = {}) {
       (notes[i.key] ??= []).push({ id: String(500 + reqs.length), body: body.body, created: "2026-11-28T10:00:00.000+0000", author: { accountId: "bot-1", displayName: "tender" } });
       return Response.json({ id: "1" }, { status: 201 });
     }
-    if (rest.startsWith("/comment?")) return Response.json({ startAt: 0, maxResults: 100, total: notes[i.key]?.length ?? 0, comments: notes[i.key] ?? [] });
+    if (rest.startsWith("/comment?")) {
+      const q = new URLSearchParams(rest.slice(9));
+      const by = q.get("orderBy") === "-created" ? -1 : 1;
+      const all = (notes[i.key] ?? []).toSorted((a, b) => by * (Date.parse(a.created) - Date.parse(b.created)));
+      const startAt = Number(q.get("startAt"));
+      return Response.json({ startAt, maxResults: 100, total: all.length, comments: all.slice(startAt, startAt + 100) });
+    }
     if (rest.startsWith("?fields=")) return Response.json(bean(i));
     if (init.method === "PUT") {
       if (rest === "/assignee") i.assignee = body.accountId;
@@ -293,4 +299,22 @@ test("jira removeLabels removes only the named labels in one update", async () =
   await jira(source(), w.io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, ["needs-human"]);
   expect(w.reqs).toEqual([{ method: "PUT", path: "issue/ENG-1", body: { update: { labels: [{ remove: "needs-human" }] } } }]);
   expect(issues[0]!.labels).toEqual(["agent", "bug"]);
+});
+
+test("jira changes: a ticket with thousands of comments is read back to the cursor only, and the poll goes on", async () => {
+  const author = { accountId: "acc-nejc", displayName: "Nejc" };
+  const at = (min: number, ms = 0) => new Date(T0 + min * 60_000 + ms).toISOString();
+  const flood = (n: number, min: number) => Array.from({ length: n }, (_, k) => ({ id: `${min}-${k}`, body: "x", created: at(min, k), author }));
+  const notes: Record<string, Note[]> = { "ENG-1": [...flood(2500, -600), ...flood(150, 1)], "ENG-2": [{ id: "900", body: "hi", created: at(1), author }] };
+  const w = world([{ key: "ENG-1", updated: at(2) }, { key: "ENG-2", updated: at(2) }], notes);
+  const tr = jira(source(), w.io, ["acme/web"]);
+  const { comments, cursor } = await tr.changes!(at(0));
+  expect(comments.map((c) => c.id)).toEqual([...notes["ENG-1"]!.slice(2500).map((c) => c.id), "900"]);
+  expect(cursor).toBe(at(2));
+  expect(w.reqs.filter((r) => r.path.startsWith("issue/ENG-1/comment"))).toHaveLength(2);
+
+  // More than the 20 pages a plain read stops at, all since the cursor.
+  notes["ENG-1"] = flood(2100, 3);
+  expect((await tr.changes!(cursor)).comments.filter((c) => c.externalId === "ENG-1")).toHaveLength(2100);
+  await expect(tr.comments({ id: "ENG-1", ref: "ENG-1" } as Ticket, 0)).rejects.toThrow("jira comments: more than 2000 on ENG-1");
 });

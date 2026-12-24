@@ -89,6 +89,8 @@ const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>,
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
 
+const AREAS_MS = 10_000;
+
 // The App's key is parsed now, so a bad one stops the start instead of failing every mint.
 export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
   const gh = mints ? cfg.hub?.githubApp : undefined;
@@ -100,13 +102,25 @@ export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
     console.error(`hub.githubApp.keyFile ${gh!.keyFile}: ${(e as Error).message}`);
     process.exit(1);
   }
+  // One fetch serves every request that names areas of a repo while it runs and for a while after.
+  const areas = new Map<string, { read: Promise<Record<string, string[]> | undefined>; until: number }>();
   return {
     app,
-    areasOf: async (slug: string) => {
+    areasOf: (slug: string) => {
       const r = cfg.repos[slug];
-      if (!r || !(await cloned(cfg, io, r))) return;
-      const ses = await loadSession(io, r);
-      return ses && (ses.areas ?? {});
+      if (!r) return Promise.resolve(undefined);
+      const kept = areas.get(slug);
+      if (kept && Date.now() < kept.until) return kept.read;
+      const read = (async () => {
+        if (!(await cloned(cfg, io, r))) return;
+        const ses = await loadSession(io, r);
+        return ses && (ses.areas ?? {});
+      })();
+      const look = { read, until: Infinity };
+      areas.set(slug, look);
+      const done = () => void (look.until = Date.now() + AREAS_MS);
+      read.then(done, done);
+      return read;
     },
     pace: (slug: string) => ({ maxInReview: cfg.repos[slug]?.maxInReview, staggerMs: cfg.hub?.staggerMs }),
     attribution: attributionOf(cfg),
@@ -132,8 +146,11 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
 // `git rev-parse --local-env-vars` minus the config ones: inherited, they would point every git call at another repository.
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
+// Per stream, for a command given no `max`: git in a session's clone runs the session's filters and hooks, which can print without end.
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes.
-export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal, detached } = {}) => {
+export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = MAX_OUTPUT, signal, detached } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, exeHelperGrants, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
 import { type AllowDomain, authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
@@ -594,7 +595,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   if (long) io.log(long);
   io.log(`${io.dry ? "dry: " : ""}mkdir ${tmpHome(wt)}`);
   if (!io.dry) {
-    rmSync(tmpHome(wt), { recursive: true, force: true });
+    await rm(tmpHome(wt), { recursive: true, force: true });
     mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   }
   helpers.delete(AGENTS[r.agent].binary);
@@ -628,7 +629,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     from = await fetchBranch(io, r, branch);
     await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
     io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
-    if (!io.dry) rmSync(wt, { recursive: true, force: true });
+    if (!io.dry) await rm(wt, { recursive: true, force: true });
   }
   const fresh = !existsSync(wt);
   if (!fresh) io.log(`reuse ${wt}`);
@@ -660,6 +661,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const root = existsSync(wt) ? realpathSync(wt) : wt;
   // Reverse registry order keeps the seed order that dry runs print and a failed seed leaves behind.
   for (const n of [...AGENT_NAMES].reverse()) {
+    // Off the event loop, as the last session filled it; the seed's own delete then finds nothing.
+    if (!io.dry && (nono || n === r.agent)) await rm(AGENTS[n].home(wt), { recursive: true, force: true });
     AGENTS[n].seed(io, wt, root, { primary: n === r.agent, nono, mcp });
     if (!io.dry) writeAuthFiles(auth[n]!, root);
   }

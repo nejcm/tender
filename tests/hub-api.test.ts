@@ -304,6 +304,16 @@ test("propose declares named areas and globs, answers a possible duplicate with 
   expect(asked).toEqual(["acme/web"]);
 });
 
+test("a repo that is no owner/name is refused, and a refusal keeps at most 2000 characters of its message", async () => {
+  const h = await sessionSetup();
+  const long = "x".repeat(1_000_000);
+  for (const repo of [long, `acme/${long}`, "acme"]) expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo, title: "x" })).body).toEqual({ error: "bad_request", message: "repo must be owner/name" });
+  expect((await h.call(h.owner, "POST", "/v1/events", { kind: "warning", repo: long, ticket: "-" })).body.message).toBe("repo must be owner/name");
+  const refused = await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", needs: [long] });
+  expect([refused.status, refused.body.message.length]).toEqual([400, 2000]);
+  expect(h.db.query<{ n: number }, []>("SELECT max(length(body)) AS n FROM idempotency WHERE status >= 400").get()!.n).toBeLessThan(2100);
+});
+
 test("a proposal's repeated needs and area names count once, and it has at most 100 needs and 100 refs", async () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");

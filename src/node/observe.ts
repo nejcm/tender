@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
-import { MAX_AREA_PATHS, topLevel } from "../protocol";
+import { AREA_PATH, MAX_AREA_PATHS, MAX_OBSERVED_SESSIONS, MAX_REQUEST, topLevel } from "../protocol";
 import { nonoRun, secretNames, withoutSessionSecrets } from "../session/launcher";
 import type { Config, Io } from "../types";
 import { GIT, localGit, read, TENDER_DIR } from "../util";
@@ -13,8 +13,9 @@ export const OBSERVE_MS = 60_000;
 type Seen = { repo: string; paths: string[]; session_ref?: string; task?: string; attempt?: number; truncated?: true };
 
 const entries = (out: string) => out.split("\0").filter(Boolean);
-// Over the cap a session reports its top-level directories, then the whole repo.
-const fit = (paths: string[]) => (paths.length <= MAX_AREA_PATHS ? paths : topLevel(paths));
+const sendable = (paths: string[]) => paths.length <= MAX_AREA_PATHS && paths.every((p) => AREA_PATH.test(p));
+// Over the cap, or with a path the hub refuses, a session reports its top-level directories, then the whole repo.
+const fit = (paths: string[]) => [paths, topLevel(paths)].find(sendable) ?? ["**"];
 
 async function listed(io: Io, git: string[], ahead: boolean, env?: Record<string, string>) {
   const paths = entries(await read(io, [...git, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"], undefined, undefined, { env })).map((e) => e.slice(3));
@@ -63,8 +64,19 @@ export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TEN
   });
 }
 
+const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
+// The hub refuses a report over its limits whole, so it is cut here: worker clones come last and are kept.
+const within = (io: Io, all: Seen[], limit = MAX_REQUEST - 1024) => {
+  if (all.length > MAX_OBSERVED_SESSIONS) io.log(`observe: ${all.length} sessions have changed files; the last ${MAX_OBSERVED_SESSIONS} are reported`);
+  const sent = all.slice(-MAX_OBSERVED_SESSIONS);
+  if (bytes(sent) <= limit) return sent;
+  const share = limit / sent.length;
+  // One character is at most 6 bytes of JSON; the rest of the share holds the quotes and the other fields.
+  return sent.map((s) => (bytes(s) > share ? { ...s, paths: topLevel(s.paths, MAX_AREA_PATHS, share / 8), truncated: true as const } : s));
+};
+
 /** Sends this node's observed areas to the hub, replacing the last report. */
 export async function reportObserved(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
   const sessions = await observe(cfg, io, db, TENDER_DIR, true);
-  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions, partial: true }, undefined, AbortSignal.timeout(DEAD_MS));
+  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions: within(io, sessions), partial: true }, undefined, AbortSignal.timeout(DEAD_MS));
 }
