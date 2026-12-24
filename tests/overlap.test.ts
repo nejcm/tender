@@ -573,7 +573,7 @@ test("a session that moves to another task while its paths are read reports them
   const laptop = redeem(db, T0, newAgent(db, T0, "bob-laptop", "bob", { interactive: true })).token;
   const other = redeem(db, T0, newAgent(db, T0, "eve-laptop", "eve", { interactive: true })).token;
   const eng: Route = (system, ref) => (system === "linear" && ref.startsWith("ENG-") ? ({ tracker: {}, ticket: {} } as ReturnType<Route>) : undefined);
-  const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, eng);
+  const api = hub(db, () => clock, [], () => {}, { route: eng });
   const t1 = propose(db, T0, eve, { repo: "acme/web", title: "login" }).task.id;
   for (const n of [1, 2]) propose(db, T0, eve, { repo: "acme/web", title: `ticket ${n}`, refs: [{ system: "linear", externalId: `ENG-${n}`, kind: "ticket" }], reservedFor: eve });
   const project = join(root, "web");

@@ -41,7 +41,7 @@ const setup = (ms?: Parameters<typeof nodeWorker>[3]) => {
     const n = s === "github" && cur.tr && /^acme\/web#(\d+)$/.exec(id)?.[1];
     return n ? { tracker: unmarked(cur.tr!), ticket: { ...ticket(Number(n)), externalId: id }, label: "needs-human" } : undefined;
   };
-  const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, route, fakeApp());
+  const api = hub(db, () => clock, [], () => {}, { route, app: fakeApp() });
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));

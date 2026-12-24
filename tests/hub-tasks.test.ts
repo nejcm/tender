@@ -296,7 +296,7 @@ test("at its repo's cap of agent PRs in review, claim-next answers 204 for that 
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
-  const h = api(db, () => T0, [], () => {}, undefined, undefined, (repo) => (repo === "acme/web" ? { maxInReview: 2 } : {}));
+  const h = api(db, () => T0, [], () => {}, { pace: (repo) => (repo === "acme/web" ? { maxInReview: 2 } : {}) });
   let n = 0;
   const call = async (url: string, body: object, token = agent) => {
     const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
@@ -327,7 +327,7 @@ test("maxInReview bounds a burst of claims across runners, counting claims still
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const runners = [0, 1, 2].map((i) => redeem(db, T0, newAgent(db, T0, `r${i}`)).token);
-  const h = api(db, () => T0, [], () => {}, undefined, undefined, () => ({ maxInReview: 3 }));
+  const h = api(db, () => T0, [], () => {}, { pace: () => ({ maxInReview: 3 }) });
   const send = async (token: string, url: string, body: object) => {
     const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return res.status === 204 ? null : res.json();

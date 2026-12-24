@@ -1133,7 +1133,7 @@ const triageHub = (s: ReturnType<typeof setup>, closed: string[] = []) => {
     const m = /^(acme\/[a-z]+)#(\d+)$/.exec(id);
     return m ? { tracker: s.f.tr, ticket: issue(m[1]!, m[2]!) } : undefined;
   };
-  const api = hub(s.db, () => T0, [], () => {}, undefined, undefined, undefined, route, undefined, undefined, undefined, { agent: "claude", repos: ["acme/web"] });
+  const api = hub(s.db, () => T0, [], () => {}, { route, judge: { agent: "claude", repos: ["acme/web"] } });
   const post = async (body: object) => (await api.fetch(new Request("http://hub/v1/tasks/T-1/artifacts", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ attempt_id: s.hold.attemptId, fence: s.hold.fence, kind: "finding", body }) }))).status;
   return { route, post };
 };
@@ -1168,7 +1168,7 @@ test("a finding is not held without a judge or on a tracker that cannot list rec
     const s = setup();
     const t = triageHub(s);
     if (judge) delete s.f.tr.listRecent;
-    const api = hub(s.db, () => T0, [], () => {}, undefined, undefined, undefined, t.route, undefined, undefined, undefined, judge ? { agent: "claude", repos: ["acme/web"] } : undefined);
+    const api = hub(s.db, () => T0, [], () => {}, { route: t.route, judge: judge ? { agent: "claude", repos: ["acme/web"] } : undefined });
     const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/artifacts", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": "k" }, body: JSON.stringify({ attempt_id: s.hold.attemptId, fence: s.hold.fence, kind: "finding", body: { title: "A" } }) }));
     expect(res.status).toBe(200);
     expect(held(s.db).map((r) => [r.next_try_at, r.payload])).toEqual([[T0, JSON.stringify({ external_id: TICKET.externalId, title: "A", body: "" })]]);

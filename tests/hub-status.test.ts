@@ -210,7 +210,7 @@ test("status shows the hub's judge to a token that can claim work, its repos cut
   const h = hubWithWork();
   const judge = { agent: "antigravity", repos: ["acme/web", "acme/api"] };
   const get = async (api: ReturnType<typeof hub>, token: string) => (await api.fetch(new Request("http://hub.test/v1/status", { headers: { authorization: `Bearer ${token}` } }))).json();
-  const api = hub(h.db, () => T0 + MIN, [], () => {}, undefined, undefined, undefined, undefined, undefined, undefined, undefined, judge);
+  const api = hub(h.db, () => T0 + MIN, [], () => {}, { judge });
   const web = join(h.db, T0, newAgent(h.db, T0, "webonly", "nejc", { repos: ["acme/web"] })).token;
   const reader = issue(h.db, T0, h.ownerId, SESSION_LIFE, null, { repos: ["*"], actions: ["status:read"] }).token;
   expect((await get(api, h.owner)).judge).toEqual(judge);

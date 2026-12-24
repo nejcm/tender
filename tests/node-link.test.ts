@@ -34,7 +34,7 @@ function setup(branch = "eng-123-foo", route: Route = eng) {
   const eve = hubDb.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id;
   const laptop = redeem(hubDb, T0, newAgent(hubDb, T0, "laptop", "nejc", { interactive: true })).token;
   const cloud = createIdentity(hubDb, T0, "agent", "cloud", 1);
-  const api = hub(hubDb, () => clock, [], () => {}, undefined, undefined, undefined, route);
+  const api = hub(hubDb, () => clock, [], () => {}, { route });
   const dir = mkdtempSync(join(root, "s-"));
   writeFileSync(join(dir, "token"), laptop);
   const node = { hub: "http://hub", tokenFile: join(dir, "token") };

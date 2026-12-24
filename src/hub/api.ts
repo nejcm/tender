@@ -404,8 +404,21 @@ const skewOf = (hub: string | undefined, sent: string | null) => {
 };
 const HOUR = 3_600_000;
 
+export type HubOptions = {
+  areasOf?: (repo: string) => Promise<Record<string, string[]> | undefined>;
+  hopLimit?: number;
+  pace?: (repo: string) => Pace;
+  route?: TicketRoute;
+  app?: GithubApp;
+  nodeCap?: { claims: number; is: (identityId: number) => boolean };
+  logins?: HubLogins;
+  judge?: HubJudge;
+  version?: string;
+};
+
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app` (without one, runners use their own gh login), and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, logins?: HubLogins, judge?: HubJudge, version?: string) {
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {

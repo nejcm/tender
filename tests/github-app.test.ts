@@ -43,7 +43,7 @@ const setup = (app?: Omit<GithubApp, "id" | "key">) => {
   ownerToken(db, T0, "nejc");
   linkHuman(db, T0, "nejc", "github", "42", "owner");
   const route: Route = (s, id) => (s === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1() } : undefined);
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app });
+  const api = hub(db, Date.now, [], () => {}, { route, app: app && { id: 123, key: privateKey, ...app } });
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
   const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>

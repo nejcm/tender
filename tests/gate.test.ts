@@ -171,7 +171,7 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
   for (const flag of ["--ticket", "--ref", "both"]) {
     const db = memoryDb();
     const f = fakeTracker({});
-    const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined));
+    const api = hub(db, () => T0, [], () => {}, { route: (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined) });
     const node = { hub: "http://hub.test", tokenFile: join(root, "node.token") };
     writeFileSync(node.tokenFile, `${ownerToken(db, T0, "nejc")}\n`);
     await task({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node, "new", ["acme/web", "Add a shout() util"], flag === "both" ? { "--ticket": "20", "--ref": "github:acme/web#20" } : { [flag]: flag === "--ticket" ? "20" : "github:acme/web#20" });

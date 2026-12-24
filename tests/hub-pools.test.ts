@@ -323,7 +323,7 @@ test("a pool name and an agent name outside a pool share one hub-wide namespace,
 test("an enroll from a machine on another minor enrolls nothing and leaves the instance's token live", async () => {
   const { db, secret } = setup();
   const live = enroll(db, T0, secret, "pod-a");
-  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const api = hub(db, () => T0, [], undefined, { version: "0.30.2" });
   const enrollAs = async (version: string, name: string) => {
     const res = await api.fetch(new Request("http://hub/v1/enroll", { method: "POST", headers: { "tender-version": version }, body: JSON.stringify({ secret, name }) }));
     return `${res.status} ${((await res.json()) as { error?: string }).error}`;
@@ -340,7 +340,7 @@ test("a runner that keeps calling on another minor loses its orphaned task and i
   const { db, secret } = setup(1);
   const old = enroll(db, T0, secret, "pod-a");
   const t = propose(db, T0, 1, { repo: "acme/web", title: "x", kind: "code" }).task.id;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "0.30.2");
+  const api = hub(db, () => clock, [], undefined, { version: "0.30.2" });
   const post = async (version: string, path: string, body: object) => {
     const res = await api.fetch(new Request(`http://hub/v1/${path}`, { method: "POST", headers: { authorization: `Bearer ${old.token}`, "tender-version": version, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return (await res.json()) as { error?: string; attempt_id: number; fence: number };

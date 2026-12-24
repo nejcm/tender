@@ -19,7 +19,7 @@ const setup = (route?: Route, openClaims?: number, version?: string) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, undefined, undefined, undefined, route, undefined, openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, undefined, undefined, version);
+  const api = hub(db, () => clock, [], undefined, { route, nodeCap: openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, version });
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`, tender?: string) => {
     const headers: Record<string, string> = {};
@@ -327,7 +327,7 @@ test("propose declares named areas and globs, answers a possible duplicate with 
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const asked: string[] = [];
-  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { auth: ["src/auth/**"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async (repo) => (asked.push(repo), { auth: ["src/auth/**"] }) });
   const call = async (body: object, key: string, token = owner) =>
     (await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }))).json() as Promise<Record<string, any>>;
   const first = await call({ repo: "acme/web", title: "Fix login redirect loop", areas: ["auth"] }, "k1");
@@ -354,7 +354,7 @@ test("a proposal's repeated needs and area names count once, and it has at most 
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const globs = Array.from({ length: 100 }, (_, i) => `src/${i}/**`);
-  const api = hub(db, () => T0, [], () => {}, async () => ({ wide: Array(5).fill(globs).flat() }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async () => ({ wide: Array(5).fill(globs).flat() }) });
   for (let i = 1; i <= 101; i++) propose(db, T0, 1, { repo: "acme/web", title: `t${i}` });
   let n = 0;
   const call = async (body: object) => {
@@ -708,7 +708,7 @@ test("a claim checks scopes on the task's labels as they stand when it writes, n
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
   db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["*"], actions: ["*"], labels: ["gpu"] }), authenticate(db, T0, agent).tokenId]);
   const id = propose(db, T0, 1, { repo: "acme/web", title: "Gpu", labels: ["gpu"] }).task.id;
-  const api = hub(db, () => T0, [], () => {}, async () => (db.run("UPDATE tasks SET labels = '[\"cpu\"]' WHERE id = ?", [id]), { auth: ["src/auth/**"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async () => (db.run("UPDATE tasks SET labels = '[\"cpu\"]' WHERE id = ?", [id]), { auth: ["src/auth/**"] }) });
   const res = await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": "k" }, body: JSON.stringify({ areas: ["auth"] }) }));
   expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([403, "scope_denied"]);
 });
@@ -1147,7 +1147,7 @@ test("a session's long poll does not count its runner as following", async () =>
 test("a session's write is judged at write time: a lease that lapses while its areas are looked up refuses it", async () => {
   const h = await sessionSetup();
   let clock = T0;
-  const api = hub(h.db, () => clock, [], undefined, async () => ((clock += 3_600_000), { web: ["src/**"] }));
+  const api = hub(h.db, () => clock, [], undefined, { areasOf: async () => ((clock += 3_600_000), { web: ["src/**"] }) });
   const res = await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.s}`, "idempotency-key": "late" }, body: JSON.stringify({ repo: "acme/web", title: "late", areas: ["web"] }) }));
   expect(res.status).toBe(409);
   expect(h.count("tasks")).toBe(2);

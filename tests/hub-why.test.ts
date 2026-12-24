@@ -20,7 +20,7 @@ const setup = (o: { pace?: Pace; route?: Route; log?: (m: string) => void } = {}
   const owner = ownerToken(db, T0, "nejc");
   const agent = (name: string, g: Grant = {}, by = "nejc") => join(db, T0, newAgent(db, T0, name, by, g)).token;
   const runner = agent("claude");
-  const api = hub(db, () => clock, [], o.log ?? (() => {}), undefined, undefined, () => o.pace ?? {}, o.route);
+  const api = hub(db, () => clock, [], o.log ?? (() => {}), { pace: () => o.pace ?? {}, route: o.route });
   let n = 0;
   const call = async (token: string, method: string, url: string, body?: object) => {
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };

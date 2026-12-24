@@ -189,7 +189,7 @@ test("the claim route declares named areas and globs; a conflict answers 409 and
   const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
   for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
   const asked: string[] = [];
-  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { api: ["src/api/**", "docs/api.md"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async (repo) => (asked.push(repo), { api: ["src/api/**", "docs/api.md"] }) });
   const call = async (token: string, url: string, body: object, key: string) => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }));
     return [res.status, ((await res.json()) as { error?: string }).error ?? "ok"];
@@ -214,7 +214,7 @@ test("a request that names areas is counted and needs its Idempotency-Key before
   const owner = ownerToken(db, T0, "nejc");
   for (const title of ["a", "b"]) propose(db, T0, 1, { repo: "acme/web", title });
   let asked = 0;
-  const api = hub(db, () => T0, [], () => {}, async () => (asked++, { api: ["src/api/**"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async () => (asked++, { api: ["src/api/**"] }) });
   const call = async (id: number, key?: string) =>
     (await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, ...(key && { "idempotency-key": key }) }, body: JSON.stringify({ areas: ["api"] }) }))).status;
   expect([await call(1), asked]).toEqual([400, 0]);

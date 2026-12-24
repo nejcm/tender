@@ -29,7 +29,7 @@ const world = (key = (tr: Tracker) => tr) => {
   const f = fakeTracker(lists);
   const hubTr: Tracker = key({ ...f.tr, claim: async (t, by) => void f.calls.push(`claim ${t.id} by ${by}`) });
   const route: Route = (system, externalId) => (system === "github" && externalId === "acme/web#1" ? { tracker: hubTr, ticket: t1 } : undefined);
-  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route, fakeApp());
+  const api = hub(db, () => T0, [], () => {}, { route, app: fakeApp() });
   const w: Watch = { adapter: "web", system: "github", tracker: { ...f.tr, changes: async () => ({ cursor: "c1", tickets: [{ ...t1, state: "ready" as const }], comments: [] }) } };
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });

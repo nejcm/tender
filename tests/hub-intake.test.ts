@@ -67,7 +67,7 @@ const refusal = (f: () => unknown) => {
 };
 // Claims T-<id> over the API as a runner agent, or as the owner, answering "granted" or the refusal's code; `call` posts anything else.
 const claimer = (db: Database, route: Route) => {
-  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route);
+  const api = hubApi(db, () => T0, [], () => {}, { route });
   const tokens = { agent: redeem(db, T0, newAgent(db, T0, "runner")).token, human: ownerToken(db, T0, "nejc") };
   const call = async (path: string, body: object = {}, as: keyof typeof tokens = "agent") => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${tokens[as]}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -601,7 +601,7 @@ test("a fenced task GET answers how its attempt stands when the ticket route thr
   const c = claimer(db, route);
   const got = (await c.call(`/v1/tasks/T-${id}/claim`)).body as unknown as { attempt_id: number; fence: number };
   broken = true;
-  const res = await hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
+  const res = await hubApi(db, () => T0, [], () => {}, { route }).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
   const body = (await res.json()) as { holds: boolean; task: { ticket: { id: unknown } } };
   expect([res.status, body.holds, body.task.ticket.id]).toEqual([200, true, null]);
 });
@@ -610,9 +610,9 @@ test("a ticket route that throws leaves the task list readable with no ticket id
   const { db, agent } = hub();
   const broken = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", priority: 1, refs: [{ system: "plugin", externalId: "P-1", kind: "ticket" }] }).task.id;
   const healthy = propose(db, T0, agent, { repo: "acme/web", title: "Fix 2" }).task.id;
-  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, () => {
+  const api = hubApi(db, () => T0, [], () => {}, { route: () => {
     throw new Error("plugin ticket() failed");
-  });
+  } });
   const token = redeem(db, T0, newAgent(db, T0, "runner")).token;
   const call = async (method: string, path: string) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: method === "POST" ? "{}" : undefined }));

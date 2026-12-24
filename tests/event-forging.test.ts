@@ -25,7 +25,7 @@ const setup = () => {
     const [, repo, n] = (system === "github" && /^(acme\/\w+)#(\d+)$/.exec(id)) || [];
     return n ? { tracker: {} as Tracker, ticket: { id: `gh-${n}`, ref: n, repo, externalId: id, title: "", body: "", url: "" } } : undefined;
   };
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route);
+  const api = hub(db, Date.now, [], () => {}, { route });
   const post = async (url: string, body: object) => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     expect(res.status).toBe(200);
