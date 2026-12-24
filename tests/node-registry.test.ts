@@ -462,6 +462,13 @@ test("a checkout's repo is its origin's only on the code host, so a same-named r
   expect(sessions(d).map((s) => [s.id, s.repo])).toEqual([["alias", "acme/web"], ["alias-lookalike", null], ["alias-unknown", null], ["gh-https", "acme/web"], ["gh-ssh", "acme/web"], ["lab", null], ["lab-scp", null], ["lookalike", null], ["relative", null]]);
 });
 
+test("a directory laid out as a bare repository is no checkout, whatever origin its config names", () => {
+  const dir = join(root, "planted");
+  expect(Bun.spawnSync([...GIT, "init", "-q", "--bare", dir]).exitCode).toBe(0);
+  writeFileSync(join(dir, "config"), '[core]\n\tbare = true\n[remote "origin"]\n\turl = https://github.com/acme/web\n');
+  expect(originRepo(dir)).toBeUndefined();
+});
+
 test("re-registering a session in another checkout forgets the branch read from the old one", () => {
   const d = db();
   const at = (cwd: string, repo: string) => register(d, NOW, { cli: "claude", id: SID, address: null, repo, mode: "default", cwd }, self);

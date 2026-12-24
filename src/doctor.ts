@@ -15,7 +15,7 @@ import type { HubJudge } from "./protocol";
 import { runnerPath } from "./service";
 import { closedNote } from "./start-window";
 import { secretEnv } from "./trackers/registry";
-import { clean, findBun, GIT, quote, read, strip, SYSTEMD } from "./util";
+import { clean, findBun, GIT, localGit, quote, read, strip, SYSTEMD } from "./util";
 
 export interface Check {
   probe: string;
@@ -169,8 +169,9 @@ async function configOf(io: Io, r: Repo, say: (m: string) => void) {
     say(`agent for ${r.key} unknown until its base clone exists; probed as ${DEFAULT_AGENT}: rerun tender runner doctor after the first poll`);
     return undefined;
   }
+  const local: Io = { ...io, run: (argv, cwd, secs, o) => io.run(argv, cwd, secs, { ...o, env: localGit(o?.env ?? process.env) }) };
   const c = await baseBranch(io, r)
-    .then((b) => repoConfig(io, r, b))
+    .then((b) => repoConfig(local, r, b))
     .catch((e: Error) => ({ config: undefined, error: e.message }));
   if (!c.config) say(`${r.key}: agent unknown (${c.error}), so probing as ${DEFAULT_AGENT}`);
   return c.config;
