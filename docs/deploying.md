@@ -184,7 +184,7 @@ Optional: without it workers push and open PRs with their own host's `gh` login 
 
 1. Create the App under your organization's (or account's) Settings → Developer settings → GitHub Apps → New GitHub App. Any name and homepage URL; turn the webhook off (tender does not use one). Repository permissions: **Contents** read and write, **Pull requests** read and write; Metadata read-only is added by GitHub. Nothing else: tender asks for exactly these two, and a token cannot get more than the App has. Install only on this account.
 2. Note the App ID on its settings page, then generate a private key there and copy the downloaded `.pem` to the hub host, readable only by the user running `hub serve` (`chmod 600`).
-3. Install the App (its Install App tab) on the repos tender works on; "Only select repositories" is enough. A repo without the installation fails its token request with `502 github_failed`.
+3. Install the App (its Install App tab) on the repos tender works on; "Only select repositories" is enough. A repo without the installation fails its token request with `502 github_failed`, and so does one renamed or transferred on GitHub until tender's config has its new name.
 4. On the hub host, add to `tender.json` and restart `hub serve`:
 
    ```json

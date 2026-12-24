@@ -174,6 +174,8 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     createdAt: iso(c.created_at),
     author: c.actor?.display_name ?? undefined,
     authorId: c.actor?.id ?? c.created_by ?? undefined,
+    // Plane leaves updated_by null until the comment is first edited.
+    altered: (c.updated_by && c.updated_by !== (c.actor?.id ?? c.created_by)) || undefined,
     externalId,
   });
   const comment = async (t: Ticket, body: string) => void (await api("POST", `${(await raw(t)).path}comments/`, { comment_html: toHtml(`tender: ${body}`) }));

@@ -28,7 +28,7 @@ An issue is handed to tender by the ready label, on an open issue without the ne
 - Claim adds the in-progress label and assigns the tender login; In Review and Ready to merge swap labels. `done` closes the issue and removes the status labels it still has.
 - A closed issue is done, unless it was closed as not planned or duplicate, which is canceled.
 - Only a deleted issue (`HTTP 410`) reads as deleted, which ends its session. A `404` (an issue transferred out of reach, or one the login cannot see) never ends a session. A transferred issue is followed to its new repo for `closed`, but a webhook that reads it there changes nothing.
-- Phases are sub-issues, created with GraphQL `createIssue` and `parentIssueId`, listed up to 100, moved by adding the in-progress label and closed when done.
+- Phases are sub-issues, created with GraphQL `createIssue` and `parentIssueId`, listed up to 100 (one in another repo is left out), moved by adding the in-progress label and closed when done.
 - Blockers are the issue's `blockedBy` list; a truncated or malformed list throws, so the task stays blocked.
 - `reopen` removes the ready label, then reopens the issue.
 

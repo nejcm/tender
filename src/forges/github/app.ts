@@ -23,11 +23,13 @@ export function appJwt(app: Pick<GithubApp, "id" | "key">, at: number) {
 
 async function gh(app: GithubApp, path: string, bearer: string, body?: object) {
   const what = `GitHub ${body ? "POST" : "GET"} ${path}`;
-  const res = await app.fetch(new Request(API + path, { signal: AbortSignal.timeout(GITHUB_MS), method: body ? "POST" : "GET", headers: { accept: "application/vnd.github+json", authorization: `Bearer ${bearer}`, "x-github-api-version": "2022-11-28", "user-agent": "tender-hub", ...(body && { "content-type": "application/json" }) }, body: body && JSON.stringify(body) })).catch((e) => {
+  // GitHub redirects a renamed or transferred repo to what it is now, which the claim is not for.
+  const res = await app.fetch(new Request(API + path, { redirect: "manual", signal: AbortSignal.timeout(GITHUB_MS), method: body ? "POST" : "GET", headers: { accept: "application/vnd.github+json", authorization: `Bearer ${bearer}`, "x-github-api-version": "2022-11-28", "user-agent": "tender-hub", ...(body && { "content-type": "application/json" }) }, body: body && JSON.stringify(body) })).catch((e) => {
     throw new HubError("github_failed", 502, `${what}: ${(e as Error).message}`);
   });
   const json = (await res.json().catch(() => ({}))) as Record<string, any>;
-  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? json.message.slice(0, 200) : ""}`.trim());
+  const moved = res.status >= 300 && res.status < 400 ? " (the repo was renamed or moved: put its new name in the config)" : "";
+  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? json.message.slice(0, 200) : ""}`.trim() + moved);
   return json;
 }
 

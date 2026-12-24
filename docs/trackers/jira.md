@@ -9,7 +9,7 @@ tender works tickets from one project of a Jira Cloud site over its REST API v2 
 
 Labels need no setup in Jira. A label cannot contain a space: a follow-up ticket's type label with one is logged and left off.
 
-A ticket is handed to tender in the `todo` status by the ready label (`agent`) or by assigning it to the tender user, without the needs-human label and not assigned to someone else. It names its repo with a `repo:owner/name` label or a `repo: owner/name` line in its description, matched to an allowlisted repo; there is no routing by project. For `hub link <name> jira <accountId> <trust>`, pass the user's accountId (from their profile URL); it is stored lowercased. Jira author names are user-editable, so `feedbackAuthors` never applies to ticket comments: map those users with `hub link`. At start the hub logs a Jira source with no linked user.
+A ticket is handed to tender in the `todo` status by the ready label (`agent`) or by assigning it to the tender user, without the needs-human label and not assigned to someone else. It names its repo with a `repo:owner/name` label or a `repo: owner/name` line in its description, matched to an allowlisted repo; there is no routing by project. For `hub link <name> jira <accountId> <trust>`, pass the user's accountId (from their profile URL); it is stored lowercased. Jira author names are user-editable, so `feedbackAuthors` never applies to ticket comments: map those users with `hub link`. A comment someone other than its author last edited before the hub reads it is left out. At start the hub logs a Jira source with no linked user.
 
 ## Statuses
 

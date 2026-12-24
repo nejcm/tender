@@ -469,6 +469,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
+  // Out of scope reads as unknown, so a token cannot probe other repos' tasks; one that ever claimed the task knows it, and `not_found` would stop its session at once.
+  const taskInScope = (c: Caller, t: Task, what: string) => {
+    if (grants(c.scopes.repos, slug(t.repo_id))) return;
+    if (db.query("SELECT 1 FROM attempts WHERE task_id = ? AND agent_id = ?").get(t.id, c.identityId)) throw new HubError("scope_denied", 403, `this token does not cover T-${t.id}`);
+    throw new HubError("not_found", 404, `no ${what}`);
+  };
   // Identity, time, attempt, stored ticket and `once` come from hub state; a task binds only while the caller live-holds it.
   // Unbound rows key on the identity id: a host name is unique only per owner.
   const warningEvent = (c: Ctx, repo: string): RunEvent => {
@@ -642,7 +648,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
         if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
         const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
-        for (const n of p.needs) inScope(c.caller, slug(found(`T-${n}`).repo_id));
+        for (const n of p.needs) taskInScope(c.caller, found(`T-${n}`), `task T-${n}`);
         if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
         if (native) {
           checkProposal(p);
@@ -651,7 +657,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           return { task: wire(named), result: "existing" };
         }
         const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
-        inScope(c.caller, slug(task.repo_id));
+        taskInScope(c.caller, task, "task to return for this proposal");
         if (result !== "existing") unread(db, task.id, true);
         return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && !parent && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
       },
@@ -846,7 +852,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           try {
             const t = findTask(db, h.task);
             if (!t) throw new HubError("not_found", 404, `no task ${h.task}`);
-            inScope(c.caller, slug(t.repo_id));
+            taskInScope(c.caller, t, `task ${h.task}`);
             return { task: `T-${t.id}`, ...renew(db, c.at, c.caller.identityId, { ...h, taskId: t.id }, c.caller.tokenId) };
           } catch (e) {
             if (!(e instanceof HubError) || e.status >= 500) throw e;
@@ -1126,8 +1132,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/asks",
       action: "asks:write",
       run: (c) => {
-        const t = found(str(c.body, "task"));
-        inScope(c.caller, slug(t.repo_id));
+        const ref = str(c.body, "task");
+        const t = found(ref);
+        taskInScope(c.caller, t, `task ${ref}`);
         ownTask(c.caller, t.id);
         const kind = optStr(c.body, "kind") ?? "question";
         if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
@@ -1146,7 +1153,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const id = /^\d+$/.test(c.id!) ? Number(c.id) : undefined;
         const taskId = id === undefined ? undefined : db.query<{ task_id: number }, [number]>("SELECT task_id FROM asks WHERE id = ?").get(id)?.task_id;
         if (taskId === undefined) throw new HubError("not_found", 404, `no ask ${c.id}`);
-        inScope(c.caller, slug(found(`T-${taskId}`).repo_id));
+        taskInScope(c.caller, found(`T-${taskId}`), `ask ${c.id}`);
         return answer(db, c.at, c.caller.identityId, id!, c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER));
       },
     },
@@ -1268,10 +1275,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const keys = caller.bound && SESSION_ROUTES.get(`${m.route.method} ${m.route.path}`);
     if (keys === undefined) throw new HubError("scope_denied", 403, `a session token cannot call ${m.route.method} ${m.route.path}`);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
+    // Before the lookup, so the refusal says nothing about the task.
+    if (m.route.path === "/v1/tasks/:id" && url.searchParams.has("repo")) inScope(caller, repoIn({ repo: url.searchParams.get("repo") }));
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (caller.bound && m.id !== undefined && task?.id !== caller.bound.taskId) throw notOwn(m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
-    if (task) inScope(caller, slug(task.repo_id));
+    if (task) taskInScope(caller, task, `task ${m.id}`);
     if (task) ownTask(caller, task.id);
     const b = body();
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];

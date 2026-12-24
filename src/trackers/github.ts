@@ -58,6 +58,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
+  const talk = async (t: Ticket): Promise<any[]> => JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "comments"])).comments ?? [];
+  const said = (c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login ?? undefined });
   // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket: undefined then.
   const restIssue = async (repo: string, n: number) => {
     const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
@@ -130,13 +132,12 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     },
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
-    async comments(t) {
-      const cs: any[] = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "comments"])).comments ?? [];
-      return cs.map((c) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login ?? undefined }));
-    },
-    async ownComments(t, since) {
-      const me = await viewer();
-      return (await this.comments(t, since)).filter((c) => c.author?.toLowerCase() === me);
+    comments: async (t) => (await talk(t)).map(said),
+    async ownComments(t) {
+      const cs = await talk(t);
+      // gh compares ids, so a renamed login still owns its comments; the login is asked only when it did not say.
+      const me = cs.some((c) => c.viewerDidAuthor === undefined) ? await viewer() : "";
+      return cs.filter((c) => c.viewerDidAuthor ?? String(c.author?.login ?? "").toLowerCase() === me).map(said);
     },
     // One mutation each, after every read, so `go` runs right before what is sent (`gh issue create` reads the repo after it).
     async createPhase(parent, title, body, go) {
@@ -206,7 +207,10 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         .map((i) => ({ ref: String(i.number), externalId: `${from.repo}#${i.number}`, url: String(i.html_url ?? ""), title: String(i.title ?? ""), body: String(i.body ?? ""), labels: (i.labels ?? []).map((x: any) => String(x.name ?? x)), open: i.state === "open", reason: i.state_reason === "completed" || i.state_reason === "not_planned" ? (i.state_reason as "completed" | "not_planned") : undefined }));
     },
     listPhases: async (parent) =>
-      (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[]).map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
+      (JSON.parse(await read(io, ["gh", "api", `repos/${parent.repo}/issues/${parent.ref}/sub_issues?per_page=100`])) as any[])
+        // A sub-issue may be in another repo, where its number names some other issue here.
+        .filter((i) => !i.repository_url || sameRepo(String(i.repository_url).split("/").slice(-2).join("/"), parent.repo!))
+        .map((i) => ({ ref: String(i.number), title: i.title, body: String(i.body ?? "") })),
     async setPhase(parent, ref, status) {
       const label = (flag: string) => write(io, ["gh", "issue", "edit", ref, "--repo", parent.repo!, flag, l.inProgressLabel]);
       if (status !== "done") return void (await label("--add-label"));

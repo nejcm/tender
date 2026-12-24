@@ -120,7 +120,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       if (!cs.length || all.length >= (r.total ?? 0) || cs.some(old))
         return all
           .filter((c) => !old(c))
-          .map((c) => ({ id: String(c.id), body: String(c.body ?? ""), createdAt: iso(c.created), author: c.author?.displayName ?? c.author?.emailAddress ?? undefined, authorId: c.author?.accountId ?? undefined, externalId: t.ref }))
+          .map((c) => ({ id: String(c.id), body: String(c.body ?? ""), createdAt: iso(c.created), author: c.author?.displayName ?? c.author?.emailAddress ?? undefined, authorId: c.author?.accountId ?? undefined, altered: (c.updateAuthor && c.updateAuthor.accountId !== c.author?.accountId) || undefined, externalId: t.ref }))
           .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
     }
     throw new Error(`jira comments: more than ${max * 100} on ${t.id}`);

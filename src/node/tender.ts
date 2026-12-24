@@ -61,7 +61,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
   const listed = async (keep: (t: Task) => boolean) => (await list()).filter(keep).map(ticket);
   // The node's claim row maps a worktree to its task; a task with no ticket is named by its id.
   const taskOf = (t: Pick<Ticket, "id" | "externalId" | "repo">) => t.externalId ?? worker.taskOf(t.repo!, t.id) ?? (NATIVE_ID.test(t.id) ? t.id : undefined);
-  const task = async (id: string) => (await worker.get(`/v1/tasks/${encodeURIComponent(id)}`)).task as Task;
+  const task = async (id: string, query = "") => (await worker.get(`/v1/tasks/${encodeURIComponent(id)}${query}`)).task as Task;
   const ticketed = (t: Ticket) => t.hub !== undefined;
   return {
     describe: () => NATIVE_DESCRIBE,
@@ -71,7 +71,8 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
     closed: async (id, repo) => {
       const ref = taskOf({ id, repo });
       if (!ref) return void once(io, `${repo}/${id}: no hub task recorded for it here; left alone`);
-      const state = await task(ref).then(
+      // With the repo named, a token that does not cover it is refused, and a 404 is a task the hub does not have.
+      const state = await task(ref, `?${new URLSearchParams({ repo })}`).then(
         // The hub cancels a task whose ticket closed outside its gate, completed or not.
         (t) => (t.ticket?.completed && (t.state === "canceled" || t.state === "failed") ? "completed" : t.state),
         (e: Wire) => (e.status === 404 ? "deleted" : Promise.reject(e)),

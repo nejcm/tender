@@ -44,8 +44,8 @@ export type Pr = {
   noise?: string[];
   /** What auto-merge waits for before it merges this otherwise mergeable PR. */
   waits?: string;
-  /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
-  talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
+  /** Reviews with something to say, then comments; `changes` marks a review requesting changes, `own` a comment by the CLI's own login. */
+  talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean; own?: boolean; edited?: boolean }[];
 };
 export type OpenPr = Pick<Pr, "number" | "title" | "url" | "author" | "head" | "fork" | "draft" | "mergeable" | "mergeState" | "checks" | "createdAt" | "updatedAt">;
 export type SincePr = Pick<Pr, "number" | "url" | "state" | "head" | "headSha" | "fork" | "createdAt" | "mergedAt" | "body" | "files">;
@@ -124,6 +124,8 @@ export interface Forge {
   /** `PRIVATE`, `INTERNAL` or `PUBLIC`. */
   visibility(io: Io, repo: string): Promise<string>;
   lineComments(io: Io, repo: string, n: string): Promise<any[]>;
+  /** Those of the PR comments and reviews `ids` that someone other than their author last edited; throws when the host does not know one. */
+  editedByOther(io: Io, ids: string[]): Promise<Set<string>>;
   failedLog(io: Io, repo: string, run: string, lines: number): Promise<string>;
   /** Where a `failedLog` excerpt came from. */
   failedLogNote(lines: number): string;

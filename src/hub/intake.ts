@@ -11,7 +11,7 @@ import { alive } from "./pools";
 import { STALE_MS } from "./presence";
 import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
-import { hasLabel } from "../util";
+import { hasLabel, once as logOnce } from "../util";
 
 export const POLL_MS = 20_000;
 
@@ -88,6 +88,10 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     const task = findTask(db, `${w.system}:${c.externalId}`);
     const once = `${w.system}:${c.id}`;
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
+    if (c.altered) {
+      logOnce({ log }, `${w.adapter}: comment ${c.id} on ${c.externalId} left out: someone other than its author last edited it`);
+      continue;
+    }
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!.slug;
     const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
     const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";

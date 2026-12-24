@@ -499,3 +499,9 @@ test("github adapter: listRecent reads open and recently closed issues in two ca
   expect(cmds[0]).toStartWith("gh api repos/acme/web/issues?state=open&per_page=100&sort=updated&direction=desc");
   expect(cmds[1]).toContain("state=closed&since=");
 });
+
+test("phases are the parent's sub-issues in its own repo only", async () => {
+  const sub = (number: number, repo: string) => ({ number, title: `T${number}`, body: "", repository_url: `https://api.github.com/repos/${repo}` });
+  const { io } = fakeIo((a) => (a[1] === "api" ? { out: JSON.stringify([sub(4, "other/repo"), sub(5, "Acme/Web")]) } : undefined));
+  expect(await github(gh(), io, ["acme/web"]).listPhases({ ...ticket(1), repo: "acme/web" })).toEqual([{ ref: "5", title: "T5", body: "" }]);
+});

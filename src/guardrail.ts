@@ -2,10 +2,10 @@ import type { Database } from "bun:sqlite";
 import { sanitized } from "./review/findings";
 import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
-import { prItems } from "./hub/feedback";
+import { prItems, unaltered } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
 import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
-import { canFile, intakeSource, intakeTarget, ownLabels } from "./intake";
+import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import { CLOSED, type JudgeRun } from "./protocol";
 import type { Task } from "./hub/tasks";
@@ -109,7 +109,9 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
     if (!canFile(io, tr, s, "guardrails")) return `source ${s.name} cannot file tickets`;
     const target = intakeTarget(r, s);
     const m = guardrailMarker(repo, Number(n));
-    return { s, tr, target, m, existing: await tr.findMarker(target, m) };
+    const found = (await markerLookup(tr, target, m)).find((x) => x.own !== false);
+    if (found && !found.own) io.log(`guardrail ${repo}#${n}: none filed, ${clean(found.url)} carries its marker but its author is unknown`);
+    return { s, tr, target, m, existing: !!found };
   };
   // The ask's proposal, or undefined (logged) when it failed or is no proposal, so it is asked again.
   const proposalOf = (last: Task, pr: string) => {
@@ -185,8 +187,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
-      const feedback = prItems(pr, lines)
-        .filter((x) => ok(x) && delivered.has(x.id))
+      const feedback = (await unaltered(io, forge, c.pr, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
         .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));
       if (!feedback.length) {

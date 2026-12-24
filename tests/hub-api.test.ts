@@ -95,15 +95,50 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
     h.scoped(noAction, { repos: ["*"], actions: actions.filter((a) => a !== r.action) });
     expect(await send(noAction)).toBe(`${name}: 403 scope_denied`);
     if (r.path.includes(":id") || r.path.endsWith("/propose")) {
-      const otherRepo = ownerToken(h.db, T0, "nejc");
+      const otherRepo = ownerToken(h.db, T0, "eve");
       h.scoped(otherRepo, { repos: ["acme/api"], actions: [r.action] });
-      expect(await send(otherRepo)).toBe(`${name}: 403 scope_denied`);
+      expect(await send(otherRepo)).toBe(`${name}: ${r.path.includes(":id") ? "404 not_found" : "403 scope_denied"}`);
     }
     expect(await send(h.owner)).not.toMatch(/: 40[13] /);
   }
   const narrow = ownerToken(h.db, T0, "nejc");
   h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
   expect((await h.call(narrow, "GET", "/v1/tasks")).body).toEqual({ tasks: [] });
+});
+
+test("a task or ask outside the token's repos answers as an unknown one; its own claim is refused as scope_denied, without the repo", async () => {
+  const h = setup();
+  const { id } = propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#7" }] }).task;
+  hold(h.db, T0, authenticate(h.db, T0, h.agent).identityId, id, "claude:s1", "held");
+  const narrow = ownerToken(h.db, T0, "eve");
+  h.scoped(narrow, { repos: ["acme/api"], actions: ["*"] });
+  const answers = async (there: string, not: string, send: (ref: string) => Promise<unknown>) => expect(JSON.stringify(await send(there)).replaceAll(there, "?")).toBe(JSON.stringify(await send(not)).replaceAll(not, "?"));
+  for (const [there, not] of [["T-1", "T-9"], ["github:acme/web#7", "github:acme/web#9"]] as const) {
+    await answers(there, not, (ref) => h.call(narrow, "GET", `/v1/tasks/${encodeURIComponent(ref)}`));
+    await answers(there, not, (ref) => h.call(narrow, "POST", `/v1/tasks/${encodeURIComponent(ref)}/claim`, {}));
+    await answers(there, not, (task) => h.call(narrow, "POST", "/v1/asks", { task, kind: "hold", question: "q", session: "claude:s1" }));
+    await answers(there, not, (task) => h.call(narrow, "POST", "/v1/renew", { holds: [{ task, attempt_id: 1, fence: 1 }] }));
+  }
+  // A named repo is checked against the token alone, before the task is looked up.
+  const named = (ref: string, repo: string) => h.call(narrow, "GET", `/v1/tasks/${ref}?${new URLSearchParams({ repo })}`);
+  for (const [repo, status, error] of [["acme/web", 403, "scope_denied"], ["acme/unknown", 403, "scope_denied"], ["acme/api", 404, "not_found"], ["acme", 400, "bad_request"], ["", 400, "bad_request"]] as const) {
+    expect(await named("T-1", repo)).toMatchObject({ status, body: { error } });
+    await answers("T-1", "T-9", (ref) => named(ref, repo));
+  }
+  await answers("T-1", "T-9", (n) => h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/api", title: "x", needs: [n] }));
+  await answers("1", "9", (n) => h.call(narrow, "POST", `/v1/asks/${n}/answer`, {}));
+  const held = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  h.scoped(h.agent, { repos: ["acme/api"], actions: ["*"] });
+  const own = { attempt_id: held.attempt_id, fence: held.fence };
+  const refusal = { error: "scope_denied", message: "this token does not cover T-1" };
+  expect(await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...own, reason: "x" })).toMatchObject({ status: 403, body: refusal });
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", ...own }] })).body.leases).toEqual([{ task: "T-1", ...refusal }]);
+  // Its attempt outlives its claim: a feedback round reopens the task, then another identity claims it.
+  h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
+  const cleanup = () => Promise.all([h.call(h.agent, "GET", "/v1/tasks/T-1"), h.call(h.agent, "POST", "/v1/tasks/T-1/exited", own), h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...own, reason: "x" })]);
+  for (const r of await cleanup()) expect(r).toMatchObject({ status: 403, body: refusal });
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/claim", {})).status).toBe(200);
+  for (const r of await cleanup()) expect(r).toMatchObject({ status: 403, body: refusal });
 });
 
 test("GET /v1/why answers a task or ticket outside the caller's repos as not_found, with no tracker read", async () => {
@@ -252,7 +287,7 @@ test("propose never returns a task outside the caller's repos, and auth comes be
   expect(probe).toMatchObject({ status: 403, body: { error: "scope_denied" } });
   expect(JSON.stringify(probe.body)).not.toContain("Secret");
   expect(h.count("tasks")).toBe(1);
-  expect(await h.call(web, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Needs", needs: ["T-1"] })).toMatchObject({ status: 403, body: { error: "scope_denied" } });
+  expect(await h.call(web, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Needs", needs: ["T-1"] })).toMatchObject({ status: 404, body: { error: "not_found", message: "no task T-1" } });
   expect(h.count("tasks")).toBe(1);
   const garbled = (token?: string) => h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { ...(token && { authorization: `Bearer ${token}` }), "idempotency-key": "x" }, body: "{" })).then((r) => r.status);
   expect(await garbled()).toBe(401);
@@ -542,7 +577,7 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   const peer = join(h.db, T0, newAgent(h.db, T0, "peer")).token;
   expect((await h.call(peer, "GET", url())).body.error).toBe("forbidden");
   h.scoped(peer, { repos: ["acme/api"], actions: ["*"] });
-  expect((await h.call(peer, "GET", url())).body.error).toBe("scope_denied");
+  expect((await h.call(peer, "GET", url())).body.error).toBe("not_found");
   expect((await h.call(h.agent, "GET", `/v1/tasks/T-1/comments?attempt_id=99999999999999999999&fence=${fence}`)).body.error).toBe("bad_request");
   const many = Array.from({ length: COMMENTS_PAGE + 1 }, (_, i) => ({ id: `m${i}`, externalId: "acme/web#1", author: "x", body: "x", createdAt: at(9000) }));
   tx(h.db, () => apply(h.db, T0, { adapter: "github", system: "github" }, { tickets: [], comments: many }, () => {}));

@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
-import type { Pr } from "../forges/forge";
+import type { Forge, Pr } from "../forges/forge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
-import { attr, INVISIBLE } from "../util";
+import { attr, INVISIBLE, once } from "../util";
 import { enqueue, readyHead, ticketRef } from "./outbox";
 import { pause } from "./tasks";
 
@@ -46,14 +46,27 @@ export function humanHeld(db: Database, id: number) {
   if (cur.head && !cur.held) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, held: true } satisfies Cursor), id]);
 }
 
-type Item = TicketComment & { on?: string; cursorAt?: string };
+type Item = TicketComment & { on?: string; cursorAt?: string; edited?: string; changes?: boolean };
+
+const CHANGES = "(changes requested)";
 
 // A line comment's created_at is its draft time; updated_at moves on review submission (and edit), so the cursor keys on it.
 export function prItems(pr: Pick<Pr, "talk">, lines: any[]): Item[] {
   return [
-    ...(pr.talk ?? []).map((c) => ({ id: c.id, body: c.body || (c.changes ? "(changes requested)" : ""), createdAt: c.createdAt, author: c.author })),
-    ...lines.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", cursorAt: c.updated_at, author: c.user?.login, on: `${c.path}:${c.line ?? c.original_line}` })),
+    ...(pr.talk ?? []).map((c) => ({ id: c.id, body: c.body || (c.changes ? CHANGES : ""), createdAt: c.createdAt, author: c.author, ...(c.edited && { edited: c.id, changes: c.changes }) })),
+    ...lines.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", cursorAt: c.updated_at, author: c.user?.login, on: `${c.path}:${c.line ?? c.original_line}`, edited: c.updated_at !== c.created_at ? c.node_id : undefined })),
   ];
+}
+
+/** `items` of PR `url` without those someone other than their author last edited, each logged; a review requesting changes stays without its text, as only its author can request them. */
+export async function unaltered(io: Io, forge: Forge, url: string, items: Item[]) {
+  const ids = items.flatMap((c) => c.edited ?? []);
+  const altered = ids.length ? await forge.editedByOther(io, ids) : undefined;
+  return items.flatMap((c) => {
+    if (!c.edited || !altered?.has(c.edited)) return c;
+    once(io, `${url}: comment ${c.id} ${c.changes ? "given without its text" : "left out"}: someone other than its author last edited it`);
+    return c.changes ? { ...c, body: CHANGES } : [];
+  });
 }
 
 /** What the gate's PR view fetches for `prFeedback`. */
@@ -92,7 +105,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   const lines = r.feedbackAuthors.length ? await forge.lineComments(io, t.slug, n) : [];
   const ok = byOperator(r.feedbackAuthors);
   const when = (c: Item) => Date.parse(c.cursorAt ?? c.createdAt) || 0;
-  const onPr = prItems(pr, lines).filter((c) => when(c) > cur.seenAt && ok(c));
+  const onPr = await unaltered(io, forge, pr.url, prItems(pr, lines).filter((c) => when(c) > cur.seenAt && ok(c)));
   const ticket = ticketFeedback(db, t.id, t.attempt);
   const items = [...onPr, ...ticket.items].sort((a, b) => when(a) - when(b));
   const newest = items.length ? when(items.at(-1)!) : undefined;

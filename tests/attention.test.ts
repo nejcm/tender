@@ -234,7 +234,7 @@ test("parked: a listing that shows needs-human gets no fresh read, so a lagging 
   const first = readFileSync(parkedFile(), "utf8");
   d.f.wire.cut = (r, send) => {
     const u = new URL(r.url);
-    if (r.method === "GET" && u.pathname === "/v1/tasks/T-1" && !u.search) reads++;
+    if (r.method === "GET" && u.pathname === "/v1/tasks/T-1" && !u.searchParams.has("attempt_id")) reads++;
     return send();
   };
   for (let i = 0; i < 3; i++) {
