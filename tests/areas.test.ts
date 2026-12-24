@@ -13,7 +13,7 @@ import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
 import { globRe } from "../src/review/merge";
 import type { Ticket } from "../src/types";
-import { pushPhases } from "../src/pass";
+import { pushPhases } from "../src/session/publish";
 import type { Io } from "../src/types";
 import { agentBranch } from "../src/util";
 import { spawnRun } from "../src/run";
