@@ -438,11 +438,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
     if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
   };
-  // A token for the live fenced holder's run, which a developer session's claim never gets; `allowed` checks the holder again later.
+  // A token for the live fenced holder's run, which a developer session's claim and an interactive token never get; `allowed` checks the holder again later.
   const minting = (c: Ctx, refused: string) => {
     const h = hold(c);
     const allowed = (at: number) => holding(db, at, c.caller.identityId, h);
     allowed(c.at);
+    // `not_configured`, on which an interactive runner uses its host's own gh login.
+    if (c.caller.scopes.claim === "reserved") throw new HubError("not_configured", 404, `an interactive token gets no ${refused}`);
     if (sessionAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, `a session's claim gets no ${refused}`);
     return allowed;
   };

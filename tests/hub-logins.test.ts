@@ -6,7 +6,7 @@ import { codexBroker, codexHubFile } from "../src/agents/codex/login";
 import { codexHome } from "../src/agents/codex";
 import { memoryDb, openHubDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { issue, join as redeem, newAgent, OWNER_LIFE, ownerToken } from "../src/hub/auth";
+import { issue, join as redeem, narrowed, newAgent, OWNER_LIFE, ownerToken } from "../src/hub/auth";
 import { backup } from "../src/hub/backup";
 import { hubLogins, LOGIN_RETRY_MS, loginFile } from "../src/hub/logins";
 import { claim, propose, report } from "../src/hub/tasks";
@@ -146,6 +146,14 @@ test("agent-token refuses a developer session's claim", async () => {
   const h = routeSetup();
   h.db.run("UPDATE attempts SET session = 1 WHERE id = ?", [h.held.attempt_id]);
   expect(await h.call(h.held)).toEqual({ status: 403, body: { error: "forbidden", message: "a session's claim gets no agent login; use your own" } });
+});
+
+test("agent-token refuses an interactive token's claim, though not marked as a session's, and serves a token limited to repos", async () => {
+  const h = routeSetup();
+  h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = 2", [JSON.stringify(narrowed({ interactive: true }))]);
+  expect(await h.call(h.held)).toEqual({ status: 404, body: { error: "not_configured", message: "an interactive token gets no agent login; use your own" } });
+  h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = 2", [JSON.stringify(narrowed({ repos: ["acme/web"] }))]);
+  expect((await h.call(h.held)).status).toBe(200);
 });
 
 test("agent-token without a login on the hub is not_configured", async () => {
