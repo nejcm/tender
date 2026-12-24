@@ -372,7 +372,7 @@ trusting("hub serve refuses a source whose tracker has neither changes nor webho
   expect(() => watches(cfg, fakeIo().io)).toThrow("source p: tracker plug has neither changes nor webhook, so the hub would never make a task for its tickets");
   expect(watches({ ...cfg, sources: cfg.sources.slice(1) }, fakeIo().io).map((w) => [w.adapter, !!w.tracker.webhook, !!w.tracker.changes])).toEqual([["h", true, false], ["github.prs", true, true]]);
   const logs: string[] = [];
-  const hub = serve(memoryDb(), "127.0.0.1", 0, (m) => logs.push(m), undefined, watches({ ...cfg, sources: cfg.sources.slice(1, 2) }, fakeIo().io).slice(0, 1));
+  const hub = serve(memoryDb(), "127.0.0.1", 0, (m) => logs.push(m), { watches: watches({ ...cfg, sources: cfg.sources.slice(1, 2) }, fakeIo().io).slice(0, 1) });
   await Bun.sleep(50);
   await hub.stop();
   expect(logs.filter((m) => m.includes("poll failed"))).toEqual([]);

@@ -148,7 +148,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
   const start = () => {
     const hio = { ...io, fetch: route(io.fetch), event: notifying(hubEvents(db, cfg.host, log), cfg, log) };
-    const stop = loops(db, api, log, tickets, ws, (stopped) => gate(db, now, cfg, hio, tickets, stopped), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio, undefined, attribution ?? attributionOf(cfg));
+    const stop = loops(db, api, log, { route: tickets, watches: ws, gate: (stopped) => gate(db, now, cfg, hio, tickets, stopped), gateMs: cfg.hub?.gateMs ?? 60_000, mention: cfg.hub?.mention ?? {}, now, io: hio, attribution: attribution ?? attributionOf(cfg) });
     if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
     const ended = new AbortController();

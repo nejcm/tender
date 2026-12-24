@@ -241,7 +241,7 @@ test("pending outbox rows are sent when the hub starts again", async () => {
   trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "after restart" });
   s.db.close();
   const db = openHubDb(file);
-  const server = serve(db, "127.0.0.1", 0, () => {}, s.route);
+  const server = serve(db, "127.0.0.1", 0, () => {}, { route: s.route });
   try {
     const until = Date.now() + 5000;
     while (db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").get() && Date.now() < until) await Bun.sleep(10);

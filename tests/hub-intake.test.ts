@@ -527,7 +527,7 @@ test("a blocker pass whose save fails holds off the next pass until its other re
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
   api.reconcile = async () => {};
-  const stop = loops(db, api, (m) => void logs.push(m), (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, (m) => void logs.push(m), { route: (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     await Bun.sleep(20);
     await poll();
@@ -558,7 +558,7 @@ test("a blocker pass whose setup fails is logged by its message once the reads a
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
   api.reconcile = async () => {};
-  const stop = loops(db, api, (m) => void logs.push(m), route, [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, (m) => void logs.push(m), { route, watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     await Bun.sleep(20);
     expect(logs).toEqual([]);
@@ -636,7 +636,7 @@ test("the hub's timers keep polling and reconciling while a blocker read hangs",
   const w: Watch = { adapter: "a", system: "github", tracker: { verifyWebhook: async () => true, changes: async () => (polls++, { tickets: [], comments: [], cursor: "c" }) } };
   const api = hubApi(db, () => T0);
   api.reconcile = async () => void reconciled++;
-  const stop = loops(db, api, () => {}, () => ({ tracker: stuck, ticket: ticket(1) }), [w], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, () => {}, { route: () => ({ tracker: stuck, ticket: ticket(1) }), watches: [w], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     for (let i = 0; !reconciled && i < 100; i++) await Bun.sleep(5);
     expect([polls, reconciled]).toEqual([1, 1]);
@@ -652,7 +652,7 @@ test("the hub's timers read blockers through its route, with no polled source", 
   const f = fakeTracker({ blocked: { "gh-1": [] } });
   const id = propose(db, T0, 1, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
   db.run("UPDATE tasks SET blocked = ? WHERE id = ?", [UNREAD, id]);
-  const s = serve(db, "127.0.0.1", 0, () => {}, () => ({ tracker: f.tr, ticket: ticket(1) }));
+  const s = serve(db, "127.0.0.1", 0, () => {}, { route: () => ({ tracker: f.tr, ticket: ticket(1) }) });
   try {
     const until = Date.now() + 5000;
     while (findTask(db, `T-${id}`)!.blocked !== null && Date.now() < until) await Bun.sleep(10);
@@ -811,7 +811,7 @@ test("hub serve polls the configured GitHub and Linear sources, GitHub on start"
   const ws = watches(cfg, fakeIo().io);
   expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"], ["lin", "linear"]]);
   const { db } = hub();
-  const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [world([issue(12)]).w]);
+  const s = serve(db, "127.0.0.1", 0, () => {}, { watches: [world([issue(12)]).w] });
   try {
     const until = Date.now() + 5000;
     while (!findTask(db, "github:acme/web#12") && Date.now() < until) await Bun.sleep(10);
@@ -1230,7 +1230,7 @@ test("a blocker read that clears a task wakes the hub's waiting pulls", async ()
   unread(db, id);
   let woken = 0;
   const api = { ...hubApi(db, () => T0), reconcile: async () => {}, notify: () => void woken++ };
-  const stop = loops(db, api, () => {}, (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, () => {}, { route: (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     for (let i = 0; findTask(db, `T-${id}`)!.blocked !== null && i < 100; i++) await Bun.sleep(5);
     await Bun.sleep(5);
