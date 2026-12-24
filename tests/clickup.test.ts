@@ -59,6 +59,11 @@ test("clickup config: two sources with one prefix, or two going by task ids, are
   expect(two({ prefix: undefined }, {})).toHaveLength(2);
 });
 
+test("plainText breaks a tender marker that dropping Markdown would form, and keeps one that stood as is", () => {
+  const md = "tender-**intake**-recheck: errs:a\ntender-~~in~~take: errs:b\ntender-[hub](hub): T-2 x\n\ntender-hub: T-1 ask:3";
+  expect(plainText(md)).toBe("tender_intake-recheck: errs:a\ntender_intake: errs:b\ntender_hub: T-2 x\n\ntender-hub: T-1 ask:3");
+});
+
 test("clickup ticket: a source going by task ids derives the task's URL without its team", () => {
   expect(clickupAdapter.ticket(source({ prefix: undefined }), "86c1a2b3")?.url).toBe("https://app.clickup.com/t/86c1a2b3");
 });

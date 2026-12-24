@@ -265,6 +265,8 @@ export const jiraAdapter: Adapter<JiraSource> = {
   },
   label: (t) => t.id,
   site: (s) => s.site,
+  // Jira renders `[~accountid:<id>]` as a mention.
+  escape: (text) => text.replace(/\[(?=~)/g, "[\u200b"),
   user: {
     normalize: (id) => id.toLowerCase(),
     async lookup(_io, accountId) {

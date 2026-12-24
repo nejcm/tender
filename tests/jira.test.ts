@@ -4,6 +4,7 @@ import { linkHuman } from "../src/hub/auth";
 import { poll, type Watch } from "../src/hub/intake";
 import { hubMarker } from "../src/hub/outbox";
 import { findTask } from "../src/hub/tasks";
+import { sanitized } from "../src/review/findings";
 import { jira } from "../src/trackers/jira";
 import type { JiraSource } from "../src/types";
 import { Kept } from "../src/util";
@@ -280,6 +281,10 @@ test("jira changes: an empty first poll starts the cursor at the poll, so the ne
   const second = await tr.changes!(first.cursor);
   expect(w.jql().at(-1)).toMatch(/^project = ENG AND updated >= -\d+m ORDER BY updated ASC$/);
   expect(second.comments.map((c) => c.id)).toEqual(["900"]);
+});
+
+test("text sent to Jira has its account mentions broken, wiki links and other text left alone", () => {
+  expect(sanitized("ask [~accountid:5b10]", "[~bob] or [docs|https://x.test] ~ [a]", "jira")).toEqual({ title: "ask [\u200b~accountid:5b10]", body: "[\u200b~bob] or [docs|https://x.test] ~ [a]" });
 });
 
 test("jira removeLabels removes only the named labels in one update", async () => {

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
-import { clean, defang, excerpt, has, hasLabel, landed } from "../util";
+import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
 import { plugins } from "../trackers/plugins";
 import { ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
@@ -183,7 +183,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (!has(tr, ...PHASES)) throw new Superseded(skipped(r, `${r.adapter_id} has no ${PHASES.join(", ")} here`), "unsupported");
     let ref = prior || (await tr.listPhases(t)).find((x) => x.ref && footer(x.body) === mark)?.ref;
     if (!ref && prior === "") throw new Unconfirmed(`an earlier try may have created phase ${p.key} and its sub-ticket was not found`);
-    ref ||= await created(db, r, "createPhase", (go) => tr.createPhase(t, `${t.id}: ${p.title}`, p.body ? `${p.body}\n\n${mark}` : mark, go));
+    ref ||= await created(db, r, "createPhase", (go) => tr.createPhase(t, `${t.id}: ${defang(p.title)}`, p.body ? `${defang(p.body)}\n\n${mark}` : mark, go));
     keep(db, r, ref);
     if (p.status !== "todo") await tr.setPhase(t, ref, p.status);
   } else if (r.op === "file") {
@@ -266,7 +266,7 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
       out.dropped.push(p.key);
       continue;
     }
-    enqueue(db, at, actor, h.taskId, { op: "phase", ...p, status }, key(status), h, ref);
+    enqueue(db, at, actor, h.taskId, { op: "phase", ...p, title: unmention(clean(p.title), ref.system), body: unmention(p.body.split("\n").map(strip).join("\n"), ref.system), status }, key(status), h, ref);
     out.sent++;
   }
   return out;

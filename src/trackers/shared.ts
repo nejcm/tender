@@ -1,5 +1,5 @@
 import type { Io } from "../types";
-import { retryAfter } from "../util";
+import { defang, retryAfter } from "../util";
 
 const REPO_LINE = /^repo:[ \t]*(.*[^ \t\r\n\u2028\u2029]|)/im;
 
@@ -32,7 +32,7 @@ export async function restJson(io: Io, name: string, base: string, path: string,
   return text ? JSON.parse(text) : {};
 }
 
-/** Markdown as plain text for trackers whose comments take no Markdown: fenced code and link URLs kept, emphasis markers and heading marks dropped. */
+/** Markdown as plain text for trackers whose comments take no Markdown: fenced code and link URLs kept, emphasis markers and heading marks dropped, a tender marker that dropping them would form broken. */
 export function plainText(md: string) {
   const parts: string[] = [];
   let at = 0;
@@ -41,7 +41,8 @@ export function plainText(md: string) {
     parts.push(flatten(md.slice(at, m.index)), m[0]);
     at = m.index + m[0].length;
   }
-  return [...parts, flatten(md.slice(at))].join("");
+  const own = new Set(md.split("\n"));
+  return [...parts, flatten(md.slice(at))].join("").split("\n").map((l) => (own.has(l) ? l : defang(l))).join("\n");
 }
 
 // Each pass stays linear on long text: an opener with no closer settles the later ones that would look for the same closer.

@@ -203,6 +203,12 @@ test("a merge that fails leaves the task verifying; the next round's refusal sen
   expect(h.steps()).toEqual([["task.verifying", "autoMerge all"], ["task.bounced", "PR has merge conflicts"]]);
 });
 
+test("a verdict comment that quotes the agent's reason pings no one and carries no marker or bidi control", async () => {
+  const h = setup("intelligent", JSON.stringify({ confidence: "low", critical: false, reason: "ask @acme/ops \u202eabout tender-intake: errs:a" }));
+  await h.round();
+  expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: agent confidence is low: ask @\u200bacme/ops about tender_intake: errs:a${MARK}`]);
+});
+
 test("the merge file reported with the PR is what the gate judges a medium change by", async () => {
   const medium = { additions: 200, deletions: 100, changedFiles: 8 };
   const files = Array.from({ length: 8 }, (_, i) => ({ filename: `src/${i}.ts`, status: "added", additions: 30, deletions: 0 }));
