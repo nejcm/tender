@@ -139,13 +139,18 @@ function checkInput(what: string, path: string, tree: string, critical: string[]
   if (loose) throw new Error(`compose: ${what} uses ${loose}, which is not a critical path, so it could change without review; add "${rel ? `/${rel}` : "**"}" to criticalPaths in .tender/config.yaml`);
 }
 
-/** Throws unless every local path the services use is in `tree`, free of symlinks and covered by a critical path; `json` needs `--no-env-resolution`, which keeps `env_file`. */
+/** Throws if a build uses an SSH key path, a local cache or an oci-layout context, and unless every local path the services use is in `tree`, free of symlinks and covered by a critical path; `json` needs `--no-env-resolution`, which keeps `env_file`. */
 export function checkInputs(json: string, tree: string, critical: string[]) {
   const c = JSON.parse(json);
   const each = (kind: string, of: Record<string, any> | undefined, paths: (v: any) => string[]) => {
     for (const [name, v] of Object.entries(of ?? {})) for (const p of paths(v)) checkInput(`${kind} ${name}`, resolve(tree, p), tree, critical);
   };
-  // Compose prints every local path as absolute, except the Dockerfile and a seccomp profile.
+  // Compose leaves these paths relative or points them at a key on the host, so none can be checked as a repo file.
+  for (const [name, { build: b }] of Object.entries<any>(c.services ?? {})) {
+    const bad = [...(b?.ssh ?? []).filter((v: string) => v.includes("=")), ...[...(b?.cache_from ?? []), ...(b?.cache_to ?? [])].filter((v: string) => /type\W*local/i.test(v)), ...Object.values<string>(b?.additional_contexts ?? {}).filter((v) => /^oci-layout:/i.test(v))][0];
+    if (bad) throw new Error(`compose: service ${name} builds with ${bad}; an SSH key path, a local cache or an oci-layout context is not allowed`);
+  }
+  // Compose prints every other local path as absolute, except the Dockerfile and a seccomp profile.
   const local = (p: string) => p.startsWith("/");
   each("service", c.services, ({ build: b, ...s }) => [
     ...(s.volumes ?? []).filter((v: any) => v.type === "bind").map((v: any) => v.source),

@@ -149,8 +149,15 @@ test("compose up: every repo file a service reads must be a critical path, and t
 });
 
 test("compose up: named volumes, images, remote build contexts and paths not in the commit need no critical path", async () => {
-  const r = await up({}, (t) => ({ services: { db: { image: "x", volumes: [{ type: "volume", source: "data", target: "/d" }, { type: "bind", source: `${t}/dev/new`, target: "/n" }] }, app: { build: { context: "https://example.com/x.git", dockerfile: "Dockerfile", additional_contexts: { base: "docker-image://alpine" } } } }, volumes: { data: { name: "p_data" } } }));
+  const r = await up({}, (t) => ({ services: { db: { image: "x", volumes: [{ type: "volume", source: "data", target: "/d" }, { type: "bind", source: `${t}/dev/new`, target: "/n" }] }, app: { build: { context: "https://example.com/x.git", dockerfile: "Dockerfile", ssh: ["default"], cache_from: ["acme/app:cache", "type=registry,ref=acme/app"], cache_to: ["type=inline"], additional_contexts: { base: "docker-image://alpine" } } } }, volumes: { data: { name: "p_data" } } }));
   expect([r.error, r.started]).toEqual(["", true]);
+});
+
+test("compose up: nothing starts when a build uses an SSH key path, a local cache or an oci-layout context", async () => {
+  for (const build of [{ ssh: ["default=/home/me/.ssh/id"] }, { cache_from: ["acme/app:cache", "type=local,src=./cache"] }, { cache_to: ["mode=max,type=local,dest=./cache"] }, { additional_contexts: { base: "oci-layout://./oci" } }]) {
+    const r = await up({}, () => ({ services: { app: { build } } }), ["**"]);
+    expect([r.error.includes("is not allowed"), r.started]).toEqual([true, false]);
+  }
 });
 
 test("compose up: nothing starts from a symlinked Compose file, or with a path that is outside the commit or reached through a symlink", async () => {
