@@ -197,6 +197,17 @@ let codexFailed = { stamp: "", until: 0 };
 // Bun's parse errors can quote the token they choked on, so only the error's code or name is logged.
 const errTag = (e: unknown) => (e as NodeJS.ErrnoException).code ?? (e as Error).name;
 
+function copyLogin(io: Io, dir: string, login: string, source?: string) {
+  const file = join(dir, "auth.json");
+  try {
+    const r = refreshCodexCopy(io, dir, login, source);
+    if (r === "written") io.log(`refreshed the Codex login in ${file}`);
+    if (r === "changed") once(io, `${file} not refreshed: the session changed its login, so it is left as is`);
+  } catch (e) {
+    once(io, `${file} not refreshed (${errTag(e)}): it must be a regular file with one link under 64 KiB in a directory of this user`);
+  }
+}
+
 // A failed refresh spawns `codex app-server` each try, so the same template login waits an hour (in this process) before the next one.
 export async function refreshCodexCopies(io: Io, sessions: () => { win: string; wid: string; dir: string }[], windows: () => Promise<{ listed: boolean; get(win: string): string | undefined }>, now = Date.now()) {
   try {
@@ -217,16 +228,7 @@ export async function refreshCodexCopies(io: Io, sessions: () => { win: string; 
     }
     // The refresh can take a minute: a window closed or replaced meanwhile (ids are unique per tmux server) is an ended session.
     const still = await windows();
-    for (const s of bound.filter((s) => still.listed && still.get(s.win) === s.wid)) {
-      const file = join(s.dir, "auth.json");
-      try {
-        const r = refreshCodexCopy(io, s.dir, login);
-        if (r === "written") io.log(`refreshed the Codex login in ${file}`);
-        if (r === "changed") once(io, `${file} not refreshed: the session changed its login, so it is left as is`);
-      } catch (e) {
-        once(io, `${file} not refreshed (${errTag(e)}): it must be a regular file with one link under 64 KiB in a directory of this user`);
-      }
-    }
+    for (const s of bound.filter((s) => still.listed && still.get(s.win) === s.wid)) copyLogin(io, s.dir, login);
   } catch (e) {
     once(io, `Codex login copies not refreshed (${errTag(e)}): ${join(io.home, CODEX_AUTH)} is unreadable`);
   }
@@ -409,15 +411,7 @@ export function codexHubSource(home: (wt: string) => string): AuthSource {
       for (const s of live()) {
         const dir = home(s.wt);
         const login = hubCopy(dir);
-        if (!login) continue;
-        const file = join(dir, "auth.json");
-        try {
-          const r = refreshCodexCopy(io, dir, login, "hub");
-          if (r === "written") io.log(`refreshed the Codex login in ${file}`);
-          if (r === "changed") once(io, `${file} not refreshed: the session changed its login, so it is left as is`);
-        } catch (e) {
-          once(io, `${file} not refreshed (${errTag(e)}): it must be a regular file with one link under 64 KiB in a directory of this user`);
-        }
+        if (login) copyLogin(io, dir, login, "hub");
       }
     },
   };
