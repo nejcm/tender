@@ -773,6 +773,17 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
   expect(rows.map((r) => JSON.parse(r.data))).toEqual([{ comment_id: "2", author: "nejc", trust: "other", body: "Please also fix the footer.", created_at: iso(2) }]);
 });
 
+test("a GitHub comment edited after it was posted is not ingested by the poll", async () => {
+  const { db } = hub();
+  const twelve = issue(12);
+  const comments: Comment[] = [];
+  const { w } = world([twelve], comments);
+  await tick(db, w);
+  comments.push({ ...note(1, 12, "Yes, go ahead.", 2), updated_at: iso(3) }, note(2, 12, "Please also fix the footer.", 3));
+  await tick(db, w, 4);
+  expect(db.query("SELECT data ->> '$.comment_id' AS id FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ id: "2" }]);
+});
+
 test("hub serve polls the configured GitHub and Linear sources, GitHub on start", async () => {
   const cfg = two();
   const ws = watches(cfg, fakeIo().io);
