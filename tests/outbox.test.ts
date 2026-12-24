@@ -873,6 +873,23 @@ test("a finding whose marker search lags its create is found by a later try, not
   expect(s.db.query("SELECT outcome, result, attempts FROM outbox WHERE op = 'file'").get()).toEqual({ outcome: null, result: "https://x/acme/web/issues/9", attempts: 4 });
 });
 
+test("a finding whose create may have landed is not taken from a ticket with its marker that tender did not file", async () => {
+  const s = setup();
+  const post = artifactPost(s);
+  const theirs = { url: "https://x/acme/web/issues/8", body: "", own: false };
+  const hits = [theirs];
+  s.f.tr.markerTickets = async () => hits;
+  s.f.tr.createTicket = async (_t, _title, _body, go) => (go?.(), Promise.reject(new Error("socket hang up")));
+  await post("finding", { title: "Flaky" });
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, nextTry(s), s.route, () => {});
+  const row = () => s.db.query("SELECT result, attempts FROM outbox WHERE op = 'file'").get();
+  expect(row()).toEqual({ result: "", attempts: 2 });
+  hits.push({ url: "https://x/acme/web/issues/9", body: "", own: true });
+  await drain(s.db, nextTry(s), s.route, () => {});
+  expect(row()).toEqual({ result: "https://x/acme/web/issues/9", attempts: 3 });
+});
+
 test("a phase create whose answer was lost and whose sub-ticket is not listed is not created again; the owner is alerted", async () => {
   const s = setup();
   const post = artifactPost(s);
