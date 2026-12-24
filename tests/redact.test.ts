@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { FAKE_TOKEN } from "./helpers";
 
 const SHORTEST = [
-  `ghs_${"a".repeat(36)}`,
+  `ghs_1_eyJ${"a".repeat(7)}`,
   `ghp_${"a".repeat(20)}`,
   `github_pat_${"a".repeat(20)}`,
   `sk-${"a".repeat(19)}1`,
@@ -68,6 +68,12 @@ test("a GitHub App token that carries a JWT is redacted whole, also glued to a w
   expect(redact(`https://x-access-token:${token}@github.com/acme/web`)).toBe("https://x-access-token:[redacted]@github.com/acme/web");
   expect(redact(`${token}-----BEGIN PRIVATE KEY-----\nMIIE`)).toBe("[redacted][redacted]");
   expect(redact(`ghs_1_eyJhbGci-----BEGIN PRIVATE KEY-----\nMIIE`)).toBe("ghs_1_eyJhbGci[redacted]");
+});
+
+test("a long file or identifier name that starts with ghs_ is kept, and a plain App token is not", () => {
+  for (const s of ["src/ghs_installation_token_format_change_test.ts", "ghs_integration_test_helpers_for_github_sessions(x)", "ghs_2026-10-02-installation-token-format.md"]) expect(redact(s)).toBe(s);
+  for (const t of [`ghs_${"a".repeat(36)}`, `ghs_${"aB3".repeat(12)}`]) expect(redact(`x ${t}.`)).toBe("x [redacted].");
+  expect(redact(`keyghs_${"aB3".repeat(12)}`)).toBe("key[redacted]");
 });
 
 test("a key block is redacted whole across lines, and to the end of the text when it has no END of its kind", () => {
