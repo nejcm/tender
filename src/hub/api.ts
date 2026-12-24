@@ -862,7 +862,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const paused = releasePaused(c.caller.identityId, c.at, c.body.paused);
         if (c.body.park !== undefined && typeof c.body.park !== "boolean") throw bad("park must be a boolean");
         const h = hold(c);
-        const reason = redact(str(c.body, "reason"));
+        const raw = str(c.body, "reason");
+        if (raw.length > MAX_NOTE) throw bad(`reason must be at most ${MAX_NOTE} characters`);
+        const reason = redact(raw);
         if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason }, outage ? "login_outage" : paused && "agent_paused");
         notIntake(c);
         if (!grants(c.caller.scopes.actions, "tasks:tracker")) throw new HubError("scope_denied", 403, "this token does not cover action tasks:tracker");

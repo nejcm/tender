@@ -14,6 +14,7 @@ import { claimFiles } from "./claim-files";
 import { backfill } from "./deliver";
 import { intakeRunner } from "./intake-run";
 import type { Grant } from "./tender";
+import { redact } from "../redact";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, renewed, type Sent, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
@@ -397,8 +398,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     });
 
   // A release the hub refuses (a lapsed lease, a started claim) falls back to proof of exit, which frees the task at once.
-  const giveBack = (g: Grant, reason: string, ms?: number) =>
+  const giveBack = (g: Grant, why: string, ms?: number) =>
     serial(async () => {
+      // The hub refuses a long reason for good; redacted before the cut, which could split a token past the hub's redaction.
+      const reason = redact(why).slice(0, 500);
       if (granted.get(g.task.id) === g) granted.delete(g.task.id);
       const mine = () => unreturned.get(g.task.id)?.g === g;
       const h = { attempt_id: g.attempt_id, fence: g.fence };

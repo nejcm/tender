@@ -70,6 +70,17 @@ test("linear repo resolution: label, then the first repo: line of the descriptio
   expect(allowedRepo(c, "ACME/Web")).toBe("acme/web");
 });
 
+test("linear repo line: the value ends at the last character that is no space or tab, however long the run of spaces", () => {
+  expect(ticketRepo([], "Repo:acme/web \t\r\nx")).toBe("acme/web");
+  expect(ticketRepo([], "repo: acme/web \u2028x")).toBe("acme/web");
+  expect(ticketRepo([], "repo: acme/web\u00a0 ")).toBe("acme/web\u00a0");
+  expect(ticketRepo([], "repo: \t\nrepo: acme/web")).toBe("");
+  const value = `a${" ".repeat(80_000)}x`;
+  const started = performance.now();
+  expect(ticketRepo([], `repo: ${value}`) === value).toBe(true);
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
 test("linear repo line: Markdown escapes before punctuation are undone, nothing else", () => {
   expect(ticketRepo([], "repo: acme/my\\_repo")).toBe("acme/my_repo");
   expect(ticketRepo([], "repo: my\\-org/a\\.b")).toBe("my-org/a.b");

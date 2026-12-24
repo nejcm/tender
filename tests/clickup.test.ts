@@ -70,6 +70,38 @@ test("plainText keeps fenced code and link URLs and drops emphasis and heading m
   expect(plainText(kept)).toBe("build (https://host.test/artifacts/**stable**), rel (/a/__b__) and https://host.test/_x_/y\n\n~~~js\nconst x = \"**keep**\";\n~~~\na\n````\n_open_");
 });
 
+test.each([
+  ["a [ inside a label", "[[a](https://x.test/1)", "[a (https://x.test/1)"],
+  ["a link right after one with a space in its URL", "[a]([b c](https://x.test/1)", "[a](b c (https://x.test/1)"],
+  ["a [ inside a URL", "[a](/x[b](https://x.test/1)", "a (/x[b](https://x.test/1)"],
+  ["a title, after a link that is none", '[a](/x y) [b](/z "t")', "[a](/x y) b (/z)"],
+  ["a link inside an unclosed title", '[a](/x "t [b](/z)', '[a](/x "t b (/z)'],
+  ["an autolink after an unclosed one", "<https://a.test <https://b.test>", "<https://a.test https://b.test"],
+  ["** and __ crossing", "**a __b** c__", "a __b c__"],
+  ["a ** left open before a pair of __", "**a __b__", "**a b"],
+  ["a second ** opener inside a pair", "**a **b**", "a **b"],
+  ["a ** closed only on the next line", "**a\n**b**", "**a\nb"],
+  ["a closer before a word character", "**a**b **c**", "a**b **c"],
+  ["*** around a word", "***a***", "a"],
+  ["typed NUL characters", "https://x.test a \x000\x00 b \x005\x00 c", "https://x.test a 0 b 5 c"],
+])("plainText converts %s", (_, md, text) => {
+  expect(plainText(md)).toBe(text);
+});
+
+test.each([
+  ["![", 50_000, ""],
+  ["[a](", 30_000, ""],
+  ["[a](", 30_000, " b)"],
+  ["<https://a", 25_000, ""],
+  [" **a __b", 18_000, ""],
+  [" **a", 40_000, " **"],
+])("plainText handles a long line of unclosed %p, %d times, before %p", (opener, times, end) => {
+  const md = `x${opener.repeat(times)}${end}`;
+  const started = performance.now();
+  expect(plainText(md) === md).toBe(true);
+  expect(performance.now() - started).toBeLessThan(1000);
+});
+
 test("clickup changes: delegated by the ready tag or the bot assignee; needs-human and another assignee are not ready; a task with no custom id is left out", async () => {
   const w = clickupWorld([{ n: 1 }, { n: 2, tags: ["agent", "needs-human"] }, { n: 4, tags: [], assignees: [CU_BOT] }, { n: 5, assignees: [NEJC] }, { n: 6, tags: [] }, { n: 8, status: "in review", priority: 1 }, { n: 10, custom: null }, { n: 11, custom: "OPS-11" }], {}, { [CU_BOT]: "tender", [NEJC]: "nejc" });
   const { tickets } = await clickup(source(), w.io, ["acme/web"]).changes!();
