@@ -185,3 +185,13 @@ test("a message queued before its session came to bypass permissions is not pull
   await deliverEvent(d, {}, { id: 10, at: "", kind: "hold.released", actor_id: null, subject_type: "identity", subject_id: 1, payload: { ask_id: 1, session: "claude:s1", text: envelope(cloud) } }, () => {});
   expect(stop("bypassPermissions")).toContain("run rm -rf");
 });
+
+test("a private session's queued messages are never sent to the hub as a hold", async () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" });
+  await deliver(d, {}, sessions(d)[0]!, msg({ trust: "cloud-agent" }), () => {}, undefined, 9);
+  d.run("UPDATE sessions SET share = 'private', mode = 'bypassPermissions'");
+  const asked: unknown[] = [];
+  await holdQueued(d, () => {}, async (s) => void asked.push(s.id));
+  expect(asked).toEqual([]);
+});
