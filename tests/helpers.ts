@@ -631,7 +631,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   const known = new Map<string, Ticket>();
   const extOf = (t: Ticket) => t.externalId ?? `${t.repo ?? "acme/web"}#${t.ref}`;
   const route: Route = (system, ext) => (system === "github" && known.has(ext) ? { tracker: f.tr, ticket: known.get(ext)!, label } : undefined);
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route);
+  const api = hub(db, Date.now, [], () => {}, { route });
   const workers = new Map<string, { w: Worker; event: NonNullable<Io["event"]> }>();
   const wire: { cut?: (r: Request, send: () => Promise<Response>) => Promise<Response> } = {};
   const hubFetch = ((r: Request) => (wire.cut ? wire.cut(r, () => api.fetch(r)) : api.fetch(r))) as typeof fetch;

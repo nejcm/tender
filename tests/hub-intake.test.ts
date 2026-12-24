@@ -67,7 +67,7 @@ const refusal = (f: () => unknown) => {
 };
 // Claims T-<id> over the API as a runner agent, or as the owner, answering "granted" or the refusal's code; `call` posts anything else.
 const claimer = (db: Database, route: Route) => {
-  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route);
+  const api = hubApi(db, () => T0, [], () => {}, { route });
   const tokens = { agent: redeem(db, T0, newAgent(db, T0, "runner")).token, human: ownerToken(db, T0, "nejc") };
   const call = async (path: string, body: object = {}, as: keyof typeof tokens = "agent") => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${tokens[as]}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -527,7 +527,7 @@ test("a blocker pass whose save fails holds off the next pass until its other re
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
   api.reconcile = async () => {};
-  const stop = loops(db, api, (m) => void logs.push(m), (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, (m) => void logs.push(m), { route: (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     await Bun.sleep(20);
     await poll();
@@ -558,7 +558,7 @@ test("a blocker pass whose setup fails is logged by its message once the reads a
   const logs: string[] = [];
   const api = hubApi(db, () => T0);
   api.reconcile = async () => {};
-  const stop = loops(db, api, (m) => void logs.push(m), route, [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, (m) => void logs.push(m), { route, watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     await Bun.sleep(20);
     expect(logs).toEqual([]);
@@ -601,7 +601,7 @@ test("a fenced task GET answers how its attempt stands when the ticket route thr
   const c = claimer(db, route);
   const got = (await c.call(`/v1/tasks/T-${id}/claim`)).body as unknown as { attempt_id: number; fence: number };
   broken = true;
-  const res = await hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, route).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
+  const res = await hubApi(db, () => T0, [], () => {}, { route }).fetch(new Request(`http://hub/v1/tasks/T-${id}?attempt_id=${got.attempt_id}&fence=${got.fence}`, { headers: { authorization: `Bearer ${c.token}` } }));
   const body = (await res.json()) as { holds: boolean; task: { ticket: { id: unknown } } };
   expect([res.status, body.holds, body.task.ticket.id]).toEqual([200, true, null]);
 });
@@ -610,9 +610,9 @@ test("a ticket route that throws leaves the task list readable with no ticket id
   const { db, agent } = hub();
   const broken = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", priority: 1, refs: [{ system: "plugin", externalId: "P-1", kind: "ticket" }] }).task.id;
   const healthy = propose(db, T0, agent, { repo: "acme/web", title: "Fix 2" }).task.id;
-  const api = hubApi(db, () => T0, [], () => {}, undefined, undefined, undefined, () => {
+  const api = hubApi(db, () => T0, [], () => {}, { route: () => {
     throw new Error("plugin ticket() failed");
-  });
+  } });
   const token = redeem(db, T0, newAgent(db, T0, "runner")).token;
   const call = async (method: string, path: string) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method, headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: method === "POST" ? "{}" : undefined }));
@@ -636,7 +636,7 @@ test("the hub's timers keep polling and reconciling while a blocker read hangs",
   const w: Watch = { adapter: "a", system: "github", tracker: { verifyWebhook: async () => true, changes: async () => (polls++, { tickets: [], comments: [], cursor: "c" }) } };
   const api = hubApi(db, () => T0);
   api.reconcile = async () => void reconciled++;
-  const stop = loops(db, api, () => {}, () => ({ tracker: stuck, ticket: ticket(1) }), [w], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, () => {}, { route: () => ({ tracker: stuck, ticket: ticket(1) }), watches: [w], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     for (let i = 0; !reconciled && i < 100; i++) await Bun.sleep(5);
     expect([polls, reconciled]).toEqual([1, 1]);
@@ -652,7 +652,7 @@ test("the hub's timers read blockers through its route, with no polled source", 
   const f = fakeTracker({ blocked: { "gh-1": [] } });
   const id = propose(db, T0, 1, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
   db.run("UPDATE tasks SET blocked = ? WHERE id = ?", [UNREAD, id]);
-  const s = serve(db, "127.0.0.1", 0, () => {}, () => ({ tracker: f.tr, ticket: ticket(1) }));
+  const s = serve(db, "127.0.0.1", 0, () => {}, { route: () => ({ tracker: f.tr, ticket: ticket(1) }) });
   try {
     const until = Date.now() + 5000;
     while (findTask(db, `T-${id}`)!.blocked !== null && Date.now() < until) await Bun.sleep(10);
@@ -811,7 +811,7 @@ test("hub serve polls the configured GitHub and Linear sources, GitHub on start"
   const ws = watches(cfg, fakeIo().io);
   expect(ws.map((x) => [x.adapter, x.system])).toEqual([["gh", "github"], ["lin", "linear"]]);
   const { db } = hub();
-  const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [world([issue(12)]).w]);
+  const s = serve(db, "127.0.0.1", 0, () => {}, { watches: [world([issue(12)]).w] });
   try {
     const until = Date.now() + 5000;
     while (!findTask(db, "github:acme/web#12") && Date.now() < until) await Bun.sleep(10);
@@ -1230,7 +1230,7 @@ test("a blocker read that clears a task wakes the hub's waiting pulls", async ()
   unread(db, id);
   let woken = 0;
   const api = { ...hubApi(db, () => T0), reconcile: async () => {}, notify: () => void woken++ };
-  const stop = loops(db, api, () => {}, (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), [], async () => 0, 60_000, {}, () => T0);
+  const stop = loops(db, api, () => {}, { route: (_s, x) => ({ tracker: tr, ticket: { ...ticket(1), externalId: x } }), watches: [], gate: async () => 0, gateMs: 60_000, now: () => T0 });
   try {
     for (let i = 0; findTask(db, `T-${id}`)!.blocked !== null && i < 100; i++) await Bun.sleep(5);
     await Bun.sleep(5);

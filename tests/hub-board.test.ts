@@ -13,7 +13,7 @@ const setup = (route?: Route) => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude"));
-  const api = hub(db, () => T0, [], undefined, undefined, undefined, undefined, route);
+  const api = hub(db, () => T0, [], undefined, { route });
   const get = async (token = owner) => {
     const res = await api.fetch(new Request("http://hub/v1/board", { headers: { authorization: `Bearer ${token}` } }));
     return { status: res.status, body: (await res.json()) as Board & { error?: string } };

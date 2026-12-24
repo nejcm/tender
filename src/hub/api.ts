@@ -404,8 +404,21 @@ const skewOf = (hub: string | undefined, sent: string | null) => {
 };
 const HOUR = 3_600_000;
 
+export type HubOptions = {
+  areasOf?: (repo: string) => Promise<Record<string, string[]> | undefined>;
+  hopLimit?: number;
+  pace?: (repo: string) => Pace;
+  route?: TicketRoute;
+  app?: GithubApp;
+  nodeCap?: { claims: number; is: (identityId: number) => boolean };
+  logins?: HubLogins;
+  judge?: HubJudge;
+  version?: string;
+};
+
 /** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app` (without one, runners use their own gh login), and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
-export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, areasOf: (repo: string) => Promise<Record<string, string[]> | undefined> = async () => undefined, hopLimit = HOP_LIMIT, pace: (repo: string) => Pace = () => ({}), route: TicketRoute = () => undefined, app?: GithubApp, nodeCap?: { claims: number; is: (identityId: number) => boolean }, logins?: HubLogins, judge?: HubJudge, version?: string) {
+export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -782,7 +795,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const declared = area(c);
           // Only a claim's area is matched against paths; a proposal's is compared with other areas.
           if (declared && declared.paths.join("").length > MAX_AREA_CHARS) throw bad(`an area's globs are at most ${MAX_AREA_CHARS} characters together; combine paths into broader globs like dir/**`);
-          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId, false, storedFrom(c) === "owner"), declared);
+          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, { reservedOnly: c.caller.scopes.claim === "reserved", area: declared, pace: pace(slug(c.task.repo_id)), session: c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), reserve: c.body.reserve === true, ticketHold, tokenId: c.caller.tokenId, fromOwner: storedFrom(c) === "owner" }), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;

@@ -26,7 +26,7 @@ const setup = (hopLimit?: number) => {
   const laptop = join(db, T0, newAgent(db, T0, "laptop", "nejc", { interactive: true })).token;
   const stranger = ownerToken(db, T0, "eve");
   const other = join(db, T0, newAgent(db, T0, "other", "eve")).token;
-  const api = hub(db, () => clock, [], () => {}, undefined, hopLimit);
+  const api = hub(db, () => clock, [], () => {}, { hopLimit });
   let n = 0;
   const call = async (token: string, url: string, body: object, method = "POST") => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method, headers: { authorization: `Bearer ${token}`, ...(method === "POST" && { "idempotency-key": `k${++n}` }) }, body: method === "POST" ? JSON.stringify(body) : undefined }));

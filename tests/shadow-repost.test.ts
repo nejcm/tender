@@ -20,7 +20,7 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
-  const c = claim(db, T0, 1, 1, false);
+  const c = claim(db, T0, 1, 1);
   report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: facts.url });
   const files = { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }) };
   const { io } = fakeIo((a) =>
@@ -45,7 +45,7 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   db.run("UPDATE tasks SET state = 'blocked' WHERE id = 1");
   reopen(db, T0, 1, 1);
   facts = { ...facts, url: "https://github.com/acme/web/pull/8", number: 8, isDraft: false, headRefOid: "d".repeat(40) };
-  const again = claim(db, T0, 1, 1, false);
+  const again = claim(db, T0, 1, 1);
   report(db, T0, 1, { taskId: 1, attemptId: again.attemptId, fence: again.fence, outcome: "in_review", pr: facts.url });
   await run();
   await run();

@@ -118,35 +118,26 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   if (!hold) return "pending";
   // A hand-off, park, pause or cancel may have landed while the feedback was read.
   const still = () => !h.held?.() && db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review' AND NOT paused").get(t.id, t.attempt) !== null;
-  if (cur.head && pr.headSha !== cur.head) {
+  const parkFor = async (patch: Partial<Cursor>, cause: string, why: string, key: () => string, result: "foreign" | "capped") => {
     if (await h.parked?.()) return "pending";
     return tx(db, () => {
       if (!still()) return "pending";
-      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, foreign: pr.headSha } satisfies Cursor), t.id]);
-      const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
-      if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause: "feedback foreign head", reason: why }), "foreign";
+      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, ...patch } satisfies Cursor), t.id]);
+      if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause, reason: why }), result;
       const by = { taskId: t.id, attemptId: t.attempt, fence: hold.fence };
-      // Unique: the branch can come back to a head parked before.
-      const key = `feedback-foreign:${t.id}:${t.attempt}:${crypto.randomUUID()}`;
-      enqueue(db, at(), null, t.id, { op: "park" }, `${key}:park`, by);
-      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`, by);
-      return "foreign";
+      const k = key();
+      enqueue(db, at(), null, t.id, { op: "park" }, `${k}:park`, by);
+      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${k}:comment`, by);
+      return result;
     });
+  };
+  if (cur.head && pr.headSha !== cur.head) {
+    const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
+    // Unique: the branch can come back to a head parked before.
+    return parkFor({ foreign: pr.headSha }, "feedback foreign head", why, () => `feedback-foreign:${t.id}:${t.attempt}:${crypto.randomUUID()}`, "foreign");
   }
   const rounds = await h.rounds();
-  if (cur.rounds >= rounds) {
-    if (await h.parked?.()) return "pending";
-    return tx(db, () => {
-      if (!still()) return "pending";
-      db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, capped: true } satisfies Cursor), t.id]);
-      const why = `PR feedback stopped after ${rounds} rounds on ${pr.url}: a human is needed`;
-      if (!ticketRef(db, t.id)) return pause(db, at(), null, t.id, true, { by: "hub", cause: "feedback rounds", reason: why }), "capped";
-      const by = { taskId: t.id, attemptId: t.attempt, fence: hold.fence };
-      enqueue(db, at(), null, t.id, { op: "park" }, `feedback-cap:${t.id}:${t.attempt}:park`, by);
-      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `feedback-cap:${t.id}:${t.attempt}:comment`, by);
-      return "capped";
-    });
-  }
+  if (cur.rounds >= rounds) return parkFor({ capped: true }, "feedback rounds", `PR feedback stopped after ${rounds} rounds on ${pr.url}: a human is needed`, () => `feedback-cap:${t.id}:${t.attempt}`, "capped");
   const runs = [...new Set(failed.map((c) => c.run).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => runLog(io, t.slug, id)));
   // A hand-off or park may have landed while the feedback was read.

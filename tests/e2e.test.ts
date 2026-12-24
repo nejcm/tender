@@ -41,7 +41,7 @@ const world = () => {
   const lists = { ready: [t1], inProgress: [] as Ticket[], inReview: [] as Ticket[] };
   const f = fakeTracker(lists);
   const route = (system: string, externalId: string) => (system === "github" && externalId === "acme/web#1" ? { tracker: f.tr, ticket: t1 } : undefined);
-  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route, fakeApp());
+  const api = hub(db, () => T0, [], () => {}, { route, app: fakeApp() });
   const w: Watch = { adapter: "web", system: "github", tracker: { ...f.tr, changes: async () => ({ cursor: "c1", tickets: [{ ...t1, state: "ready" as const }], comments: [] }) } };
 
   const ws = join(root, "node");
@@ -118,7 +118,7 @@ const nativeWorld = (o: { sources: boolean }) => {
   ownerToken(db, T0, "nejc");
   const f = fakeTracker({ ready: [] });
   const route = (system: string, externalId: string) => (system === "github" && externalId === "acme/web#1" ? { tracker: f.tr, ticket: { ...ticket(1), externalId } } : undefined);
-  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route, fakeApp());
+  const api = hub(db, () => T0, [], () => {}, { route, app: fakeApp() });
   if (o.sources) propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });

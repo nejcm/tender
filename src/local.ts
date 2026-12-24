@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hubFile, openHubDb } from "./db";
-import { hub } from "./hub/api";
+import { hub, type HubOptions } from "./hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken } from "./hub/auth";
 import { gate } from "./hub/gate";
 import { hubEvents } from "./hub/runs";
@@ -74,7 +74,7 @@ export function projectMap(cfg: Config, io: Io) {
   return (system: string) => () => reading.get(system) ?? reading.set(system, projectTargets(cfg, io, system).finally(() => reading.delete(system))).get(system)!;
 }
 
-type Policy = { areasOf?: Parameters<typeof hub>[4]; pace?: Parameters<typeof hub>[6]; app?: Parameters<typeof hub>[8]; attribution?: (repo: string) => boolean };
+type Policy = Pick<HubOptions, "areasOf" | "pace" | "app"> & { attribution?: (repo: string) => boolean };
 
 const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
@@ -127,7 +127,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   }
   const old = new Set<string>();
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
-  const api = hub(db, now, ws, log, areasOf, cfg.hub?.hopLimit, pace, tickets, app, nodeCap, undefined, judgeOf(cfg));
+  const api = hub(db, now, ws, log, { areasOf, hopLimit: cfg.hub?.hopLimit, pace, route: tickets, app, nodeCap, judge: judgeOf(cfg) });
   // A node token is a session token, dead once idle or as old as SESSION_LIFE allows; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;
@@ -148,7 +148,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   // Gate bounces and `tender msg` reach a run session's inbox only through the feed, which `tender node` follows on a worker host.
   const start = () => {
     const hio = { ...io, fetch: route(io.fetch), event: notifying(hubEvents(db, cfg.host, log), cfg, log) };
-    const stop = loops(db, api, log, tickets, ws, (stopped) => gate(db, now, cfg, hio, tickets, stopped), cfg.hub?.gateMs ?? 60_000, cfg.hub?.mention ?? {}, now, hio, undefined, attribution ?? attributionOf(cfg));
+    const stop = loops(db, api, log, { route: tickets, watches: ws, gate: (stopped) => gate(db, now, cfg, hio, tickets, stopped), gateMs: cfg.hub?.gateMs ?? 60_000, mention: cfg.hub?.mention ?? {}, now, io: hio, attribution: attribution ?? attributionOf(cfg) });
     if (!node) return stop;
     const ndb = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
     const ended = new AbortController();

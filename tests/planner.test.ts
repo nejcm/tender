@@ -223,8 +223,8 @@ test("a planner's children start at least the stagger apart; other tasks and res
       return e instanceof HubError ? e.code : e;
     }
   };
-  claim(db, at(0), agent, a!, false, undefined, pace);
-  expect(refused(() => claim(db, at(59), agent, b!, false, undefined, pace))).toBe("staggered");
+  claim(db, at(0), agent, a!, { pace });
+  expect(refused(() => claim(db, at(59), agent, b!, { pace }))).toBe("staggered");
   expect(findTask(db, `T-${b}`)!.state).toBe("open");
   expect(claimNext(db, at(59), agent, { repos: ["*"], pace: () => pace })?.task.id).toBe(other);
   expect(claimNext(db, at(60), agent, { repos: ["*"], pace: () => pace })?.task.id).toBe(b!);
@@ -233,7 +233,7 @@ test("a planner's children start at least the stagger apart; other tasks and res
   const starts = db.query<{ started_at: number }, [number, number, number]>("SELECT started_at FROM attempts WHERE task_id IN (?, ?, ?) ORDER BY started_at").all(a!, b!, c!).map((r) => (r.started_at - T0) / 1000);
   expect(starts).toEqual([0, 60, 120]);
   const mine = fanOut(owner).map((t) => Number(t.slice(2)));
-  for (const id of mine) claim(db, at(121), owner, id, false, undefined, pace);
+  for (const id of mine) claim(db, at(121), owner, id, { pace });
   expect(mine.map((id) => findTask(db, `T-${id}`)!.state)).toEqual(["claimed", "claimed", "claimed"]);
 });
 

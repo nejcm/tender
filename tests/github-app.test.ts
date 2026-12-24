@@ -43,7 +43,7 @@ const setup = (app?: Omit<GithubApp, "id" | "key">) => {
   ownerToken(db, T0, "nejc");
   linkHuman(db, T0, "nejc", "github", "42", "owner");
   const route: Route = (s, id) => (s === "github" && id === "acme/web#1" ? { tracker: fakeTracker({}).tr, ticket: t1() } : undefined);
-  const api = hub(db, Date.now, [], () => {}, undefined, undefined, undefined, route, app && { id: 123, key: privateKey, ...app });
+  const api = hub(db, Date.now, [], () => {}, { route, app: app && { id: 123, key: privateKey, ...app } });
   const { agentId, token } = redeem(db, T0, newAgent(db, T0, "box"));
   const { task } = propose(db, T0, agentId, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const mint = (h: { attempt_id: number; fence: number }) =>
@@ -118,7 +118,7 @@ test("a hub with no App answers not_configured, even to a stale fence, so a node
 test("a developer session's claim gets no App token, before GitHub is asked", async () => {
   const gh = fakeGithub();
   const h = setup({ fetch: gh.fetch });
-  const c = claim(h.db, Date.now(), h.agentId, h.task.id, false, undefined, {}, true);
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id, { session: true });
   expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 403, body: { error: "forbidden", message: expect.any(String) } });
   expect(gh.calls).toEqual([]);
 });

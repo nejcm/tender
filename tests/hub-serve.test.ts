@@ -18,7 +18,7 @@ test("loops sweeps and gates at once, a claim lapsed while the hub was down incl
   claim(db, 0, agent, propose(db, 0, owner, { repo: "acme/web", title: "t" }).task.id);
   let gates = 0;
   const now = () => LEASE + 1;
-  const stop = loops(db, hub(db, now), () => {}, () => undefined, [], async () => (gates++, 0), 5, {}, now);
+  const stop = loops(db, hub(db, now), () => {}, { route: () => undefined, watches: [], gate: async () => (gates++, 0), gateMs: 5, now });
   expect(db.query<{ state: string; lease_expires_at: number }, []>("SELECT state, lease_expires_at FROM tasks").get()).toEqual({ state: "orphaned", lease_expires_at: expect.any(Number) });
   expect(gates).toBe(1);
   for (let i = 0; gates < 3; i++) {
@@ -37,7 +37,7 @@ test("loops logs once at start each source whose comment authors are trusted onl
   const logs: string[] = [];
   const ws = [{ adapter: "jira", system: "jira", tracker: {} }, { adapter: "plane", system: "plane", tracker: {} }, { adapter: "gh", system: "github", tracker: {}, forge: true, authors: () => [] }];
   linkExternal(db, 0, owner, owner, "plane", "u-1", "owner");
-  const stop = loops(db, hub(db, () => 0), (m) => void logs.push(m), () => undefined, ws as never, async () => 0, 60_000, {}, () => 0);
+  const stop = loops(db, hub(db, () => 0), (m) => void logs.push(m), { route: () => undefined, watches: ws as never, gate: async () => 0, gateMs: 60_000, now: () => 0 });
   stop();
   expect(logs).toEqual(["jira: no jira user is linked (tender hub link): its ticket comments are never trusted, so a reply answers no question and reaches no session"]);
 });
@@ -69,13 +69,13 @@ test("a loops or hub serve stop resolves only once the gate round it started end
   let release = () => {};
   let gated = false;
   const gate = () => new Promise<number>((resolve) => (release = () => ((gated = true), resolve(0))));
-  const stop = loops(db, hub(db, () => 0), () => {}, () => undefined, [], gate, 60_000, {}, () => 0);
+  const stop = loops(db, hub(db, () => 0), () => {}, { route: () => undefined, watches: [], gate, gateMs: 60_000, now: () => 0 });
   const stopped = stop().then(() => gated);
   await Bun.sleep(20);
   release();
   expect(await stopped).toBe(true);
   gated = false;
-  const s = serve(memoryDb(), "127.0.0.1", 0, () => {}, () => undefined, [], gate);
+  const s = serve(memoryDb(), "127.0.0.1", 0, () => {}, { route: () => undefined, gate });
   expect(s.stop()).toBe(s.stop());
   const served = s.stop().then(() => gated);
   await Bun.sleep(20);
@@ -97,7 +97,7 @@ test("a stopped loops starts no further watch, blocker read or reconcile, and wa
   const api = { ...hub(db, () => 0), reconcile: async () => void reconciled++ };
   let endLogin = () => {};
   const logins = { tick: () => new Promise<void>((r) => (endLogin = r)) } as never;
-  const stop = loops(db, api, () => {}, () => undefined, ws as never, async () => 0, 60_000, {}, () => 0, undefined, logins);
+  const stop = loops(db, api, () => {}, { route: () => undefined, watches: ws as never, gate: async () => 0, gateMs: 60_000, now: () => 0, logins });
   await Bun.sleep(10);
   let done = false;
   const stopped = stop().then(() => (done = true));
@@ -114,7 +114,7 @@ test("a loops stop waits for the reconcile its poll started", async () => {
   let endReconcile = () => {};
   let reconciling = false;
   const api = { ...hub(db, () => 0), reconcile: () => ((reconciling = true), new Promise<void>((r) => (endReconcile = r))) };
-  const stop = loops(db, api, () => {}, () => undefined, [], async () => 0, 60_000, {}, () => 0);
+  const stop = loops(db, api, () => {}, { route: () => undefined, watches: [], gate: async () => 0, gateMs: 60_000, now: () => 0 });
   for (let i = 0; !reconciling && i < 100; i++) await Bun.sleep(5);
   let done = false;
   const stopped = stop().then(() => (done = true));
@@ -136,8 +136,8 @@ test("loops and serve forward attribution to drain when filing findings", async 
     const route: Route = (system, id) => (system === "github" && id === "acme/web#12" ? { tracker: f.tr, ticket: ticket(12) } : undefined);
     const stop =
       via === "loops"
-        ? loops(db, hub(db, () => 0), () => {}, route, [], async () => 0, 60_000, {}, () => 0, undefined, undefined, attr)
-        : serve(db, "127.0.0.1", 0, () => {}, route, [], async () => 0, 60_000, undefined, undefined, {}, undefined, undefined, undefined, undefined, undefined, attr).stop;
+        ? loops(db, hub(db, () => 0), () => {}, { route, watches: [], gate: async () => 0, gateMs: 60_000, now: () => 0, attribution: attr })
+        : serve(db, "127.0.0.1", 0, () => {}, { route, gate: async () => 0, gateMs: 60_000, attribution: attr }).stop;
     try {
       for (let i = 0; db.query("SELECT 1 FROM outbox WHERE op = 'file' AND done_at IS NULL").get(); i++) {
         if (i > 200) throw new Error("finding not filed");
@@ -159,7 +159,7 @@ test("a served hub names its version in health and refuses a machine on another 
   const db = memoryDb();
   const token = ownerToken(db, Date.now(), "nejc");
   const served = async (version: string | undefined, check: (origin: string) => Promise<void>) => {
-    const s = serve(db, "127.0.0.1", 0, () => {}, undefined, [], undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, version);
+    const s = serve(db, "127.0.0.1", 0, () => {}, { version });
     try {
       await check(s.url.origin);
     } finally {

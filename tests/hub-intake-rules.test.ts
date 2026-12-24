@@ -242,7 +242,7 @@ test("an intake run takes no direct claim, no area and no PR, and its result ans
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/claim`, {})).body.error).toBe("intake_runner");
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/claim`, { paths: ["src/"], mode: "exclusive" })).body.error).toBe("intake_runner");
   const node = createIdentity(db, T0, "node", "box");
-  expect(refusal(() => claim(db, T0, node, run, false, { paths: ["src/"], mode: "exclusive" }, {}, false, false, undefined, null, true))).toBe("409 intake_runner");
+  expect(refusal(() => claim(db, T0, node, run, { area: { paths: ["src/"], mode: "exclusive" }, intake: true }))).toBe("409 intake_runner");
   const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
   const hold = { attempt_id: g.attempt_id, fence: g.fence };
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "working", pr: "https://github.com/acme/web/pull/1" })).body.error).toBe("result_expected");

@@ -63,26 +63,26 @@ test("a claim of a full area is checked quickly against many long observed paths
   const deep = (s: string) => Array.from({ length: 100 }, (_, i) => `${s}/${i}/${"a/".repeat(490)}b`);
   observe(h.db, T0, node, Array.from({ length: 40 }, (_, s) => ({ repoId: 1, paths: deep(`x${s}`) })));
   const [held, a, b] = ["held", "api", "web"].map(h.task) as [number, number, number];
-  for (let i = 0; i < 40; i++) claim(h.db, T0, h.agent, h.task(`t${i}`), false, { paths: deep(`y${i}`), mode: "shared" });
+  for (let i = 0; i < 40; i++) claim(h.db, T0, h.agent, h.task(`t${i}`), { area: { paths: deep(`y${i}`), mode: "shared" } });
   h.db.run("UPDATE areas SET mode = 'exclusive'");
-  claim(h.db, T0, h.agent, held, false, ex("z/held/**"));
+  claim(h.db, T0, h.agent, held, { area: ex("z/held/**") });
   const area = (last: string) => ex(...Array.from({ length: 99 }, (_, i) => `z/${i}/a`), last);
-  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, a, false, area("x39/99/a/**"))))).toBe("409 scope_conflict");
+  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, a, { area: area("x39/99/a/**") })))).toBe("409 scope_conflict");
   expect(state(h.db, a)).toBe("open");
-  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, b, false, area("z/held/b.ts"))))).toBe("409 scope_conflict");
+  expect(await fast(() => refusal(() => claim(h.db, T0, h.agent, b, { area: area("z/held/b.ts") })))).toBe("409 scope_conflict");
   expect(state(h.db, b)).toBe("blocked");
-  expect(await fast(() => claim(h.db, T0, h.agent, a, false, area("z/free")).task.state)).toBe("claimed");
+  expect(await fast(() => claim(h.db, T0, h.agent, a, { area: area("z/free") }).task.state)).toBe("claimed");
 });
 
 test("only two overlapping exclusive areas conflict: the second claim is refused and its task waits blocked", () => {
   const h = setup();
   const [a, b, c, d] = ["api", "x", "shared", "web"].map(h.task) as [number, number, number, number];
-  claim(h.db, T0, h.agent, a, false, ex("src/**"));
-  expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/api/x.ts")))).toBe("409 scope_conflict");
+  claim(h.db, T0, h.agent, a, { area: ex("src/**") });
+  expect(refusal(() => claim(h.db, T0, h.agent, b, { area: ex("src/api/x.ts") }))).toBe("409 scope_conflict");
   expect(findTask(h.db, `T-${b}`)).toMatchObject({ state: "blocked", fence: 0, claimed_by: null, attempt_id: null });
   expect(h.db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.held_by') AS held FROM events WHERE kind = 'task.blocked'").all()).toEqual([{ cause: "scope", held: `[${a}]` }]);
-  expect(refusal(() => claim(h.db, T0, h.agent, c, false, { paths: ["src/api/**"], mode: "shared" }))).toBe("accepted");
-  expect(refusal(() => claim(h.db, T0, h.agent, d, false, ex("web/**", "docs/**")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, c, { area: { paths: ["src/api/**"], mode: "shared" } }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, d, { area: ex("web/**", "docs/**") }))).toBe("accepted");
   expect(h.db.query("SELECT task_id, paths, mode FROM areas ORDER BY id").all()).toEqual([
     { task_id: a, paths: '["src/**"]', mode: "exclusive" },
     { task_id: c, paths: '["src/api/**"]', mode: "shared" },
@@ -97,7 +97,7 @@ test("two processes racing to claim tasks with overlapping exclusive areas: one 
   const ids = Array.from({ length: 2 * ROUNDS }, (_, i) => propose(db, T0, 1, { repo: "acme/web", title: `t${i}` }).task.id);
   const src = (m: string) => JSON.stringify(join(import.meta.dir, `../src/${m}.ts`));
   const worker = (n: number) => `const { openHubDb } = await import(${src("db")}); const { claim } = await import(${src("hub/tasks")}); const db = openHubDb(${JSON.stringify(file)});
-    process.on("message", (m) => { try { process.send({ fence: claim(db, ${T0}, ${n + 1}, m.task, false, { paths: [m.path], mode: "exclusive" }).fence }); } catch (e) { process.send({ code: e.code ?? String(e) }); } }); process.send({});`;
+    process.on("message", (m) => { try { process.send({ fence: claim(db, ${T0}, ${n + 1}, m.task, { area: { paths: [m.path], mode: "exclusive" } }).fence }); } catch (e) { process.send({ code: e.code ?? String(e) }); } }); process.send({});`;
   type Reply = { fence?: number; code?: string };
   let replies: Reply[] = [];
   let settle = () => {};
@@ -145,25 +145,25 @@ test("the waiting task opens when the holder fails, is canceled, ends its sessio
   for (const [why, end] of Object.entries(ends)) {
     const h = setup();
     const [a, b, c] = ["a", "b", "c"].map(h.task) as [number, number, number];
-    const won = claim(h.db, T0, h.agent, a, false, ex("src/**"));
+    const won = claim(h.db, T0, h.agent, a, { area: ex("src/**") });
     const hold = { taskId: a, attemptId: won.attemptId, fence: won.fence };
-    claim(h.db, T0, h.agent, c, false, ex("lib/**"));
-    expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/api/x.ts", "lib/x.ts")))).toBe("409 scope_conflict");
+    claim(h.db, T0, h.agent, c, { area: ex("lib/**") });
+    expect(refusal(() => claim(h.db, T0, h.agent, b, { area: ex("src/api/x.ts", "lib/x.ts") }))).toBe("409 scope_conflict");
     const at = end(h, a, hold);
     expect([why, state(h.db, b), h.db.query("SELECT kind, json_extract(data, '$.released_by') AS by FROM events WHERE subject_id = ? ORDER BY id DESC LIMIT 1").get(b)]).toEqual([why, "open", { kind: "task.unblocked", by: a }]);
-    expect([why, refusal(() => claim(h.db, at, h.agent, b, false, ex("src/api/x.ts")))]).toEqual([why, "accepted"]);
+    expect([why, refusal(() => claim(h.db, at, h.agent, b, { area: ex("src/api/x.ts") }))]).toEqual([why, "accepted"]);
   }
 
   const h = setup();
   const [a, b, c] = ["a", "b", "c"].map(h.task) as [number, number, number];
-  const won = claim(h.db, T0, h.agent, a, false, ex("src/**"));
+  const won = claim(h.db, T0, h.agent, a, { area: ex("src/**") });
   report(h.db, T0, h.agent, { taskId: a, attemptId: won.attemptId, fence: won.fence, outcome: "in_review", pr: PR });
-  expect(refusal(() => claim(h.db, T0, h.agent, b, false, ex("src/x.ts")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, b, { area: ex("src/x.ts") }))).toBe("409 scope_conflict");
   const d = h.task("d");
-  const dw = claim(h.db, T0, h.agent, d, false, ex("web/**"));
+  const dw = claim(h.db, T0, h.agent, d, { area: ex("web/**") });
   report(h.db, T0, h.agent, { taskId: d, attemptId: dw.attemptId, fence: dw.fence, outcome: "working" });
   sweep(h.db, T0 + LEASE);
-  expect([state(h.db, b), state(h.db, d), refusal(() => claim(h.db, T0 + LEASE, h.agent, c, false, ex("web/x.ts")))]).toEqual(["blocked", "orphaned", "409 scope_conflict"]);
+  expect([state(h.db, b), state(h.db, d), refusal(() => claim(h.db, T0 + LEASE, h.agent, c, { area: ex("web/x.ts") }))]).toEqual(["blocked", "orphaned", "409 scope_conflict"]);
 });
 
 test("the waiting task opens when the gate moves the holder to done", async () => {
@@ -171,9 +171,9 @@ test("the waiting task opens when the gate moves the holder to done", async () =
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const waiter = propose(db, T0, 1, { repo: "acme/web", title: "Fix api" }).task.id;
-  const c = claim(db, T0, 1, 1, false, ex("src/**"));
+  const c = claim(db, T0, 1, 1, { area: ex("src/**") });
   report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
-  expect(refusal(() => claim(db, T0, 1, waiter, false, ex("src/api/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(db, T0, 1, waiter, { area: ex("src/api/**") }))).toBe("409 scope_conflict");
   const t1: Ticket = { ...ticket(1), externalId: "acme/web#1", labels: [] };
   const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });
   const merged = { number: 7, url: PR, state: "MERGED", mergedAt: new Date(T0).toISOString(), isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 1, changedFiles: 1, statusCheckRollup: [], labels: [] };
@@ -189,7 +189,7 @@ test("the claim route declares named areas and globs; a conflict answers 409 and
   const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
   for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
   const asked: string[] = [];
-  const api = hub(db, () => T0, [], () => {}, async (repo) => (asked.push(repo), { api: ["src/api/**", "docs/api.md"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async (repo) => (asked.push(repo), { api: ["src/api/**", "docs/api.md"] }) });
   const call = async (token: string, url: string, body: object, key: string) => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": key }, body: JSON.stringify(body) }));
     return [res.status, ((await res.json()) as { error?: string }).error ?? "ok"];
@@ -214,7 +214,7 @@ test("a request that names areas is counted and needs its Idempotency-Key before
   const owner = ownerToken(db, T0, "nejc");
   for (const title of ["a", "b"]) propose(db, T0, 1, { repo: "acme/web", title });
   let asked = 0;
-  const api = hub(db, () => T0, [], () => {}, async () => (asked++, { api: ["src/api/**"] }));
+  const api = hub(db, () => T0, [], () => {}, { areasOf: async () => (asked++, { api: ["src/api/**"] }) });
   const call = async (id: number, key?: string) =>
     (await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, ...(key && { "idempotency-key": key }) }, body: JSON.stringify({ areas: ["api"] }) }))).status;
   expect([await call(1), asked]).toEqual([400, 0]);
@@ -229,7 +229,7 @@ test("a reserving claim refused for an overlapping area leaves no reservation; a
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   for (const title of ["a", "b", "c"]) propose(db, T0, 1, { repo: "acme/web", title });
-  claim(db, T0, 1, 1, false, ex("src/**"));
+  claim(db, T0, 1, 1, { area: ex("src/**") });
   const api = hub(db, () => T0);
   const call = async (id: number, paths: string[]) => {
     const res = await api.fetch(new Request(`http://hub/v1/tasks/T-${id}/claim`, { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": `k${id}` }, body: JSON.stringify({ paths, reserve: true }) }));
@@ -284,8 +284,8 @@ test("a claim answers its declared area and the other tasks' active exclusive on
 test("trespass answers quickly for any stored area, one too long to declare today included", async () => {
   const h = setup();
   const [a, b] = ["api", "web"].map(h.task) as [number, number];
-  const own = claim(h.db, T0, h.agent, a, false, { paths: ["src/*a*a*a*b", "**/**/**/**/**/**/**/**/**/**/**/**/b"], mode: "shared" });
-  claim(h.db, T0, h.agent, b, false, ex(`zz/${"*a".repeat(400_000)}`, "web/**"));
+  const own = claim(h.db, T0, h.agent, a, { area: { paths: ["src/*a*a*a*b", "**/**/**/**/**/**/**/**/**/**/**/**/b"], mode: "shared" } });
+  claim(h.db, T0, h.agent, b, { area: ex(`zz/${"*a".repeat(400_000)}`, "web/**") });
   const long = `src/${"a".repeat(500)}`;
   const deep = `${"a/".repeat(24)}a`;
   expect(await fast(() => trespass(h.db, T0, 1, a, own.attemptId, [long, deep, "src/aaab", "web/b"]))).toBe(`outside its declared area: ${long}, ${deep}; inside T-${b}'s area: web/b`);
@@ -305,19 +305,19 @@ test("a node's observed changes refuse an overlapping exclusive claim of an unre
   const repoId = findTask(h.db, `T-${api}`)!.repo_id;
   const reserved = propose(h.db, T0, h.owner, { repo: "acme/web", title: "mine too", reservedFor: h.owner }).task.id;
   observe(h.db, T0, node, [{ repoId, paths: ["src/api/x.ts", "README.md", "new/"] }]);
-  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
-  expect(refusal(() => claim(h.db, T0, h.agent, api, false, ex("new/a/b.ts")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, api, { area: ex("src/api/**") }))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, api, { area: ex("new/a/b.ts") }))).toBe("409 scope_conflict");
   expect(state(h.db, api)).toBe("open");
-  expect(refusal(() => claim(h.db, T0, h.agent, docs, false, ex("docs/README.md")))).toBe("accepted");
-  expect(refusal(() => claim(h.db, T0, h.agent, mine, false, { paths: ["src/**"], mode: "shared" }))).toBe("accepted");
-  expect(refusal(() => claim(h.db, T0, h.owner, reserved, false, ex("new/**")))).toBe("accepted");
-  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS - 1, h.agent, api, false, ex("src/api/**")))).toBe("409 scope_conflict");
-  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS, h.agent, api, false, ex("src/api/**")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, docs, { area: ex("docs/README.md") }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, mine, { area: { paths: ["src/**"], mode: "shared" } }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.owner, reserved, { area: ex("new/**") }))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS - 1, h.agent, api, { area: ex("src/api/**") }))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0 + OBSERVED_MS, h.agent, api, { area: ex("src/api/**") }))).toBe("accepted");
 
   observe(h.db, T0, node, [{ repoId, paths: ["lib/a.ts"] }]);
-  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("409 scope_conflict");
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, { area: ex("lib/**") }))).toBe("409 scope_conflict");
   observe(h.db, T0, node, []);
-  expect(refusal(() => claim(h.db, T0, h.agent, lib, false, ex("lib/**")))).toBe("accepted");
+  expect(refusal(() => claim(h.db, T0, h.agent, lib, { area: ex("lib/**") }))).toBe("accepted");
   expect(h.db.query("SELECT count(*) AS n FROM areas WHERE source = 'observed'").get()).toEqual({ n: 0 });
 });
 

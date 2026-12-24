@@ -19,7 +19,7 @@ const T0 = Date.UTC(2026, 10, 1);
 const setup = (route?: Route) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
-  const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, route);
+  const api = hub(db, () => T0, [], () => {}, { route });
   const ws = join(root, "node");
   mkdirSync(ws, { recursive: true });
   const token = redeem(db, T0, newAgent(db, T0, "box")).token;

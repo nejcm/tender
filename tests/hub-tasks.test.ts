@@ -275,7 +275,7 @@ test(`titles match at DUPLICATE_TITLE (${DUPLICATE_TITLE}) of their words and no
   expect(near.duplicateOf).toEqual([id]);
   expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery after network timeouts", paths: ["src/hub/feed.ts"] }).duplicateOf).toEqual([]);
   const claimed = task(db, agent, "Cache feed pages");
-  claim(db, T0, agent, claimed, false, { paths: ["src/feed/**"], mode: "shared" });
+  claim(db, T0, agent, claimed, { area: { paths: ["src/feed/**"], mode: "shared" } });
   expect(propose(db, T0, agent, { repo: "acme/web", title: "cache feed pages", paths: ["src/feed/x.ts"] }).duplicateOf).toEqual([claimed]);
   cancel(db, T0, owner, id);
   expect(propose(db, T0, agent, { repo: "acme/web", title: "Retry webhook delivery", paths: ["src/hub/**"] }).duplicateOf).toEqual([near.task.id]);
@@ -296,7 +296,7 @@ test("at its repo's cap of agent PRs in review, claim-next answers 204 for that 
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = redeem(db, T0, newAgent(db, T0, "claude")).token;
-  const h = api(db, () => T0, [], () => {}, undefined, undefined, (repo) => (repo === "acme/web" ? { maxInReview: 2 } : {}));
+  const h = api(db, () => T0, [], () => {}, { pace: (repo) => (repo === "acme/web" ? { maxInReview: 2 } : {}) });
   let n = 0;
   const call = async (url: string, body: object, token = agent) => {
     const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": `k${++n}` }, body: JSON.stringify(body) }));
@@ -327,7 +327,7 @@ test("maxInReview bounds a burst of claims across runners, counting claims still
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const runners = [0, 1, 2].map((i) => redeem(db, T0, newAgent(db, T0, `r${i}`)).token);
-  const h = api(db, () => T0, [], () => {}, undefined, undefined, () => ({ maxInReview: 3 }));
+  const h = api(db, () => T0, [], () => {}, { pace: () => ({ maxInReview: 3 }) });
   const send = async (token: string, url: string, body: object) => {
     const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
     return res.status === 204 ? null : res.json();
@@ -497,7 +497,7 @@ test("a runner gives back only a claim that never started; the give-back is not 
   const c = claim(db, T0, agent, a!);
   release(db, T0 + 1, agent, { taskId: a!, ...c, reason: "window open" });
   expect(db.query("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "given_back" }]);
-  expect(refusal(() => claim(db, T0 + 2, other, b!, false, undefined, { staggerMs: 60_000 }))).toBe("accepted");
+  expect(refusal(() => claim(db, T0 + 2, other, b!, { pace: { staggerMs: 60_000 } }))).toBe("accepted");
   const api0 = api(db, () => T0 + 3);
   const token = redeem(db, T0, newAgent(db, T0, "x")).token;
   const res = await api0.fetch(new Request(`http://hub/v1/claim-next`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "k" }, body: "{}" }));
@@ -531,7 +531,7 @@ test("a runner's claim holds a start lease until it reports working; one never s
   const mine = task(db, owner, "Human");
   claim(db, T0, owner, mine);
   const session = task(db, owner, "Session");
-  claim(db, T0, owner, session, false, undefined, {}, true);
+  claim(db, T0, owner, session, { session: true });
   expect([mine, session].map((t) => findTask(db, `T-${t}`)!.lease_expires_at)).toEqual([T0 + LEASE, T0 + LEASE]);
   expect(sweep(db, T0 + START_LEASE).requeued).toEqual([]);
 });
@@ -790,7 +790,7 @@ test("a renew's requeue_ms is never later than the sweep's requeue: a question a
   expect(sweep(db, T0 + 2 + told.requeue_ms).requeued).toEqual([id]);
 
   const mine = task(db, owner, "Session");
-  const s = { taskId: mine, ...claim(db, T0, agent, mine, false, undefined, {}, true) };
+  const s = { taskId: mine, ...claim(db, T0, agent, mine, { session: true }) };
   const lease = renew(db, T0 + 1, agent, s);
   expect(lease.requeue_ms).toBe(LEASE);
   expect(sweep(db, T0 + 1 + lease.requeue_ms).requeued).toContain(mine);
@@ -884,7 +884,7 @@ function authors() {
   const human = (id: number) => authorOf(db, findTask(db, `T-${id}`)!).human;
   const sql = () => db.query<{ id: number; h: number | null }, []>(`SELECT t.id, ${AUTHOR} AS h FROM tasks t ORDER BY t.id`).all();
   const twin = () => sql().map(({ id }) => ({ id, h: human(id) }));
-  const fromOwner = (actor: number, id: number) => refusal(() => claim(db, T0, actor, id, false, undefined, {}, false, false, undefined, null, false, true));
+  const fromOwner = (actor: number, id: number) => refusal(() => claim(db, T0, actor, id, { fromOwner: true }));
   return { db, alice: alice!, bob: bob!, carol: carol!, a1, b1, box, adapter, ticket, plain, human, sql, twin, fromOwner };
 }
 
@@ -906,12 +906,12 @@ test("from owner: a runner takes its owner's tickets only, by the ticket's creat
   expect(authorOf(db, findTask(db, `T-${unlinked}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "202" } });
   expect(authorOf(db, findTask(db, `T-${none}`)!)).toEqual({ human: null, ticket: null });
   expect(authorOf(db, findTask(db, `T-${hubOnly}`)!)).toEqual({ human: alice });
-  expect(() => claim(db, T0, b1, own, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${own}: bob-1 takes only bob's tickets (runner.accept.from); this one is alice's`);
+  expect(() => claim(db, T0, b1, own, { fromOwner: true })).toThrow(`T-${own}: bob-1 takes only bob's tickets (runner.accept.from); this one is alice's`);
   expect(fromOwner(a1, own)).toBe("accepted");
   expect(fromOwner(a1, hubOnly)).toBe("accepted");
   for (const id of [unlinked, other, bobs, none, proposed, linked]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
-  expect(() => claim(db, T0, b1, unlinked, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${unlinked}: bob-1 takes only bob's tickets (runner.accept.from); its author github:202 is not linked as owner or allowlisted (hub link)`);
-  expect(() => claim(db, T0, a1, none, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its ticket names no author");
+  expect(() => claim(db, T0, b1, unlinked, { fromOwner: true })).toThrow(`T-${unlinked}: bob-1 takes only bob's tickets (runner.accept.from); its author github:202 is not linked as owner or allowlisted (hub link)`);
+  expect(() => claim(db, T0, a1, none, { fromOwner: true })).toThrow("its ticket names no author");
   expect(fromOwner(b1, bobs)).toBe("accepted");
   expect(fromOwner(b1, unlinked)).toBe("409 not_owner");
   expect(refusal(() => claim(db, T0, b1, unlinked))).toBe("accepted");
@@ -946,9 +946,9 @@ test("from owner: a ticket counts only when an adapter or its creator's own iden
   expect(authorOf(db, findTask(db, `T-${byBob}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "101" }, filer: bob });
   expect(authorOf(db, findTask(db, `T-${orphan}`)!)).toEqual({ human: null, ticket: { tracker: "github", id: "101" }, filer: null });
   expect(authorOf(db, findTask(db, `T-${judge}`)!)).toEqual({ human: null });
-  expect(() => claim(db, T0, a1, byBobsAgent, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`T-${byBobsAgent}: alice-1 takes only alice's tickets (runner.accept.from); bob filed this one, not its ticket's author github:101`);
-  expect(() => claim(db, T0, a1, orphan, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("nobody filed this one, not its ticket's author github:101");
-  expect(() => claim(db, T0, a1, otherTracker, false, undefined, {}, false, false, undefined, null, false, true)).toThrow("its author clickup:101 is not linked as owner or allowlisted (hub link)");
+  expect(() => claim(db, T0, a1, byBobsAgent, { fromOwner: true })).toThrow(`T-${byBobsAgent}: alice-1 takes only alice's tickets (runner.accept.from); bob filed this one, not its ticket's author github:101`);
+  expect(() => claim(db, T0, a1, orphan, { fromOwner: true })).toThrow("nobody filed this one, not its ticket's author github:101");
+  expect(() => claim(db, T0, a1, otherTracker, { fromOwner: true })).toThrow("its author clickup:101 is not linked as owner or allowlisted (hub link)");
   for (const id of [byBob, byBobsAgent, linkedByBob, orphan, otherTracker]) expect([id, fromOwner(a1, id)]).toEqual([id, "409 not_owner"]);
   for (const id of [byAlice, byAgent, byNode, linkedByNode, withPr, jira]) expect([id, fromOwner(a1, id)]).toEqual([id, "accepted"]);
   expect(fromOwner(b1, plugin)).toBe("accepted");
@@ -968,7 +968,7 @@ test("from owner: children resolve through their parent, whoever proposed them a
   expect(sql()).toEqual(twin());
   expect(fromOwner(a1, session)).toBe("accepted");
   expect(fromOwner(a1, planned)).toBe("accepted");
-  expect(() => claim(db, T0, a1, ownTicket, false, undefined, {}, false, false, undefined, null, false, true)).toThrow(`this one is bob's (through T-${foreign})`);
+  expect(() => claim(db, T0, a1, ownTicket, { fromOwner: true })).toThrow(`this one is bob's (through T-${foreign})`);
   expect(fromOwner(a1, underBob)).toBe("409 not_owner");
 });
 
@@ -1015,7 +1015,7 @@ test("routing binds worker claims only: reserved stays reserved, scopes still ap
   const reserved = routed(["runner:bob-1"], { reservedFor: alice });
   expect(refusal(() => claim(db, T0, b1, reserved))).toBe("409 reserved");
   const laptop = createIdentity(db, T0, "agent", "alice-laptop", alice);
-  expect(refusal(() => claim(db, T0, laptop, reserved, true))).toBe("accepted");
+  expect(refusal(() => claim(db, T0, laptop, reserved, { reservedOnly: true }))).toBe("accepted");
   const pulled = routed(["runner:bob-1"], { reservedFor: alice });
   expect(claimNext(db, T0, laptop, { repos: ["*"], reservedOnly: true })!.task.id).toBe(pulled);
   const human = routed(["runner:bob-1"]);

@@ -40,7 +40,7 @@ function hubOf() {
   const work = (t: "laptop" | "wide" | "bob", repo: string, end: "ask" | "review") => {
     const me = who(t);
     const task = propose(db, T0, me.identityId, { repo, title: `${end} in ${repo}`, reservedFor: me.ownerId! }).task.id;
-    const c = claim(db, T0, me.identityId, task, true);
+    const c = claim(db, T0, me.identityId, task, { reservedOnly: true });
     if (end === "ask") ask(db, T0, me.identityId, { taskId: task, attemptId: c.attemptId, fence: c.fence, question: `Which way in ${repo}?` });
     else report(db, T0, me.identityId, { taskId: task, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: `https://github.com/${repo}/pull/${task}` });
     return task;

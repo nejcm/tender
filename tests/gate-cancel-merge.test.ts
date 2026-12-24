@@ -20,7 +20,7 @@ const round = async (how: "ok" | "gh fails" | "comment fails" | "queued") => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
-  const c = claim(db, T0, 1, 1, false);
+  const c = claim(db, T0, 1, 1);
   report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR });
   const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });
   if (how === "comment fails") f.tr.comment = async () => Promise.reject(new Error("tracker down"));

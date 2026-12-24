@@ -36,7 +36,7 @@ const setup = () => {
   const box = ownerToken(db, T0, "box");
   db.run("UPDATE identities SET kind = 'node' WHERE name = 'box'");
   let route: Route = () => undefined;
-  const api = hub(db, () => clock, [], () => {}, undefined, undefined, undefined, (system, ext) => route(system, ext));
+  const api = hub(db, () => clock, [], () => {}, { route: (system, ext) => route(system, ext) });
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const call = async (token: string, url: string, body?: object) => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, ...(body && { "idempotency-key": crypto.randomUUID() }) }, body: body && JSON.stringify(body) }));

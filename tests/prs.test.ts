@@ -113,7 +113,7 @@ test("prs: with no sidecar and no source that owns the id, a ticketed PR asks th
 test("nativeEnds: a ticketed hub task that recorded the PR ends with its task, read by the PR, on its ticket's branch only", async () => {
   const db = memoryDb();
   ownerToken(db, 0, "nejc");
-  const api = hub(db, () => 0, [], () => {}, undefined, undefined, undefined, (system, ext) => (system === "github" && ext === "acme/web#3" ? { tracker: fakeTracker({}).tr, ticket: { id: "gh-3", ref: "3", title: "", body: "", url: "" } } : undefined));
+  const api = hub(db, () => 0, [], () => {}, { route: (system, ext) => (system === "github" && ext === "acme/web#3" ? { tracker: fakeTracker({}).tr, ticket: { id: "gh-3", ref: "3", title: "", body: "", url: "" } } : undefined) });
   writeFileSync(join(root, "node.token"), redeem(db, 0, newAgent(db, 0, "box")).token);
   const url = "https://github.com/acme/web/pull/1";
   for (const [ext, state] of [["acme/web#3", "done"], ["acme/web#4", "canceled"]] as const) {

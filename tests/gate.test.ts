@@ -34,7 +34,7 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: 
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
-  const c = claim(db, T0, 1, 1, false, area);
+  const c = claim(db, T0, 1, 1, { area });
   report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR, merge });
   const gh = { pr: facts(), files: [{ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }], merged: false, refuse: false, noFetch: false, base: [] as object[], pid: "" };
   const f = fakeTracker({ inReview: [t1(labels)], views: { "gh-1": { labels } } });
@@ -171,7 +171,7 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
   for (const flag of ["--ticket", "--ref", "both"]) {
     const db = memoryDb();
     const f = fakeTracker({});
-    const api = hub(db, () => T0, [], () => {}, undefined, undefined, undefined, (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined));
+    const api = hub(db, () => T0, [], () => {}, { route: (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined) });
     const node = { hub: "http://hub.test", tokenFile: join(root, "node.token") };
     writeFileSync(node.tokenFile, `${ownerToken(db, T0, "nejc")}\n`);
     await task({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node, "new", ["acme/web", "Add a shout() util"], flag === "both" ? { "--ticket": "20", "--ref": "github:acme/web#20" } : { [flag]: flag === "--ticket" ? "20" : "github:acme/web#20" });
@@ -363,7 +363,7 @@ test("a task canceled mid-round is not merged; a closed ticket is done once its 
 test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview, with one ticket comment", async () => {
   const d = gateRig();
   const next = propose(d.db, d.clock.now, 1, { repo: "acme/web", title: "Next" }).task.id;
-  const start = () => claim(d.db, d.clock.now, d.runner, next, false, undefined, { maxInReview: 1 });
+  const start = () => claim(d.db, d.clock.now, d.runner, next, { pace: { maxInReview: 1 } });
   expect(start).toThrow(expect.objectContaining({ code: "backpressure" }));
   d.gh.pr = prView({ state: "CLOSED" });
   expect(await d.round()).toBe(1);
@@ -573,9 +573,9 @@ test("a PR touching paths outside its declared area is bounced with those paths,
 test("a PR touching another task's active exclusive area is bounced, even while its checks run, until that area is released", async () => {
   const h = setup();
   const other = propose(h.db, T0, 1, { repo: "acme/web", title: "Rework src" }).task.id;
-  claim(h.db, T0, 1, other, false, { paths: ["src/**"], mode: "exclusive" });
+  claim(h.db, T0, 1, other, { area: { paths: ["src/**"], mode: "exclusive" } });
   const shared = propose(h.db, T0, 1, { repo: "acme/web", title: "Read src" }).task.id;
-  claim(h.db, T0, 1, shared, false, { paths: ["src/a.ts"], mode: "shared" });
+  claim(h.db, T0, 1, shared, { area: { paths: ["src/a.ts"], mode: "shared" } });
   h.gh.pr = facts({ statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] });
   h.gh.files = [file("src/a.ts"), file("README.md")];
   await h.round();
