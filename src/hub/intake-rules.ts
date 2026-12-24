@@ -408,7 +408,7 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
       }
       due.push({ key: row.key, done_at: doneAt });
     } catch (e) {
-      // A ticket the tracker will not reopen must not stop the rule's runs; its row stays as it is for the next one.
+      // A ticket the tracker will not reopen must not stop the rule's runs; one still `reopening` is tried again next run.
       io.log(`intake ${id}: ${row.state === "reopening" && rule.onReturn === "reopen" ? "return of" : "recheck"} ${row.key} failed: ${(e as Error).message}`);
     }
   }
