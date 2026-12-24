@@ -94,7 +94,7 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, { ports = [], services, systemd = SYSTEMD, hub, auth, exeGrant = [] }: { ports?: number[]; services?: string; systemd?: boolean; hub?: { file: string; url: string }; auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }; exeGrant?: [string, string][] } = {}) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -421,7 +421,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, profile, JSON.stringify(p), 0o600);
   }
   remove(io, `${wt}.exit`);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, grants), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));

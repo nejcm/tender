@@ -317,7 +317,7 @@ test("a login launch drops Gemini API mode and keeps agy off the keyring, on its
   expect(agy.launch("'/ws/a'", prompt, true, { source: "login" })[1]).toEqual(["env", "HOME='/ws/a'.antigravity", "XDG_CONFIG_HOME='/ws/a'.antigravity/.config", "XDG_DATA_HOME='/ws/a'.antigravity/.local/share", ...FILE_TOKENS, "agy", "--dangerously-skip-permissions", "--add-dir", "'/ws/a'", "-i", prompt]);
   expect(agy.launch("'/ws/a'", prompt, true, { source: "api-key" })[1]).toEqual(agy.launch("'/ws/a'", prompt, true)[1]);
   const c = config();
-  const s = launcher({ ...web(c), agent: "antigravity" }, "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", [], undefined, undefined, undefined, { source: "login" });
+  const s = launcher({ ...web(c), agent: "antigravity" }, "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", { auth: { source: "login" } });
   expect(s).toEndWith(` -- env HOME='/ws/web/gh-1'.antigravity XDG_CONFIG_HOME='/ws/web/gh-1'.antigravity/.config XDG_DATA_HOME='/ws/web/gh-1'.antigravity/.local/share ${FILE_TOKENS.join(" ")} agy --dangerously-skip-permissions --add-dir '/ws/web/gh-1' -i "$(cat '/ws/web/gh-1.prompt.md')"\n`);
   expect(s).not.toContain("modelProvider");
   expect(s).toContain(" GEMINI_API_KEY GOOGLE_API_KEY\n");

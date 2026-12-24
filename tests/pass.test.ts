@@ -53,7 +53,7 @@ test("launcher: nono reads every agent CLI on PATH and its link target, so a dis
   symlinkSync(join(pkg!, "codex"), join(bin!, "codex"));
   expect(agentExeGrant(config(), root, ["codex"], `${dispatch}:relative:${bin}:${dispatch}`).grants).toEqual([dispatch, bin, pkg].map((d) => ["--read-file", join(d!, "codex")]));
   expect(agentExeGrant(config(), root, ["claude"], `${dispatch}:${bin}`).grants).toEqual([]);
-  const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", [], undefined, SYSTEMD, undefined, undefined, [["--read-file", wrapper]]);
+  const s = launcher(ses(config()), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", unit("gh-1"), "/tender", "/b/bun", { systemd: SYSTEMD, exeGrant: [["--read-file", wrapper]] });
   expect(s).toContain(`--profile '/tender/nono/tender-claude.json' --read-file '${wrapper}' --allow '/ws/web/gh-1' `);
 });
 
@@ -210,7 +210,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
   const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
-  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", [], undefined, SYSTEMD, undefined, agent === "claude" && sandbox === "none" ? bare : undefined);
+  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", { systemd: SYSTEMD, auth: agent === "claude" && sandbox === "none" ? bare : undefined });
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
 export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
@@ -232,7 +232,7 @@ export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/
 
 test("launcher: without systemd the agent runs under the exit-writing bash, with no scope and no expand probe", () => {
   const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
-  const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", [], undefined, false);
+  const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", { systemd: false });
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
   expect(s).toContain("\nexec bash -c ");
@@ -3390,7 +3390,7 @@ test("wip push: a stale origin/agent/<ID> in the clone does not hide commits bey
 test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {
   const none = ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }));
   const wt = join(root, "it's");
-  const script = () => launcher(none, wt, join(root, "p.md"), "u.scope", "/tender", "", [], undefined, false);
+  const script = () => launcher(none, wt, join(root, "p.md"), "u.scope", "/tender", "", { systemd: false });
   expect(script()).not.toContain("GIT_CONFIG");
   writeFileSync(`${wt}.ghtoken`, "ghs_x");
   const env = script().split("\n").find((l) => l.startsWith("export GIT_CONFIG_COUNT='4'"))!;
