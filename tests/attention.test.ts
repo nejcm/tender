@@ -260,7 +260,11 @@ test("parked: the dashboard card shows the park reason in both heights at the ex
 test("parked: the reason survives a long repo at the list widths a 110-column and a 40-column dashboard give a card", () => {
   const P = palette({});
   const r = statusRow({ id: "gh-1234", repo: "acme/payments-service", parked: { reason: "feedback rounds", since: 0 } });
-  for (const n of [36, 38]) for (const two of [true, false]) expect(card(r, n, two, false, P, { id: 7, pr: 0 })[0]!.map((x) => x.t).join("")).toMatch(/gh-1234  feedback rounds +(claude|1\/3) $/);
+  for (const n of [38, 40]) for (const [two, right] of [[true, "claude"], [false, "1/3"]] as const) {
+    const line = card(r, n, two, false, P, { id: 7, pr: 0 })[0]!.map((x) => x.t).join("");
+    expect(line).toContain("gh-1234  feedback rounds ");
+    expect(line).toEndWith(` ${right} `);
+  }
 });
 
 test("parked: status and the dashboard show ■ parked with its reason and age, after waiting and question; a bad file is not parked", () => {

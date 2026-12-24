@@ -404,16 +404,17 @@ const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; 
   if (width === undefined || !sel.anchor || !sel.focus || sel.behavior === "line") return { left0: true, rightLast: true };
   const [a, b] = sel.anchor.y < sel.focus.y || (sel.anchor.y === sel.focus.y && sel.anchor.x <= sel.focus.x) ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
   const page = pageOf(width);
-  return { left0: a.x <= page.x, rightLast: b.x >= page.x + page.w - 1 };
+  const end = page.x + page.w - 1;
+  return { left0: a.x <= page.x, rightLast: b.x >= end, skip: Math.max(0, page.x - a.x), pad: Math.max(0, b.x - end) };
 };
 
 /** Strips the page margin, box side borders at box edges and trailing padding from a maximised-view mouse selection. */
-export function cleanSelection(text: string, edges = { left0: true, rightLast: true }, margin = 0) {
+export function cleanSelection(text: string, edges: { left0: boolean; rightLast: boolean; skip?: number; pad?: number } = { left0: true, rightLast: true }, margin = 0, right = 0) {
   const lines = text.split("\n");
   return lines
     .map((l, i) => {
-      if (i > 0 || edges.left0) l = l.slice(Math.min(margin, l.search(/[^ ]|$/))).replace(/^│ ?/, "");
-      if (i < lines.length - 1 || edges.rightLast) l = l.replace(/ ?│ *$/, "");
+      if (i > 0 || edges.left0) l = l.slice(Math.min(i > 0 ? margin : (edges.skip ?? margin), l.search(/[^ ]|$/))).replace(/^│ ?/, "");
+      if (i < lines.length - 1 || edges.rightLast) l = l.replace(new RegExp(` ?│ {${i < lines.length - 1 ? right : (edges.pad ?? right)}}$`), "");
       return l.trimEnd();
     })
     .join("\n")
@@ -428,7 +429,8 @@ export function copySelection(
   say: (m: string) => void,
 ): boolean {
   if (!v.max || v.help || v.team || v.intake || !sel || sel.isDragging) return false;
-  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), r.width === undefined ? 0 : pageOf(r.width).x), say);
+  const page = pageOf(r.width ?? 0);
+  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), page.x, (r.width ?? 0) - page.x - page.w), say);
 }
 
 /** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */

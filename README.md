@@ -11,7 +11,7 @@ Move a GitHub, Linear, Jira, Plane or ClickUp ticket to **ready**, and `tender` 
 
 ![tender watch: ticket list with phase progress bars, selected ticket detail and live transcript](docs/dashboard.png)
 
-![tender watch phase tree (older standalone layout): a ticket as a card with its phases as child cards and status pills](docs/tree.png)
+![tender watch, one ticket maximised: its phases as a tree beside its fields, above the live transcript](docs/tree.png)
 
 ## Quick start
 

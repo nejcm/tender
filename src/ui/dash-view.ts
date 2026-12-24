@@ -248,7 +248,7 @@ export function card(r: Row, n: number, two: boolean, pick: Pick, P: Palette, co
   const times = x("dim", `${dur(r.idleMs).padStart(7)}${dur(r.runtimeMs).padStart(7)}`);
   const line = (right: Line) => pickRow(gridRow(left, text(inner - w(left) - w(right) - 2), right, inner, st), n, pick, P);
   if (!two) {
-    const bw = Math.min(16, inner - w(left) - 12 - 2 - 6);
+    const bw = Math.min(16, inner - w(left) - Math.max(12, Bun.stringWidth(cardNote?.[1] ?? "")) - 2 - 6);
     return [line(inner >= 80 ? [x("dim", `${r.agent}  `), ...progress(16), x("fg", " "), count, times] : bw >= 6 ? [...progress(Math.min(8, bw)), x("fg", " "), count] : [count])];
   }
   const bw = Math.max(4, Math.min(20, inner - 2 - 6 - w([times])));
@@ -612,13 +612,12 @@ function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line
   const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];
-  const pairs: [string, Line][] = [
-    ["runtime", val(dur(r.runtimeMs))],
-    ["idle", val(dur(r.idleMs))],
-    ["started", val(r.startedAt === null ? "-" : when(r.startedAt, ctx.now))],
-    ...(r.pr ? [["PR", pr] as [string, Line]] : []),
+  const times = [
+    ...(r.runtimeMs === null ? [] : [kv("runtime", val(dur(r.runtimeMs)))]),
+    ...(r.idleMs === null ? [] : [kv("idle", val(dur(r.idleMs)))]),
+    ...(r.startedAt === null ? [] : [kv("started", val(when(r.startedAt, ctx.now)))]),
   ];
-  const cells = pairs.map((p) => kv(...p));
+  const cells = r.pr ? [...times, kv("PR", pr)] : times;
   const branch = kv("branch", val(agentBranch(clean(r.id, 40))));
   const tree = kv("worktree", val(clean(home(ctx.wt, ctx.home), 300)));
   const type = r.type && kv("type", [s(P, "fg", r.type.name), s(P, "dim", `  ${home(r.type.instructions, ctx.home)}`)]);
@@ -626,7 +625,7 @@ function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line
     n >= 84
       ? [grid(cells, Math.floor(n / 4)), grid([branch, tree], Math.floor(n / 4) * 2)]
       : n >= 56
-        ? [grid(cells.slice(0, 3), Math.floor(n / 3)), ...cells.slice(3), branch, tree]
+        ? [grid(times, Math.floor(n / 3)), ...cells.slice(times.length), branch, tree]
         : n >= 40
           ? [grid(cells.slice(0, 2), Math.floor(n / 2)), grid(cells.slice(2), Math.floor(n / 2)), branch, tree]
           : [...cells, branch, tree];
@@ -638,7 +637,7 @@ function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line
   if (authRow) meta.push(authRow);
   const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
   const why = whyParts.length ? wrap(clean(whyParts.join(" · "), 100), Math.max(20, n - 9)).map((t, i) => kv(i ? "" : "why", [s(P, r.failure && r.failure.waitingSince === undefined ? "bad" : "warn", t)])) : [];
-  return { meta: [...why, ...meta], urgent: [...why, ...(authRow ? [authRow] : [])], pr };
+  return { meta: [...why, ...meta.filter((l) => l.length)], urgent: [...why, ...(authRow ? [authRow] : [])], pr };
 }
 
 /** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */

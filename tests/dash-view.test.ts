@@ -156,8 +156,9 @@ test("the reason leads the detail fields, a missing PR takes no cell, and fields
     const ls = detail(r, n, Infinity, ctx, C).map(text);
     expect(ls[2]).toBe("why      process gone");
     expect(ls.join("\n")).not.toContain("PR ");
+    expect(ls.join("\n")).not.toContain("started");
   }
-  const [fields, paths] = detail(row(), 142, Infinity, ctx, C).map(text).filter((l) => /^(runtime|branch)/.test(l));
+  const [fields, paths] = detail(row({ startedAt: ctx.now }), 142, Infinity, ctx, C).map(text).filter((l) => /^(runtime|branch)/.test(l));
   expect(paths!.indexOf("worktree")).toBe(fields!.indexOf("started"));
 });
 

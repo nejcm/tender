@@ -352,9 +352,10 @@ test("cleanSelection strips box side borders and padding while preserving wrappe
   ).toBe(["First line with URL https://example.com", "11:58:02 Bash   git status", "                wrapped continuation", "", "11:58:03 say    after blank"].join("\n"));
   expect(cleanSelection("│   │\n│   │")).toBe("");
   const page = ["say    first   │   ", "    │ 11:58:02 Bash   ls   │   ", "    │                 more │   ", "    │ 11:58:03 say    a │ b"].join("\n");
-  expect(cleanSelection(page, { left0: false, rightLast: false }, 4)).toBe("say    first\n11:58:02 Bash   ls\n                more\n11:58:03 say    a │ b");
+  expect(cleanSelection(page, { left0: false, rightLast: false }, 4, 3)).toBe("say    first\n11:58:02 Bash   ls\n                more\n11:58:03 say    a │ b");
   expect(cleanSelection("  │ from inside the margin │", undefined, 4)).toBe("from inside the margin");
   expect(cleanSelection("    ├─ ✓ Phase\n       indented", undefined, 4)).toBe("├─ ✓ Phase\n   indented");
+  expect(cleanSelection("        wrapped\n      a │ b │  \n    next", { left0: true, rightLast: true, skip: 0, pad: 4 }, 4, 4)).toBe("        wrapped\n  a │ b │\nnext");
 });
 
 test("copySelection copies finished non-empty selections only in the maximised view", () => {
@@ -410,7 +411,7 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       })),
     );
 
-  const run = async (width: number, height: number, max: boolean) => {
+  const run = async (width: number, height: number, max: boolean, events = baseEvents, drags?: (rows: string[]) => [number, number, number, number][]) => {
     const { renderer, mockMouse, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width, height });
     try {
       renderer.root.flexDirection = "column";
@@ -421,7 +422,7 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
         renderer.root.add(t);
         return t;
       };
-      const drawModel = (events = baseEvents) => syncLines(renderer, pool, shown, screen(makeModel(max, events), width, height, P).lines, addLine, styled);
+      const drawModel = (evs = events) => syncLines(renderer, pool, shown, screen(makeModel(max, evs), width, height, P).lines, addLine, styled);
       expect(drawModel()).toBe(true);
       await renderOnce();
       const rows = captureCharFrame().split("\n");
@@ -434,6 +435,15 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       const clip = { copyToClipboardOSC52: (t: string) => (copied.push(t), allow), width: renderer.width };
       const view = v({ max, pane: max ? "tail" : "list" });
       renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m)));
+
+      if (drags) {
+        for (const d of drags(rows)) {
+          renderer.clearSelection();
+          await mockMouse.drag(...d);
+          await renderOnce();
+        }
+        return { copied, said };
+      }
 
       const x0 = rows[r1]!.indexOf("First");
       await mockMouse.drag(x0, r1, x0 + "First transcript line".length - 1, r1);
@@ -489,6 +499,16 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       "NEW",
     ]);
     expect(maxRes.said).toEqual(["copied 21 chars", "copied 94 chars", "copied 15 chars", "copied 94 chars", "copy not supported by this terminal"]);
+  }
+
+  // A 6-row terminal draws the transcript without its frame, so nothing there is a border.
+  for (const w of [80, 140, 300]) {
+    const at = (rows: string[], what: string) => rows.findIndex((r) => r.includes(what));
+    const table = await run(w, 6, true, ["11:58:02 say    table │ a │ b │", "11:58:03 say    after"], (rows) => [[0, at(rows, "table"), w - 1, at(rows, "after")]]);
+    expect(table.copied[0]!.split("\n").map((l) => l.trim())).toEqual(["11:58:02 say    table │ a │ b │", "11:58:03 say    after"]);
+    const left = Math.floor((w - Math.min(w, 132)) / 2);
+    const wrapped = await run(w, 6, true, [`11:58:03 say    ${"word ".repeat(40)}LAST`], (rows) => [[left, at(rows, "LAST"), w - 1, at(rows, "LAST")]]);
+    expect(wrapped.copied[0]).toMatch(/^ {16,}word .*LAST$/);
   }
 
   const wideRes = await run(120, 40, false);
