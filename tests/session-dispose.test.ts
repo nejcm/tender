@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkFeedbackClone, dispose, KeptClone, rmTree } from "../src/session/dispose";
 import { cloneSession, secretNames } from "../src/session/launcher";
@@ -47,6 +47,30 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
   };
   return { origin, base, r, wts: ids.map((n) => join(dir, `gh-${n}`)), outcomes };
 }
+
+test("a session clone runs the host's git-lfs filter on its base, never on the branch a session pushed", async () => {
+  const ran = join(root, "lfs-ran");
+  writeFileSync(join(root, "gitconfig"), `[filter "lfs"]\n\tclean = cat\n\tsmudge = "cat; echo %f >> ${ran}; true"\n\trequired = true\n`);
+  await withEnv({ GIT_CONFIG_GLOBAL: join(root, "gitconfig") }, async () => {
+    const { base, r } = await fixture([]);
+    writeFileSync(join(base, ".gitattributes"), "*.bin filter=lfs\n");
+    writeFileSync(join(base, "kept.bin"), "kept");
+    git(base, "add", "-A");
+    git(base, "commit", "-q", "-m", "base");
+    git(base, "push", "-q", "origin", "HEAD:main");
+    writeFileSync(join(base, ".lfsconfig"), "[lfs]\n\turl = https://elsewhere.example\n");
+    writeFileSync(join(base, "pushed.bin"), "pointer");
+    git(base, "add", "-A");
+    git(base, "commit", "-q", "-m", "work");
+    git(base, "push", "-q", "origin", `HEAD:${agentBranch("gh-1")}`);
+    rmSync(ran, { force: true });
+    const wt = join(root, "acme/web/gh-1");
+    await cloneSession(fakeIo((x, o) => real(x, { ...process.env, ...o?.env } as Record<string, string>)).io, r as Session, wt, agentBranch("gh-1"), true);
+    expect(readFileSync(ran, "utf8")).toBe("kept.bin\n");
+    expect(readFileSync(join(wt, "pushed.bin"), "utf8")).toBe("pointer");
+    expect(shEnv(process.env as Record<string, string>, "git", "-C", wt, "status", "--porcelain").stdout.toString()).toBe("");
+  });
+});
 
 test("every git read of the session's clone runs in the C locale with lazy fetch and transports off and no tracker, agent or repo secrets", async () => {
   const envs: (Record<string, string> | undefined)[] = [];
