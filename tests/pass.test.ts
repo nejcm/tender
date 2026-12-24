@@ -268,7 +268,7 @@ test("starts ready tickets up to maxConcurrent", async () => {
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
   const wt = `${root}/acme/web/gh-1`;
-  expect(cmds.slice(cmds.indexOf(`git -C ${root}/src-web fetch origin main`))).toEqual(expect.arrayContaining([
+  expect(cmds.slice(cmds.indexOf(`git -C ${root}/src-web fetch origin +refs/heads/main:refs/remotes/origin/main`))).toEqual(expect.arrayContaining([
     `git -C ${root}/src-web config gc.pruneExpire never`,
     cloneCmd(`${root}/src-web`, `${wt}.tmp`),
     `git -C ${wt}.tmp remote set-url origin https://github.com/acme/web.git`,
@@ -1778,7 +1778,7 @@ test("clone on demand: missing clone is cloned with gh before the worktree, exis
   await pass(c2, r2.io, () => f.tr, tenderFixture());
   const clone = r2.cmds.findIndex((x) => x.startsWith(`gh repo clone acme/web ${root}/clones/acme/web.tmp-`));
   expect(clone).toBeGreaterThan(-1);
-  expect(r2.cmds.indexOf(`git -C ${root}/clones/acme/web fetch origin main`)).toBeGreaterThan(clone);
+  expect(r2.cmds.indexOf(`git -C ${root}/clones/acme/web fetch origin +refs/heads/main:refs/remotes/origin/main`)).toBeGreaterThan(clone);
   expect(readdirSync(join(root, "clones/acme"))).toEqual(["web"]);
 });
 

@@ -13,7 +13,7 @@ import { ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { claim, propose, report } from "../src/hub/tasks";
 import type { Io, Tracker } from "../src/types";
-import { check, parseArgs } from "../tender";
+import { check, parseArgs, spawnRun } from "../tender";
 import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
@@ -263,7 +263,7 @@ test("loadSession reads .tender/ at origin/<base> of the base clone, cached per 
   expect((await loadSession(io, web(c)))!.agent).toBe("claude");
   const git = cmds.filter((x) => x.startsWith("git"));
   expect(git.every((x) => x.startsWith(`git -C ${root}/src-web `))).toBe(true);
-  expect(git.slice(0, 2)).toEqual([`git -C ${root}/src-web fetch origin main`, `git -C ${root}/src-web rev-parse --verify refs/remotes/origin/main^{commit}`]);
+  expect(git.slice(0, 2)).toEqual([`git -C ${root}/src-web fetch origin +refs/heads/main:refs/remotes/origin/main`, `git -C ${root}/src-web rev-parse --verify refs/remotes/origin/main^{commit}`]);
   expect(git.filter((x) => x.includes(" ls-tree -r "))).toEqual([
     `git -C ${root}/src-web ls-tree -r -z --long ${"a".repeat(40)} -- .tender/config.yaml`,
     `git -C ${root}/src-web ls-tree -r -z --long ${"b".repeat(40)} -- .tender/config.yaml`,
@@ -486,7 +486,7 @@ test("in review: each gate round fetches the base once, so a policy tightened th
       : a[1] === "api" && a[2] === "--paginate" ? { out: files.map((f) => JSON.stringify(f)).join("\n") }
       : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined);
     await reviewing(tr, [1, 2])(io);
-    return { calls, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin main")).length };
+    return { calls, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin +refs/heads/main:refs/remotes/origin/main")).length };
   };
   repoFiles["config.yaml"] = "autoMerge: intelligent\n";
   const before = await run();
@@ -498,6 +498,31 @@ test("in review: each gate round fetches the base once, so a policy tightened th
   expect(after.fetches).toBe(1);
   expect(after.cmds.some((x) => x.startsWith("gh pr merge"))).toBe(false);
   expect(after.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""))).toEqual(["gh-1", "gh-2"].map((id) => `comment ${id} not auto-merged: touches critical path src/billing/pay.ts`));
+});
+
+test("the settings follow the base branch when the remote also has a tag of its name", async () => {
+  const [remote, clone] = [join(root, "remote"), join(root, "clone")];
+  const git = (...a: string[]) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...a], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+    if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+    return r.stdout.toString().trim();
+  };
+  const commit = (autoMerge: string) => {
+    mkdirSync(join(remote, ".tender"), { recursive: true });
+    writeFileSync(join(remote, ".tender/config.yaml"), `autoMerge: ${autoMerge}\n`);
+    git("-C", remote, "add", "-A");
+    git("-C", remote, "commit", "-qm", autoMerge);
+    return git("-C", remote, "rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main", remote);
+  commit("all");
+  git("clone", "-q", remote, clone);
+  git("-C", remote, "tag", "main");
+  const head = commit("off");
+  const local = (argv: string[]) => (argv.includes("fetch") ? [...argv.slice(0, GIT.length), "-c", "protocol.file.allow=always", ...argv.slice(GIT.length)] : argv);
+  const io: Io = { ...fakeIo().io, run: (argv, ...rest) => spawnRun(local(argv), ...rest) };
+  const c = config({ repos: [{ name: "acme/web", path: clone, baseBranch: "main", autoMerge: "all" }] });
+  expect(await loadSession(io, web(c))).toMatchObject({ baseSha: head, autoMerge: "off" });
 });
 
 test("in review with an invalid .tender/ or a failed fetch: the gate merges nothing and comments nothing", async () => {
