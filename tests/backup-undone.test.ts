@@ -82,7 +82,9 @@ test("a restore over a store that does not continue the backup, one begun after 
   expect(restored()).toEqual([named]);
   expect(restored()).toEqual([UNREAD]);
   for (const f of ["", "-wal", "-shm"]) rmSync(file() + f, { force: true });
-  openHubDb(file()).close();
+  db = openHubDb(file());
+  for (const n of [1, 2, 3]) ownerToken(db, T0 + n, `new-${n}`);
+  db.close();
   expect(restored()).toEqual([UNREAD]);
   db = openHubDb(file());
   expect(authenticate(db, T0 + 1, owner).kind).toBe("human");
