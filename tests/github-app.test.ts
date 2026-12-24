@@ -74,6 +74,19 @@ test("the hub mints a token per claim for the claim's repo alone, push and PR ri
   expect((await h.mint({ attempt_id: c.attemptId, fence: c.fence })).body.token).toBe("ghs_2");
 });
 
+test("a repo GitHub answers for under another name gets no token", async () => {
+  const asked: string[] = [];
+  const h = setup({
+    fetch: async (r) => {
+      asked.push(new URL(r.url).pathname);
+      return r.redirect === "manual" ? Response.json({ message: "Moved Permanently" }, { status: 301, headers: { location: "https://api.github.com/repositories/9/installation" } }) : Response.json({ id: 77 });
+    },
+  });
+  const c = claim(h.db, Date.now(), h.agentId, h.task.id);
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 502, body: { error: "github_failed", message: "GitHub GET /repos/acme/web/installation: 301 Moved Permanently" } });
+  expect(asked).toEqual(["/repos/acme/web/installation"]);
+});
+
 test("an interactive token's claim gets no App token, and GitHub is not asked", async () => {
   const gh = fakeGithub();
   const h = setup({ fetch: gh.fetch });
