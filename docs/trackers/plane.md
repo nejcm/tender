@@ -9,7 +9,7 @@ tender works tickets from one project of a self-hosted Plane (community edition)
 3. Signed in as that user, create an API token (Workspace settings → API tokens) and put it in `.env` as `PLANE_API_KEY`. The launcher keeps it out of every session.
 4. Optionally give each tender host its own token of the same user: Plane's rate limit is per token (see below).
 
-A work item is handed to tender by the ready label (`agent`) or by assigning it to the tender user. It names its repo with a `repo:owner/name` label or a `repo: owner/name` line in its description. For `hub link <name> plane <user> <trust>`, pass the Plane user's id (a UUID, shown in the API as `id` on `users/me/` or a work item's `assignees`).
+A work item is handed to tender by the ready label (`agent`) or by assigning it to the tender user. It names its repo with a `repo:owner/name` label or a `repo: owner/name` line in its description. For `hub link <name> plane <user> <trust>`, pass the Plane user's id (a UUID, shown in the API as `id` on `users/me/` or a work item's `assignees`). A comment someone other than its author last edited before the hub reads it is left out.
 
 ## States
 

@@ -87,7 +87,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     }
     const task = findTask(db, `${w.system}:${c.externalId}`);
     const once = `${w.system}:${c.id}`;
-    if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
+    if (!task || c.altered || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!.slug;
     const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
     const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";

@@ -220,6 +220,21 @@ test("plane changes at the hub: one task per ready ticket, reconciled, comments 
   expect(db.query("SELECT cursor FROM tracker_cursors WHERE adapter_id = 'plane'").get()).toEqual({ cursor: [`2026-11-28T10:07:00.000000Z`, `${w.uuid(8)}=2026-11-28T10:07:00.000000Z`, `${w.uuid(1)}=2026-11-28T10:06:00.000000Z`, `${w.uuid(2)}=2026-11-28T10:06:00.000000Z`].join(",") });
 });
 
+test("plane changes at the hub: a comment last edited by someone other than its author is left out, its author's own edit is not", async () => {
+  const db = memoryDb();
+  linkHuman(db, T0, "nejc", "plane", NEJC, "owner");
+  const items: PlaneItem[] = [{ seq: 1 }];
+  const notes: Record<number, PlaneNote[]> = {};
+  const watch: Watch = { adapter: "plane", system: "plane", tracker: plane(source(), planeWorld(items, notes).io, ["acme/web"]) as Watch["tracker"] };
+  const tick = () => poll(db, () => T0, watch, () => {});
+  await tick();
+  items[0]!.updated_at = "2026-11-28T10:06:00.000000Z";
+  const by = (id: string, text: string, editor: string) => ({ id, comment_html: `<p>${text}</p>`, created_at: "2026-11-28T10:05:00.000000Z", actor: NEJC, updated_by: editor });
+  notes[1] = [by("c-1", "altered", PLANE_AUTHOR), by("c-2", "my own edit", NEJC)];
+  expect(await tick()).toBe(1);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(data, '$.body') AS body FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ body: "my own edit" }]);
+});
+
 test("POST /v1/hooks/plane verifies the raw body, reads the item fresh, and a retried issue_comment under a new delivery id posts its message once", async () => {
   const items: PlaneItem[] = [{ seq: 1 }];
   const w = planeWorld(items);

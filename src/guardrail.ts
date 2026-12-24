@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { sanitized } from "./review/findings";
 import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
-import { prItems } from "./hub/feedback";
+import { prItems, unaltered } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
 import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
 import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
@@ -187,8 +187,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const lines = await forge.lineComments(io, c.repo, n);
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
-      const feedback = prItems(pr, lines)
-        .filter((x) => ok(x) && delivered.has(x.id))
+      const feedback = (await unaltered(io, forge, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
         .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));
       if (!feedback.length) {

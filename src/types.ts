@@ -236,6 +236,8 @@ export interface TicketComment {
   author?: string;
   /** The author's immutable tracker user id; trust is looked up by it, never by `author`. */
   authorId?: string;
+  /** Someone other than its author last edited it, so its text is not taken as the author's. */
+  altered?: boolean;
   /** The hub's trust in its author (`owner`, `allowlisted`, `other`), or `hub` for a comment the hub posted, as its comments route marks it. */
   trust?: string;
   /** The hub event that took it in, which orders a hub task's comments. */

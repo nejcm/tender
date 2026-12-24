@@ -425,7 +425,7 @@ export const PLANE_BOT = "00000000-0000-4000-8000-0000000000b0";
 const planeUuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 export const PLANE_AUTHOR = "00000000-0000-4000-8000-0000000000c1";
 export type PlaneItem = { seq: number; creator?: string; name?: string; description_html?: string; labels?: string[]; assignees?: string[]; state?: string; priority?: string; updated_at?: string; project?: string; blockedBy?: number[] };
-export type PlaneNote = { id: string; comment_html: string; created_at: string; actor: string };
+export type PlaneNote = { id: string; comment_html: string; created_at: string; actor: string; updated_by?: string };
 const PLANE_STATES = [["Backlog", "backlog"], ["Todo", "unstarted"], ["In Progress", "started"], ["In Review", "started"], ["Ready to merge", "started"], ["Done", "completed"], ["Cancelled", "cancelled"]].map(([name, group], i) => ({ id: `st-${i}`, name: name!, group: group! }));
 
 /** A Plane v1 API as v1.5.1 answers it, over `items` (labels and states by name), with every request in `reqs`. */
@@ -830,7 +830,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   propose(db, clock.now, 1, { repo: "acme/web", title: "Fix thing 1", refs: o.noTicket ? [] : [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const c = claim(db, clock.now, runner, 1);
   report(db, clock.now, runner, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: GATE_PR });
-  const gh = { pr: prView(), lines: [] as object[], log: "" };
+  const gh = { pr: prView(), lines: [] as object[], nodes: [] as (object | null)[], log: "" };
   const t = { ...ticket(1), externalId: "acme/web#1" };
   const views: Record<string, { open?: boolean }> = {};
   const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
@@ -838,6 +838,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
+    : a[2] === "graphql" ? { out: JSON.stringify(gh.nodes) }
     : a[0] === "sh" ? { out: gh.log }
     : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }) }
     : a[1] === "api" ? { out: "[]" } : undefined);

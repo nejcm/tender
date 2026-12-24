@@ -29,7 +29,7 @@ const source = (over: object = {}) => config({ repos: [{ name: "acme/web", path:
 
 // Shaped like Jira Cloud REST v2 answers; the fake ignores JQL, which the tests read from `reqs`.
 type Issue = { key: string; creator?: string; description?: string; labels?: string[]; status?: string; assignee?: string; updated?: string; links?: object[] };
-type Note = { id: string; body: string; created: string; author?: { accountId: string; displayName: string } };
+type Note = { id: string; body: string; created: string; author?: { accountId: string; displayName: string }; updateAuthor?: { accountId: string } };
 const STATUSES = ["To Do", "In Progress", "In Review", "Done", "Won't Do"];
 const status = (name: string) => ({ name, statusCategory: { key: ["Done", "Won't Do"].includes(name) ? "done" : name === "To Do" ? "new" : "indeterminate" } });
 
@@ -271,6 +271,21 @@ test.skipIf(process.env.TENDER_LIVE !== "jira")("jira live smoke: reads ready ti
   const tr = jira(source({ site: process.env.JIRA_SITE, project: process.env.JIRA_PROJECT }), { ...fakeIo().io, fetch });
   const ready = (await tr.changes!()).tickets.filter((t) => t.state === "ready");
   if (ready[0]) expect((await tr.view(ready[0])).open).toBe(true);
+});
+
+test("jira changes at the hub: a comment last edited by someone other than its author is left out, its author's own edit is not", async () => {
+  const db = memoryDb();
+  linkHuman(db, T0, "nejc", "jira", "acc-nejc", "owner");
+  const issues: Issue[] = [{ key: "ENG-1" }];
+  const notes: Record<string, Note[]> = {};
+  const watch: Watch = { adapter: "jira", system: "jira", tracker: jira(source(), world(issues, notes).io, ["acme/web"]) as Watch["tracker"] };
+  const tick = () => poll(db, () => T0, watch, () => {});
+  await tick();
+  issues[0]!.updated = "2026-11-28T10:05:00.000+0000";
+  const by = (id: string, body: string, editor: string) => ({ id, body, created: "2026-11-28T10:04:00.000+0000", author: { accountId: "acc-nejc", displayName: "Nejc" }, updateAuthor: { accountId: editor } });
+  notes["ENG-1"] = [by("900", "altered", "acc-mallory"), by("901", "my own edit", "acc-nejc")];
+  expect(await tick()).toBe(1);
+  expect(db.query<{ body: string }, []>("SELECT json_extract(data, '$.body') AS body FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ body: "my own edit" }]);
 });
 
 test("jira changes: an empty first poll starts the cursor at the poll, so the next poll reads comments", async () => {
