@@ -527,10 +527,11 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
         });
         // After the clone, so a delete that fails keeps the transcripts too.
         for (const p of [...Object.values(AGENTS).map((a) => a.home(join(dir, id))), tmpHome(join(dir, id))]) await removeTree(x.io, p);
+        // Before its files go: it revokes the App token in one of them.
+        worker.drop(r.key, id);
         for (const f of readdirSync(dir)) {
           if (f.startsWith(`${id}.`) && lstatSync(join(dir, f), { throwIfNoEntry: false })?.isFile()) remove(x.io, join(dir, f));
         }
-        worker.drop(r.key, id);
         launchValues.delete(join(dir, id));
       });
     }

@@ -134,7 +134,8 @@ export function revokeTokensOf(db: Database, at: number, kind: "human" | "agent"
     for (const t of live) revokeToken(db, at, holder.owner_id ?? holder.id, t.id);
     // Left unrevoked, a claim's session token would work again once a new token of the identity renews the claim.
     db.run("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND attempt_id IS NOT NULL AND revoked_at IS NULL", [holder.id, at]);
-    db.run("UPDATE join_codes SET expires_at = ?2 WHERE agent_id = ?1 AND used_at IS NULL AND expires_at > ?2", [holder.id, at]);
+    // 0, not `at`: a join may have read its clock before this commits.
+    db.run("UPDATE join_codes SET expires_at = 0 WHERE agent_id = ? AND used_at IS NULL", [holder.id]);
     return live.length;
   });
 }
@@ -216,6 +217,15 @@ export function linkExternal(db: Database, at: number, by: number, identityId: n
 /** The trust of a tracker user's comments: `other` unless mapped. */
 export const trustOf = (db: Database, tracker: string, externalUserId: string): Trust =>
   db.query<{ trust: Trust }, [string, string]>("SELECT trust FROM external_identities WHERE tracker = ? AND external_user_id = ?").get(tracker, userKey(tracker, externalUserId))?.trust ?? "other";
+
+export type Link = { name: string; tracker: string; user: string; trust: Trust };
+
+/** The tracker users whose comments count as a human's, `owner` or `allowlisted`. */
+export const links = (db: Database) =>
+  db.query<Link, []>("SELECT i.name, e.tracker, e.external_user_id AS user, e.trust FROM external_identities e JOIN identities i ON i.id = e.identity_id WHERE e.trust != 'other' ORDER BY e.rowid").all();
+
+/** The command that ends `l`. */
+export const unlink = (l: Link) => `to end it: tender hub link ${l.name} ${l.tracker} ${l.user} other`;
 
 /** Local bootstrap on the hub host: maps tracker user `user` to the human `name`, created if missing. */
 export const linkHuman = (db: Database, at: number, name: string, tracker: string, user: string, trust: Trust) =>

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { FAKE_TOKEN } from "./helpers";
 
 const SHORTEST = [
+  `ghs_1_eyJ${"a".repeat(7)}`,
   `ghp_${"a".repeat(20)}`,
   `github_pat_${"a".repeat(20)}`,
   `sk-${"a".repeat(19)}1`,
@@ -55,6 +56,24 @@ test("real-looking tokens of each family are redacted", () => {
   expect(redact(`{"Authorization": "Bearer ${"Ab1".repeat(5)}"}`)).toBe('{"[redacted]"}');
   expect(redact("key: sk-ant-api03-abcdefghij-klmnopqrst-uvwxyz1234.")).toBe("key: [redacted].");
   expect(redact(`{"m":"failed\\n${"ghp_" + "a".repeat(20)}\\tAKIA${"A".repeat(16)}"}`)).toBe('{"m":"failed\\n[redacted]\\t[redacted]"}');
+});
+
+test("a GitHub App token that carries a JWT is redacted whole, also glued to a word, cut inside its JWT or run into a key block", () => {
+  const token = `ghs_1234567_${["eyJhbGciOiJSUzI1NiJ9", "eyJpc3MiOiIxMjM0NTY3In0", "Ab1-_".repeat(60)].join(".")}`;
+  for (const t of [token, token.slice(0, 60), `ghs_Iv23liAbCdEfGhIjKlMn_${token.slice(12)}`]) {
+    expect(redact(`x ${t} y`)).toBe("x [redacted] y");
+    expect(redactEnv(`x ${t} y`)).toBe("x [redacted] y");
+    expect(redact(`key${t} y`)).toBe("key[redacted] y");
+  }
+  expect(redact(`https://x-access-token:${token}@github.com/acme/web`)).toBe("https://x-access-token:[redacted]@github.com/acme/web");
+  expect(redact(`${token}-----BEGIN PRIVATE KEY-----\nMIIE`)).toBe("[redacted][redacted]");
+  expect(redact(`ghs_1_eyJhbGci-----BEGIN PRIVATE KEY-----\nMIIE`)).toBe("ghs_1_eyJhbGci[redacted]");
+});
+
+test("a long file or identifier name that starts with ghs_ is kept, and a plain App token is not", () => {
+  for (const s of ["src/ghs_installation_token_format_change_test.ts", "ghs_integration_test_helpers_for_github_sessions(x)", "ghs_2026-10-02-installation-token-format.md"]) expect(redact(s)).toBe(s);
+  for (const t of [`ghs_${"a".repeat(36)}`, `ghs_${"aB3".repeat(12)}`]) expect(redact(`x ${t}.`)).toBe("x [redacted].");
+  expect(redact(`keyghs_${"aB3".repeat(12)}`)).toBe("key[redacted]");
 });
 
 test("a key block is redacted whole across lines, and to the end of the text when it has no END of its kind", () => {
@@ -187,7 +206,7 @@ test("a cut PGP block's line breaks, backslash runs and escaped breaks in armour
 });
 
 test("a 1 MiB run of any prefixed shape's prefix, alone or joined by a separator, is redacted in linear time", () => {
-  const prefixes = ["ghp_", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
+  const prefixes = ["ghp_", "ghs_", "ghs_1_eyJ", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
   const runs = prefixes.flatMap((p) => ["", "-", "_", ".", "a-", "Aa1_-"].map((sep) => (p + sep).repeat(Math.ceil(2 ** 20 / (p + sep).length))));
   const start = performance.now();
   for (const s of [...runs, "eyJ-".repeat(260_000), `eyJabcdefg.${"eyJ-".repeat(260_000)}`]) redactEnv(s);

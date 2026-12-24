@@ -1352,6 +1352,66 @@ test("a stopped claim empties its App token file, and no token refresh or push g
   await expect(a.w.fresh("acme/web", "gh-1")).rejects.toThrow("no live claim of this node to push with");
 });
 
+const appRevokes = (a: ReturnType<ReturnType<typeof setup>["node"]>, answer: () => Promise<Response> = async () => new Response(null, { status: 204 })) => {
+  const seen: string[] = [];
+  const real = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (r.url === "https://api.github.com/installation/token" ? (seen.push(`${r.method} ${r.headers.get("authorization")}`), answer()) : real(r))) as typeof fetch;
+  return seen;
+};
+
+test("a claim that is canceled, runs out its lease or is dropped revokes its App token once, and one still held keeps it", async () => {
+  for (const how of ["cancel", "lapse", "drop"]) {
+    const h = setup({ retryMs: 200 });
+    const a = h.node("a");
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    const file = join(root, "a/acme/web/gh-1.ghtoken");
+    writeFileSync(file, "ghs_x");
+    const seen = appRevokes(a);
+    await a.w.renew();
+    expect([how, a.hold().state, seen, readFileSync(file, "utf8")]).toEqual([how, "held", [], "ghs_x"]);
+    if (how === "cancel") await h.send(h.owner, "/v1/tasks/T-1/cancel");
+    if (how === "lapse") {
+      a.ndb.run("UPDATE attempts SET lease_until = ?", [Date.now()]);
+      const real = a.io.fetch;
+      a.io.fetch = (async (r: Request) => (new URL(r.url).pathname.endsWith("/renew") ? Promise.reject(new Error("no route")) : real(r))) as typeof fetch;
+    }
+    if (how === "drop") a.w.drop("acme/web", "gh-1");
+    else await a.w.renew();
+    await a.w.renew();
+    expect([how, seen, readFileSync(file, "utf8")]).toEqual([how, ["DELETE Bearer ghs_x"], ""]);
+    a.w.close();
+    rmSync(join(root, "a"), { recursive: true });
+  }
+});
+
+test("a refused token's halt ends only once the App tokens of its held and ended claims are revoked, or the revoke failed", async () => {
+  for (const [state, fails] of [["held", false], ["ended", false], ["held", true]] as const) {
+    const h = setup();
+    const a = h.node("a");
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    if (state === "ended") a.live.pr = "https://pr/1";
+    if (state === "ended") await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+    expect(a.hold().state).toBe(state);
+    a.live.listFail = true;
+    await revoke(h, a);
+    a.live.listFail = false;
+    writeFileSync(join(root, "a/acme/web/gh-1.ghtoken"), "ghs_x");
+    let done = false;
+    const seen = appRevokes(a, async () => {
+      await Bun.sleep(50);
+      done = true;
+      if (fails) throw new Error("no route");
+      return new Response(null, { status: 204 });
+    });
+    expect(await a.w.halt()).toBe(true);
+    expect([state, seen, done, a.logs.some((l) => l.includes("App token not revoked"))]).toEqual([state, ["DELETE Bearer ghs_x"], true, fails]);
+    a.w.close();
+    rmSync(join(root, "a"), { recursive: true });
+  }
+});
+
 test("a claim's stop deadline holds on the monotonic clock: a wall clock stepped back never lets the session outlive the hub's requeue", async () => {
   const h = setup();
   const a = h.node("a");
@@ -1867,7 +1927,7 @@ test("a tick that meets a refused token goes straight to shutdown: both sessions
   over = true;
   for (const f of hung) f();
   expect(a.cmds.slice(before).filter((c) => c.startsWith("tmux kill-window"))).toHaveLength(2);
-  expect(calls).toEqual(["/v1/tasks/T-2/exited"]);
+  expect(calls).toEqual(["/installation/token", "/v1/tasks/T-2/exited"]);
   expect(Date.now() - started).toBeLessThan(3000);
 }, 20_000);
 

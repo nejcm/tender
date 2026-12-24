@@ -211,6 +211,15 @@ test("prs: titles are literal Markdown in the digest, bare URLs included", async
   expect(await s.go()).toContain(`: \\[Approved\\]\\(https${z}:${z}//evil\\) \\\`code\\\` \\<b\\>hi\\</b\\> @${z}bob see www${z}.${z}evil${z}.${z}io or a@evil${z}.${z}io (@${z}alice)`);
 });
 
+test("prs: a token in a title is redacted in the report, also one with an underscore, a dot or a hidden character, or across the length cut", async () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "abcdefghijklmnop"].join(".");
+  const tokens = [`ghp_${"Ab1".repeat(12)}`, `ghp_\u200b${"Ab1".repeat(12)}`, jwt, `${"x".repeat(99)} ghp_${"Ab1".repeat(12)}`];
+  const s = setup(tokens.map((t, i) => pr(i + 1, { mergeable: "CONFLICTING", title: `use ${t}` })));
+  const report = await s.go();
+  expect(report.match(/\\\[redacted\\\]/g)).toHaveLength(tokens.length);
+  expect(report).not.toMatch(/Ab1|eyJ/);
+});
+
 test("prs: commands under the poll lock are bounded; a timed-out close is not retried as a delete", async () => {
   const { tr } = fakeTracker({ done: ["gh-3"] });
   const { io, cmds } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1, { headRefName: "agent/gh-3" })]) } : a[1] === "pr" && a[2] === "close" ? { code: 124, err: "gh pr close timed out after 20s" } : undefined));

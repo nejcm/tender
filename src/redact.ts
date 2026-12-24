@@ -15,6 +15,8 @@ const UNTIL_BEGIN = String.raw`(?:(?!-----BEGIN )[\s\S]){0,65536}?`;
 
 // Each shape's shortest match is at least REDACTED's length, so redacting never lengthens text past a cap.
 export const TOKEN_SHAPES = [
+  // `ghs_<app id>_<JWT>` is one long run of these characters (https://github.blog/changelog/2026-04-24-notice-about-upcoming-new-format-for-github-app-installation-tokens/); `eyJ` tells it from a file name.
+  atWord(/ghs_[A-Za-z0-9]{1,40}_eyJ(?![A-Za-z0-9._-]{0,6}-----BEGIN )(?:[A-Za-z0-9._-]{7,}?(?=-----BEGIN )|[A-Za-z0-9._-]{7,})/g, "ghs_[A-Za-z0-9]{1,40}_eyJ"),
   atWord(/gh[pousr]_[A-Za-z0-9]{20,}/g, `gh[pousr]_${fullBody("[A-Za-z0-9]", 36)}`),
   atWord(/github_pat_[A-Za-z0-9_]{20,}/g, `github_pat_${fullBody("[A-Za-z0-9_]", 82)}`),
   // A file or directory name like `sk-learn-pipeline-2024.ts` or `sk-learn-pipeline/` has no uppercase letter or 20-character run and ends in an extension or `/`.

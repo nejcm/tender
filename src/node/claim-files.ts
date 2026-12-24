@@ -22,14 +22,22 @@ export function claimFiles(
   io: Io,
   { post, row, at, hold, refused, revive, due, unstopped }: { post: (path: string, body?: object) => Promise<Wire>; row: (repo: string, ticket: string) => Row | undefined; at: (r: Row, op: string) => string; hold: (r: Row) => object; refused: (e: unknown) => boolean; revive: (r: Row) => Promise<boolean>; due: (r: Row) => boolean; unstopped: Set<string> },
 ) {
+  const revoking = new Set<Promise<void>>();
+  const revoke = (r: Pick<Row, "repo" | "ticket">, token: string) => {
+    const sent = forgeOf(r.repo).revokeToken?.(io, token).catch((e: Error) => io.log(`${r.repo}/${r.ticket}: App token not revoked, it expires within the hour: ${e.message}`));
+    if (sent) revoking.add(sent), void sent.then(() => revoking.delete(sent));
+  };
+  const emptyApp = (r: Pick<Row, "repo" | "ticket">) => {
+    if (!existsSync(appFile(r))) return;
+    const token = readFileSync(appFile(r), "utf8");
+    save(appFile(r), "");
+    // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
+    if (token) revoke(r, token);
+  };
   // The App token goes with the claim, whether or not its session stopped.
-  const unmint = (r: Row) => {
+  const unmint = (r: Pick<Row, "repo" | "ticket">) => {
     try {
-      if (!existsSync(appFile(r))) return;
-      const token = readFileSync(appFile(r), "utf8");
-      save(appFile(r), "");
-      // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
-      if (token) forgeOf(r.repo).revokeToken?.(io, token).catch((e: Error) => io.log(`${r.repo}/${r.ticket}: App token not revoked, it expires within the hour: ${e.message}`));
+      emptyApp(r);
     } catch (e) {
       unstopped.add(winName(r.repo, r.ticket));
       io.log(`${r.repo}/${r.ticket}: App token file not emptied, tried again each tick: ${(e as Error).message}`);
@@ -37,7 +45,7 @@ export function claimFiles(
   };
   // When each claim's App token expires, by this clock; unknown after a restart, so refreshed at once.
   const expiry = new Map<string, number>();
-  const appFile = (r: Row) => forgeOf(r.repo).tokenFile(repoDir(cfg, r.repo), r.ticket);
+  const appFile = (r: Pick<Row, "repo" | "ticket">) => forgeOf(r.repo).tokenFile(repoDir(cfg, r.repo), r.ticket);
   // A refresh runs outside the queue, so its answer may land after the claim ended.
   const gone = (r: Row) => {
     const now = row(r.repo, r.ticket);
@@ -48,7 +56,7 @@ export function claimFiles(
     const k = winName(r.repo, r.ticket);
     try {
       const got = await post(at(r, "github-token"), hold(r));
-      if (gone(r)) return;
+      if (gone(r)) return revoke(r, got.token), undefined;
       save(appFile(r), got.token);
       expiry.set(k, Date.parse(got.expires_at));
       return got.co_author;
@@ -61,7 +69,9 @@ export function claimFiles(
       }
       if (!refused(e)) throw e;
       if (!revived && (await revive(r))) return mint(r, start, true);
-      save(appFile(r), "");
+      if (gone(r)) return;
+      if (existsSync(appFile(r))) emptyApp(r);
+      else save(appFile(r), "");
       throw e;
     }
   };
@@ -138,5 +148,5 @@ export function claimFiles(
     if (!minted(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
     await mint(r, false).catch((e) => once(io, `github token ${r.task}: not refreshed: ${(e as Error).message}`));
   };
-  return { appFile, expiry, fresh, logins, mint, minted, seat, unlogin, unloginLater, unmint, unseat };
+  return { appFile, emptyApp, expiry, fresh, logins, mint, minted, revoked: () => Promise.all(revoking), seat, unlogin, unloginLater, unmint, unseat };
 }
