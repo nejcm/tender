@@ -731,7 +731,7 @@ async function main(argv: string[]) {
         const held = join(cfg.workspaceRoot, lock!);
         if (!holdLock(held)) throw new Error(`a tender ${what} holds ${held}; stop it first`);
       }
-      return console.error(`${hubDb} restored from ${resolve(name!)}; event ${restore(resolve(name!), hubDb)} marks the restore, so node cursors past the backup are refused`);
+      return console.error(`${hubDb} restored from ${resolve(name!)}; event ${restore(resolve(name!), hubDb, Date.now(), console.error)} marks the restore, so node cursors past the backup are refused`);
     } catch (e) {
       console.error((e as Error).message);
       process.exit(1);

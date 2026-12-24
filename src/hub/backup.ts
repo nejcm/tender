@@ -2,26 +2,57 @@ import { Database } from "bun:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openExisting, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
+import { links, type Trust, unlink } from "./auth";
 import { TASK_HEAD } from "./tasks";
 import { ID_GAP } from "../protocol";
 import { flock } from "../util";
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
-// The store being replaced may have handed out ids past the backup's (a restore of the same backup twice); a missing or unreadable one counts as 0, and the clock covers that for events.
-function liveHead(file: string) {
-  if (!existsSync(file)) return { events: 0, tasks: 0 };
+// What `read` finds in the store being replaced; undefined when that is missing or unreadable.
+function ofReplaced<T>(file: string, read: (old: Database) => T) {
+  if (!existsSync(file)) return undefined;
   try {
-    const db = new Database(file, { readonly: true });
+    const old = new Database(file, { readonly: true });
     try {
-      return { events: headOf(db), tasks: db.query<{ id: number }, []>(`SELECT ${TASK_HEAD} AS id`).get()!.id };
+      return read(old);
     } finally {
-      db.close();
+      old.close();
     }
   } catch {
-    return { events: 0, tasks: 0 };
+    return undefined;
   }
 }
+
+// The store being replaced may have handed out ids past the backup's (a restore of the same backup twice); a missing or unreadable one counts as 0, and the clock covers that for events.
+const liveHead = (file: string) => ofReplaced(file, (old) => ({ events: headOf(old), tasks: old.query<{ id: number }, []>(`SELECT ${TASK_HEAD} AS id`).get()!.id })) ?? { events: 0, tasks: 0 };
+
+const many = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+// A warning for each kind of access that works in the backup's store `db` and that the store it replaces, `old`, had ended.
+function broughtBack(old: Database, db: Database, now: number) {
+  const ended = old.query("SELECT 1 FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ? AND (t.revoked_at IS NOT NULL OR i.disabled_at IS NOT NULL)");
+  const tokens = db
+    .query<{ hash: string; kind: string; name: string; pool: string | null }, [number]>("SELECT t.hash, i.kind, i.name, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN pools p ON p.id = i.pool_id WHERE t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1 AND i.disabled_at IS NULL ORDER BY t.id")
+    .all(now)
+    .filter((t) => ended.get(t.hash));
+  const endedPool = old.query("SELECT 1 FROM pools WHERE secret_hash = ? AND revoked_at IS NOT NULL");
+  const pools = db.query<{ name: string; secret_hash: string }, []>("SELECT name, secret_hash FROM pools WHERE revoked_at IS NULL ORDER BY id").all().filter((p) => endedPool.get(p.secret_hash));
+  const revokes = new Set([
+    ...tokens.filter((t) => !pools.some((p) => p.name === t.pool)).map((t) => (t.kind === "human" ? `tender hub revoke-owner ${t.name}` : t.pool ? `tender pool revoke ${t.pool} ${t.name}` : `tender agent revoke ${t.name}`)),
+    ...pools.map((p) => `tender pool revoke ${p.name}`),
+  ]);
+  const was = old.query<{ name: string; trust: Trust }, [string, string]>("SELECT i.name, e.trust FROM external_identities e JOIN identities i ON i.id = e.identity_id WHERE e.tracker = ? AND e.external_user_id = ?");
+  return [
+    ...(revokes.size ? [`WARN ${many(tokens.length, "token")} and ${many(pools.length, "pool secret")} revoked since this backup work again; before you start the hub, revoke them: ${[...revokes].join("; ")}`] : []),
+    ...links(db).flatMap((l) => {
+      const w = was.get(l.tracker, l.user);
+      return w && (w.name !== l.name || w.trust === "other" || (w.trust === "allowlisted" && l.trust === "owner")) ? [`WARN ${l.tracker} user ${l.user} is linked to ${l.name} again, trust ${l.trust} (was ${w.name}, ${w.trust}); ${unlink(l)}`] : [];
+    }),
+  ];
+}
+
+const UNREAD = "WARN the replaced store is missing or could not be read: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
 
 // A rename is durable only once its directory is synced too.
 function sync(path: string) {
@@ -208,8 +239,8 @@ export function migrateStore(file: string) {
   return { from, to: SCHEMA.version, backup: copy };
 }
 
-/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, and records the replaced store's newest task id, when it can still be read, so `propose` numbers past it, so no event id is given out twice and a feed cursor past the backup stays refused; returns that event's id. */
-export function restore(from: string, file: string, now = Date.now()) {
+/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, and records the replaced store's newest task id, when it can still be read, so `propose` numbers past it, so no event id is given out twice and a feed cursor past the backup stays refused; returns that event's id. `warn` gets a line for each access the replaced store had ended that works again. */
+export function restore(from: string, file: string, now = Date.now(), warn: (line: string) => void = () => {}) {
   const live = liveHead(file);
   const dir = mkdtempSync(join(dirname(file), ".restore-"));
   const tmp = join(dir, "store");
@@ -218,8 +249,10 @@ export function restore(from: string, file: string, now = Date.now()) {
     chmodSync(tmp, 0o600);
     const db = new Database(tmp);
     let id: number;
+    let warnings: string[];
     try {
       id = tx(db, () => prepare(db, from, live, now));
+      warnings = ofReplaced(file, (old) => broughtBack(old, db, now)) ?? [UNREAD];
       // Back out of WAL, so the renamed file holds every page and leaves no -wal behind.
       db.run("PRAGMA journal_mode = DELETE");
     } finally {
@@ -229,6 +262,7 @@ export function restore(from: string, file: string, now = Date.now()) {
     rmSidecars(file);
     renameSync(tmp, file);
     sync(dirname(file));
+    warnings.forEach(warn);
     return id;
   } finally {
     rmSync(dir, { recursive: true, force: true });
