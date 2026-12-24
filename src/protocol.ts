@@ -32,7 +32,10 @@ export const COMMENTS_PAGE = 500;
 export const LAUNCH_MARGIN = 60_000;
 /** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
 export const START_LEASE = 210_000;
+export const MAX_OBSERVED_SESSIONS = 100;
 export const MAX_AREA_PATHS = 100;
+/** A changed path a node may report. */
+export const AREA_PATH = /^[^/\0][^\0]{0,1023}$/;
 /** The top-level directories (and files) of changed `paths`, or the whole repo when those are more than `most` or over `chars` characters together. */
 export const topLevel = (paths: string[], most = MAX_AREA_PATHS, chars = Infinity) => {
   const top = [...new Set(paths.map((p) => p.replace(/\/.*/s, "/")))];
