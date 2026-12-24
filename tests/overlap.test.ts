@@ -18,7 +18,7 @@ import { tend } from "../src/node/link";
 import { observe as nodeObserve, reportObserved } from "../src/node/observe";
 import { hook, pull, register, reportPresence, ticketInbox } from "../src/node/registry";
 import { hubLines } from "../src/ui/hub";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { BARE, config, fakeIo, fast, root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();

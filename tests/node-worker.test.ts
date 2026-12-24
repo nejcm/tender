@@ -17,7 +17,7 @@ import { LOCAL_HUB, NODE_DB } from "../src/node/client";
 import { RENEW_MS, STOP_MS } from "../src/node/worker";
 import { pass } from "../src/pass";
 import { INTAKE_CMD_MS } from "../src/session/intake";
-import { INTAKE_OWNER } from "../src/session/launcher";
+import { INTAKE_OWNER } from "../src/session/windows";
 import type { Ticket, Tracker } from "../src/types";
 import { findBun, TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";

@@ -7,7 +7,7 @@ import { repoDir } from "../config/config";
 import { isCritical } from "../review/merge";
 import type { Config, Io } from "../types";
 import { GIT, Kept, read, SLOW_SECS } from "../util";
-import { scopePrefix } from "./launcher";
+import { scopePrefix } from "./windows";
 
 /** What `<ID>.compose/job.json` records before `up`, so a crash still knows what to tear down. */
 export type ComposeJob = { project: string; repo: string; sha: string; file: string; ports: number[]; critical: string[] };
@@ -215,7 +215,7 @@ export const composeError = (dir: string) => {
 
 if (import.meta.main) {
   const dir = process.argv[2]!;
-  const { spawnRun } = await import("../../tender");
+  const { spawnRun } = await import("../run");
   rmSync(join(dir, "error"), { force: true });
   try {
     await composeUp({ run: spawnRun, fetch, dry: false, log: console.log, home: homedir() }, readJson(join(dir, "job.json")), dir, SLOW_SECS);

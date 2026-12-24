@@ -12,7 +12,7 @@ import { hubLogins, LOGIN_RETRY_MS, loginFile } from "../src/hub/logins";
 import { claim, propose, report } from "../src/hub/tasks";
 import { config, fakeApp, fakeIo, fakeTracker, repoFiles, root, useTempRoot } from "./helpers";
 import { INTAKE_KIND } from "../src/protocol";
-import { winName } from "../src/session/launcher";
+import { winName } from "../src/session/windows";
 import { nodeSetup, t1, T0 } from "./lifecycle";
 import { hubStore, lockFd } from "../tender";
 

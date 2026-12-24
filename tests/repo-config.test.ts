@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cloneAll } from "../src/session/launcher";
+import { cloneAll } from "../src/session/clone";
 import type { Pr } from "../src/forges/forge";
 import { isCritical, isTest, mergeDecision, trustRule } from "../src/review/merge";
 import { checkTarget } from "../src/config/config";
@@ -13,7 +13,9 @@ import { ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { claim, propose, report } from "../src/hub/tasks";
 import type { Io, Tracker } from "../src/types";
-import { check, parseArgs, spawnRun } from "../tender";
+import { check } from "../tender";
+import { parseArgs } from "../src/args";
+import { spawnRun } from "../src/run";
 import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
 
 useTempRoot();

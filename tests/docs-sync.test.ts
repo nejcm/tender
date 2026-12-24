@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { DEV_KEYS, HUB_KEYS, REPO_KEYS, RUNNER_KEYS, TOP_KEYS } from "../src/config/config";
 import { TYPE_KEYS } from "../src/config/profile";
 import { INTAKE_KEYS, REPO_CONFIG_KEYS } from "../src/config/repo-config";
-import { CMD_FLAGS, flagsFor, SUBCOMMANDS } from "../tender";
+import { CMD_FLAGS, flagsFor, SUBCOMMANDS } from "../src/args";
 
 const ROOT = join(import.meta.dir, "..");
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");

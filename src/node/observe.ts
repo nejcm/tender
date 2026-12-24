@@ -3,7 +3,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../config/config";
 import { AREA_PATH, MAX_AREA_PATHS, MAX_OBSERVED_SESSIONS, MAX_REQUEST, topLevel } from "../protocol";
-import { nonoRun, secretNames, withoutSessionSecrets } from "../session/launcher";
+import { nonoRun, secretNames, withoutSessionSecrets } from "../session/grants";
 import type { Config, Io } from "../types";
 import { GIT, localGit, read, TENDER_DIR } from "../util";
 import { call } from "./cli";

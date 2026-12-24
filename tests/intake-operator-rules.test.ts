@@ -14,7 +14,7 @@ import { intakeInfo, intakeScreen } from "../src/ui/intake";
 import type { Line } from "../src/ui/dash-view";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { checkoutCopy, config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();

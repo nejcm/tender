@@ -15,7 +15,7 @@ import { REQUEST_TOO_LARGE } from "../src/protocol";
 import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore, nodeWorker } from "./helpers";
 
 useTempRoot();

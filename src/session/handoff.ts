@@ -5,7 +5,7 @@ import { withFile } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { toolNamed } from "../handoff/registry";
 import { checkArgv, findBin, type HandoffContext, type HandoffTool } from "../handoff/tool";
-import { stopSession, waitingFile, windows } from "./launcher";
+import { stopSession, waitingFile, windows } from "./windows";
 import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { transcript } from "../ui/tail";

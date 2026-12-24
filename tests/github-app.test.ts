@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { appTokenFile } from "../src/forges/github";
-import { openPr } from "../src/pass";
+import { openPr } from "../src/session/publish";
 import { hub } from "../src/hub/api";
 import { join as redeem, linkHuman, narrowed, newAgent, ownerToken } from "../src/hub/auth";
 import type { GithubApp } from "../src/forges/github/app";

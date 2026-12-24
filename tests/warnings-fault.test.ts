@@ -19,7 +19,7 @@ import { checkFeedbackClone, KeptClone } from "../src/session/dispose";
 import { linearUserId } from "../src/trackers/linear";
 import * as plugins from "../src/trackers/plugins";
 import type { Io } from "../src/types";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { notOurs, ours, read } from "../src/util";
 import { clearing, fault, faultOf, reporting, WARNINGS, warningVolume } from "../src/warnings";
 import { config, fakeIo, fakeTracker, gateRig, hubPass, hubTracker, nodeStore, root, ticket, useTempRoot, web, withEnv, worktree } from "./helpers";

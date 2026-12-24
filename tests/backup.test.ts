@@ -9,7 +9,7 @@ import { ownerToken } from "../src/hub/auth";
 import { backup, restore } from "../src/hub/backup";
 import { ID_GAP } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
 

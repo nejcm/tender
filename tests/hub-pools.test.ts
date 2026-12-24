@@ -9,7 +9,7 @@ import { status } from "../src/hub/status";
 import { claim, LEASE, ORPHAN_GRACE, propose, report, sweep } from "../src/hub/tasks";
 import { joinHub } from "../src/node/cli";
 import { hubLines, team, teamLines } from "../src/ui/hub";
-import { parseArgs } from "../tender";
+import { parseArgs } from "../src/args";
 import { root, useTempRoot, refusal } from "./helpers";
 
 useTempRoot();

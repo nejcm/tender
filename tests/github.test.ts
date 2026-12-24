@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { github, githubUserId } from "../src/trackers/github";
 import { linear, linearTicket } from "../src/trackers/linear";
 import { Kept, labelPriority } from "../src/util";
-import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/pass";
+import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/session/publish";
 import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

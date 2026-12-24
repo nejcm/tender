@@ -5,7 +5,7 @@ import { repoConfig } from "../config/repo-config";
 import { hubFile, isStore, SCHEMA } from "../db";
 import { HEARTBEAT, isOperatorRule, KEY, ms, OPERATOR_PREFIX, operatorRuleId, slotOf } from "../intake-protocol";
 import type { Config, IntakeRule, Io } from "../types";
-import { secretNames, withoutSessionSecrets } from "../session/launcher";
+import { secretNames, withoutSessionSecrets } from "../session/grants";
 import { clean, dur, GIT, localGit, mtime, read } from "../util";
 import { type WarningVolume, warningVolume, WARNINGS } from "../warnings";
 import { clip, cut, hintBar, hintKey, type HintItem, type Line, type Palette, s as sp, scroll, type Span, spread, when, wrap } from "./dash-view";

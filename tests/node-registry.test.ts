@@ -14,7 +14,7 @@ import { nodeHooks } from "../src/agents/agent";
 import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
 import { GIT, TENDER_DIR } from "../src/util";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, liveCheckoutEnv, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
 useTempRoot();

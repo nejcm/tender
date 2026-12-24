@@ -10,7 +10,7 @@ import { findBun, TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
 import type { HubJudge } from "../src/protocol";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { NO_APP, noneWarnings } from "../src/config/config";
 
 useTempRoot();

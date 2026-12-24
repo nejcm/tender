@@ -1,24 +1,24 @@
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, exeHelperGrants, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
-import { type AllowDomain, authCommand, authProfile, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
-import { apiKey } from "../agents/api-key";
-import { repoDir, validRepo } from "../config/config";
+import { join } from "node:path";
+import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
+import { authCommand, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
+import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
-import type { Forge } from "../forges/forge";
 import { findingLabels, labelAgent, labelSkills, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, findBun, GIT, inDir, inRun, notOurs, ours, passLocked, put, quote, read, readIn, remove, SLOW_SECS, SYSTEMD, writableBy, write, writeRun } from "../util";
-import { secretEnv, withoutTrackerSecrets } from "../trackers/registry";
+import { agentBranch, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
 import { historyFrame } from "./question";
-import { allocatePorts, type ComposeJob, composeProject, portGrants, requireLandlock } from "./needs";
+import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
+import { dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, setAside, stopScope, waitingFile, windows, winName } from "./windows";
+import { agentExeGrant, cliDirs, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
+import { cloneSession, ensureClone, fetchBranch } from "./clone";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
 
@@ -65,110 +65,6 @@ const MAX_BODY = 24_000;
 // The prompt is one argv string, which Linux caps at 128 KiB.
 const MAX_PROMPT_KIB = 120;
 
-export const nonoRun = (profile: string, tenderDir: string, grants: [string, string][], quote = (s: string) => s) =>
-  ["nono", "run", "--no-rollback-prompt", "--profile", quote(isAbsolute(profile) ? profile : join(tenderDir, "nono", `${profile}.json`)), ...grants.flatMap(([flag, path]) => [flag, quote(path)]), "--"];
-
-export const nonoAuthProfile = (tenderDir: string, profile: string, auth: AuthResolution[], hosts: AllowDomain[] = []) => {
-  const p = JSON.parse(readFileSync(join(tenderDir, "nono", `${profile}.json`), "utf8"));
-  if (hosts.length) p.network = { ...p.network, allow_domain: [...hosts, ...(p.network?.allow_domain ?? [])] };
-  return authProfile(p, auth);
-};
-
-/** `p` in a network namespace of its own with a usable loopback when `agent`, or a helper CLI in `clis`, listens on one; nono then takes no port grant. */
-export const isolated = <T extends { linux?: object }>(p: T, agent: AgentName, clis: string[] = []): T => (isolationReason(agent, clis) ? { ...p, linux: { ...p.linux, isolate: { network: true, loopback: true } } } : p);
-export function isolationReason(agent: AgentName, clis: string[]) {
-  if (AGENTS[agent].isolate) return agent;
-  const helper = clis.find((c) => AGENT_CLIS[c]?.isolate);
-  return helper && `its agentClis helper ${helper}`;
-}
-
-/** Runs a command with a pty namespace of its own: the CLI of an `isolate` agent runs every shell command on a pty, and the host's `/dev/pts` would show a session your other terminals. */
-export const PTY_BOX = ["unshare", "--user", "--map-current-user", "--keep-caps", "--mount", "bash", "-c", 'mount -t devpts -o newinstance,ptmxmode=0666,mode=620 devpts /dev/pts && mount --bind /dev/pts/ptmx /dev/ptmx && exec setpriv --inh-caps=-all --ambient-caps=-all "$@"', "tender-pty"];
-/** Only ever inside `PTY_BOX`. */
-export const PTY_GRANTS: [string, string][] = [["--allow", "/dev/pts"], ["--allow-file", "/dev/ptmx"]];
-
-const realPath = (p: string): string => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return dirname(p) === p ? p : join(realPath(dirname(p)), basename(p));
-  }
-};
-const nested = (a: string, b: string) => a === b || a === "/" || b === "/" || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
-function refuseGrants(grants: [string, string][], roots: string[], reason: string) {
-  const paths = grants.filter(([, path]) => isAbsolute(path)).map(([flag, path]) => ({ flag, path, targets: [resolve(path), realPath(path)] }));
-  for (const root of roots) {
-    const real = realPath(root);
-    for (const { flag, path, targets } of paths)
-      if (targets.some((p) => nested(p, root) || nested(p, real))) throw new Error(`${flag} ${path} reaches ${root}, ${reason}`);
-  }
-}
-
-const privateClis = (cfg: Config) => AGENT_NAMES.filter((n) => authSource(cfg, n).helperEnv).map((n) => AGENTS[n].binary);
-
-/** Nono's deny misses grants inside a login directory. Check both the grant and its link target. */
-export function refuseLoginGrants(home: string, grants: [string, string][], cfg: Config) {
-  refuseGrants(grants, [...Object.values(AGENTS).flatMap((a) => a.loginStore?.(home) ?? []), ...cliDirs(home, privateClis(cfg))], "which no sandbox may read");
-}
-
-/** Removes the agents' login copies from `wt`'s sidecars, once its session no longer runs. */
-export function dropLogins(io: Io, wt: string) {
-  if (io.dry) return;
-  for (const a of Object.values(AGENTS))
-    try {
-      a.dropLogin?.(wt);
-    } catch (e) {
-      io.log(`${wt}: login copy not removed: ${(e as Error).message}`);
-    }
-}
-
-/** What every session profile allows before its auth, network and MCP hosts: the forge's and each agent CLI's. */
-export const sessionHosts = (forge: Pick<Forge, "sessionHosts">): AllowDomain[] => [...forge.sessionHosts, ...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? [])];
-
-/** Each repo secret's credential route; apiKey reads its file under home, and a relative path reaches any absolute one. */
-export const repoSecrets = (io: Io, r: Pick<Repo, "secrets">, wt: string, nono: boolean, purpose: "primary" | "probe") =>
-  Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose })));
-
-/** The hosts a repo's sessions reach with any method beyond the profile's, by source: each MCP server's `domains` and `url` host, then its `agentClis`'. */
-export const repoHosts = (mcpServers: Config["mcpServers"], r: Pick<Repo, "mcp" | "agentClis">): [source: string, hosts: string[]][] => [
-  ...[...new Set(r.mcp)].map((n): [string, string[]] => {
-    const s = mcpServers[n]!;
-    return [`mcp server ${n}`, [...(s.domains ?? []), ...(s.url ? [new URL(s.url).hostname] : [])]];
-  }),
-  ["agentClis", r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)],
-];
-
-export const scopePrefix = (cfg: Config) => `tender-${createHash("sha256").update(cfg.workspaceRoot).digest("hex").slice(0, 8)}`;
-
-/** The session's systemd user scope, prefixed per workspace; ':' is in no repo key or ticket id, so names never collide. */
-export const scopeUnit = (cfg: Config, key: string, id: string) => `${scopePrefix(cfg)}:${key.replace("/", ":")}:${id}.scope`;
-
-/** SIGKILLs the session's scope, setsid'd children included (kill-window leaves them); throws if systemd --user is unreachable. */
-export const stopScope = (cfg: Config, io: Io, key: string, id: string) => (!SYSTEMD ? Promise.resolve() : killScope(io, scopeUnit(cfg, key, id)));
-
-const killScope = (io: Io, unit: string) =>
-  write(io, ["systemctl", "--user", "kill", "--signal=KILL", unit]).catch((e) => {
-    if (!/ not loaded\.$/.test(e.message)) throw e;
-  });
-
-const cgroupOf = (pid: string) => {
-  try {
-    return readFileSync(`/proc/${pid}/cgroup`, "utf8");
-  } catch {
-    return "";
-  }
-};
-
-/** Stops this workspace's scopes that hold no pane of its tmux session; must run before any start this pass. */
-export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
-  if (!SYSTEMD) return;
-  // Units first: a scope listed already holds its pane's pid, so a session starting meanwhile is never taken for an orphan.
-  const out = await read(io, ["systemctl", "--user", "list-units", "--type=scope", "--plain", "--no-legend", `${scopePrefix(cfg)}:*`]);
-  const pids = await read(io, ["tmux", "list-panes", "-s", "-t", `=${cfg.tmuxSession}`, "-F", "#{pane_pid}"]);
-  const live = new Set(pids.split("\n").filter(Boolean).map((pid) => /\/(tender-[^/]+\.scope)$/m.exec(cgroup(pid))?.[1]));
-  for (const unit of out.split("\n").map((l) => l.trim().split(/\s+/)[0])) if (unit && !live.has(unit)) await killScope(io, unit);
-}
-
 // Room for tsx's `/tsx-<uid>/<pid>.pipe`, the longest socket suffix seen under a session's TMPDIR.
 const SOCKET_SUFFIX = 22;
 
@@ -177,56 +73,6 @@ export const socketWarning = (tmp: string) => {
   const n = Buffer.byteLength(tmp);
   if (n + SOCKET_SUFFIX > 107) return `${tmp} is ${n} bytes, so a Unix socket a tool makes there (tsx adds ~${SOCKET_SUFFIX}) can exceed the 108-byte sun_path limit: shorten workspaceRoot`;
 };
-
-/** A session's nono grants: its clone, tmpdir and config dirs read-write, the `base` clone's objects read-only. */
-export function sessionGrants(wt: string, base: string, ports: number[] = []): [string, string][] {
-  const own = Object.values(AGENTS).map((a): [string, string] => ["--allow", a.home(wt)]);
-  const tmp = tmpHome(wt);
-  return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
-}
-
-/** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
-export const secretNames = (cfg: Partial<Pick<Config, "repos">>) => [...new Set(Object.values(cfg.repos ?? {}).flatMap((r) => Object.keys(r.secrets)))];
-/** The runner's env without tracker, agent or `secrets` names: the tmux server's, and git reads' of a session clone. */
-export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => {
-  const dropped = new Set([...agentSecrets(), ...secrets]);
-  return Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !dropped.has(k)));
-};
-
-const cliDirs = (home: string, clis: string[]) => clis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
-const pathDirs = (path = process.env.PATH ?? "") => path.split(":").filter(isAbsolute);
-
-/** Whether the copy `exe` in PATH dir `dir`, resolving to `target`, sits where a session can write: no session is granted it. */
-export function plantedExe(cfg: Config, home: string) {
-  const writable = [intakeRoot(cfg)];
-  for (const r of Object.values(cfg.repos)) {
-    writable.push(repoDir(cfg, r.key));
-    if (r.sandbox === "nono") writable.push(...cliDirs(home, r.agentClis), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
-  }
-  return (dir: string, exe: string, target: string) => writableBy([resolve(exe), realpathSync(dir), target], writable);
-}
-
-/** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
-export function agentExeGrant(cfg: Config, home: string, commands: string[], path?: string) {
-  const first = new Map<string, string>();
-  const planted = plantedExe(cfg, home);
-  const files = new Set<string>();
-  const helpers = new Map<string, [string, string]>();
-  const dirs = new Set(pathDirs(path));
-  for (const cmd of new Set(commands)) {
-    for (const dir of dirs) {
-      const exe = Bun.which(cmd, { PATH: dir });
-      if (!exe) continue;
-      const target = realpathSync(exe);
-      if (planted(dir, exe, target)) continue;
-      if (!first.has(cmd)) first.set(cmd, exe);
-      files.add(exe);
-      files.add(target);
-      for (const g of exeHelperGrants(cmd, target)) helpers.set(g.join("\0"), g);
-    }
-  }
-  return { first, grants: [...[...files].map((f): [string, string] => ["--read-file", f]), ...helpers.values()] };
-}
 
 /** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
 export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtoken`);
@@ -280,131 +126,6 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt)}; exit $s`), "tender-session"];
   return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
-}
-
-/** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
-export async function stopSession(cfg: Config, io: Io, key: string, id: string, wins: Map<string, string>) {
-  await stopScope(cfg, io, key, id);
-  const w = wins.get(winName(key, id));
-  // Killing the scope usually closes the window first.
-  if (w)
-    await write(io, ["tmux", "kill-window", "-t", w]).catch((e) => {
-      if (!/can't find window/.test(e.message)) throw e;
-    });
-  wins.delete(winName(key, id));
-  dropLogins(io, join(repoDir(cfg, key), id));
-}
-
-// Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
-export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
-
-// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start or stop counts at once.
-export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
-/** Where a runner keeps one dir per intake attempt in flight, `T-<n>.<attempt>`, with its sandboxes; a `resume` beside it counts them too. */
-export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
-export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
-/** The record a runner writes into each attempt dir it makes; its sweep removes only dirs that hold one. */
-export const INTAKE_OWNER = ".tender-attempt";
-/** Whether the intake root is a real dir or absent: no attempt is made, counted or swept through a symlink. */
-export const intakeRootOk = (cfg: Config) => lstatSync(intakeRoot(cfg), { throwIfNoEntry: false })?.isDirectory() ?? true;
-/** Whether this runner takes intake work: not with `runner.accept`, as intake runs and judge tasks are unrouted and have no human author, nor with an agent source whose login the hub holds, which serves no judge (judge and intake tasks are claimed alike). */
-export const takesIntake = (cfg: Config) => !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker);
-/** Intake runs in flight on this host, each holding one of its `maxConcurrent` slots. */
-export const intakeRuns = (cfg: Config) => {
-  if (!takesIntake(cfg)) return 0;
-  if (!intakeRootOk(cfg)) return 0;
-  try {
-    return readdirSync(intakeRoot(cfg)).filter((f) => INTAKE_ATTEMPT.test(f)).length;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
-    throw e;
-  }
-};
-export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(wins) + inFlight < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
-
-/** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
-export async function windows(cfg: Config, io: Io, secs?: number) {
-  const r = await io.run(["tmux", "list-windows", "-t", `=${cfg.tmuxSession}`, "-F", "#{window_id} #{window_activity} #{window_name}"], undefined, secs);
-  const m = new Map<string, string>();
-  const activity = new Map<string, number>();
-  let listed = r.code === 0;
-  for (const l of listed ? r.out.split("\n").filter(Boolean) : []) {
-    const [, id, at, name] = /^(@\d+) (\S*) (.*)$/.exec(l) ?? [];
-    if (name === undefined) {
-      listed = false;
-      continue;
-    }
-    m.set(name, id!);
-    activity.set(name, /^\d+$/.test(at!) ? Number(at) : NaN);
-  }
-  return Object.assign(m, { listed, activity, absent: r.code !== 0 && NO_SESSION.test(r.err.trim()) });
-}
-
-export const winName = (key: string, id: string) => `${key}/${id}`;
-
-/** Clones every allowlisted repo that has no clone yet and still resolves to itself; a failure is logged and retried at its next start. */
-export async function cloneAll(cfg: Config, io: Io) {
-  for (const r of Object.values(cfg.repos)) await cloned(cfg, io, r).catch((e) => io.log(`clone ${r.key} failed: ${e.message}`));
-}
-
-/** Clones `r` if it has no clone yet; false, not cloned, if GitHub now resolves it to another repo (logged by `canonical`). */
-export async function cloned(cfg: Config, io: Io, r: Repo) {
-  const name = existsSync(r.path) ? r.key : await forgeOf(r.key).canonical(io, r.key, true);
-  if (!name) throw new Error(`${r.key}: GitHub lookup failed`);
-  if (!forgeOf(r.key).sameRepo(name, r.key)) return false;
-  await ensureClone(cfg, io, r);
-  return true;
-}
-
-// Clone beside the target and rename, so an interrupted clone never looks finished; never deletes anything.
-async function ensureClone(cfg: Config, io: Io, r: Repo) {
-  if (existsSync(r.path)) {
-    const real = realpathSync(r.path);
-    const git = await io.run([...GIT, "-C", r.path, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    // Also rejects a subdirectory or linked worktree of another clone, which would share its .git.
-    if (git.code !== 0 || git.out.trim() !== join(real, ".git")) throw new Error(`${r.path} is not the top of its own git clone (interrupted clone, subdirectory or worktree?); fix or remove it by hand`);
-    const twin = Object.values(cfg.repos).find((o) => o !== r && existsSync(o.path) && realpathSync(o.path) === real);
-    if (twin) throw new Error(`${r.path} is the same clone as ${twin.key}'s path`);
-    return;
-  }
-  const tmp = `${r.path}.tmp-${process.pid}-${Date.now()}`;
-  await forgeOf(r.key).clone(io, r.key, tmp);
-  io.log(`${io.dry ? "dry: " : ""}mv ${tmp} ${r.path}`);
-  if (!io.dry) renameSync(tmp, r.path);
-}
-
-async function fetchBranch(io: Io, r: Pick<Session, "key" | "path">, branch: string) {
-  const tip = `refs/remotes/origin/${branch}`;
-  await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "-q", "origin", `+refs/heads/${branch}:${tip}`], undefined, SLOW_SECS);
-  return io.dry ? undefined : (await ours("git", read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip]))).trim();
-}
-
-const NO_LFS = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"];
-
-// Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
-export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false, fetched?: string) {
-  const url = (await ours("git", read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"]))).trim();
-  const base = `refs/remotes/origin/${r.baseBranch}`;
-  await ours("git", write(io, [...GIT, "-C", r.path, "config", "gc.pruneExpire", "never"]));
-  // A feedback round on a runner without the clone goes on from the branch its PR was pushed with.
-  const tip = `refs/remotes/origin/${branch}`;
-  const from = pushed ? (fetched ?? (await fetchBranch(io, r, branch))) : undefined;
-  // Built beside wt and renamed, so a failed step never leaves a half-made clone to reuse; nothing else writes <ID>.tmp.
-  const tmp = `${wt}.tmp`;
-  if (!io.dry) rmSync(tmp, { recursive: true, force: true });
-  try {
-    // file:// only for this copy of tender's own clone; the session clone then pushes to the real origin.
-    await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
-    for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await ours("git", write(io, [...GIT, "-C", tmp, ...a]));
-    if (from) await ours("git", write(io, [...GIT, "-C", tmp, "update-ref", tip, from]));
-    // The pushed branch's own .lfsconfig names the server a git-lfs filter would call from this host.
-    await write(io, [...GIT, ...(from ? NO_LFS : []), "-C", tmp, "switch", "-q", "-c", branch, ...(from ? [from] : [])], undefined, SLOW_SECS);
-  } catch (e) {
-    if (!io.dry) rmSync(tmp, { recursive: true, force: true });
-    throw e;
-  }
-  io.log(`${io.dry ? "dry: " : ""}mv ${tmp} ${wt}`);
-  if (!io.dry) renameSync(tmp, wt);
 }
 
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
@@ -512,11 +233,6 @@ async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, 
     return render(note, vars) + task;
   }, tenderDir, held);
 }
-
-export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
-export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
-/** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
-export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
 
 /** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
