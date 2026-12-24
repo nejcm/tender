@@ -55,7 +55,10 @@ change as its own phase. Add steps as they start, including ones a skill shows a
 
 Findings file: `.tender/run/findings.json`, problems you notice but do not fix in this change. {{filing}}At most 5
 entries: `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
-`[{ "title": "Date parser drops the timezone", "body": "src/date.ts parse() ignores the offset." }]`
+
+```json
+[{ "title": "Date parser drops the timezone", "body": "src/date.ts parse() ignores the offset; seen while doing X." }]
+```
 
 Question file: `.tender/run/question.md`, Markdown, max 8000 chars. The tool posts it on {{id}}. When it is answered,
 the tool sends one line into this session (typed, or as Stop hook feedback) pointing to `.tender/run/answer.md`. To
