@@ -1,4 +1,4 @@
-import type { HubStatus } from "../protocol";
+import type { Board, BoardTask, HubStatus } from "../protocol";
 import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
@@ -17,6 +17,26 @@ const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes
 export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
   call(io, node, "GET", "/v1/status", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
+    (e) => ({ error: (e as Error).message }),
+  );
+
+const str = (x: unknown) => typeof x === "string";
+// Past 8.64e15 ms a `Date` is invalid and throws when drawn.
+const num = (x: unknown) => typeof x === "number" && Math.abs(x) <= 8.64e15;
+const orNull = (is: (x: unknown) => boolean) => (x: unknown) => x === null || is(x);
+const TASK: Record<keyof BoardTask, (x: unknown) => boolean> = {
+  task: str, id: str, repo: str, title: str, state: str, paused: (x) => typeof x === "boolean",
+  url: orNull(str), pr: orNull(str), pr_state: orNull(str), cli: orNull(str), model: orNull(str),
+  attempts: num, created_at: num, started_at: orNull(num), finished_at: orNull(num),
+};
+
+/** The hub's `GET /v1/board` for this node's token; a failure is `{error}`. */
+export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Board | { error: string }> =>
+  call(io, node, "GET", "/v1/board", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
+    (r) => {
+      const ok = [r?.queued, r?.finished].every((ts) => Array.isArray(ts) && ts.every((t) => Object.entries(TASK).every(([k, is]) => is(t?.[k]))));
+      return ok && num(r.finished_total) ? (r as Board) : { error: "hub: malformed answer for the task lists" };
+    },
     (e) => ({ error: (e as Error).message }),
   );
 
@@ -164,7 +184,7 @@ export function hubChip(h: HubView | undefined, P: Palette, short = false): Line
   if ("error" in h) return [s(P, "warn", short ? " hub ✕ (r retry) " : " hub ✕ (check hub; r retry) ", { ...bg, b: true })];
   const f = following(h);
   return [
-    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),
+    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")}${h.areas.length ? ` · ${plural(h.areas.length, "area")}` : ""}${h.outbox ? ` · outbox ${h.outbox}` : ""} `, bg),
     ...(h.asks.length ? [s(P, "warn", ` ${plural(h.asks.length, "ask")} `, { ...bg, b: true })] : []),
   ];
 }

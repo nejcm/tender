@@ -158,7 +158,7 @@ test("chip: next run, errors or a stalled timer in warn; dropped before the cloc
   expect(intakeChip(INFO, C)[0]).toMatchObject({ t: " intake ✕1 ", fg: C.warn });
   expect(text(intakeChip({ ...ok, timer: "late" }, C))).toBe(" intake timer? ");
   expect(intakeChip(undefined, C)).toEqual([]);
-  for (const n of [160, 60, 30]) {
+  for (const n of [160, 45, 30]) {
     const top = text(header([], "box", "12:00:00", 2, n, C, undefined, intakeChip(ok, C), intakeChip(ok, C, true)));
     expect(Bun.stringWidth(top)).toBe(n);
     expect(top.includes("intake")).toBe(n === 160);

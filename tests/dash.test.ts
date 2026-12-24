@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
-import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
-import { IN_NONO, statusRow as row } from "./helpers";
+import { FRAME_MIN, palette, screen, type Line, type Model } from "../src/ui/dash-view";
+import { boardTask, IN_NONO, statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
 
@@ -351,6 +351,11 @@ test("cleanSelection strips box side borders and padding while preserving wrappe
     ),
   ).toBe(["First line with URL https://example.com", "11:58:02 Bash   git status", "                wrapped continuation", "", "11:58:03 say    after blank"].join("\n"));
   expect(cleanSelection("│   │\n│   │")).toBe("");
+  const page = ["say    first   │   ", "    │ 11:58:02 Bash   ls   │   ", "    │                 more │   ", "    │ 11:58:03 say    a │ b"].join("\n");
+  expect(cleanSelection(page, { left0: false, rightLast: false }, 4, 3)).toBe("say    first\n11:58:02 Bash   ls\n                more\n11:58:03 say    a │ b");
+  expect(cleanSelection("  │ from inside the margin │", undefined, 4)).toBe("from inside the margin");
+  expect(cleanSelection("    ├─ ✓ Phase\n       indented", undefined, 4)).toBe("├─ ✓ Phase\n   indented");
+  expect(cleanSelection("        wrapped\n      a │ b │  \n    next", { left0: true, rightLast: true, skip: 0, pad: 4 }, 4, 4)).toBe("        wrapped\n  a │ b │\nnext");
 });
 
 test("copySelection copies finished non-empty selections only in the maximised view", () => {
@@ -406,7 +411,7 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       })),
     );
 
-  const run = async (width: number, height: number, max: boolean) => {
+  const run = async (width: number, height: number, max: boolean, events = baseEvents, drags?: (rows: string[]) => [number, number, number, number][]) => {
     const { renderer, mockMouse, renderOnce, captureCharFrame, dispose } = await createTestRenderer({ width, height });
     try {
       renderer.root.flexDirection = "column";
@@ -417,7 +422,7 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
         renderer.root.add(t);
         return t;
       };
-      const drawModel = (events = baseEvents) => syncLines(renderer, pool, shown, screen(makeModel(max, events), width, height, P).lines, addLine, styled);
+      const drawModel = (evs = events) => syncLines(renderer, pool, shown, screen(makeModel(max, evs), width, height, P).lines, addLine, styled);
       expect(drawModel()).toBe(true);
       await renderOnce();
       const rows = captureCharFrame().split("\n");
@@ -429,7 +434,16 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       let allow = true;
       const clip = { copyToClipboardOSC52: (t: string) => (copied.push(t), allow), width: renderer.width };
       const view = v({ max, pane: max ? "tail" : "list" });
-      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m)));
+      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m), screen(makeModel(max, events), width, height, P).tailRect.h >= FRAME_MIN));
+
+      if (drags) {
+        for (const d of drags(rows)) {
+          renderer.clearSelection();
+          await mockMouse.drag(...d);
+          await renderOnce();
+        }
+        return { copied, said };
+      }
 
       const x0 = rows[r1]!.indexOf("First");
       await mockMouse.drag(x0, r1, x0 + "First transcript line".length - 1, r1);
@@ -475,15 +489,33 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
     }
   };
 
-  const maxRes = await run(80, 24, true);
-  expect(maxRes.copied).toEqual([
-    "First transcript line",
-    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
-    "table │ a │ b │",
-    "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
-    "NEW",
-  ]);
-  expect(maxRes.said).toEqual(["copied 21 chars", "copied 94 chars", "copied 15 chars", "copied 94 chars", "copy not supported by this terminal"]);
+  for (const [w, h] of [[80, 24], [140, 36], [220, 55]] as const) {
+    const maxRes = await run(w, h, true);
+    expect(maxRes.copied).toEqual([
+      "First transcript line",
+      "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+      "table │ a │ b │",
+      "11:58:01 say    First transcript line https://example.com/a\n11:58:02 Bash   git status --short",
+      "NEW",
+    ]);
+    expect(maxRes.said).toEqual(["copied 21 chars", "copied 94 chars", "copied 15 chars", "copied 94 chars", "copy not supported by this terminal"]);
+  }
+
+  // A 6-row terminal draws the transcript without its frame, so nothing there is a border.
+  for (const w of [80, 140, 300]) {
+    const at = (rows: string[], what: string) => rows.findIndex((r) => r.includes(what));
+    const table = await run(w, 6, true, ["11:58:02 say    table │ a │ b │", "11:58:03 say    after"], (rows) => [[0, at(rows, "table"), w - 1, at(rows, "after")]]);
+    expect(table.copied[0]!.split("\n").map((l) => l.trim())).toEqual(["11:58:02 say    table │ a │ b │", "11:58:03 say    after"]);
+    const left = Math.floor((w - Math.min(w, 132)) / 2);
+    const full = `11:58:02 say    ${"x".repeat(Math.min(w, 132) - 17)}│`;
+    const edge = await run(w, 6, true, [full, "11:58:03 say    after"], (rows) => [
+      [left, at(rows, "xxx"), left + Math.min(w, 132) - 1, at(rows, "xxx")],
+      [0, at(rows, "xxx"), w - 1, at(rows, "after")],
+    ]);
+    expect(edge.copied).toEqual([full, `${full}\n11:58:03 say    after`]);
+    const wrapped = await run(w, 6, true, [`11:58:03 say    ${"word ".repeat(40)}LAST`], (rows) => [[left, at(rows, "LAST"), w - 1, at(rows, "LAST")]]);
+    expect(wrapped.copied[0]).toMatch(/^ {16,}word .*LAST$/);
+  }
 
   const wideRes = await run(120, 40, false);
   expect(wideRes.copied).toEqual([]);
@@ -508,7 +540,8 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
   const evs = Array.from({ length: 60 }, (_, i) => `11:58:${String(i % 60).padStart(2, "0")} say    Event ${i}`);
   const makeModel = (view: View): Model => ({
     ...view,
-    rs: [many],
+    rs: [many, ...Array.from({ length: 5 }, (_, i) => boardTask({ id: `gh-${i}` }))],
+    history: { items: Array.from({ length: 60 }, (_, i) => boardTask({ id: `gh-${100 + i}`, state: "done", finished_at: 0 })), total: 60 },
     host: "devbox",
     at: "12:00:00",
     every: 2,
@@ -545,11 +578,13 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     let active = true;
     let out = screen(makeModel(view), width, height, P);
     const areaOf = () => ({
+      treeY: out.treeY,
       treeH: out.treeH,
       treeOffset: out.treeOffset,
       maxTreeScroll: out.maxTreeScroll,
       tailRect: out.tailRect,
       maxBack: out.maxBack,
+      lists: out.lists,
     });
     const paint = () => {
       out = screen(makeModel(view), width, height, P);
@@ -584,7 +619,8 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     expect(view.back).toBe(0);
     expect(view.unseen).toBeUndefined();
 
-    await mockMouse.scroll(40, 1 + out.treeH, "up");
+    await mockMouse.scroll(40, out.treeY - 1, "up");
+    await mockMouse.scroll(40, out.treeY + out.treeH, "up");
     await renderOnce();
     expect(view.treeScroll).toBe(25);
     expect(view.back).toBe(0);
@@ -605,6 +641,28 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     await mockMouse.scroll(out.tailRect.x + 5, out.tailRect.y + 2, "up");
     await renderOnce();
     expect(view.back).toBe(0);
+
+    const [top, bottom] = out.lists;
+    await mockMouse.scroll(5, bottom!.y + 2, "down");
+    await mockMouse.scroll(5, bottom!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 0, hist: 2, pane: "history", from: "history" });
+    await renderOnce();
+    expect(captureCharFrame()).toContain("▌✓ gh-102");
+    await mockMouse.scroll(5, top!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 1, hist: 2, pane: "list" });
+    expect(view.from).toBeUndefined();
+    await mockMouse.scroll(5, bottom!.y + 2, "up");
+    expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history" });
+    view = { ...view, filter: { text: "", editing: true } };
+    await mockMouse.scroll(5, top!.y + 2, "down");
+    expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history" });
+
+    view = v({ max: false, pane: "list" });
+    for (const unsplit of [screen({ ...makeModel(view), history: undefined }, width, height, P), screen(makeModel(view), 100, height, P)]) {
+      out = unsplit;
+      await mockMouse.scroll(5, 3, "down");
+      expect(view.sel).toBe(0);
+    }
 
     view = v({ max: true, pane: "tail", tree: true });
     active = false;

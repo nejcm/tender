@@ -105,8 +105,8 @@ test("a local hub read in-process shows following as unknown, and the narrow hea
   expect(hubLines(node.hub, s, T0 + MIN).slice(0, 2)).toEqual(["hub http://tender.local  3 nodes  3 areas  1 open ask  outbox 2", "node claude via nejc  1 session  seen 1m ago"]);
   const P = palette({ NO_COLOR: "1" });
   expect(hubChip(s, P).map((x) => x.t)[0]).toBe(" ⇄ 3 nodes · 3 areas · outbox 2 ");
-  const top = header([], "box", "12:00:00", 2, 80, P, undefined, hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
-  expect(Bun.stringWidth(top)).toBe(80);
+  const top = header([], "box", "12:00:00", 2, 60, P, undefined, hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
+  expect(Bun.stringWidth(top)).toBe(60);
   expect(top).toContain(" ⇄ 3  1 ask ");
   const limited = header([], "box", "12:00:00", 2, 80, P, "maxInReview reached, no new starts: 1/1 on this host", hubChip(s, P), hubChip(s, P, true)).map((x) => x.t).join("");
   expect(Bun.stringWidth(limited)).toBe(80);
@@ -119,7 +119,7 @@ test("a local hub read in-process shows following as unknown, and the narrow hea
   const bare = await hubStatus({ fetch: ((r: Request) => hub(empty, () => T0).fetch(r)) as typeof fetch }, bareNode, true);
   if ("error" in bare) throw new Error(bare.error);
   expect(hubLines(bareNode.hub, bare)[0]).toBe("hub http://tender.local  0 nodes  0 areas  0 open asks  outbox 0");
-  expect(hubChip(bare, P)[0]!.t).toBe(" ⇄ 0 nodes · 0 areas · outbox 0 ");
+  expect(hubChip(bare, P)[0]!.t).toBe(" ⇄ 0 nodes ");
 });
 
 test("status and the dashboard read it over GET /v1/status; an unreachable hub is one line, not a failure", async () => {

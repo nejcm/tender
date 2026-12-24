@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { authChip, bar, card, chips, clip, counts, cut, detail, event, layout, type Line, type Model, palette, screen, scroll, segments, sortRows, tailView, wrap } from "../src/ui/dash-view";
+import { authChip, card, chips, clip, counts, cut, detail, event, layout, type Line, meter, type Model, palette, screen, scroll, segments, sortRows, tailView, wrap } from "../src/ui/dash-view";
 import { hubChip } from "../src/ui/hub";
-import { statusRow as row } from "./helpers";
+import { boardTask as task, statusRow as row } from "./helpers";
 import { label, type PhaseItem } from "../src/ui/status";
 
 const C = palette({});
@@ -10,6 +10,7 @@ const text = (l: Line) => l.map((x) => x.t).join("");
 const W = (l: Line) => Bun.stringWidth(text(l));
 const ctx = { now: Date.UTC(2026, 10, 12, 12), wt: "/home/u/agent-ws/acme/web/PER-1", home: "/home/u" };
 const items = (n: number, done: number): PhaseItem[] => Array.from({ length: n }, (_, i) => ({ key: `p${i}`, title: `Phase ${i}`, status: i < done ? "done" : i === done ? "in-progress" : "todo", startedAt: null, endedAt: null }));
+const cols = (id: number, pr = 0) => ({ id, pr });
 const model = (over: Partial<Model> = {}): Model => ({ rs: [row()], sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, host: "box", at: "12:00:00", every: 2, msg: "", events: [], empty: "no transcript yet", ctx, ...over });
 
 test("NO_COLOR drops every colour", () => {
@@ -22,17 +23,12 @@ test("NO_COLOR drops every colour", () => {
   expect(all.some((x) => x.r) && all.some((x) => x.d) && all.some((x) => x.b)).toBe(true);
 });
 
-test("bar fills eighth blocks and always spans exactly the width", () => {
-  expect(bar(0, 5, 10)).toBe(" ".repeat(10));
-  expect(bar(5, 5, 10)).toBe("█".repeat(10));
-  expect(bar(1, 3, 10)).toBe("███▍      ");
-  expect(bar(1, 20, 1)).toBe(" ");
-  expect(bar(1, 2, 1)).toBe("▌");
-  expect(bar(9, 3, 4)).toBe("████");
-  expect(bar(-1, 3, 4)).toBe("    ");
-  expect(bar(0, 0, 6)).toBe("      ");
-  expect(bar(3, 5, 0)).toBe("");
-  for (const [d, t, w] of [[1, 3, 7], [2, 7, 13], [19, 20, 18], [0, 0, 3]]) expect(Bun.stringWidth(bar(d!, t!, w!))).toBe(w!);
+test("a meter always spans exactly the width, and only 0 and all read as empty and full", () => {
+  const full = (d: number, n: number, w: number) => meter(C, "ok", d, n, w).find((x) => x.fg === C.ok)?.t.length ?? 0;
+  expect([full(0, 5, 10), full(5, 5, 10), full(1, 3, 10), full(9, 3, 4), full(-1, 3, 4), full(0, 0, 6)]).toEqual([0, 10, 3, 4, 0, 0]);
+  expect([full(1, 200, 10), full(199, 200, 10)]).toEqual([1, 9]);
+  for (const P of [C, M]) for (const [d, n, w] of [[1, 3, 7], [2, 7, 13], [19, 20, 18], [0, 0, 3], [1, 2, 1], [3, 5, 0]]) expect(W(meter(P, "ok", d!, n!, w!))).toBe(w!);
+  expect(text(meter(M, "ok", 1, 2, 4))).toBe("━━──");
 });
 
 test("clip, cut and wrap work in display columns", () => {
@@ -56,8 +52,8 @@ test("sorting puts waiting then question first and orders by state then ID; coun
   expect(counts(rs)).toEqual({ waiting: 1, question: 1, parked: 0, working: 2, idle: 1, unknown: 1, handoff: 1, orphan: 1, ended: 1 });
   expect(text(chips(rs, C, false))).toBe(" ◆ 1 waiting  ◇ 1 question  ● 2 working  ○ 1 idle  ? 1 unknown  ◐ 1 handoff  ◌ 1 orphan  ✕ 1 ended ");
   expect(text(chips(rs.filter((r) => r.id !== "H"), C, false))).not.toContain("handoff");
-  expect(text(chips([], C, true))).toBe(" ◆0  ●0  ○0  ◌0  ✕0 ");
-  expect(text(chips([row({ state: "question" })], C, true))).toBe(" ◆0  ◇1  ●0  ○0  ◌0  ✕0 ");
+  for (const compact of [true, false]) expect(chips([], C, compact)).toEqual([]);
+  expect(text(chips([row({ state: "question" })], C, true))).toBe(" ◇1 ");
   const waiting = chips([row({ state: "waiting" })], C, false)[0]!;
   expect([waiting.bg, waiting.b]).toEqual([C.warn, true]);
 });
@@ -68,21 +64,21 @@ test("cards are exactly the width in every variant, hostile text included", () =
   for (const r of variants)
     for (const n of [40, 36, 98, 20, 3])
       for (const two of [true, false])
-        for (const sel of [true, false]) {
-          const ls = card(r, n, two, sel, C, 8);
+        for (const sel of ["on", "quiet", false] as const) {
+          const ls = card(r, n, two, sel, C, cols(8));
           expect(ls).toHaveLength(two ? 2 : 1);
           for (const l of ls) {
             expect(W(l)).toBe(n);
             expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
           }
         }
-  const [a, b] = card(row(), 40, true, true, C, 6);
+  const [a, b] = card(row(), 40, true, "on", C, cols(6));
   expect(text(a!)).toMatch(/^▌● PER-1   acme\/web\s+claude $/);
-  expect(text(b!)).toMatch(/^▌  █+[▏▎▍▌▋▊▉]? +1\/3 +5s · 1h00m $/);
+  expect(text(b!)).toMatch(/^▌  ━+ +1\/3 +5s +1h00m $/);
   expect(a!.every((x) => x.bg === C.sel)).toBe(true);
-  expect(text(card(row({ session: "orphan", state: "ended" }), 40, false, false, C)[0]!)).toStartWith(" ◌ PER-1");
-  expect(text(card(row({ phases: null }), 40, false, false, C)[0]!)).toMatch(/ -  +$/);
-  expect(card(row(), 40, true, true, M).flat().every((x) => !x.bg)).toBe(true);
+  expect(text(card(row({ session: "orphan", state: "ended" }), 40, false, false, C, cols(5))[0]!)).toStartWith(" ◌ PER-1");
+  expect(text(card(row({ phases: null }), 40, false, false, C, cols(5))[0]!)).toMatch(/ - $/);
+  expect(card(row(), 40, true, "on", M, cols(5)).flat().every((x) => !x.bg)).toBe(true);
 });
 
 test("card lines keep the exact pane width for every state and long idle/runtime strings", () => {
@@ -92,27 +88,27 @@ test("card lines keep the exact pane width for every state and long idle/runtime
     for (const [idleMs, runtimeMs] of times)
       for (const n of [36, 37, 38, 39, 40, 98])
         for (const two of [true, false])
-          for (const sel of [true, false])
-            for (const l of card(row({ ...st, idleMs, runtimeMs, phases: { done: 3, total: 3, items: items(3, 3) } }), n, two, sel, C, 6)) expect(W(l)).toBe(n);
-  expect(text(card(row({ idleMs: 720_000, runtimeMs: 7_200_000, phases: { done: 3, total: 3, items: items(3, 3) } }), 39, true, false, C, 6)[1]!)).toBe("   ████████████████ 3/3    12m · 2h00m ");
+          for (const sel of ["on", "quiet", false] as const)
+            for (const l of card(row({ ...st, idleMs, runtimeMs, phases: { done: 3, total: 3, items: items(3, 3) } }), n, two, sel, C, cols(6))) expect(W(l)).toBe(n);
+  expect(text(card(row({ idleMs: 720_000, runtimeMs: 7_200_000, phases: { done: 3, total: 3, items: items(3, 3) } }), 39, true, false, C, cols(6))[1]!)).toBe("   ━━━━━━━━━━━━━━━   3/3    12m  2h00m ");
 });
 
 test("layout picks wide, narrow, tiny or max and never hands out more rows than the body", () => {
-  expect(layout(160, 45, 7, false, 12)).toEqual({ mode: "wide", body: 43, listW: 45, listH: 43, treeH: 0, detailH: 14, tailH: 29, cardH: 2 });
-  expect(layout(200, 50, 7, false, 12)).toMatchObject({ mode: "wide", listW: 54 });
-  expect(layout(120, 36, 7, false, 40)).toMatchObject({ mode: "wide", listW: 38, detailH: 20, tailH: 14 });
+  expect(layout(160, 45, 7, false, 12)).toEqual({ mode: "wide", body: 43, listW: 51, listH: 43, histH: 0, detailH: 14, tailH: 29, cardH: 2 });
+  expect(layout(200, 50, 7, false, 12)).toMatchObject({ mode: "wide", listW: 64 });
+  expect(layout(120, 36, 7, false, 40)).toMatchObject({ mode: "wide", listW: 42, detailH: 20, tailH: 14 });
   expect(layout(120, 12, 7, false, 10).cardH).toBe(1);
   expect(layout(100, 30, 7, false, 12)).toMatchObject({ mode: "narrow", listH: 9, detailH: 12, tailH: 7 });
   expect(layout(40, 10, 7, false, 12)).toMatchObject({ mode: "tiny", listH: 4, tailH: 4 });
-  expect(layout(160, 45, 7, true, 12, 9)).toEqual({ mode: "max", body: 43, listW: 160, listH: 0, treeH: 9, detailH: 12, tailH: 22, cardH: 1 });
-  expect(layout(80, 24, 7, true, 5, 9)).toEqual({ mode: "max", body: 22, listW: 80, listH: 0, treeH: 9, detailH: 2, tailH: 11, cardH: 1 });
+  expect(layout(160, 45, 7, true, 12)).toEqual({ mode: "max", body: 43, listW: 160, listH: 0, histH: 0, detailH: 12, tailH: 31, cardH: 1 });
+  expect(layout(80, 24, 7, true, 30)).toEqual({ mode: "max", body: 22, listW: 80, listH: 0, histH: 0, detailH: 11, tailH: 11, cardH: 1 });
   for (const [w, h] of [[160, 45], [100, 30], [40, 10], [1, 1], [0, 0], [200, 3], [60, 13]]) {
     const l = layout(w!, h!, 3, false, 30);
     expect(l.mode === "wide" ? l.listH : l.listH + l.detailH + l.tailH).toBe(l.body);
-    expect(Math.min(l.listH, l.treeH, l.detailH, l.tailH)).toBeGreaterThanOrEqual(0);
-    const m = layout(w!, h!, 3, true, 30, 9);
-    expect(m.treeH + m.detailH + m.tailH).toBe(m.body);
-    expect(Math.min(m.treeH, m.detailH, m.tailH)).toBeGreaterThanOrEqual(0);
+    expect(Math.min(l.listH, l.detailH, l.tailH)).toBeGreaterThanOrEqual(0);
+    const m = layout(w!, h!, 3, true, 30);
+    expect(m.detailH + m.tailH).toBe(m.body);
+    expect(Math.min(m.detailH, m.tailH)).toBeGreaterThanOrEqual(0);
   }
   expect(scroll(0, 5, 3)).toBe(0);
   expect(scroll(4, 5, 3)).toBe(2);
@@ -143,6 +139,29 @@ test("detail shows title, meta, phase strip and checklist, and degrades to fit",
   expect(runningTool[0]).toBe("PER-1  acme/web   claude   ● working  tool running 6m");
 });
 
+test("the wide detail pane is as tall as its text at its own width, not the terminal's", () => {
+  const r = row({ phases: { done: 2, total: 6, items: items(6, 2) } });
+  for (const n of [110, 120, 138, 160]) {
+    const lines = screen(model({ rs: [r] }), n, 50, C).lines.map(text);
+    const top = lines.findIndex((l) => l.includes("╭─ detail "));
+    const left = lines[top]!.indexOf("╭─ detail ");
+    const end = lines.findIndex((l) => l.includes("╭─ transcript "));
+    expect(lines.slice(top + 1, end - 1).map((l) => l.slice(left + 2, -2).trimEnd())).toEqual(detail(r, n - left - 4, Infinity, ctx, C).map((l) => text(l).trimEnd()));
+  }
+});
+
+test("the reason leads the detail fields, a missing PR takes no cell, and fields share column edges", () => {
+  const r = row({ session: "orphan", state: "ended", reason: "process gone", pr: null });
+  for (const n of [142, 90, 60, 40]) {
+    const ls = detail(r, n, Infinity, ctx, C).map(text);
+    expect(ls[2]).toBe("why      process gone");
+    expect(ls.join("\n")).not.toContain("PR ");
+    expect(ls.join("\n")).not.toContain("started");
+  }
+  const [fields, paths] = detail(row({ startedAt: ctx.now }), 142, Infinity, ctx, C).map(text).filter((l) => /^(runtime|branch)/.test(l));
+  expect(paths!.indexOf("worktree")).toBe(fields!.indexOf("started"));
+});
+
 test("20 phases scroll the checklist to the current one with +N more", () => {
   const r = row({ phases: { done: 12, total: 20, items: items(20, 12) } });
   const ls = detail(r, 60, 12, ctx, C).map(text);
@@ -168,7 +187,7 @@ test("transcript events colour the kind column and wrap under the message", () =
   for (const l of say) expect(W(l)).toBeLessThanOrEqual(60);
   const tool = event("12:00:00 exec_… ls -la", 60, C);
   expect(tool.map(text)).toEqual(["12:00:00 exec_… ls -la"]);
-  expect(tool[0]![2]).toMatchObject({ t: "exec_…", fg: C.accent });
+  expect(tool[0]![2]).toMatchObject({ t: "exec_…", fg: C.idle });
   expect(event("12:00:00 ERROR  boom", 60, C)[0]![2]).toMatchObject({ fg: C.bad, b: true });
   expect(event("12:00:00 漢字…  x", 60, C).map(text)).toEqual(["12:00:00 漢字…  x"]);
   expect(event("no events yet", 60, C).map(text)).toEqual(["no events yet"]);
@@ -192,7 +211,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(wide[0]).toMatch(/^ tender  box  ◆ 1 waiting .* 12:00:00 · every 2s $/);
   expect(wide[1]).toMatch(/^╭─ tickets 3 ─+╮╭─ detail ─+╮$/);
   expect(wide[2]).toMatch(/^│▌◆ PER-2 /);
-  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  r refresh  \? help  q quit  i intake  w team  y\/u\/b\/p copy  \/ filter/);
+  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  \/ filter  y\/u\/b\/p copy  i intake  w team  r refresh  \? help  q quit/);
   expect(wide.at(-1)).not.toContain("t tree");
   expect(text(screen(model({ rs: [] }), 160, 45, C).lines.at(-1)!)).not.toContain("y/u/b/p copy");
   expect(wide.join("\n")).toContain("12:00:01 Bash   ls");
@@ -204,63 +223,67 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(text(screen(model({ rs, max: true, pane: "tail" }), 160, 45, C).lines.at(-1)!)).not.toContain("/ filter");
   const help = screen(model({ rs, help: true }), 100, 30, C).lines.map(text).join("\n");
   expect(help).toContain("╭─ keys ─");
-  expect(help).toContain("switch list ↔ transcript");
+  expect(help).toContain("next / previous pane");
   expect(help).toContain("show / hide phase tree");
   expect(help).not.toContain("select tree card");
   expect(help).not.toContain("tree card detail");
   expect(help).not.toContain("next ticket in tree view");
 });
 
-test("maximised view embeds the tree within 40% of the body (compact on small screens, roomy 7-row cards on large ones), hides phase checklist while shown, and restores it when hidden or absent", () => {
-  const evs = ["12:00:00 say    hello", "12:00:01 Bash   ls"];
-  for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const) {
-    const body = h - 2;
-    const maxTree = Math.ceil(body * 0.4);
-    const roomy = maxTree >= 17;
-    for (const total of [1, 3, 20]) {
-      const done = total > 1 ? 1 : 0;
-      const r = row({ phases: { done, total, items: items(total, done) } });
+const maxed = (r: ReturnType<typeof row>, w: number, h: number, over: Partial<Model> = {}, P = C) => screen(model({ rs: [r], max: true, pane: "tail", events: ["12:00:00 say    hello", "12:00:01 Bash   ls"], ...over }), w, h, P);
+
+test("the maximised view draws the phase cards in at most 40% of the body, above the fields and a transcript that keeps half", () => {
+  for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const)
+    for (const total of [1, 3, 20])
       for (const P of [C, M]) {
-        const lines = screen(model({ rs: [r], max: true, pane: "tail", tree: true, events: evs }), w, h, P).lines;
-        expect(lines).toHaveLength(h);
-        for (const l of lines) expect(W(l)).toBe(w);
-        if (P.mono) expect(lines.flat().some((s) => s.fg || s.bg)).toBe(false);
-        const rendered = lines.map(text);
-        const bodyLines = rendered.slice(1, -1);
-        const infoIdx = bodyLines.findIndex((l) => l.includes("PER-1  acme/web"));
-        const tailIdx = bodyLines.findIndex((l) => l.startsWith("╭─ PER-1 · acme/web"));
-        expect(infoIdx).toBeGreaterThan(0);
-        expect(infoIdx).toBeLessThanOrEqual(maxTree);
-        expect(tailIdx).toBeGreaterThan(infoIdx);
-        expect(bodyLines.length - tailIdx).toBeGreaterThanOrEqual(Math.ceil(body * 0.5));
-        expect(bodyLines.slice(infoIdx, tailIdx).join("\n")).not.toContain("PHASES");
-        const treeText = bodyLines.slice(0, infoIdx).join("\n");
-        expect(treeText).toContain("Active");
-        if (total === 20) expect(treeText).toContain("↓ ");
-        else if (roomy) {
-          expect(infoIdx).toBe(17);
-          expect(treeText).toContain("phase · p0");
-          expect(treeText).toContain("0 / 1");
-        } else {
-          expect(infoIdx).toBe(9);
-          expect(treeText).not.toContain("0 / 1");
-        }
+        const done = total > 1 ? 1 : 0;
+        const o = maxed(row({ phases: { done, total, items: items(total, done) } }), w, h, {}, P);
+        expect(o.lines).toHaveLength(h);
+        for (const l of o.lines) expect(W(l)).toBe(w);
+        if (P.mono) expect(o.lines.flat().some((s) => s.fg || s.bg)).toBe(false);
+        const rows = o.lines.map(text);
+        const cap = Math.ceil((h - 2) * 0.4);
+        const fields = rows.findIndex((l) => l.includes("PER-1  acme/web"));
+        const tail = rows.findIndex((l) => l.includes("╭─ transcript"));
+        expect(fields).toBeGreaterThanOrEqual(o.treeY + o.treeH);
+        expect(tail).toBeGreaterThan(fields);
+        expect(h - 1 - tail).toBeGreaterThanOrEqual(Math.ceil((h - 2) / 2));
+        const tree = rows.slice(o.treeY, o.treeY + o.treeH).join("\n");
+        expect(tree).toContain("Active");
+        if (total === 20) expect([o.treeH, tree.includes("↓ ")]).toEqual([cap, true]);
+        else expect([o.treeH, tree.includes("phase · p0"), tree.includes("0 / 1")]).toEqual(cap >= 17 ? [17, true, true] : [9, false, false]);
+        expect(rows.join("\n")).not.toContain("PHASES");
       }
-    }
-  }
 
-  const hidden = screen(model({ rs: [row()], max: true, pane: "tail", tree: false, events: evs }), 120, 40, C).lines.map(text);
-  expect(hidden.join("\n")).toContain("PHASES  1/3  33%");
-  expect(hidden.join("\n")).toContain("◐ Do b");
-  expect(hidden.join("\n")).not.toContain("◐ Active");
-
+  const hidden = maxed(row(), 120, 40, { tree: false }).lines.map(text).join("\n");
+  expect(hidden).toContain("PHASES  1/3  33%");
+  expect(hidden).toContain("◐ Do b");
+  expect(hidden).not.toContain("◐ Active");
   for (const phases of [null, { done: 0, total: 0, items: [] }]) {
-    const bare = screen(model({ rs: [row({ phases })], max: true, pane: "tail", tree: true, events: evs }), 120, 40, C).lines.map(text);
-    const bodyLines = bare.slice(1, -1);
-    expect(bodyLines[0]).toContain("PER-1  acme/web");
-    expect(bodyLines.join("\n")).toContain(phases ? "PHASES  0/0  0%" : "PHASES  none reported");
-    expect(bodyLines.join("\n")).not.toContain("● Working");
+    const o = maxed(row({ phases }), 120, 40);
+    expect(o.treeH).toBe(0);
+    expect(text(o.lines[2]!)).toContain("PER-1  acme/web");
+    expect(o.lines.map(text).join("\n")).toContain(phases ? "PHASES  0/0  0%" : "PHASES  none reported");
   }
+});
+
+test("the maximised text is one centred page of at most 132 columns with one left edge, and the cards may use the whole width", () => {
+  for (const [w, h] of [[80, 24], [100, 30], [140, 36], [180, 40], [220, 55], [300, 70]] as const)
+    for (const tree of [true, false]) {
+      const rows = maxed(row(), w, h, { tree }).lines.map(text);
+      const tail = rows.findIndex((l) => l.includes("╭─ transcript"));
+      const frame = rows[tail]!;
+      const x = frame.indexOf("╭");
+      expect(frame.trim()).toHaveLength(Math.min(w, 132));
+      expect(Math.abs(w - 1 - frame.lastIndexOf("╮") - x)).toBeLessThanOrEqual(1);
+      const edges = [rows.find((l) => l.includes("PER-1  acme/web"))!.indexOf("PER-1"), rows.find((l) => l.includes("runtime"))!.indexOf("runtime"), rows[tail + 1]!.indexOf("12:00:00"), rows.at(-1)!.search(/\S/)];
+      expect(edges).toEqual([x + 2, x + 2, x + 2, x + 2]);
+      expect(rows.at(-1)!.trimEnd().length).toBeLessThanOrEqual(frame.trimEnd().length);
+    }
+  const o = maxed(row({ phases: { done: 1, total: 5, items: items(5, 1) } }), 220, 55);
+  const cards = text(o.lines[o.treeY + 10]!);
+  expect(cards.match(/╭/g)).toHaveLength(5);
+  expect(cards.trim().length).toBeGreaterThan(132);
 });
 
 test("the maxInReview note stays in the header at narrow widths", () => {
@@ -274,7 +297,8 @@ test("the maxInReview note stays in the header at narrow widths", () => {
     const top = text(screen(model({ note }), n, 30, C).lines[0]!);
     expect(top).toContain("review cap 5/5");
     expect(top).toContain("12:00:00");
-    if (n === 80) expect(top).toContain("◆0");
+    expect(top).toContain("●1");
+    expect(top).not.toContain("◆");
     expect(Bun.stringWidth(top)).toBe(n);
   }
   const mid = text(screen(model({ chip: [{ t: " ⏲ intake ~12:45 " }] }), 100, 30, C).lines[0]!);
@@ -301,29 +325,29 @@ test("the closed start window's note keeps its opening time in the header at nar
 test("card and detail show non-running unparked reasons, clean and cap them, and skip running or parked rows", () => {
   const whole = (r: Parameters<typeof detail>[0]) => detail(r, 120, 30, ctx, C).map(text);
   const kept = row({ session: "orphan", state: "ended", reason: "cleanup blocked: 2 local commits not on any remote branch" });
-  for (const two of [true, false]) expect(text(card(kept, 98, two, false, C)[0]!)).toContain("PER-1  cleanup blocked: 2 local  acme/web");
+  for (const two of [true, false]) expect(text(card(kept, 98, two, false, C, cols(5))[0]!)).toContain("PER-1  cleanup blocked: 2 local  acme/web");
   expect(whole(kept)).toContain("why      cleanup blocked: 2 local commits not on any remote branch");
 
   const orphanPr = row({ session: "orphan", state: "ended", reason: "session gone, PR #42" });
-  expect(text(card(orphanPr, 80, false, false, C)[0]!)).toContain("PER-1  session gone, PR #42  acme/web");
+  expect(text(card(orphanPr, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  session gone, PR #42  acme/web");
   expect(whole(orphanPr)).toContain("why      session gone, PR #42");
 
   const plainEnded = row({ session: "ended", state: "ended", reason: null });
-  expect(text(card(plainEnded, 80, false, false, C)[0]!)).toContain("PER-1  acme/web");
+  expect(text(card(plainEnded, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  acme/web");
   expect(whole(plainEnded).join("\n")).not.toContain("why ");
 
   const runningKept = row({ session: "running", state: "working", reason: "cleanup blocked: 2 local commits" });
-  expect(text(card(runningKept, 80, false, false, C)[0]!)).not.toContain("cleanup blocked");
+  expect(text(card(runningKept, 80, false, false, C, cols(5))[0]!)).not.toContain("cleanup blocked");
   expect(whole(runningKept).join("\n")).not.toContain("cleanup blocked");
 
   const parkedKept = row({ session: "orphan", state: "ended", parked: { reason: "stall", since: ctx.now - 60_000 }, reason: "cleanup blocked: 2 local commits" });
-  expect(text(card(parkedKept, 80, false, false, C)[0]!)).toContain("PER-1  stall  acme/web");
+  expect(text(card(parkedKept, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  stall  acme/web");
   expect(whole(parkedKept).join("\n")).not.toContain("cleanup blocked");
 
   const hostile = row({ session: "ended", state: "ended", reason: `\x1b]52;c;ZXZpbA==\x07cleanup blocked: ${"y".repeat(200)}‮` });
   for (const n of [36, 40, 98])
     for (const two of [true, false])
-      for (const l of card(hostile, n, two, false, C, 6)) {
+      for (const l of card(hostile, n, two, false, C, cols(6))) {
         expect(W(l)).toBe(n);
         expect(text(l)).not.toMatch(/[\x00-\x1f\x7f-\x9f‪-‮]/);
       }
@@ -445,15 +469,15 @@ test("an antigravity session explains why it shows no transcript", () => {
 test("failure class renders as a short list-card note and detail why row only when present", () => {
   const until = ctx.now + 2 * 3600_000;
   const f = row({ id: "PER-2", failure: { cause: "quota", until } });
-  expect(text(card(f, 80, false, false, C)[0]!)).toContain("quota limit");
-  expect(card(f, 80, false, false, C)[0]!.find((s) => s.t.includes("quota limit"))?.fg).toBe(C.bad);
+  expect(text(card(f, 80, false, false, C, cols(5))[0]!)).toContain("quota limit");
+  expect(card(f, 80, false, false, C, cols(5))[0]!.find((s) => s.t.includes("quota limit"))?.fg).toBe(C.bad);
   const det = detail(f, 120, Infinity, ctx, C).map(text);
   const why = det.find((l) => l.startsWith("why "));
   expect(why).toContain("quota: usage limit");
   expect(why).toContain("until ");
 
   const combo = row({ session: "orphan", state: "ended", reason: "process gone", failure: { cause: "rate_limit" } });
-  expect(text(card(combo, 80, false, false, C)[0]!)).toContain("rate limit");
+  expect(text(card(combo, 80, false, false, C, cols(5))[0]!)).toContain("rate limit");
   expect(detail(combo, 120, Infinity, ctx, C).map(text).find((l) => l.startsWith("why "))).toBe("why      rate_limit: rate limited · process gone");
 
   const hostile = row({ failure: { cause: "auth", until: 1e20 } });
@@ -466,7 +490,7 @@ test("failure class renders as a short list-card note and detail why row only wh
 test("a session waiting for its usage limit reads as waiting in the card and the why row, not as an error", () => {
   const until = ctx.now + 2 * 3600_000;
   const f = row({ failure: { cause: "quota", until, waitingSince: ctx.now } });
-  expect(card(f, 80, false, false, C)[0]!.find((s) => s.t.includes("limit wait"))?.fg).toBe(C.warn);
+  expect(card(f, 80, false, false, C, cols(5))[0]!.find((s) => s.t.includes("limit wait"))?.fg).toBe(C.warn);
   const why = detail(f, 120, Infinity, ctx, C).find((l) => text(l).startsWith("why "))!;
   expect(text(why)).toBe(`why      waits for its usage limit (until ${new Date(until).toTimeString().slice(0, 5)})`);
   expect(why.at(-1)!.fg).toBe(C.warn);
@@ -556,20 +580,20 @@ test("empty and error states in list, detail, max and header say what is missing
 
 test("phase 8: 2-line cards keep agent and long times, and NO_COLOR draws spaces for no-phase tickets", () => {
   const agy = row({ id: "PER-3", repo: "acme/api-service", agent: "antigravity", state: "unknown", idleMs: null, phases: null });
-  const [top, bot] = card(agy, 36, true, false, C, 5);
+  const [top, bot] = card(agy, 36, true, false, C, cols(5));
   expect(text(top!)).toContain("antigravity");
   expect(W(top!)).toBe(36);
   expect(W(bot!)).toBe(36);
 
   const longTimes = row({ idleMs: 3_600_000, runtimeMs: 14_400_000, phases: { done: 4, total: 4, items: items(4, 4) } });
   for (const w of [36, 52]) {
-    const [, line2] = card(longTimes, w, true, false, C, 5);
-    expect(text(line2!)).toContain("1h00m · 4h00m");
+    const [, line2] = card(longTimes, w, true, false, C, cols(5));
+    expect(text(line2!)).toMatch(/4\/4 +1h00m  4h00m $/);
     expect(W(line2!)).toBe(w);
   }
 
-  const monoNoPhase = card(row({ phases: null }), 36, true, false, M, 5);
-  expect(text(monoNoPhase[1]!)).not.toContain("░");
+  const monoNoPhase = card(row({ phases: null }), 36, true, false, M, cols(5));
+  expect(text(monoNoPhase[1]!)).not.toMatch(/[━─]/);
   expect(text(monoNoPhase[1]!)).toContain(" - ");
 });
 
@@ -635,7 +659,7 @@ test("phase 8: 80-col header keeps review cap + hub down + clock, 80x24 detail k
 
   const det200 = detail(row(), 142, Infinity, ctx, C).map(text);
   const branchLine = det200.find((l) => l.startsWith("branch "))!;
-  expect(branchLine.indexOf("worktree")).toBe(71);
+  expect(branchLine.indexOf("worktree")).toBe(70);
 
   for (const w of [60, 80, 100, 120, 200]) {
     const ls = screen(model({ rs: [failed], ctx: { ...ctx, auth: broken } }), w, 24, C).lines;
@@ -672,6 +696,9 @@ test("detail keeps a no-steps ticket's compact runtime line at five rows, with s
   const plain = row();
   const empty = row({ phases: { ...plain.phases!, items: plain.phases!.items.map((x) => ({ ...x, steps: [] })) } });
   for (const r of [plain, empty]) expect(detail(r, 76, 5, ctx, C).map(text).slice(1)).toEqual(["runtime 1h00m  idle 5s  PR #4", "PHASES  1/3  33%", expect.stringMatching(/^━/), "+3 more"]);
+  const unknown = { ...plain, runtimeMs: null, idleMs: null };
+  expect(detail({ ...unknown, pr: null }, 76, 5, ctx, C).map(text)[1]).toMatch(/^PHASES/);
+  expect(detail(unknown, 76, 5, ctx, C).map(text)[1]).toBe("PR #4");
 });
 
 test("detail shows the current phase, not the one before it, when the checklist has room for one line", () => {
@@ -684,10 +711,143 @@ test("a session stopped until its answer has its own count, place in the list, c
   const answered = row({ id: "B", session: "answered", state: "ended", reason: "answered, waiting for a slot", parked: { reason: "label", since: ctx.now } });
   const rs = [row({ id: "H", session: "handoff", state: "ended" }), answered, row({ id: "W" }), awaiting, row({ id: "Q", state: "question" })];
   expect(sortRows(rs).map((r) => r.id)).toEqual(["Q", "A", "W", "B", "H"]);
-  expect(text(chips(rs, C, true))).toBe(" ◆0  ◇1  ◈1  ●1  ○0  ◉1  ◐1  ◌0  ✕0 ");
-  expect(text(card(awaiting, 98, true, false, C)[0]!)).toContain("◈ A  waiting for your answer");
-  expect(text(card(answered, 98, true, false, C)[0]!)).toContain("◉ B  answered, waiting for a");
+  expect(text(chips(rs, C, true))).toBe(" ◇1  ◈1  ●1  ◉1  ◐1 ");
+  expect(text(card(awaiting, 98, true, false, C, cols(1))[0]!)).toContain("◈ A  waiting for your answer");
+  expect(text(card(answered, 98, true, false, C, cols(1))[0]!)).toContain("◉ B  answered, waiting for a");
   const shown = (r: typeof awaiting) => detail(r, 98, Infinity, ctx, C).map(text).join("\n");
   expect(shown(awaiting)).toContain("waiting for your answer (session stopped, slot free)");
   expect(shown(answered)).toContain("answered, waiting for a slot");
+});
+
+const HOUR = 3_600_000;
+const past = (i: number, over = {}) => task({ id: `gh-${i}`, state: "done", finished_at: ctx.now - 3 * HOUR, ...over });
+const sidebar = (o: ReturnType<typeof screen>) => o.lines.slice(1, -1).map((l) => text(cut(l, o.lists[0]!.w)[0]));
+
+test("the wide sidebar is halved, the odd row to the top list, and each half shows its own selection", () => {
+  const rs = [row({ id: "PER-1" }), ...Array.from({ length: 70 }, (_, i) => task({ id: `gh-${100 + i}` }))];
+  const history = { items: Array.from({ length: 80 }, (_, i) => past(200 + i)), total: 130 };
+  for (const [w, h, top, bottom] of [[110, 12, 10, 0], [110, 14, 6, 6], [120, 24, 11, 11], [120, 25, 12, 11], [200, 60, 29, 29]] as const) {
+    const L = layout(w, h, rs.length, false, 8, true);
+    expect([L.listH, L.histH, L.cardH]).toEqual(L.mode === "wide" ? [top, bottom, 1] : [5, 0, 1]);
+    if (L.mode !== "wide") continue;
+    const o = screen(model({ rs, sel: 60, pane: "history", from: "history", hist: 70, history }), w, h, C);
+    expect(o.lines.length).toBe(h);
+    for (const l of o.lines) expect(W(l)).toBe(w);
+    expect(o.lists).toEqual([{ pane: "list", w: L.listW, y: 1, h: top, n: 71 }, { pane: "history", w: L.listW, y: 1 + top, h: bottom, n: 80 }]);
+    const side = sidebar(o);
+    expect(side[0]).toStartWith("╭─ active 71 ─");
+    expect(side[top]).toStartWith("╭─ history 80/130 ─");
+    expect(side.slice(0, top).find((l) => l.includes("▌"))).toContain("gh-159");
+    expect(side.slice(top).find((l) => l.includes("▌"))).toContain("gh-270");
+    expect(side[top - 1]).toContain(" 61/71 ");
+    expect(side.at(-1)).toContain(" 71/80 ");
+  }
+});
+
+test("both lists share one grid: IDs, texts, PR numbers, counts and ages keep their columns, and one long ID does not widen it", () => {
+  const pr = (n: number) => ({ pr: `https://github.com/acme/web/pull/${n}`, pr_state: "merged" });
+  const rs = [row({ id: "PER-1234", state: "waiting", reason: null }), row({ id: "gh-7", phases: null }), task({ id: "gh-8" }), task({ id: "acme/platform-infrastructure#1207" })];
+  const history = { total: 3, items: [past(5, pr(7)), past(1199, { ...pr(1402), finished_at: ctx.now - 26 * HOUR }), past(4)] };
+  for (const [w, h] of [[110, 14], [120, 40], [200, 40]] as const) {
+    const side = sidebar(screen(model({ rs, history }), w, h, C));
+    const at = (id: string) => side.find((l) => l.includes(` ${id} `))!;
+    for (const id of ["PER-1234", "gh-7", "gh-8", "gh-5", "gh-1199", "gh-4"]) {
+      expect(at(id).indexOf(id)).toBe(4);
+      expect(at(id).slice(12, 16)).toBe("    ");
+      expect(at(id)[16]).not.toBe(" ");
+    }
+    expect(at("gh-5").indexOf("#7") + 2).toBe(at("gh-1199").indexOf("#1402") + 5);
+    for (const id of ["gh-5", "gh-1199", "gh-4"]) expect(at(id)).toMatch(/ (3h|1d) │$/);
+    expect(side.join("\n")).toContain("#1207");
+  }
+});
+
+test("a ticket's count stays in its column at every list width, whatever its note, repo or meter", () => {
+  const rows = [row(), row({ phases: { done: 12, total: 20, items: items(20, 12) } }), row({ parked: { reason: "feedback rounds", since: 0 } }), row({ repo: "a-long-owner/with-a-long-repo" }), row({ session: "orphan", state: "ended", reason: "session gone, PR #42" })];
+  for (const n of [40, 45, 62, 98])
+    for (const r of rows) {
+      const right = text(card(r, n, false, false, C, cols(8))[0]!).slice(0, n >= 82 ? -15 : -1);
+      expect(right).toEndWith(r.phases!.total === 20 ? " 12/20" : "  1/3");
+      if (n > 45) expect(right).toContain("━");
+    }
+});
+
+test("only the row that drives the right side is highlighted; the other list keeps a dim mark", () => {
+  const rs = [row({ id: "PER-1" }), row({ id: "PER-2" })];
+  const history = { items: [past(1), past(2)], total: 2 };
+  for (const P of [C, M])
+    for (const from of [undefined, "history"] as const) {
+      const o = screen(model({ rs, history, from, pane: "tail" }), 120, 30, P);
+      const [active, finished] = o.lists.map((l) => o.lines.slice(l.y, l.y + l.h).map((x) => cut(x, l.w)[0]).find((x) => text(x).includes("▌"))!);
+      const [on, quiet] = from ? [finished!, active!] : [active!, finished!];
+      const lit = (l: Line) => l.slice(1, -1).filter((x) => (P.mono ? x.r : x.bg === P.sel)).length;
+      expect(lit(on)).toBe(on.length - 2);
+      expect(lit(quiet)).toBe(0);
+      expect(quiet.find((x) => x.t === "▌")).toMatchObject(P.mono ? { d: true } : { fg: P.dim });
+    }
+});
+
+test("a finished task shows its merged PR or state and its age, a queued one why it waits", () => {
+  const rs = [row({ id: "PER-1" }), task({ id: "gh-502" }), task({ id: "gh-503", state: "blocked", paused: true }), task({ id: "gh-504", paused: true })];
+  const pr = "https://github.com/acme/web/pull/486";
+  const history = { total: 4, items: [past(467, { pr, pr_state: "merged" }), past(466, { pr, pr_state: "closed" }), past(440, { state: "canceled", finished_at: ctx.now - 26 * HOUR }), past(439, { state: "failed", finished_at: ctx.now - 5000, repo: "a-long-owner/with-a-long-repo" })] };
+  const side = sidebar(screen(model({ rs, history }), 120, 32, C));
+  expect(side.slice(3, 9)).toEqual([
+    "│ · gh-502  acme/web              queued │",
+    "│   Fix the retry delay                  │",
+    "│ · gh-503  acme/web             blocked │",
+    "│   Fix the retry delay                  │",
+    "│ · gh-504  acme/web              paused │",
+    "│   Fix the retry delay                  │",
+  ]);
+  expect(side.slice(16, 20)).toEqual([
+    "│▌✓ gh-467  Fix the retry de…  #486   3h │",
+    "│ ✓ gh-466  Fix the retry delay       3h │",
+    "│ ✕ gh-440  canceled  Fix the re…     1d │",
+    "│ ✕ gh-439  failed  Fix the retr…     5s │",
+  ]);
+  const long = sidebar(screen(model({ rs, history: { total: 1, items: [past(1, { id: "a-long-owner/with-a-long-repo#12345", pr, pr_state: "merged" })] } }), 120, 32, C))[16]!;
+  expect(long).toMatch(/^│▌✓ wi.*…#12345  Fix the .*…  #486   3h │$/);
+  const late = past(1, { state: "canceled", pr, pr_state: "merged" });
+  expect(sidebar(screen(model({ rs, history: { total: 1, items: [late] } }), 120, 32, C))[16]!).toMatch(/^│▌✕ gh-1 +canceled  Fix.*…  #486   3h │$/);
+  const shown = detail(late, 90, Infinity, ctx, C).map(text).join("\n");
+  expect(shown).toContain("✕ canceled");
+  expect(shown).toContain("/pull/486  merged");
+});
+
+test("a hub task's detail and transcript panes say what the hub knows, with escape codes removed", () => {
+  const evil = "Fix\u001b[31m it\u001b]0;x\u0007 now";
+  const t = past(467, { title: evil, url: "https://github.com/acme/web/issues/467", pr: "https://github.com/acme/web/pull/486", pr_state: "merged", cli: "claude", model: "opus", attempts: 2, created_at: ctx.now - 6 * HOUR, started_at: ctx.now - 5 * HOUR });
+  const lines = screen(model({ rs: [task({ id: "gh-9", title: evil })], from: "history", pane: "tail", history: { items: [t], total: 1 } }), 140, 40, C).lines.map(text);
+  const all = lines.join("\n");
+  expect(all).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+  for (const want of ["gh-467  acme/web", "✓ merged #486", "https://github.com/acme/web/pull/486", "https://github.com/acme/web/issues/467", "claude  opus", "attempts 2", "no transcript: the clone was cleaned up"]) expect(all).toContain(want);
+  expect(all).toMatch(/created .*started .*finished /);
+  expect(all).not.toContain("/pull/486  merged");
+  const bare = detail({ ...t, pr_state: "closed", url: null, cli: null, model: null }, 90, Infinity, ctx, C).map(text).join("\n");
+  expect(bare).toContain("/pull/486  closed");
+  expect(bare).not.toMatch(/^(ticket|agent) /m);
+  expect(all).not.toContain("PHASES");
+  expect(lines.at(-1)).not.toContain("maximise");
+  const queued = (over = {}) => screen(model({ rs: [task(over)], history: { items: [], total: 0 } }), 140, 40, C).lines.map(text).join("\n");
+  expect(queued()).toContain("not started yet");
+  expect(queued()).toContain("no finished tasks yet");
+  expect(queued({ state: "blocked", attempts: 1 })).toContain("no transcript: no clone on this machine");
+});
+
+test("the history box says it is loading or why its read failed, and keeps the lists it has", () => {
+  const side = (history: Model["history"], over: Partial<Model> = {}) => sidebar(screen(model({ rs: [], history, ...over }), 140, 40, C)).join("\n");
+  expect(side({ total: 0 })).toContain("loading from the hub…");
+  expect(side({ total: 0 })).toContain("no active tickets");
+  expect(side({ total: 0, error: "hub: down" })).toContain("  hub: down");
+  const kept = side({ items: [past(1)], total: 1, error: "hub: down" });
+  expect(kept).toContain("gh-1 ");
+  expect(kept).toMatch(/╰─+ hub: down ─╯$/);
+  expect(side({ items: [], total: 9 }, { filter: { text: "zz", editing: false }, total: 4 })).toMatch(/active 0\/4 [^]*no tickets match "zz"[^]*history 0\/9 [^]*no tickets match "zz"/);
+});
+
+test("under 110 columns, in a short window and maximised, the history changes nothing", () => {
+  const history = { items: [past(1)], total: 1 };
+  for (const [w, h, max] of [[109, 40, false], [80, 24, false], [40, 10, false], [160, 13, false], [160, 40, true]] as const)
+    expect(screen(model({ max, history }), w, h, C).lines).toEqual(screen(model({ max }), w, h, C).lines);
 });

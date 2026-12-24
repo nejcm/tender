@@ -26,7 +26,7 @@ import { drain, enqueue, mirror, notifyOwners, type Route } from "../src/hub/out
 import { claim, claimNext, exited, findTask, propose, report } from "../src/hub/tasks";
 import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
 import { parseJudgeResult, parseResult } from "../src/intake-protocol";
-import { INTAKE_KIND } from "../src/protocol";
+import { type BoardTask, INTAKE_KIND } from "../src/protocol";
 import { runTask } from "../src/session/intake";
 import { judgeRule } from "../src/judge";
 import { guardrails } from "../src/guardrail";
@@ -894,3 +894,22 @@ export const PROVIDER_ERRORS = {
   claudeReset: claudeNotice("2026-12-15T06:10:00.000Z", "Usage limit reset · Continuing automatically"),
   claudeUnknown: claudeError("2026-12-15T06:10:00.000Z", "unknown", "API Error: 400 bad request"),
 };
+
+export const boardTask = (over: Partial<BoardTask> = {}): BoardTask => ({
+  task: "T-1",
+  id: "gh-1",
+  repo: "acme/web",
+  title: "Fix the retry delay",
+  state: "open",
+  paused: false,
+  url: null,
+  pr: null,
+  pr_state: null,
+  cli: null,
+  model: null,
+  attempts: 0,
+  created_at: 0,
+  started_at: null,
+  finished_at: null,
+  ...over,
+});

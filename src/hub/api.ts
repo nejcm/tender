@@ -15,6 +15,7 @@ import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
+import { board } from "./board";
 import { roundAfter } from "./feedback";
 import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
@@ -1093,6 +1094,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return { ...s, inbox: inbox(db, c.at, me, c.caller.scopes.repos, Number(after)) };
       },
     },
+    { method: "GET", path: "/v1/board", action: "tasks:read", run: (c) => board(db, route, c.caller.scopes.repos) },
     // Its standing is judged at write time, not when the request began: the lease may run out while the body arrives.
     { method: "POST", path: "/v1/tasks/:id/tracker", action: "tasks:tracker", run: (c) => (notIntake(c), { outbox_id: trackerWrite(db, now(), c.caller.identityId, { ...hold(c), ...trackerOp(c.body) }) }) },
     { method: "POST", path: "/v1/tasks/:id/messages", action: "messages:write", run: (c) => post(db, c.at, c.caller, c.task, message(c.body), hopLimit) },
