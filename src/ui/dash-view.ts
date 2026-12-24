@@ -455,7 +455,7 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
     ? [k("?/esc", "close help", 1), k("q", "quit", 1)]
     : [
         ...(h.pane === "tail" ? [k("j/k", "scroll", 1), k("g/G", "top/end", 2)] : [k("j/k", "select", 1)]),
-        k("tab", h.pane === "tail" ? "list" : h.pane === "list" && h.history ? "history" : "transcript", h.max ? 3 : 2),
+        k("tab", h.pane === "tail" ? (h.history ? "active" : "list") : h.pane === "list" && h.history ? "history" : "transcript", h.max ? 3 : 2),
         ...(h.remote ? [] : [k("⏎", h.max ? "restore" : "maximise", 1)]),
         ...(h.max ? [k("t", "tree", 1)] : []),
         ...(h.treeScroll ? [k("pgup/dn", "scroll tree", 2)] : []),
@@ -486,8 +486,8 @@ export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
   tickets: [
     { key: "j k ↓ ↑", what: "select ticket / scroll transcript", actions: ["down", "up"] },
     { key: "g G", what: "first / last (top / follow in tail)", actions: ["first", "last"] },
-    { key: "tab ⇧tab", what: "next / previous pane", actions: ["tab", "prev"] },
-    { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
+    { key: "tab →", what: "next pane", actions: ["tab", "right"] },
+    { key: "⇧tab ←", what: "previous pane (← restores)", actions: ["prev", "left"] },
     { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
     { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
     { key: "pgup/pgdn", what: "scroll phase tree (^u/^d, wheel)", actions: ["treeUp", "treeDown"] },

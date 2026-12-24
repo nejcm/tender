@@ -45,6 +45,30 @@ test("reduce clamps selection, resets the scroll on a move, and toggles panes, m
   expect(reduce(v(), "quit", 3)).toEqual(v());
 });
 
+test("tab and the side arrows loop over active, history and transcript, and up and down cross between the lists", () => {
+  const go = (from: View, a: "tab" | "prev" | "left" | "right" | "up" | "down", n = 3, past: number | undefined = 4) => reduce(from, a, n, 9, 0, undefined, undefined, past);
+  const hist = v({ sel: 1, pane: "history", from: "history", hist: 2 });
+  for (const [next, prev] of [["tab", "prev"], ["right", "left"]] as const) {
+    expect(go(v({ sel: 1, hist: 2 }), next)).toEqual(hist);
+    expect(go(hist, next)).toEqual(v({ sel: 1, hist: 2, pane: "tail" }));
+    expect(go(v({ sel: 1, pane: "tail" }), next)).toEqual(v({ sel: 1 }));
+    expect(go(v({ sel: 1 }), prev)).toEqual(v({ sel: 1, pane: "tail" }));
+    expect(go(v({ sel: 1, hist: 2, pane: "tail" }), prev)).toEqual(hist);
+    expect(go(hist, prev)).toEqual(v({ sel: 1, hist: 2 }));
+    expect(go(hist, next, 0)).toEqual({ ...hist, pane: "tail" });
+    expect(reduce(v(), next, 3)).toEqual(v({ pane: "tail" }));
+    expect(reduce(v({ pane: "tail" }), next, 3)).toEqual(v());
+  }
+  expect(reduce(v({ max: true, pane: "tail" }), "right", 3)).toEqual(v({ max: true, pane: "tail" }));
+  expect(reduce(v({ max: true, pane: "tail" }), "left", 3)).toEqual(v());
+
+  const top = v({ sel: 2, hist: 0, pane: "history", from: "history" });
+  expect(go(v({ sel: 2, hist: 3 }), "down")).toEqual(top);
+  expect(go(top, "up")).toEqual(v({ sel: 2, hist: 0 }));
+  expect(go(v({ sel: 2 }), "down", 3, 0)).toEqual(v({ sel: 2 }));
+  expect(go(top, "up", 0)).toEqual(top);
+});
+
 test("movement scrolls the transcript within its range while it has focus", () => {
   const t = v({ pane: "tail", sel: 1 });
   expect(reduce(t, "up", 3, 5)).toEqual({ ...t, back: 1 });

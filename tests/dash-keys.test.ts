@@ -412,13 +412,14 @@ test("tab goes list, history, transcript and shift+tab back, skipping history wh
   expect(panes("prev")).toEqual(["tail", "list", "tail"]);
 });
 
-test("j k g G move the focused list alone, and the transcript keeps the list it came from", () => {
+test("j k g G move the focused list alone, and the transcript goes back to the active ticket", () => {
   let view = press(press({ ...v, sel: 1, back: 4, unseen: 2 }, "tab", 3, 5), "down", 3, 5);
   expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history", from: "history", back: 0 });
   view = press(view, "last", 3, 5);
   expect([view.sel, view.hist, press(view, "down", 3, 5).hist]).toEqual([1, 4, 4]);
   view = press(view, "right", 3, 5);
-  expect(view).toMatchObject({ pane: "tail", from: "history", hist: 4 });
+  expect(view).toMatchObject({ pane: "tail", sel: 1, hist: 4 });
+  expect(view.from).toBeUndefined();
   expect(press(view, "up", 3, 5)).toMatchObject({ sel: 1, hist: 4, back: 1 });
   view = press(view, "left", 3, 5);
   expect(view).toMatchObject({ pane: "history", from: "history" });
