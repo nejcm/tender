@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import { type Area, conflicts, fixed, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { HubError } from "./auth";
 import { AUTHOR, authorOf, IN_SCOPE, notOwnerText, ROUTED, ROUTED_HERE, routedText, routedTo, routeOf, whoIs } from "./routing";
-import { type AuthState, CLOSED, COMMENTS_PAGE, type FailureCause, INTAKE_KIND, LAUNCH_MARGIN, PLANNER, START_LEASE, STATES, type State } from "../protocol";
+import { type AuthState, CLOSED, type FailureCause, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.

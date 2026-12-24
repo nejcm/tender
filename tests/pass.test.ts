@@ -2867,7 +2867,7 @@ test("the WIP push profile reaches only github.com with only the git credential"
 test("each pass kills this workspace's scopes that hold none of its panes, whatever the ticket's state", async () => {
   const units = [unit("gh-7"), unit("gh-3"), unit("gh-4")].map((u) => `${u} loaded active running x`).join("\n");
   const cgroups: Record<string, string> = { "11": `0::/user.slice/app.slice/${unit("gh-3")}\n`, "12": `0::/user.slice/app.slice/tender-0000beef:acme:web:gh-4.scope\n` };
-  const { tr, calls } = fakeTracker({});
+  const { calls } = fakeTracker({});
   const { io, cmds } = fakeIo((a) => (a[2] === "list-units" ? { out: units } : a[1] === "list-panes" ? { out: "11\n12\n13\n" } : noPr(a)));
   await sweepScopes(config(), io, (pid) => cgroups[pid] ?? "");
   expect(cmds.find((x) => x.includes("list-units"))).toEndWith(` ${unit("gh-7").split(":")[0]}:*`);

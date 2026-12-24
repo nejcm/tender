@@ -14,7 +14,7 @@ import { runJudge } from "../src/session/intake";
 import { launcher, resume, start } from "../src/session/launcher";
 import { isolated, nonoAuthProfile, PTY_BOX, refuseLoginGrants } from "../src/session/grants";
 import { dropLogins, scopeUnit } from "../src/session/windows";
-import { quote, TENDER_DIR } from "../src/util";
+import { TENDER_DIR } from "../src/util";
 import { config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
 
 useTempRoot();

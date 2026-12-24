@@ -7,7 +7,6 @@ import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { runs } from "../src/hub/runs";
 import { propose } from "../src/hub/tasks";
 import type { IntakeRule, Session, Tracker } from "../src/types";
-import { TENDER_DIR } from "../src/util";
 import { config, fakeIo, fakeTracker, gh, root, useTempRoot, judgeCycle } from "./helpers";
 
 useTempRoot();

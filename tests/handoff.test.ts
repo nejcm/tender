@@ -8,9 +8,8 @@ import { toolNamed } from "../src/handoff/registry";
 import { handoff, nodePark, ticketClone } from "../src/session/handoff";
 import { coAuthorHook, resume } from "../src/session/launcher";
 import { intakeRoot, scopeUnit } from "../src/session/windows";
-import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
-import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld, prBranch, prRows } from "./helpers";
+import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 beforeEach(() => void onPath("claude", "codex"));

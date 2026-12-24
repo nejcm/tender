@@ -13,7 +13,6 @@ import { cancel, claim, exited, findTask, follow, linkRef, propose, release, ren
 import { refRouter, watches } from "../src/trackers";
 import { github } from "../src/trackers/github";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
-import { TENDER_DIR } from "../src/util";
 import { config, fakeIo, fakeTracker, gh, intakeCycle, lin, repoFiles, root, src, ticket, two, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();

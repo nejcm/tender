@@ -7,7 +7,6 @@ import { intake } from "../src/hub/intake-rules";
 import { SPECS } from "../src/intake-protocol";
 import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
-import { TENDER_DIR } from "../src/util";
 import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
