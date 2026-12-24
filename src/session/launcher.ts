@@ -556,6 +556,10 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   if (source !== undefined) remove(io, needsFile);
   const want = type?.needs;
   const needs: { ports: number[]; compose?: string } | undefined = source === undefined ? (existsSync(needsFile) ? JSON.parse(readFileSync(needsFile, "utf8")) : undefined) : want && { ports: allocatePorts(cfg, want.ports), ...(want.compose && { compose: want.compose }) };
+  if (needs?.compose && !r.types.some((t) => t.needs?.compose === needs.compose)) {
+    io.log(`${id}: services not started from ${needs.compose}: no task type declares it any more`);
+    delete needs.compose;
+  }
   const ports = needs?.ports ?? [];
   if (ports.length && nono) {
     const reason = isolationReason(r.agent, r.agentClis);
@@ -649,7 +653,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   if (type) saveType(io, join(dir, `${id}.type`), type, r.types);
   if (needs) put(io, needsFile, JSON.stringify(needs));
   const services = needs?.compose ? join(dir, `${id}.compose`) : undefined;
-  if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports } satisfies ComposeJob));
+  if (services) put(io, join(services, "job.json"), JSON.stringify({ project: composeProject(cfg, r.key, id), repo: r.path, sha: r.baseSha!, file: needs!.compose!, ports, critical: r.criticalPaths } satisfies ComposeJob));
   const root = existsSync(wt) ? realpathSync(wt) : wt;
   // Reverse registry order keeps the seed order that dry runs print and a failed seed leaves behind.
   for (const n of [...AGENT_NAMES].reverse()) {
