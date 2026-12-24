@@ -112,7 +112,7 @@ try {
   for (const [name, p] of [["hub", hubProc], ["node", nodeProc]] as const)
     void p.exited.then((code) => stopping || (crash ||= `${name} exited with ${code} (signal ${p.signalCode})`));
 
-  const as = (bearer: string) => (method: "GET" | "POST", path: string, body?: object) => call({ fetch }, { hub, tokenFile: "" }, method, path, body, bearer);
+  const as = (bearer: string) => (method: "GET" | "POST", path: string, body?: object) => call({ fetch }, { hub, tokenFile: "" }, method, path, body, { bearer });
   const api = as(owner);
   const load = { cycles: 0, errors: 0, lastError: "" };
   let loading = true;

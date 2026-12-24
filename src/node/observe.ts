@@ -78,5 +78,5 @@ const within = (io: Io, all: Seen[], limit = MAX_REQUEST - 1024) => {
 /** Sends this node's observed areas to the hub, replacing the last report. */
 export async function reportObserved(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
   const sessions = await observe(cfg, io, db, TENDER_DIR, true);
-  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions: within(io, sessions), partial: true }, undefined, AbortSignal.timeout(DEAD_MS));
+  await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions: within(io, sessions), partial: true }, { signal: AbortSignal.timeout(DEAD_MS) });
 }

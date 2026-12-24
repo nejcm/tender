@@ -59,7 +59,7 @@ export async function sessionCommand(io: Pick<Io, "fetch">, file: string, argv: 
   }
   if (cmd === "artifact" && sub !== undefined && rest.length === (opts["--body-file"] === undefined ? 1 : 0) && takes("--body-file")) {
     const text = opts["--body-file"] === undefined ? rest[0]! : readFileSync(opts["--body-file"], "utf8");
-    return show(await call(io, node, "POST", `/v1/tasks/${encodeURIComponent(own)}/artifacts`, { kind: sub, body: JSON.parse(text) }, undefined, undefined, undefined, { retry: true, wait }));
+    return show(await call(io, node, "POST", `/v1/tasks/${encodeURIComponent(own)}/artifacts`, { kind: sub, body: JSON.parse(text) }, { retry: true, wait }));
   }
   throw new Error(USAGE);
 }

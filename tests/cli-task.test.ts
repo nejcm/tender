@@ -615,8 +615,8 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   expect(runnerLines).toEqual(["runner box (nejc), seen 2 min ago: claude paused until 2026-11-01 01:00 UTC (usage limit hit), codex expires 2026-12-20", "runner pod (nejc), seen 2 min ago"]);
   enroll(db, at - 120_000, newPool(db, at - 120_000, "gpu", "nejc", { max: 1, repos: ["acme/web"] }), "gpu-1");
   expect((await why(io, node, "T-1", false, undefined, at)).split("\n").filter((l) => l.startsWith("runner gpu-1"))).toEqual(["runner gpu-1 (nejc) pool gpu, seen 2 min ago"]);
-  const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {}, box);
-  await call(io, node, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: "busy\x1b[2J\n  not_claimable: T-1 is done" }, box);
+  const g = await call(io, node, "POST", "/v1/tasks/T-1/claim", {}, { bearer: box });
+  await call(io, node, "POST", "/v1/tasks/T-1/release", { attempt_id: g.attempt_id, fence: g.fence, reason: "busy\x1b[2J\n  not_claimable: T-1 is done" }, { bearer: box });
   const given = (await why(io, node, "T-1", false, undefined, at)).split("\n");
   expect(given.filter((l) => l.includes("busy"))).toEqual([expect.stringMatching(/^  given_back: given back by box at .*: busy not_claimable: T-1 is done$/)]);
   expect(given.some((l) => l.startsWith("  not_claimable"))).toBe(false);
@@ -732,7 +732,7 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
       return replies.shift()!;
     }) as typeof fetch,
   };
-  expect(await call(io, node, "POST", "/v1/tasks/propose", { title: "x" }, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: true });
+  expect(await call(io, node, "POST", "/v1/tasks/propose", { title: "x" }, { retry: true, wait })).toEqual({ ok: true });
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);
@@ -740,13 +740,13 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
 
   waits.length = 0;
   replies = [lim(503, "1"), Response.json({ ok: 1 })];
-  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 1 });
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, { retry: true, wait })).toEqual({ ok: 1 });
   expect(waits).toEqual([1000]);
 
   waits.length = 0;
   let calls = 0;
   const zero = { fetch: (async (_r: Request) => (calls++, lim(429, "0"))) as typeof fetch };
-  const err0 = (await call(zero, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  const err0 = (await call(zero, node, "GET", "/v1/tasks", undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
   expect(calls).toBe(3);
   expect(waits).toEqual([0, 0]);
   expect(err0.message).toEndWith(", retry in 0s");
@@ -756,7 +756,7 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
     waits.length = 0;
     calls = 0;
     const big = { fetch: (async (_r: Request) => (calls++, lim(429, String(secs)))) as typeof fetch };
-    const err = (await call(big, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    const err = (await call(big, node, "GET", "/v1/tasks", undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
     expect(calls).toBe(1);
     expect(waits).toEqual([]);
     expect(err.message).toEndWith(`, retry in ${secs}s`);
@@ -765,12 +765,12 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
 
   waits.length = 0;
   replies = [lim(429, "15"), lim(429, "15"), Response.json({ ok: 2 })];
-  expect(await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait })).toEqual({ ok: 2 });
+  expect(await call(io, node, "GET", "/v1/tasks", undefined, { retry: true, wait })).toEqual({ ok: 2 });
   expect(waits).toEqual([15_000, 15_000]);
 
   waits.length = 0;
   replies = [lim(429, "20"), lim(429, "15")];
-  const overBudget = (await call(io, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+  const overBudget = (await call(io, node, "GET", "/v1/tasks", undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
   expect(waits).toEqual([20_000]);
   expect(overBudget.message).toEndWith(", retry in 15s");
   expect(overBudget.retryAfter).toBe(15);
@@ -779,7 +779,7 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
     waits.length = 0;
     calls = 0;
     const noHdr = { fetch: (async (_r: Request) => (calls++, lim(429, bad))) as typeof fetch };
-    const err = (await call(noHdr, node, "GET", "/v1/tasks", undefined, undefined, undefined, undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
+    const err = (await call(noHdr, node, "GET", "/v1/tasks", undefined, { retry: true, wait }).catch((e) => e)) as Error & { retryAfter?: number };
     expect(calls).toBe(1);
     expect(waits).toEqual([]);
     expect(err.message).not.toContain("retry in");
@@ -801,7 +801,7 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
     ac.abort(new Error("stopped"));
     expect(signal).toBe(ac.signal);
   };
-  await expect(call(aborted, node, "GET", "/v1/tasks", undefined, undefined, ac.signal, undefined, { retry: true, wait: cancelWait })).rejects.toThrow("stopped");
+  await expect(call(aborted, node, "GET", "/v1/tasks", undefined, { signal: ac.signal, retry: true, wait: cancelWait })).rejects.toThrow("stopped");
   expect(calls).toBe(1);
 });
 
@@ -1057,7 +1057,7 @@ test("call sends this tender's version, and no header when it is unknown", async
   const script = `
     import { call } from "${join(import.meta.dir, "../src/node/cli")}";
     const fetch = async (r) => Response.json({ sent: r.headers.get("tender-version") });
-    console.log(JSON.stringify(await call({ fetch }, { hub: "http://hub", tokenFile: "" }, "GET", "/v1/tasks", undefined, "tok")));`;
+    console.log(JSON.stringify(await call({ fetch }, { hub: "http://hub", tokenFile: "" }, "GET", "/v1/tasks", undefined, { bearer: "tok" })));`;
   const sent = (env: Record<string, string | undefined>) => JSON.parse(Bun.spawnSync([process.execPath, "-e", script], { env }).stdout.toString()).sent;
   expect(sent({ ...process.env, TENDER_VERSION: "0.30.2" })).toBe("0.30.2");
   // No git on PATH, so no tag either.

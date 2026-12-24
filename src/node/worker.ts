@@ -48,7 +48,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const hubCall = async (method: "GET" | "POST", path: string, body: object | undefined, signal: AbortSignal, key?: string, proof = false) => {
     if (dead && !proof) throw dead;
     try {
-      return await call(io, cfg.node, method, path, body, undefined, proof ? signal : AbortSignal.any([signal, refusal.signal]), key, { strict: true });
+      return await call(io, cfg.node, method, path, body, { signal: proof ? signal : AbortSignal.any([signal, refusal.signal]), key, strict: true });
     } catch (e) {
       if ((e as Wire).status === 401 && Object.hasOwn(TOKEN_EXIT, (e as Wire).code ?? "")) {
         dead ??= e as Error;

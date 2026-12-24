@@ -73,7 +73,7 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
       } catch (e) {
         return stop(e as Error);
       }
-      const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(`pr:${forgeOf(repo).prKey(pr.url)}`)}?presence=0`, undefined, bearer, AbortSignal.timeout(ms)).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
+      const got = await call(io, node, "GET", `/v1/tasks/${encodeURIComponent(`pr:${forgeOf(repo).prKey(pr.url)}`)}?presence=0`, undefined, { bearer, signal: AbortSignal.timeout(ms) }).catch((e: Error & Wire) => (e.status === 404 ? undefined : e.status === undefined || OFF.includes(e.status) ? stop(e) : Promise.reject(e)));
       const t = got?.task as { id: string; repo: string; state: string; ticket: { id: string | null } | null } | undefined;
       if (!t || t.repo.toLowerCase() !== repo.toLowerCase() || pr.head !== agentBranch(id) || id !== (t.ticket ? t.ticket.id : t.id)) return;
       return t.state === "canceled" || t.state === "failed" ? "canceled" : t.state === "done" && t.ticket ? "done" : undefined;
