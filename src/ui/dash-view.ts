@@ -6,7 +6,7 @@ import type { PhaseStatus } from "../review/phases";
 import type { Action } from "./dash";
 import { authWord, label, sessionLook, type Row, WAITS } from "./status";
 import { fit, KIND } from "./tail";
-import { hasPhases, treeView } from "./tree";
+import { hasPhases, motionOf, spinner, treeView } from "./tree";
 import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
@@ -315,7 +315,6 @@ export interface Layout {
   listW: number;
   listH: number;
   histH: number;
-  treeH: number;
   detailH: number;
   tailH: number;
   cardH: 1 | 2;
@@ -328,15 +327,21 @@ export const isWide = (width: number, height: number) => width >= 110 && height 
 
 const sidebarW = (width: number) => Math.max(42, Math.min(64, Math.round(width * 0.32)));
 
-/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max); `history` halves the wide sidebar. */
-export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0, history = false): Layout {
+const PAGE_W = 132;
+
+/** The maximised view's centred column: past `PAGE_W` columns a wider terminal only adds margin. */
+export function pageOf(width: number) {
+  const w = Math.min(width, PAGE_W);
+  return { x: Math.floor((width - w) / 2), w };
+}
+
+/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows; `history` halves the wide sidebar. */
+export function layout(width: number, height: number, n: number, max: boolean, need: number, history = false): Layout {
   const body = Math.max(0, height - 2);
-  const base = { body, listW: width, listH: 0, histH: 0, treeH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
+  const base = { body, listW: width, listH: 0, histH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
   if (max) {
-    const top = maxTop(body);
-    const usedTree = Math.min(Math.max(0, treeH), top);
-    const detailH = Math.min(Math.max(0, need), top - usedTree);
-    return { ...base, mode: "max", treeH: usedTree, detailH, tailH: body - usedTree - detailH };
+    const detailH = Math.min(Math.max(0, need), maxTop(body));
+    return { ...base, mode: "max", detailH, tailH: body - detailH };
   }
   if (width < 50 || body < 12) {
     const listH = Math.min(Math.max(n, 1), body > 4 ? Math.ceil(body / 2) : body);
@@ -586,18 +591,24 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
   ];
 }
 
-/** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
-export function detail(r: Item | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette, showPhases = true): Line[] {
-  if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
-  if (!isRow(r)) return taskDetail(r, n, ctx, P).slice(0, Math.max(0, rows));
+/** The ticket's title row; its state badge moves with `frame`. */
+function ticketTitle(r: Row, ctx: DetailCtx, P: Palette, frame?: number): Line {
   const look = label(r);
   const badge = (t: string, tone: Tone) => badgeSpan(P, t, tone);
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
+  const motion = frame === undefined ? undefined : motionOf(r);
+  const off = motion === "pulse" && frame! % 16 >= 8;
+  const state: Span = { ...badge(`${motion === "spin" ? spinner(frame!) : GLYPH[look]} ${look}`, off ? "ember" : TONE[look]), ...(motion === "pulse" && { b: !off, r: P.mono && !off ? true : undefined }) };
+  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, state];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
   const ses = sessionLook(r);
   if (look === "parked" && r.session !== "running") title.push({ t: " " }, badge(`${GLYPH[ses]} ${ses}`, TONE[ses]));
+  return title;
+}
+
+/** The ticket's fields in `n` columns, and the ones a short pane keeps longest. */
+function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line[]; urgent: Line[]; pr: Line } {
   const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];
@@ -616,7 +627,9 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
       ? [grid(cells, Math.floor(n / 4)), grid([branch, tree], Math.floor(n / 4) * 2)]
       : n >= 56
         ? [grid(cells.slice(0, 3), Math.floor(n / 3)), ...cells.slice(3), branch, tree]
-        : [...cells, branch, tree];
+        : n >= 40
+          ? [grid(cells.slice(0, 2), Math.floor(n / 2)), grid(cells.slice(2), Math.floor(n / 2)), branch, tree]
+          : [...cells, branch, tree];
   if (type) meta.push(type);
   const agentAuth = ctx.auth?.[r.agent];
   const authRow = agentAuth
@@ -624,9 +637,16 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
     : undefined;
   if (authRow) meta.push(authRow);
   const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
-  const whyRow = whyParts.length ? kv("why", [s(P, r.failure && r.failure.waitingSince === undefined ? "bad" : "warn", clean(whyParts.join(" · "), 100))]) : undefined;
-  if (whyRow) meta.unshift(whyRow);
-  if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
+  const why = whyParts.length ? wrap(clean(whyParts.join(" · "), 100), Math.max(20, n - 9)).map((t, i) => kv(i ? "" : "why", [s(P, r.failure && r.failure.waitingSince === undefined ? "bad" : "warn", t)])) : [];
+  return { meta: [...why, ...meta], urgent: [...why, ...(authRow ? [authRow] : [])], pr };
+}
+
+/** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
+export function detail(r: Item | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette): Line[] {
+  if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
+  if (!isRow(r)) return taskDetail(r, n, ctx, P).slice(0, Math.max(0, rows));
+  const title = ticketTitle(r, ctx, P);
+  const { meta, urgent: keep, pr } = ticketMeta(r, n, ctx, P);
   const p = r.phases;
   const items = p?.items ?? [];
   const phHead: Line = p
@@ -651,7 +671,7 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
     room -= meta.length;
   } else {
     const budget = Math.max(0, room - (items.length ? 1 : 0));
-    const urgent = [whyRow, authRow].filter((x): x is Line => !!x).slice(0, budget);
+    const urgent = keep.slice(0, budget);
     const compact: Line = [s(P, "dim", "runtime "), s(P, "fg", dur(r.runtimeMs)), s(P, "dim", "  idle "), s(P, "fg", dur(r.idleMs)), ...(r.pr ? [s(P, "dim", "  PR "), ...pr] : [])];
     shownMeta = [...urgent];
     if (shownMeta.length < budget && ((shownMeta.length === 0 && checklist.length === items.length) || room - shownMeta.length > Math.min(checklist.length, 2))) shownMeta.push(compact);
@@ -673,6 +693,25 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   const gap = (k: number): Line[] => (showMeta && spare >= k ? [[]] : []);
   const out = [title, ...gap(2), ...shownMeta, ...(shownMeta.length ? gap(1) : []), phHead, ...strip, ...list];
   return out.slice(0, Math.max(0, rows));
+}
+
+/** The maximised view's rows above the transcript, at most `rows` of `n` columns: the title with the phase tree hanging from it, and the fields beside the tree or, on a narrow page, below it. */
+function maxHead(m: Model, r: Row, n: number, rows: number, treeCap: number, P: Palette) {
+  const side = n >= 92 ? Math.min(52, Math.floor(n * 0.45)) : 0;
+  const left = side ? n - side - 4 : n;
+  const tree = treeView(r, left, Math.min(treeCap, rows - 1), P, m.frame, m.treeScroll);
+  const { meta } = ticketMeta(r, side || n, m.ctx, P);
+  const p = r.phases!;
+  const name = ticketTitle(r, m.ctx, P, m.frame);
+  const count = s(P, "fg", ` ${p.done}/${p.total}`);
+  const bar = [...meter(P, barTone(r), p.done, p.total, 20), count];
+  const col = side ? left + 4 : n - w(bar);
+  const title = w(name) < col ? [...clip(name, col), ...bar] : [...clip(name, n - w([count])), count];
+  const gap = 1 + tree.lines.length + 1 + meta.length <= rows ? [[]] : [];
+  const under = side
+    ? Array.from({ length: Math.max(tree.lines.length, meta.length) }, (_, i) => [...clip(tree.lines[i] ?? [], left + 4), ...(meta[i] ?? [])])
+    : [...tree.lines, ...gap, ...meta];
+  return { lines: [title, ...under].slice(0, rows), tree };
 }
 
 /** One transcript event as styled rows, the message wrapped under its own column. */
@@ -796,25 +835,26 @@ export interface Model {
   events: string[];
   empty: string;
   ctx: DetailCtx;
-  /** The tree's animation frame; unset draws every live card still. */
+  /** The maximised view's animation frame; unset draws it still. */
   frame?: number;
 }
 
 /** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
-  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, lists: [] as ListRect[] };
+  if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeY: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, lists: [] as ListRect[] };
   const history = !m.max && isWide(n, h) ? m.history : undefined;
   const sel = history && m.from ? history.items?.[m.hist ?? 0] : m.rs[m.sel];
   const row = isRow(sel) ? sel : undefined;
   const bodyH = Math.max(0, h - 2);
-  const showTree = m.max && m.tree && hasPhases(row);
-  const pad = m.max && n >= 4 ? 2 : 0;
-  const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - (isWide(n, h) ? sidebarW(n) : 0) - 4);
-  const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
-  const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
-  const tree = treeCap > 0 ? treeView(row, n, treeCap, P, m.frame, m.treeScroll) : { lines: [] as Line[], offset: 0, maxScroll: 0 };
-  const treeLines = tree.lines;
-  const L = layout(n, h, m.rs.length, m.max, need, treeLines.length, !!history);
+  const page = pageOf(n);
+  const detailW = Math.max(0, (m.max ? page.w : n - (isWide(n, h) ? sidebarW(n) : 0)) - 4);
+  const top = maxTop(bodyH);
+  const head = m.max && m.tree && row && hasPhases(row) && top ? maxHead(m, row, detailW, top, Math.ceil(bodyH * 0.4), P) : undefined;
+  const info = m.max ? (head?.lines ?? detail(sel, detailW, top, m.ctx, P)) : [];
+  // Spare rows go to air: first above the transcript, then under the header.
+  const above = top >= info.length + 2 ? 1 : 0;
+  const need = m.max ? above + info.length + 1 : detail(sel, detailW, Infinity, m.ctx, P).length;
+  const L = layout(n, h, m.rs.length, m.max, need, !!history);
   const bar = (t: string, x: Omit<Span, "t"> = {}) => s(P, "dim", t, x);
   const name = sel ? clean(`${sel.id} · ${sel.repo}`, 120) : "transcript";
   let maxBack = 0;
@@ -840,7 +880,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     tailH = innerH;
     const content = m.events.length ? t.lines : wrap(emptyTail(), inner).map((l) => [bar(l)]);
     if (borderless) return Array.from({ length: bh }, (_, i) => clip(content[i] ?? [], bw));
-    const title: Line = [s(P, m.pane === "tail" ? "fg" : "dim", ` ${m.max ? name : "transcript"} `, { b: m.pane === "tail" })];
+    const title: Line = [s(P, m.pane === "tail" ? "fg" : "dim", ` ${m.max && !L.detailH ? name : "transcript"} `, { b: m.pane === "tail" })];
     const foot = tailStatus(t.back, m.unseen ?? 0, m.events.length > 0, Math.max(0, bw - 6), P);
     return box({ title, foot, focused: m.pane === "tail", pad: true }, content, bw, bh, P);
   };
@@ -888,10 +928,9 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
 
   let body: Line[];
   if (L.mode === "max") {
-    const info = L.detailH
-      ? detail(sel, detailW, L.detailH, m.ctx, P, !showTree).map((l) => clip([...(pad ? [{ t: " ".repeat(pad) }] : []), ...l], n))
-      : [];
-    body = [...treeLines.slice(0, L.treeH), ...info, ...tailBox(n, L.tailH)];
+    const inset = (l: Line, x: number): Line => [{ t: " ".repeat(x) }, ...l];
+    const rows = Array.from({ length: L.detailH }, (_, i) => inset(clip(info[i - above] ?? [], detailW), page.x + 2));
+    body = [...rows, ...tailBox(page.w, L.tailH, L.tailH < 3).map((l) => inset(l, page.x))];
   } else if (L.mode === "tiny") {
     const tailLines = L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [];
     const rule: Line[] = [];
@@ -915,14 +954,15 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, remote: !!sel && !row, history: !!history, window: !!row?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: tree.maxScroll > 0 };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, remote: !!sel && !row, history: !!history, window: !!row?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: !!head?.tree.maxScroll };
   let lines = [header(m.rs.filter(isRow), m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
-  if (h >= 2) lines.push(footer(hints, m.msg, n, P));
+  const footX = m.max ? page.x + 1 : 0;
+  if (h >= 2) lines.push(clip([{ t: " ".repeat(footX) }, ...footer(hints, m.msg, m.max ? page.w - 1 : n, P)], n));
   lines = lines.slice(0, h);
   const tailRect = {
     x: L.mode === "wide" ? L.listW : 0,
-    y: L.mode === "max" ? 1 + L.treeH + L.detailH : L.mode === "wide" ? 1 + L.detailH : L.mode === "narrow" ? 1 + L.listH + L.detailH : 1 + L.listH,
+    y: L.mode === "max" ? 1 + L.detailH : L.mode === "wide" ? 1 + L.detailH : L.mode === "narrow" ? 1 + L.listH + L.detailH : 1 + L.listH,
     h: L.tailH,
   };
   const lists: ListRect[] = L.histH
@@ -936,9 +976,10 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     maxBack,
     tailW,
     tailH,
-    treeH: L.treeH,
-    treeOffset: tree.offset,
-    maxTreeScroll: tree.maxScroll,
+    treeY: 2 + above,
+    treeH: head?.tree.lines.length ?? 0,
+    treeOffset: head?.tree.offset ?? 0,
+    maxTreeScroll: head?.tree.maxScroll ?? 0,
     tailRect,
     lists,
   };

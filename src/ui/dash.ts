@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { KeyEvent, MouseEvent, Selection } from "@opentui/core";
 import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
-import { authChip, helpOverlay, type HelpView, isRow, isWide, type Item, type Line, type ListPane, type ListRect, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
+import { authChip, helpOverlay, type HelpView, isRow, isWide, type Item, type Line, type ListPane, type ListRect, pageOf, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { board, hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, type Warnings, warningInfo } from "./intake";
 import { forgeOf } from "../forges";
@@ -12,7 +12,7 @@ import type { AuthState, Board, BoardTask } from "../protocol";
 import { agentLogins, type Row, snapshot, startLimits } from "./status";
 import { follower } from "./tail";
 import { agentBranch, clean } from "../util";
-import { hasPhases, treeLive } from "./tree";
+import { hasPhases, motionOf } from "./tree";
 import type { Config, Io } from "../types";
 
 export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
@@ -189,6 +189,7 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
 }
 
 export interface WheelArea {
+  treeY: number;
   treeH: number;
   treeOffset: number;
   maxTreeScroll: number;
@@ -213,7 +214,7 @@ export function wheelScroll(
     return select(focusList(v, over.pane), over.n, at + (dir === "down" ? rows : -rows));
   }
   const step = Math.max(1, (ev.scroll?.delta ?? 1) * 3);
-  if (v.tree && area.treeH > 0 && ev.y >= 1 && ev.y < 1 + area.treeH) {
+  if (v.tree && area.treeH > 0 && ev.y >= area.treeY && ev.y < area.treeY + area.treeH) {
     return scrollTree(v, { offset: area.treeOffset, max: area.maxTreeScroll }, dir === "down" ? step : -step);
   }
   const { x, y, h } = area.tailRect;
@@ -275,7 +276,7 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
 
 /** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
 export const animates = (v: View, r: Item | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
-  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && treeLive(r) && hasPhases(r);
+  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && !!motionOf(r) && hasPhases(r);
 
 // The hub and tender.json may spell a repo in different case.
 const key = (r: Item | undefined) => (r ? `${r.repo.toLowerCase()}/${r.id}` : undefined);
@@ -402,16 +403,17 @@ export function copyTicket(
 const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string }, width?: number) => {
   if (width === undefined || !sel.anchor || !sel.focus || sel.behavior === "line") return { left0: true, rightLast: true };
   const [a, b] = sel.anchor.y < sel.focus.y || (sel.anchor.y === sel.focus.y && sel.anchor.x <= sel.focus.x) ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-  return { left0: a.x === 0, rightLast: b.x >= width - 1 };
+  const page = pageOf(width);
+  return { left0: a.x <= page.x, rightLast: b.x >= page.x + page.w - 1 };
 };
 
-/** Strips box side borders at box edges and trailing padding from a maximised-view mouse selection. */
-export function cleanSelection(text: string, edges = { left0: true, rightLast: true }) {
+/** Strips the page margin, box side borders at box edges and trailing padding from a maximised-view mouse selection. */
+export function cleanSelection(text: string, edges = { left0: true, rightLast: true }, margin = 0) {
   const lines = text.split("\n");
   return lines
     .map((l, i) => {
-      if (i > 0 || edges.left0) l = l.replace(/^│ ?/, "");
-      if (i < lines.length - 1 || edges.rightLast) l = l.replace(/ ?│$/, "");
+      if (i > 0 || edges.left0) l = l.slice(Math.min(margin, l.search(/[^ ]|$/))).replace(/^│ ?/, "");
+      if (i < lines.length - 1 || edges.rightLast) l = l.replace(/ ?│ *$/, "");
       return l.trimEnd();
     })
     .join("\n")
@@ -426,7 +428,7 @@ export function copySelection(
   say: (m: string) => void,
 ): boolean {
   if (!v.max || v.help || v.team || v.intake || !sel || sel.isDragging) return false;
-  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width)), say);
+  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), r.width === undefined ? 0 : pageOf(r.width).x), say);
 }
 
 /** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */
@@ -572,7 +574,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   let rs: Row[] = [];
   let view: View = { sel: 0, pane: "list", max: false, tree: true, help: false, back: 0 };
   let maxBack = 0;
-  let area: WheelArea = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
+  let area: WheelArea = { treeY: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
   let at = "--:--:--";
   let msg = "";
   let note: string | undefined;
@@ -676,19 +678,19 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
     if (view.team) {
       lines = overlay(teamScreen(runners(), view.team.sel, msg, now, width, height, P), "team");
       maxBack = 0;
-      area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
+      area = { treeY: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: 0 };
     } else if (view.intake) {
       const o = intakeScreen(info, view.intake.sel, msg, now, width, height, P, view.intake.detail, warnings);
       lines = overlay(o.lines, "intake");
       maxBack = o.maxBack;
-      area = { treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: o.maxBack };
+      area = { treeY: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, maxBack: o.maxBack };
     } else {
       const o = screen(model, width, height, P, memo);
       lines = o.lines;
       maxBack = o.maxBack;
       tailW = o.tailW;
       tailH = o.tailH;
-      area = { treeH: o.treeH, treeOffset: o.treeOffset, maxTreeScroll: o.maxTreeScroll, tailRect: o.tailRect, maxBack: o.maxBack, lists: o.lists };
+      area = { treeY: o.treeY, treeH: o.treeH, treeOffset: o.treeOffset, maxTreeScroll: o.maxTreeScroll, tailRect: o.tailRect, maxBack: o.maxBack, lists: o.lists };
       if (view.back > o.maxBack) view = { ...view, back: o.maxBack, unseen: o.maxBack ? view.unseen : undefined };
       if (view.treeScroll !== undefined) {
         if (o.maxTreeScroll <= 0) view = { ...view, treeScroll: undefined };

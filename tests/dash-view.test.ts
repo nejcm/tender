@@ -94,21 +94,21 @@ test("card lines keep the exact pane width for every state and long idle/runtime
 });
 
 test("layout picks wide, narrow, tiny or max and never hands out more rows than the body", () => {
-  expect(layout(160, 45, 7, false, 12)).toEqual({ mode: "wide", body: 43, listW: 51, listH: 43, histH: 0, treeH: 0, detailH: 14, tailH: 29, cardH: 2 });
+  expect(layout(160, 45, 7, false, 12)).toEqual({ mode: "wide", body: 43, listW: 51, listH: 43, histH: 0, detailH: 14, tailH: 29, cardH: 2 });
   expect(layout(200, 50, 7, false, 12)).toMatchObject({ mode: "wide", listW: 64 });
   expect(layout(120, 36, 7, false, 40)).toMatchObject({ mode: "wide", listW: 42, detailH: 20, tailH: 14 });
   expect(layout(120, 12, 7, false, 10).cardH).toBe(1);
   expect(layout(100, 30, 7, false, 12)).toMatchObject({ mode: "narrow", listH: 9, detailH: 12, tailH: 7 });
   expect(layout(40, 10, 7, false, 12)).toMatchObject({ mode: "tiny", listH: 4, tailH: 4 });
-  expect(layout(160, 45, 7, true, 12, 9)).toEqual({ mode: "max", body: 43, listW: 160, listH: 0, histH: 0, treeH: 9, detailH: 12, tailH: 22, cardH: 1 });
-  expect(layout(80, 24, 7, true, 5, 9)).toEqual({ mode: "max", body: 22, listW: 80, listH: 0, histH: 0, treeH: 9, detailH: 2, tailH: 11, cardH: 1 });
+  expect(layout(160, 45, 7, true, 12)).toEqual({ mode: "max", body: 43, listW: 160, listH: 0, histH: 0, detailH: 12, tailH: 31, cardH: 1 });
+  expect(layout(80, 24, 7, true, 30)).toEqual({ mode: "max", body: 22, listW: 80, listH: 0, histH: 0, detailH: 11, tailH: 11, cardH: 1 });
   for (const [w, h] of [[160, 45], [100, 30], [40, 10], [1, 1], [0, 0], [200, 3], [60, 13]]) {
     const l = layout(w!, h!, 3, false, 30);
     expect(l.mode === "wide" ? l.listH : l.listH + l.detailH + l.tailH).toBe(l.body);
-    expect(Math.min(l.listH, l.treeH, l.detailH, l.tailH)).toBeGreaterThanOrEqual(0);
-    const m = layout(w!, h!, 3, true, 30, 9);
-    expect(m.treeH + m.detailH + m.tailH).toBe(m.body);
-    expect(Math.min(m.treeH, m.detailH, m.tailH)).toBeGreaterThanOrEqual(0);
+    expect(Math.min(l.listH, l.detailH, l.tailH)).toBeGreaterThanOrEqual(0);
+    const m = layout(w!, h!, 3, true, 30);
+    expect(m.detailH + m.tailH).toBe(m.body);
+    expect(Math.min(m.detailH, m.tailH)).toBeGreaterThanOrEqual(0);
   }
   expect(scroll(0, 5, 3)).toBe(0);
   expect(scroll(4, 5, 3)).toBe(2);
@@ -229,56 +229,77 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(help).not.toContain("next ticket in tree view");
 });
 
-test("maximised view embeds the tree within 40% of the body (compact on small screens, roomy 7-row cards on large ones), hides phase checklist while shown, and restores it when hidden or absent", () => {
-  const evs = ["12:00:00 say    hello", "12:00:01 Bash   ls"];
-  for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const) {
-    const body = h - 2;
-    const maxTree = Math.ceil(body * 0.4);
-    const roomy = maxTree >= 17;
-    for (const total of [1, 3, 20]) {
-      const done = total > 1 ? 1 : 0;
-      const r = row({ phases: { done, total, items: items(total, done) } });
+const maxed = (r: ReturnType<typeof row>, w: number, h: number, over: Partial<Model> = {}, P = C) => screen(model({ rs: [r], max: true, pane: "tail", events: ["12:00:00 say    hello", "12:00:01 Bash   ls"], ...over }), w, h, P);
+
+test("the maximised view hangs the phase tree from one title row above a transcript that keeps half the body", () => {
+  for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const)
+    for (const total of [1, 3, 20])
       for (const P of [C, M]) {
-        const lines = screen(model({ rs: [r], max: true, pane: "tail", tree: true, events: evs }), w, h, P).lines;
-        expect(lines).toHaveLength(h);
-        for (const l of lines) expect(W(l)).toBe(w);
-        if (P.mono) expect(lines.flat().some((s) => s.fg || s.bg)).toBe(false);
-        const rendered = lines.map(text);
-        const bodyLines = rendered.slice(1, -1);
-        const infoIdx = bodyLines.findIndex((l) => l.includes("PER-1  acme/web"));
-        const tailIdx = bodyLines.findIndex((l) => l.startsWith("╭─ PER-1 · acme/web"));
-        expect(infoIdx).toBeGreaterThan(0);
-        expect(infoIdx).toBeLessThanOrEqual(maxTree);
-        expect(tailIdx).toBeGreaterThan(infoIdx);
-        expect(bodyLines.length - tailIdx).toBeGreaterThanOrEqual(Math.ceil(body * 0.5));
-        expect(bodyLines.slice(infoIdx, tailIdx).join("\n")).not.toContain("PHASES");
-        const treeText = bodyLines.slice(0, infoIdx).join("\n");
-        expect(treeText).toContain("Active");
-        if (total === 20) expect(treeText).toContain("↓ ");
-        else if (roomy) {
-          expect(infoIdx).toBe(17);
-          expect(treeText).toContain("phase · p0");
-          expect(treeText).toContain("0 / 1");
-        } else {
-          expect(infoIdx).toBe(9);
-          expect(treeText).not.toContain("0 / 1");
-        }
+        const done = total > 1 ? 1 : 0;
+        const o = maxed(row({ phases: { done, total, items: items(total, done) } }), w, h, {}, P);
+        expect(o.lines).toHaveLength(h);
+        for (const l of o.lines) expect(W(l)).toBe(w);
+        if (P.mono) expect(o.lines.flat().some((s) => s.fg || s.bg)).toBe(false);
+        const rows = o.lines.map(text);
+        const tail = rows.findIndex((l) => l.includes("╭─ transcript"));
+        expect(rows[o.treeY - 1]).toContain("PER-1  acme/web");
+        expect(rows[o.treeY - 1]).toContain(` ${done}/${total}`);
+        expect(rows.join("\n").split("PER-1  acme/web")).toHaveLength(2);
+        expect(o.treeH).toBe(Math.min(total, Math.ceil((h - 2) * 0.4)));
+        expect(o.treeY + o.treeH).toBeLessThanOrEqual(tail);
+        expect(h - 1 - tail).toBeGreaterThanOrEqual(Math.ceil((h - 2) / 2));
+        const tree = rows.slice(o.treeY, o.treeY + o.treeH).join("\n");
+        expect(tree).toContain(`◐ Phase ${done}`);
+        expect(tree.includes("↓ ")).toBe(total > o.treeH);
+        expect(rows.join("\n")).not.toContain("PHASES");
       }
-    }
-  }
 
-  const hidden = screen(model({ rs: [row()], max: true, pane: "tail", tree: false, events: evs }), 120, 40, C).lines.map(text);
-  expect(hidden.join("\n")).toContain("PHASES  1/3  33%");
-  expect(hidden.join("\n")).toContain("◐ Do b");
-  expect(hidden.join("\n")).not.toContain("◐ Active");
-
+  const hidden = maxed(row(), 120, 40, { tree: false }).lines.map(text).join("\n");
+  expect(hidden).toContain("PHASES  1/3  33%");
+  expect(hidden).toContain("◐ Do b");
+  expect(hidden).not.toContain("├─");
   for (const phases of [null, { done: 0, total: 0, items: [] }]) {
-    const bare = screen(model({ rs: [row({ phases })], max: true, pane: "tail", tree: true, events: evs }), 120, 40, C).lines.map(text);
-    const bodyLines = bare.slice(1, -1);
-    expect(bodyLines[0]).toContain("PER-1  acme/web");
-    expect(bodyLines.join("\n")).toContain(phases ? "PHASES  0/0  0%" : "PHASES  none reported");
-    expect(bodyLines.join("\n")).not.toContain("● Working");
+    const o = maxed(row({ phases }), 120, 40);
+    expect(o.treeH).toBe(0);
+    expect(text(o.lines[2]!)).toContain("PER-1  acme/web");
+    expect(o.lines.map(text).join("\n")).toContain(phases ? "PHASES  0/0  0%" : "PHASES  none reported");
   }
+});
+
+test("the maximised view is one centred page of at most 132 columns with one left edge at every width", () => {
+  for (const [w, h] of [[80, 24], [100, 30], [140, 36], [180, 40], [220, 55], [300, 70]] as const)
+    for (const tree of [true, false]) {
+      const rows = maxed(row(), w, h, { tree }).lines.map(text);
+      const tail = rows.findIndex((l) => l.includes("╭─ transcript"));
+      const frame = rows[tail]!;
+      const x = frame.indexOf("╭");
+      expect(frame.trim()).toHaveLength(Math.min(w, 132));
+      expect(Math.abs(w - 1 - frame.lastIndexOf("╮") - x)).toBeLessThanOrEqual(1);
+      const edges = [rows.find((l) => l.includes("PER-1"))!.indexOf("PER-1"), rows.find((l) => l.includes("Do a"))!.search(/[├✓]/), rows[tail + 1]!.indexOf("12:00:00"), rows.at(-1)!.search(/\S/)];
+      expect(edges).toEqual([x + 2, x + 2, x + 2, x + 2]);
+      expect(rows.at(-1)!.trimEnd().length).toBeLessThanOrEqual(frame.trimEnd().length);
+    }
+});
+
+test("the maximised fields sit beside the tree under the meter on a wide page, and below it on a narrow one", () => {
+  const at = (w: number, h: number, r = row()) => maxed(r, w, h).lines.map(text);
+  for (const w of [100, 220]) {
+    const rows = at(w, 40);
+    const beside = rows.find((l) => l.includes("Do a"))!;
+    expect(beside).toContain("runtime");
+    expect(rows.find((l) => l.includes("PER-1"))!.indexOf("━")).toBe(beside.indexOf("runtime"));
+  }
+  const rows = at(80, 40);
+  expect(rows.findIndex((l) => l.includes("runtime"))).toBeGreaterThan(rows.findIndex((l) => l.includes("Do c")));
+  const long = row({ id: "PER-123456789", repo: "acme/a-repository-with-a-long-name", state: "waiting", waitingFor: "permission: Bash git push --force-with-lease origin main" });
+  for (const w of [80, 100]) expect(at(w, 40, long)[2]!.trimEnd()).toEndWith(" 1/3");
+});
+
+test("the maximised title's badge spins while working and pulses while waiting, and holds still without a frame", () => {
+  const badge = (state: "working" | "waiting", frame?: number, P = C) => maxed(row({ state }), 120, 40, { frame }, P).lines.slice(1).flat().find((s) => s.t.includes(state))!;
+  expect([badge("working", 0).t, badge("working", 1).t, badge("working").t]).toEqual([" ⠋ working ", " ⠙ working ", " ● working "]);
+  expect([badge("waiting", 0), badge("waiting", 8)].map((s) => [s.fg, s.b])).toEqual([[C.warn, true], [C.ember, false]]);
+  expect([badge("waiting", 0, M).r, badge("waiting", 8, M).r]).toEqual([true, undefined]);
 });
 
 test("the maxInReview note stays in the header at narrow widths", () => {
@@ -719,7 +740,7 @@ test("the wide sidebar is halved, the odd row to the top list, and each half sho
   const rs = [row({ id: "PER-1" }), ...Array.from({ length: 70 }, (_, i) => task({ id: `gh-${100 + i}` }))];
   const history = { items: Array.from({ length: 80 }, (_, i) => past(200 + i)), total: 130 };
   for (const [w, h, top, bottom] of [[110, 12, 10, 0], [110, 14, 6, 6], [120, 24, 11, 11], [120, 25, 12, 11], [200, 60, 29, 29]] as const) {
-    const L = layout(w, h, rs.length, false, 8, 0, true);
+    const L = layout(w, h, rs.length, false, 8, true);
     expect([L.listH, L.histH, L.cardH]).toEqual(L.mode === "wide" ? [top, bottom, 1] : [5, 0, 1]);
     if (L.mode !== "wide") continue;
     const o = screen(model({ rs, sel: 60, pane: "history", from: "history", hist: 70, history }), w, h, C);
