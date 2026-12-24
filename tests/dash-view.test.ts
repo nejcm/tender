@@ -143,6 +143,17 @@ test("detail shows title, meta, phase strip and checklist, and degrades to fit",
   expect(runningTool[0]).toBe("PER-1  acme/web   claude   ● working  tool running 6m");
 });
 
+test("the wide detail pane is as tall as its text at its own width, not the terminal's", () => {
+  const r = row({ phases: { done: 2, total: 6, items: items(6, 2) } });
+  for (const n of [110, 120, 138, 160]) {
+    const lines = screen(model({ rs: [r] }), n, 50, C).lines.map(text);
+    const top = lines.findIndex((l) => l.includes("╭─ detail "));
+    const left = lines[top]!.indexOf("╭─ detail ");
+    const end = lines.findIndex((l) => l.includes("╭─ transcript "));
+    expect(lines.slice(top + 1, end - 1).map((l) => l.slice(left + 2, -2).trimEnd())).toEqual(detail(r, n - left - 4, Infinity, ctx, C).map((l) => text(l).trimEnd()));
+  }
+});
+
 test("20 phases scroll the checklist to the current one with +N more", () => {
   const r = row({ phases: { done: 12, total: 20, items: items(20, 12) } });
   const ls = detail(r, 60, 12, ctx, C).map(text);

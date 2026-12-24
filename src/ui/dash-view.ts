@@ -314,6 +314,8 @@ const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
 /** Whether a `width`×`height` screen has the sidebar, the only layout with room for the history list. */
 export const isWide = (width: number, height: number) => width >= 110 && height >= 14;
 
+const sidebarW = (width: number) => Math.max(38, Math.min(54, Math.round(width * 0.28)));
+
 /** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows (and `treeH` tree rows in max); `history` halves the wide sidebar. */
 export function layout(width: number, height: number, n: number, max: boolean, need: number, treeH = 0, history = false): Layout {
   const body = Math.max(0, height - 2);
@@ -331,7 +333,7 @@ export function layout(width: number, height: number, n: number, max: boolean, n
   if (isWide(width, height)) {
     const listH = history ? Math.ceil(body / 2) : body;
     const detailH = Math.max(0, Math.min(need + 2, body - Math.max(6, Math.ceil(body * 0.4))));
-    return { ...base, mode: "wide", listW: Math.max(38, Math.min(54, Math.round(width * 0.28))), listH, histH: body - listH, detailH, tailH: body - detailH, cardH: n * 2 <= listH - 2 ? 2 : 1 };
+    return { ...base, mode: "wide", listW: sidebarW(width), listH, histH: body - listH, detailH, tailH: body - detailH, cardH: n * 2 <= listH - 2 ? 2 : 1 };
   }
   const listH = Math.min(Math.max(n, 1) + 2, Math.max(3, Math.floor(body * 0.35)));
   const rest = body - listH;
@@ -791,7 +793,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const bodyH = Math.max(0, h - 2);
   const showTree = m.max && m.tree && hasPhases(row);
   const pad = m.max && n >= 4 ? 2 : 0;
-  const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - 4);
+  const detailW = m.max ? Math.max(0, n - pad * 2) : Math.max(0, n - (isWide(n, h) ? sidebarW(n) : 0) - 4);
   const need = detail(sel, detailW, Infinity, m.ctx, P, !showTree).length;
   const treeCap = showTree ? Math.min(Math.ceil(bodyH * 0.4), maxTop(bodyH)) : 0;
   const tree = treeCap > 0 ? treeView(row, n, treeCap, P, m.frame, m.treeScroll) : { lines: [] as Line[], offset: 0, maxScroll: 0 };
