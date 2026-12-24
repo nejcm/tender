@@ -713,6 +713,9 @@ test("detail keeps a no-steps ticket's compact runtime line at five rows, with s
   const plain = row();
   const empty = row({ phases: { ...plain.phases!, items: plain.phases!.items.map((x) => ({ ...x, steps: [] })) } });
   for (const r of [plain, empty]) expect(detail(r, 76, 5, ctx, C).map(text).slice(1)).toEqual(["runtime 1h00m  idle 5s  PR #4", "PHASES  1/3  33%", expect.stringMatching(/^━/), "+3 more"]);
+  const unknown = { ...plain, runtimeMs: null, idleMs: null };
+  expect(detail({ ...unknown, pr: null }, 76, 5, ctx, C).map(text)[1]).toMatch(/^PHASES/);
+  expect(detail(unknown, 76, 5, ctx, C).map(text)[1]).toBe("PR #4");
 });
 
 test("detail shows the current phase, not the one before it, when the checklist has room for one line", () => {

@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { KeyEvent, MouseEvent, Selection } from "@opentui/core";
 import { type AgentName, hearHub } from "../agents";
 import { repoDir } from "../config/config";
-import { authChip, helpOverlay, type HelpView, isRow, isWide, type Item, type Line, type ListPane, type ListRect, pageOf, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
+import { authChip, FRAME_MIN, helpOverlay, type HelpView, isRow, isWide, type Item, type Line, type ListPane, type ListRect, pageOf, type Palette, type Pane, palette, screen, sortRows, tailRowCount } from "./dash-view";
 import { board, hubChip, hubStatus, type HubView, type Team, team, teamLines, teamScreen } from "./hub";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, type Warnings, warningInfo } from "./intake";
 import { forgeOf } from "../forges";
@@ -409,12 +409,13 @@ const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; 
 };
 
 /** Strips the page margin, box side borders at box edges and trailing padding from a maximised-view mouse selection. */
-export function cleanSelection(text: string, edges: { left0: boolean; rightLast: boolean; skip?: number; pad?: number } = { left0: true, rightLast: true }, margin = 0, right = 0) {
+export function cleanSelection(text: string, edges: { left0: boolean; rightLast: boolean; skip?: number; pad?: number } = { left0: true, rightLast: true }, margin = 0, right = 0, framed = true) {
   const lines = text.split("\n");
   return lines
     .map((l, i) => {
-      if (i > 0 || edges.left0) l = l.slice(Math.min(i > 0 ? margin : (edges.skip ?? margin), l.search(/[^ ]|$/))).replace(/^│ ?/, "");
-      if (i < lines.length - 1 || edges.rightLast) l = l.replace(new RegExp(` ?│ {${i < lines.length - 1 ? right : (edges.pad ?? right)}}$`), "");
+      if (i > 0 || edges.left0) l = l.slice(Math.min(i > 0 ? margin : (edges.skip ?? margin), l.search(/[^ ]|$/)));
+      if (framed && (i > 0 || edges.left0)) l = l.replace(/^│ ?/, "");
+      if (framed && (i < lines.length - 1 || edges.rightLast)) l = l.replace(new RegExp(` ?│ {${i < lines.length - 1 ? right : (edges.pad ?? right)}}$`), "");
       return l.trimEnd();
     })
     .join("\n")
@@ -427,10 +428,11 @@ export function copySelection(
   v: View,
   sel: { isDragging: boolean; anchor?: { x: number; y: number }; focus?: { x: number; y: number }; behavior?: string; getSelectedText(): string } | null | undefined,
   say: (m: string) => void,
+  framed = true,
 ): boolean {
   if (!v.max || v.help || v.team || v.intake || !sel || sel.isDragging) return false;
   const page = pageOf(r.width ?? 0);
-  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), page.x, (r.width ?? 0) - page.x - page.w), say);
+  return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), page.x, (r.width ?? 0) - page.x - page.w, framed), say);
 }
 
 /** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */
@@ -824,7 +826,7 @@ export async function dashboard(cfg: Config, io: Io, interval: number, node = cf
   bindWheel(r.root, () => ({ view, area, active: !exiting && !held }), (next) => ((view = next), paint()));
   r.on("selection", (sel: Selection) => {
     if (exiting || held) return;
-    copySelection(r, view, sel, say);
+    copySelection(r, view, sel, say, area.tailRect.h >= FRAME_MIN);
     if (deferred) paint();
   });
 

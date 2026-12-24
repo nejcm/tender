@@ -671,9 +671,10 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   } else {
     const budget = Math.max(0, room - (items.length ? 1 : 0));
     const urgent = keep.slice(0, budget);
-    const compact: Line = [s(P, "dim", "runtime "), s(P, "fg", dur(r.runtimeMs)), s(P, "dim", "  idle "), s(P, "fg", dur(r.idleMs)), ...(r.pr ? [s(P, "dim", "  PR "), ...pr] : [])];
+    const compact = ([["runtime ", r.runtimeMs], ["idle ", r.idleMs]] as const).flatMap(([k, ms]): Line => (ms === null ? [] : [s(P, "dim", k), s(P, "fg", `${dur(ms)}  `)]));
+    if (r.pr) compact.push(s(P, "dim", "PR "), ...pr);
     shownMeta = [...urgent];
-    if (shownMeta.length < budget && ((shownMeta.length === 0 && checklist.length === items.length) || room - shownMeta.length > Math.min(checklist.length, 2))) shownMeta.push(compact);
+    if (compact.length && shownMeta.length < budget && ((shownMeta.length === 0 && checklist.length === items.length) || room - shownMeta.length > Math.min(checklist.length, 2))) shownMeta.push(compact);
     room -= shownMeta.length;
   }
   let list: Line[] = [];
@@ -693,6 +694,9 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   const out = [title, ...gap(2), ...shownMeta, ...(shownMeta.length ? gap(1) : []), phHead, ...strip, ...list];
   return out.slice(0, Math.max(0, rows));
 }
+
+/** The fewest rows a maximised transcript needs to be drawn with its frame. */
+export const FRAME_MIN = 3;
 
 /** The maximised view's rows above the transcript, at most `rows` of `n` columns: the title with the phase tree hanging from it, and the fields beside the tree or, on a narrow page, below it. */
 function maxHead(m: Model, r: Row, n: number, rows: number, treeCap: number, P: Palette) {
@@ -929,7 +933,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   if (L.mode === "max") {
     const inset = (l: Line, x: number): Line => [{ t: " ".repeat(x) }, ...l];
     const rows = Array.from({ length: L.detailH }, (_, i) => inset(clip(info[i - above] ?? [], detailW), page.x + 2));
-    body = [...rows, ...tailBox(page.w, L.tailH, L.tailH < 3).map((l) => inset(l, page.x))];
+    body = [...rows, ...tailBox(page.w, L.tailH, L.tailH < FRAME_MIN).map((l) => inset(l, page.x))];
   } else if (L.mode === "tiny") {
     const tailLines = L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [];
     const rule: Line[] = [];

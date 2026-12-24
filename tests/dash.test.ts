@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
-import { palette, screen, type Line, type Model } from "../src/ui/dash-view";
+import { FRAME_MIN, palette, screen, type Line, type Model } from "../src/ui/dash-view";
 import { boardTask, IN_NONO, statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });
@@ -434,7 +434,7 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
       let allow = true;
       const clip = { copyToClipboardOSC52: (t: string) => (copied.push(t), allow), width: renderer.width };
       const view = v({ max, pane: max ? "tail" : "list" });
-      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m)));
+      renderer.on("selection", (sel: Selection) => void copySelection(clip, view, sel, (m) => said.push(m), screen(makeModel(max, events), width, height, P).tailRect.h >= FRAME_MIN));
 
       if (drags) {
         for (const d of drags(rows)) {
@@ -507,6 +507,12 @@ test("mouse drag over rendered transcript rows copies in maximised view, freezes
     const table = await run(w, 6, true, ["11:58:02 say    table │ a │ b │", "11:58:03 say    after"], (rows) => [[0, at(rows, "table"), w - 1, at(rows, "after")]]);
     expect(table.copied[0]!.split("\n").map((l) => l.trim())).toEqual(["11:58:02 say    table │ a │ b │", "11:58:03 say    after"]);
     const left = Math.floor((w - Math.min(w, 132)) / 2);
+    const full = `11:58:02 say    ${"x".repeat(Math.min(w, 132) - 17)}│`;
+    const edge = await run(w, 6, true, [full, "11:58:03 say    after"], (rows) => [
+      [left, at(rows, "xxx"), left + Math.min(w, 132) - 1, at(rows, "xxx")],
+      [0, at(rows, "xxx"), w - 1, at(rows, "after")],
+    ]);
+    expect(edge.copied).toEqual([full, `${full}\n11:58:03 say    after`]);
     const wrapped = await run(w, 6, true, [`11:58:03 say    ${"word ".repeat(40)}LAST`], (rows) => [[left, at(rows, "LAST"), w - 1, at(rows, "LAST")]]);
     expect(wrapped.copied[0]).toMatch(/^ {16,}word .*LAST$/);
   }
