@@ -684,7 +684,7 @@ test("a closed ticket's ref keeps whether it was completed, whatever its task's 
   expect(await step({ state_reason: "not_planned" }, 5)).toEqual(["canceled", 0]);
 });
 
-test("a claimed ticket closed outside the gate loses only tender's state labels, read fresh; one reopened first, never claimed or only given back, keeps them", async () => {
+test("a claimed ticket closed outside the gate loses only the lifecycle labels, read fresh, and stays parked; one reopened first, never claimed or only given back, keeps them", async () => {
   const { db, agent } = hub();
   const [twelve, thirteen, fourteen, fifteen] = [issue(12), issue(13), issue(14), issue(15)];
   const { io, cmds } = world([twelve, thirteen, fourteen, fifteen]);
@@ -695,10 +695,10 @@ test("a claimed ticket closed outside the gate loses only tender's state labels,
   for (const n of [12, 13]) claim(db, T0, agent, id(n));
   const given = claim(db, T0, agent, id(15));
   release(db, T0, agent, { taskId: id(15), attemptId: given.attemptId, fence: given.fence, reason: "window open" });
-  for (const i of [twelve, thirteen, fourteen, fifteen]) Object.assign(i, { state: "closed", labels: ["agent", "in-progress", "bug"], updated_at: iso(2) });
+  for (const i of [twelve, thirteen, fourteen, fifteen]) Object.assign(i, { state: "closed", labels: ["agent", "in-progress", "bug", "needs-human"], updated_at: iso(2) });
   await tick(db, w!, 3);
   await tick(db, w!, 4);
-  const all = JSON.stringify(["needs-human", "in-progress", "in-review", "ready-to-merge"]);
+  const all = JSON.stringify(["in-progress", "in-review", "ready-to-merge"]);
   expect(db.query("SELECT task_id, op, payload ->> '$.labels' AS labels FROM outbox").all()).toEqual([12, 13].map((n) => ({ task_id: id(n), op: "unlabel", labels: all })));
   thirteen.state = "open";
   await drain(db, () => T0 + 5 * 60_000, route, () => {});
@@ -771,6 +771,17 @@ test("a comment carrying the hub marker is never ingested as a human comment", a
   expect(await tick(db, w, 4)).toBe(0);
   const rows = db.query<{ actor_id: number; data: string }, [number]>("SELECT actor_id, data FROM events WHERE kind = 'task.tracker_comment' AND subject_id = ?").all(id);
   expect(rows.map((r) => JSON.parse(r.data))).toEqual([{ comment_id: "2", author: "nejc", trust: "other", body: "Please also fix the footer.", created_at: iso(2) }]);
+});
+
+test("a GitHub comment edited after it was posted is not ingested by the poll", async () => {
+  const { db } = hub();
+  const twelve = issue(12);
+  const comments: Comment[] = [];
+  const { w } = world([twelve], comments);
+  await tick(db, w);
+  comments.push({ ...note(1, 12, "Yes, go ahead.", 2), updated_at: iso(3) }, note(2, 12, "Please also fix the footer.", 3));
+  await tick(db, w, 4);
+  expect(db.query("SELECT data ->> '$.comment_id' AS id FROM events WHERE kind = 'task.tracker_comment'").all()).toEqual([{ id: "2" }]);
 });
 
 test("hub serve polls the configured GitHub and Linear sources, GitHub on start", async () => {

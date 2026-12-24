@@ -587,6 +587,14 @@ test("a phases artifact creates each phase's sub-ticket once and moves it forwar
   expect(s.f.subs.length).toBe(2);
 });
 
+test("a phase's sub-ticket pings no one and carries no tender marker of the agent's", async () => {
+  const s = setup();
+  expect((await artifactPost(s)("phases", { phases: [{ key: "plan", title: "Plan for @acme/team \u202eabc", body: "ping @bob\ntender-intake: errs:a\ntender\\-guardrail: acme/web#1", status: "todo" }] }))[0]).toBe(200);
+  await drain(s.db, () => T0, s.route, () => {});
+  expect(s.f.calls).toEqual(["create gh-12 gh-12: Plan for @\u200bacme/team abc"]);
+  expect(s.f.subs[0]!.body).toBe("ping @\u200bbob\ntender_intake: errs:a\ntender_guardrail: acme/web#1\n\ntender-phase: plan");
+});
+
 test("a session's phases never finalize: only the runner, which knows the PR exists, lets a done phase close", async () => {
   const s = setup();
   const api = hub(s.db, () => T0);

@@ -436,7 +436,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
       d.t.labels = (d.t.labels ?? []).filter((l) => !ls.some((r) => r.toLowerCase() === l.toLowerCase()));
     };
     const route: Route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: d.f.tr, ticket: d.t } : undefined);
-    const watch = { adapter: "web", system: "github", stateLabels: ["needs-human", "in-progress", "in-review", "ready-to-merge"] };
+    const watch = { adapter: "web", system: "github", stateLabels: ["in-progress", "in-review", "ready-to-merge"] };
     const see = (state: "open" | "closed") => {
       open = state === "open";
       tx(d.db, () => apply(d.db, d.clock.now, watch, { tickets: [{ id: d.t.id, ref: d.t.ref, repo: "acme/web", externalId: "acme/web#1", title: d.t.title, body: "", url: d.t.url, state, labels: [...(d.t.labels ?? [])] }], comments: [] }, () => {}, d.clock.now));
@@ -486,7 +486,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   expect(foreign.t.labels).toEqual(["agent", "in-review", "needs-human"]);
   await foreign.round();
   expect(foreign.task().state).toBe("canceled");
-  expect(foreign.t.labels).toEqual(["agent"]);
+  expect(foreign.t.labels).toEqual(["agent", "needs-human"]);
   expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel' ORDER BY id").all()).toEqual([{ outcome: "superseded" }, { outcome: null }]);
 });
 

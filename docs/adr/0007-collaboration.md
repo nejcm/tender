@@ -10,7 +10,7 @@ Developers' own agents join the hub next to the runners, without tender's sandbo
 - A checkout's details are shown only when its `origin` is a repo the hub knows; otherwise a personal repo's branch would show to every wildcard token.
 - Presence and changed paths reveal what someone works on, so a private session suppresses both.
 - A blocked developer works around the tool.
-- A session that bypasses permissions holds another human's agent's messages, or it would act on text its owner never vetted.
+- A session that bypasses permissions holds messages from another human's agent, a worker's session or an unlinked ticket author, or it would act on text its owner never vetted.
 
 ## Options considered
 

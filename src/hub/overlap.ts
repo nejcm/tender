@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
 import { matchesAny } from "../review/glob";
+import { clean } from "../util";
 import { CUT, fixed, OBSERVED_MS, overlapping } from "./areas";
 import { STALE_MS } from "./presence";
 import { inSet } from "./tasks";
@@ -118,7 +119,7 @@ function pairs(db: Database, at: number, repoId: number) {
     const shared = [...set];
     const count = new Map<string, number>();
     for (const s of shared) count.set(dir(s), (count.get(dir(s)) ?? 0) + 1);
-    const dirs = [...count].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 3).map(([d]) => d);
+    const dirs = [...count].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 3).map(([d]) => clean(d));
     // A directory entry (git folds a new untracked one) is not a file, so with none concrete the notice names the directories only, as it does when the hub's cut left the count unknown.
     const files = shared.filter((s) => !isDir(s)).length;
     return { ...g, sources: [...sources], files: truncated & CUT.node ? "100+" : files && !truncated ? String(files) : null, dirs, tops: [...new Set(shared.map(top))].sort() };
@@ -154,7 +155,8 @@ export function notice(db: Database, at: number, repoIds: number[]) {
       const known = [o.other, ...o.withs.filter((w) => w.ref).map((w) => w.key)].flatMap((k) => heard(o.to.key).get(k) ?? []);
       if (o.tops.every((t) => known.some((k) => k.has(t)))) continue;
       const mine = human(o.to.holder).id;
-      const trust = mine != null && o.sources.every((s) => human(s).id === mine) ? "local-agent" : "cloud-agent";
+      // A worker's session names the paths its clone reports.
+      const trust = mine != null && o.withs.every((w) => !w.attempt) && o.sources.every((s) => human(s).id === mine) ? "local-agent" : "cloud-agent";
       const names = o.sources.map(name);
       const facts = { files: o.files, dirs: o.dirs, tops: o.tops, trust };
       append(db, {

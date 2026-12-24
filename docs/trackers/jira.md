@@ -22,6 +22,7 @@ The workflow needs the statuses `todo`, `inProgress`, `inReview`, `readyToMerge`
 - Blockers are the ticket's inward `Blocks` links; an unreadable one throws, so the task stays blocked.
 - `linkPr` adds a remote link titled `Pull request` with the PR URL as its global id, so linking again updates it.
 - Follow-up tickets tender files for review findings are of `issueType` in the project, with the finding's type label; a create screen that refuses labels is retried once without it.
+- Text tender sends to Jira has every account mention (`[~accountid:…]`) broken with a zero-width space, so an agent's text pings no one.
 - A ticket's Jira priority Highest is 1, High 2, Medium 3, Low and Lowest 4.
 
 ## Ids

@@ -131,16 +131,16 @@ export function intakeRunner(
       if (why) {
         io.log(`intake ${g.task.id}: not run: ${why}`);
         finish(g);
-        return void ((got instanceof Error && refused(got)) || (await giveBack(g, `its working report failed: ${why}`.slice(0, 500))));
+        return void ((got instanceof Error && refused(got)) || (await giveBack(g, `its working report failed: ${why}`)));
       }
       intakeLease(g, sent, got as Wire);
       const answer = await (run.ended = work(root, run.stop.signal, intakeSecs(run)).catch((e: Error) => e));
       clearTimeout(run.timer);
       if (run.stop.signal.aborted) {
         const why = `stopped: ${(run.stop.signal.reason as Error).message}`;
-        return io.log(`intake ${g.task.id}: ${why}`), finish(g), void (await giveBack(g, why.slice(0, 500)));
+        return io.log(`intake ${g.task.id}: ${why}`), finish(g), void (await giveBack(g, why));
       }
-      if (answer instanceof Error) return io.log(`intake ${g.task.id}: failed: ${answer.message}`), finish(g), void (await giveBack(g, `intake run failed: ${answer.message}`.slice(0, 500)));
+      if (answer instanceof Error) return io.log(`intake ${g.task.id}: failed: ${answer.message}`), finish(g), void (await giveBack(g, `intake run failed: ${answer.message}`));
       unsent.set(g, { answer, key: `intake:${g.task.id}:${g.attempt_id}` });
       await serial(() => deliver(g));
     })().catch((e: Error) => io.log(`intake ${g.task.id}: ${e.message}`));

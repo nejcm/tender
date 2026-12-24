@@ -123,8 +123,8 @@ export const dur = (ms: number | null) => {
   if (s < 86400) return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
 };
-/** Untrusted text with `tender-hub`, `tender-intake` and `tender-guardrail` broken, so it cannot plant one of tender's markers. */
-export const defang = (s: string) => s.replace(/tender-(hub|intake|guardrail)/gi, "tender_$1");
+/** Untrusted text with `tender-hub`, `tender-intake` and `tender-guardrail` broken, a Markdown-escaped hyphen included, so it cannot plant one of tender's markers. */
+export const defang = (s: string) => s.replace(/tender\\*-(hub|intake|guardrail)/gi, "tender_$1");
 
 /** Untrusted multi-line text: each line stripped, cut to its last `max` code points; undefined when nothing is left. */
 export function excerpt(text: string | undefined, max = 1500) {

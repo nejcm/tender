@@ -3,7 +3,7 @@ import { join as path } from "node:path";
 import { memoryDb, openDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join, newAgent, ownerToken } from "../src/hub/auth";
-import { feed } from "../src/hub/feed";
+import { backlog, feed } from "../src/hub/feed";
 import { artifacts, callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MAX_MESSAGE, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
 import { MAX_ARTIFACT, MAX_NOTES_ARTIFACT } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
@@ -293,4 +293,30 @@ test("a finding routed to another owner's dependent task loses its origin's loca
   expect(held).toEqual([["eve", "cloud-agent"]]);
   expect(pull(node, "claude", "own")).toEqual(['<hub-message from="laptop via nejc" trust="local-agent" task="T-1" kind="finding">the /v2 route returns 204 now</hub-message>']);
   expect(pull(node, "claude", "eve")).toEqual([]);
+});
+
+test("a session token's message is a cloud agent's, also when its runner holds the task owner's own token", async () => {
+  const h = setup();
+  for (const [n, token] of [h.owner, h.laptop].entries()) {
+    if (n) propose(h.db, T0, 1, { repo: "acme/web", title: "Another", reservedFor: 1 });
+    const task = `T-${n + 1}`;
+    const { attempt_id, fence } = (await h.call(token, `/v1/tasks/${task}/claim`, {})).body;
+    const session = (await h.call(token, `/v1/tasks/${task}/session-token`, { attempt_id, fence })).body.token as string;
+    expect((await h.say(session, { kind: "status", body: "from the clone" }, task)).body.trust).toBe("cloud-agent");
+    expect((await h.say(token, { kind: "status", body: "from me" }, task)).body.trust).toBe(n ? "local-agent" : "owner");
+  }
+});
+
+test("a reader whose human is not the one a message's trust was set for gets it lowered, in the feed and in a round's backlog, also once the task is theirs", async () => {
+  const h = setup();
+  await h.say(h.owner, { kind: "status", body: "owner says" });
+  await h.say(h.laptop, { kind: "status", body: "laptop says" });
+  const trust = (token: string) => h.events(token).filter((e) => e.kind === "task.message").map((e) => (e.payload as { trust: string }).trust);
+  expect([h.owner, h.laptop, h.worker].map(trust)).toEqual(Array(3).fill(["owner", "local-agent"]));
+  const lowered = ["allowlisted-human", "cloud-agent"];
+  expect([h.stranger, h.other].map(trust)).toEqual([lowered, lowered]);
+  h.db.run("UPDATE tasks SET created_by = ? WHERE id = 1", [h.who(h.stranger).identityId]);
+  expect(trust(h.stranger)).toEqual(lowered);
+  expect(backlog(h.db, 1, h.who(h.other)).map((e) => (e.payload as { trust: string }).trust)).toEqual(lowered);
+  expect(h.events(h.owner).filter((e) => e.kind === "task.message").every((e) => !("owner_id" in (e.payload as object)))).toBe(true);
 });

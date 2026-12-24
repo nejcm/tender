@@ -57,6 +57,10 @@ test("writeRun / removeRun refuse a symlinked .tender, .tender/run or target; a 
   expect(existsSync(join(root, "b", ".tender/run", "answer.md"))).toBe(true);
 });
 
+test("defang breaks a marker whose hyphen is Markdown-escaped", () => {
+  expect(defang("tender\\-intake: errs:a\ntender\\-guardrail: x")).toBe("tender_intake: errs:a\ntender_guardrail: x");
+});
+
 test("defang breaks each of tender's marker prefixes in any case, and nothing else", () => {
   expect(defang("tender-hub: T-1 k\nTENDER-Intake-fixes: A-1\ntender-guardrail: x\ntender-phase: p")).toBe("tender_hub: T-1 k\ntender_Intake-fixes: A-1\ntender_guardrail: x\ntender-phase: p");
 });

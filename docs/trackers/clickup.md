@@ -51,7 +51,7 @@ The hub's first poll lists every task, closed ones too, so a closure is not lost
 
 ## Not supported
 
-- Comments are plain text: ClickUp's `comment_text` takes no Markdown, so tender drops emphasis and heading marks and writes links as `text (url)`, keeping fenced code as is.
+- Comments are plain text: ClickUp's `comment_text` takes no Markdown, so tender drops emphasis and heading marks and writes links as `text (url)`, keeping fenced code as is; a tender marker line that this would form is broken.
 - Every host sharing a hub must point a given prefix at the same Workspace and Space: a hub ref is only `clickup:<KEY>-<n>`.
 - Only ClickUp's explicit deleted answer (`404` `Task not found, deleted`) reads a task as deleted, which ends its session. Any other `404`, or the `401` ClickUp gives for an id it does not know, may be a task the token cannot see, so it never ends a session; that session keeps running until a person ends it. A deleted task's hub task stays open, since a deleted task leaves the listing and its webhook reads 404; cancel it by hand (`tender task cancel`).
 - A write through a hub ref first reads the task and refuses one outside the source's Space and `lists`, so a key cannot reach a task the source does not cover.

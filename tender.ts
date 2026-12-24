@@ -21,7 +21,7 @@ import { serve } from "./src/hub/serve";
 import { OUTCOMES } from "./src/hub/tasks";
 import { asks, feed, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
-import { deliverEvent, hubHolder } from "./src/node/deliver";
+import { deliverEvent, holdQueued, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
 import { type Cli, hook, inLiveSession, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
@@ -763,8 +763,10 @@ async function main(argv: string[]) {
             console.error(`reap failed: ${(e as Error).message}`);
           }
         }, REAP_MS);
+        const holder = hubHolder({ fetch }, node);
         const look = () =>
           Promise.all([
+            holdQueued(db, console.error, holder).catch((e) => console.error(`queued messages not held: ${(e as Error).message}`)),
             reportObserved({ ...cfg, node }, { run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, db).catch((e) => console.error(`observed areas not sent: ${(e as Error).message}`)),
             // Presence after tend, so it carries the branch and claim this tick read.
             tend({ run: spawnRun, fetch, dry: false, log: console.error, home: homedir() }, node, db, cfg)
@@ -773,7 +775,7 @@ async function main(argv: string[]) {
           ]).finally(() => setTimeout(look, OBSERVE_MS));
         void look();
         const native = Object.fromEntries(Object.entries(AGENTS).flatMap(([n, a]) => (a.deliverer ? [[n, a.deliverer({ run: spawnRun })]] : [])));
-        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, hubHolder({ fetch }, node))));
+        return await follow({ fetch, log: console.error }, node, db, (e) => (console.log(JSON.stringify(e)), deliverEvent(db, native, e, console.error, holder)));
       }
       const nodeDb = join(cfg.workspaceRoot, NODE_DB);
       const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {

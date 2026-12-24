@@ -220,6 +220,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         const notes = from ? await page(`issues/comments?since=${from}`, COMMENT) : [];
         const hold = await feed.rows(repo, issues, prs, async (i) => void tickets.push(await seen(repo, i)));
         for (const c of notes) {
+          // Listed under its author, but someone else may have edited it.
+          if (c.updated_at !== c.created_at) continue;
           const n = /\/issues\/(\d+)$/.exec(c.issue_url ?? "")?.[1];
           if (n && !(await own(c))) comments.push(note(repo, n, c));
         }

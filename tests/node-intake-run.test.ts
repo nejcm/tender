@@ -14,7 +14,7 @@ const until = async (ok: () => boolean) => {
   for (let i = 0; i < 200 && !ok(); i++) await Bun.sleep(5);
 };
 
-const setup = () => {
+const setup = (gaveBack: string[] = []) => {
   const cfg = config({ workspaceRoot: root });
   const posts: [string, object][] = [];
   const { io, logs } = fakeIo();
@@ -24,7 +24,7 @@ const setup = () => {
     grantOf: (g) => ({ task: g.task.id }),
     refused: () => false,
     serial: (f) => f(),
-    giveBack: async () => {},
+    giveBack: async (_, reason) => void gaveBack.push(reason),
     granted: new Map(),
   });
   return { cfg, posts, run, logs };
@@ -55,6 +55,17 @@ test("a typed timeout the hub accepts is logged as timed out, not as a recorded 
     await until(() => run.intakes.size === 0);
     expect(logs).toEqual([expect.stringMatching(/^claimed T-7: intake/), expect.stringMatching(/^reported T-7: intake run timed out/)]);
   }
+});
+
+test("a failed run is given back with its whole error, since a cut before the redaction could split a token", async () => {
+  const gaveBack: string[] = [];
+  const { run } = setup(gaveBack);
+  const error = `${"x".repeat(470)} ghp_${"a".repeat(36)}`;
+  run.intake(grant, async () => {
+    throw new Error(error);
+  });
+  await until(() => gaveBack.length > 0);
+  expect(gaveBack).toEqual([`intake run failed: ${error}`]);
 });
 
 test("the sweep removes only attempt dirs this runner marked, done or not", () => {

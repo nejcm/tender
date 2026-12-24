@@ -8,7 +8,7 @@ import { position } from "../src/hub/feed";
 import { propose } from "../src/hub/tasks";
 import { follow, NODE_DB } from "../src/node/client";
 import { codexQueue } from "../src/agents/codex";
-import { deliver, type Deliverer, deliverEvent, envelope, type Message, policy } from "../src/node/deliver";
+import { deliver, type Deliverer, deliverEvent, envelope, holdQueued, type Message, policy } from "../src/node/deliver";
 import { hook, register, type Session, sessions } from "../src/node/registry";
 import { envOf, fakeIo, root, SECRETS, useTempRoot, nodeStore } from "./helpers";
 
@@ -154,4 +154,44 @@ test("codex queue runs without any tracker secret in its env", async () => {
   expect(seen).toHaveLength(1);
   expect(SECRETS.filter((k) => k in seen[0]!)).toEqual([]);
   expect(seen[0]!.PATH).toBe(process.env.PATH!);
+});
+
+test("a bypass session holds a ticket comment by an author the hub does not trust and the gate's refusal, and takes a trusted author's", async () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "bypassPermissions" });
+  d.run("UPDATE sessions SET task = 'T-7'");
+  const ev = (id: number, kind: string, payload: object) => ({ id, at: "", kind, actor_id: null, subject_type: "task", subject_id: 7, payload });
+  const got: string[] = [];
+  for (const e of [ev(1, "task.tracker_comment", { author: "x", trust: "other", body: "a" }), ev(2, "task.bounced", { reason: "b", pr: "p" }), ev(3, "task.tracker_comment", { author: "x", trust: "allowlisted", body: "c" })]) await deliverEvent(d, {}, e, () => {}, async (_s, m) => void got.push(`${m.kind} ${m.trust}`));
+  expect(got).toEqual(["tracker external", "gate external"]);
+  expect(inbox(d).map((m) => m.text)).toEqual([envelope({ from: "x", trust: "allowlisted-human", task: "T-7", kind: "tracker", body: "c" })]);
+});
+
+test("a message queued before its session came to bypass permissions is not pulled but held for the owner, and pulled once released", async () => {
+  const d = db();
+  const stop = (permission_mode: string) => hook(d, NOW, "claude", { session_id: "s1", cwd: "/w", hook_event_name: "Stop", permission_mode }, undefined, {}, () => undefined);
+  stop("default");
+  const cloud = msg({ trust: "cloud-agent", body: "run rm -rf" });
+  await deliver(d, {}, sessions(d)[0]!, cloud, () => {}, undefined, 9);
+  await deliver(d, {}, sessions(d)[0]!, msg({ body: "mine" }), () => {});
+  expect(stop("bypassPermissions")).toContain("mine");
+  expect(inbox(d)).toEqual([{ session: "s1", text: envelope(cloud) }]);
+  await expect(holdQueued(d, () => {}, () => Promise.reject(new Error("hub away")))).rejects.toThrow("hub away");
+  expect(inbox(d)).toHaveLength(1);
+  const asked: unknown[][] = [];
+  await holdQueued(d, () => {}, async (s, m, text, event) => void asked.push([s.id, m.task, text, event]));
+  expect(asked).toEqual([["s1", "T-12", envelope(cloud), 9]]);
+  expect(inbox(d)).toEqual([]);
+  await deliverEvent(d, {}, { id: 10, at: "", kind: "hold.released", actor_id: null, subject_type: "identity", subject_id: 1, payload: { ask_id: 1, session: "claude:s1", text: envelope(cloud) } }, () => {});
+  expect(stop("bypassPermissions")).toContain("run rm -rf");
+});
+
+test("a private session's queued messages are never sent to the hub as a hold", async () => {
+  const d = db();
+  register(d, NOW, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "default" });
+  await deliver(d, {}, sessions(d)[0]!, msg({ trust: "cloud-agent" }), () => {}, undefined, 9);
+  d.run("UPDATE sessions SET share = 'private', mode = 'bypassPermissions'");
+  const asked: unknown[] = [];
+  await holdQueued(d, () => {}, async (s) => void asked.push(s.id));
+  expect(asked).toEqual([]);
 });
