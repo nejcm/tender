@@ -164,12 +164,14 @@ export const otherRepoPr = (r: Ref, repo: string) => {
   return !!pr && !forgeOf().sameRepo(pr.repo, repo);
 };
 
+export const repoOf = (db: Database, taskId: number): string | undefined => db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(taskId)?.slug;
+
 function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" | "link") {
   checkRef(r);
   if (r.system === "pr" && get(db, task)?.kind === INTAKE_KIND) throw new HubError("result_expected", 409, `T-${task} is an intake run: it reports its result, not a PR`);
   if (r.system === "pr") {
     const key = forgeOf().prKey(r.externalId);
-    const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(task)!.slug;
+    const repo = repoOf(db, task)!;
     if (otherRepoPr(r, repo)) throw foreignRef(r, repo);
     r = { ...r, externalId: key, url: r.url && forgeOf().prKey(r.url) };
   }
@@ -478,7 +480,7 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
 export function reserve(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
   return tx(db, () => {
     const t = must(db, taskId);
-    const who = db.query<{ kind: string; owner: number }, [number]>("SELECT kind, ifnull(owner_id, id) AS owner FROM identities WHERE id = ?").get(actor);
+    const who = whoIs(db, actor);
     if (!who || (who.kind !== "human" && !reservedOnly)) throw new HubError("forbidden", 403, "only a human or their interactive agent can reserve a task");
     if (t.kind === INTAKE_KIND) throw new HubError("not_reservable", 409, `T-${taskId} is an intake run, which only a runner claims`);
     if (t.state !== "open" || t.claimed_by !== null) throw new HubError("not_reservable", 409, `T-${taskId} is ${t.state}; only an open, unclaimed task can be reserved`);

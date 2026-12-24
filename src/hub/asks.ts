@@ -6,7 +6,7 @@ import type { TicketComment } from "../types";
 import { HubError } from "./auth";
 import { MAX_MESSAGE } from "./messages";
 import { enqueue, ticketRef } from "./outbox";
-import { held, type Hold } from "./tasks";
+import { held, type Hold, repoOf } from "./tasks";
 import { type State } from "../protocol";
 
 export const MAX_ASK = 16_000;
@@ -54,7 +54,7 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
     db.run("UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, answered_at = ?, answer_ref = ? WHERE id = ?", [text ?? null, actor, at, ref ?? null, askId]);
     if (a.kind === "hold") {
       // With its task's repo, so the feed shows the released message only to a token that still covers it.
-      const repo = db.query<{ slug: string }, [number]>("SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ?").get(a.task_id)!.slug;
+      const repo = repoOf(db, a.task_id)!;
       return void append(db, { at, actorId: actor, kind: "hold.released", subjectType: "identity", subjectId: a.from_id, payload: { ask_id: askId, task: `T-${a.task_id}`, session: a.session, text: a.question }, repo });
     }
     append(db, { at, actorId: actor, kind: "ask.answered", subjectType: "task", subjectId: a.task_id, payload: { ask_id: askId, answer: text, via } });
