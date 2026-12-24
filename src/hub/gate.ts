@@ -271,9 +271,9 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
   return { links, holds };
 }
 
-// Only links the gate made: a declared one is written with its task, never with a `task.needs` event.
-const release = (db: Database, older: number) =>
-  void db.run("DELETE FROM task_needs WHERE needs_task_id = ?1 AND EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = task_id AND kind = 'task.needs' AND json_extract(data, '$.by') = 'gate' AND json_extract(data, '$.needs') = 'T-' || ?1)", [older]);
+// A declared link is written with its task, never with a `task.needs` event.
+const GATE_MADE = "EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = l.task_id AND kind = 'task.needs' AND json_extract(data, '$.by') = 'gate' AND json_extract(data, '$.needs') = 'T-' || l.needs_task_id)";
+const release = (db: Database, older: number) => db.run(`DELETE FROM task_needs AS l WHERE l.needs_task_id = ? AND ${GATE_MADE}`, [older]).changes;
 
 const DAY = 86_400_000;
 
@@ -342,15 +342,15 @@ async function unpin(db: Database, now: () => number, io: Io, id: number, slug: 
   return false;
 }
 
-/** One gate round on the hub: each task in review is judged on the PR its attempt reported, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps and `needs` links it added. */
+/** One gate round on the hub: each task in review is judged on the PR its attempt reported, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps it took and `needs` links it added or dropped. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route, stopped = () => false) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();
   const load = (r: Repo) => sessions.get(r.key) ?? sessions.set(r.key, cloned(cfg, io, r).then((ok) => (ok ? loadSession(io, r) : undefined))).get(r.key)!;
   // A feedback round's PR is still the task's: a human may merge or close it, or close its ticket, in any state of the round.
-  // `ahead`: the gate once put an unfinished task behind this one, so its PR is read for that order in any state.
+  // `ahead`: an unfinished task waits for this one by a link the gate made, so even unjudged its PR is read, only to drop that link once closed.
   const tasks = db
-    .query<{ id: number; slug: string; repo_id: number; state: State; attempt_id: number | null; feedback: string | null; ahead: number }, [string]>(`SELECT t.id, r.slug, t.repo_id, t.state, t.attempt_id, t.feedback, t.state NOT IN ${inSet(CLOSED)} AND 'T-' || t.id IN (SELECT json_extract(e.data, '$.needs') FROM tasks n JOIN events e ON e.subject_id = n.id WHERE e.subject_type = 'task' AND e.kind = 'task.needs' AND n.state NOT IN ${inSet(CLOSED)}) AS ahead FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state IN ${inSet(REVIEWING)} OR t.state = 'blocked' OR (t.feedback IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)}) OR ahead) AND t.kind <> ? ORDER BY t.id`)
+    .query<{ id: number; slug: string; repo_id: number; state: State; attempt_id: number | null; feedback: string | null; ahead: number }, [string]>(`SELECT t.id, r.slug, t.repo_id, t.state, t.attempt_id, t.feedback, t.state NOT IN ${inSet(CLOSED)} AND EXISTS (SELECT 1 FROM task_needs l JOIN tasks n ON n.id = l.task_id WHERE l.needs_task_id = t.id AND n.state NOT IN ${inSet(CLOSED)} AND ${GATE_MADE}) AS ahead FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE (t.state IN ${inSet(REVIEWING)} OR t.state = 'blocked' OR (t.feedback IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)}) OR ahead) AND t.kind <> ? ORDER BY t.id`)
     .all(PLANNER)
     .map((t) => ({ ...t, pin: t.state === "blocked" && t.feedback === null && t.attempt_id !== null && pinBlocked(db, t.id, t.attempt_id) && !sessionAttempt(db, t.attempt_id) }))
     .map((t) => ({ ...t, judged: REVIEWING.includes(t.state) || t.feedback !== null || t.pin }))
@@ -363,15 +363,16 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         "SELECT json_extract(e.data, '$.pr') AS pr, json_extract(e.data, '$.branch') AS branch, json_extract(e.data, '$.merge') AS merge, a.id AS attempt, a.agent_id AS agent, a.session, (SELECT min(f.started_at) FROM events p JOIN attempts f ON f.id = json_extract(p.data, '$.attempt_id') WHERE p.subject_type = 'task' AND p.subject_id = e.subject_id AND p.kind = 'task.in_review' AND json_extract(p.data, '$.pr') = json_extract(e.data, '$.pr')) AS since FROM events e JOIN attempts a ON a.id = json_extract(e.data, '$.attempt_id') WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.in_review' ORDER BY e.id DESC LIMIT 1",
       )
       .get(id);
-  const open = tasks.flatMap((t) => {
+  const read = tasks.flatMap((t) => {
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return unrouted(io, t.id, r), [];
     // A link on a task in a feedback round would stop its claim, so it only ever goes before others.
     const round = !REVIEWING.includes(t.state) && !t.pin;
     return [{ ...t, round, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), system: r?.ref.system, n: 0, files: undefined as PrFile[] | undefined, unread: false, shut: false }];
   });
-  for (const t of open) {
-    if (stopped()) return 0;
+  let steps = 0;
+  for (const t of read) {
+    if (stopped()) return steps;
     const forge = forgeOf(t.slug);
     const n = forge.prNumber(t.slug, t.rep?.pr ?? "");
     const r = cfg.repos[t.slug];
@@ -382,9 +383,9 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       if (foreignPr(pr, t.rep!.pr!, t.hit!.ticket.id, t.rep!.branch)) return undefined;
       if (pr.state === "closed") {
         t.shut = true;
-        release(db, t.id);
+        steps += release(db, t.id);
       }
-      return pr.state === "open" ? forge.prFiles(io, t.slug, n) : undefined;
+      return pr.state === "open" && t.judged ? forge.prFiles(io, t.slug, n) : undefined;
     };
     t.files = await forge.prOwner(io, t.slug, n).then(own).catch((e) => {
       // A number that names no PR would hold every newer one for good.
@@ -393,14 +394,14 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       return undefined;
     });
   }
+  const open = read.filter((t) => t.judged);
   const { links, holds } = overlap(db, now(), open);
-  let steps = links;
+  steps += links;
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
   const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
   for (const [newer, older] of holds) waits.get(newer)!.push(`T-${older}`);
-  for (const { id, slug, repo_id, rep, hit, system, files, state, pin, judged: inGate, shut } of open) {
+  for (const { id, slug, repo_id, rep, hit, system, files, state, pin, shut } of open) {
     if (stopped()) return steps;
-    if (!inGate) continue;
     const url = rep?.pr;
     const r = cfg.repos[slug];
     if (!rep || !url || !hit || !r || (hit.ticket.repo ?? slug) !== slug) {
