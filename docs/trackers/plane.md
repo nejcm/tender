@@ -1,6 +1,6 @@
 # Plane
 
-tender works tickets from one project of a self-hosted Plane (community edition) over its REST API v1. It is tested against **Plane v1.5.1**; another release may answer a route tender uses with `404 Page not found`, which tender reports as `no such route on this instance` rather than reading the work item as deleted. Plane Cloud is not supported. The source keys are in [Config](../config.md#sources).
+tender works tickets from one project of a self-hosted Plane (community edition) over its REST API v1. It is tested against **Plane v1.5.1**; another release may answer a route tender uses with `404 Page not found`, which tender reports as `no such route on this instance` rather than reading the work item as deleted. Use v1.5.0 or later wherever who wrote a ticket matters ([`runner.accept.from`](../config.md#runner), linked users): tender reads a work item's author from `created_by`, which Plane sets itself since that release and an API client could set before it. Plane Cloud is not supported. The source keys are in [Config](../config.md#sources).
 
 ## The tender user and its token
 
