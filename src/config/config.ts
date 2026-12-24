@@ -10,7 +10,7 @@ import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins
 import { NATIVE } from "../node/tender";
 import { NOTIFY_KINDS } from "../notify";
 import { parseWindow } from "../start-window";
-import { validBranch } from "../util";
+import { GIT, localGit, validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";
 import { NAME as AGENT_NAME } from "../hub/auth";
@@ -32,7 +32,7 @@ export const attributionOf = (cfg: Config) => (repo: string) => {
 /** `owner/name` from the `origin` remote of the clone at `dir`, if it is on the code host or one of `cfg.sshAliases`. */
 export const originRepo = (dir: string, cfg: Pick<Config, "sshAliases"> = {}) => {
   try {
-    return forgeOf().remoteRepo(Bun.spawnSync(["git", "-C", dir, "remote", "get-url", "origin"], { stderr: "ignore" }).stdout.toString().trim(), cfg);
+    return forgeOf().remoteRepo(Bun.spawnSync([...GIT, "-C", dir, "remote", "get-url", "origin"], { env: localGit(process.env), stderr: "ignore" }).stdout.toString().trim(), cfg);
   } catch {}
 };
 /** A working tree's matching host entry and effective profile for `check`. */

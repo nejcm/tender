@@ -378,6 +378,8 @@ async function fetchBranch(io: Io, r: Pick<Session, "key" | "path">, branch: str
   return io.dry ? undefined : (await read(io, [...GIT, "-C", r.path, "rev-parse", "--verify", tip])).trim();
 }
 
+const NO_LFS = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"];
+
 // Shares the base clone's objects (--shared): the session never writes the base, and tender never prunes it (maintenance.auto=false, gc.pruneExpire=never).
 export async function cloneSession(io: Io, r: Session, wt: string, branch: string, pushed = false, fetched?: string) {
   const url = (await read(io, [...GIT, "-C", r.path, "remote", "get-url", "origin"])).trim();
@@ -394,7 +396,8 @@ export async function cloneSession(io: Io, r: Session, wt: string, branch: strin
     await write(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", base, "--", r.path, tmp], undefined, SLOW_SECS);
     for (const a of [["remote", "set-url", "origin", url], ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], ["config", "remote.origin.tagOpt", "--no-tags"], ["update-ref", base, "HEAD"]]) await write(io, [...GIT, "-C", tmp, ...a]);
     if (from) await write(io, [...GIT, "-C", tmp, "update-ref", tip, from]);
-    await write(io, [...GIT, "-C", tmp, "switch", "-q", "-c", branch, ...(from ? [from] : [])], undefined, SLOW_SECS);
+    // The pushed branch's own .lfsconfig names the server a git-lfs filter would call from this host.
+    await write(io, [...GIT, ...(from ? NO_LFS : []), "-C", tmp, "switch", "-q", "-c", branch, ...(from ? [from] : [])], undefined, SLOW_SECS);
   } catch (e) {
     if (!io.dry) rmSync(tmp, { recursive: true, force: true });
     throw e;

@@ -81,6 +81,12 @@ test("relative inline links in the docs and skills point at existing files", () 
   expect(bad).toEqual([]);
 });
 
+test("the example intake rules on facts anyone with a public key can send ship without auto-label", () => {
+  const rules = [...read("docs/intake.md").matchAll(/^ {2}- name: .*\n(?: {4}.*\n)+/gm)].map(([r]) => r).filter((r) => /intake\/(sentry|posthog-errors)\.ts/.test(r));
+  expect(rules.length).toBe(2);
+  for (const r of rules) expect(r).toContain("autoLabel: []");
+});
+
 test("each skill in .agents/skills has a .claude/skills symlink to it", () => {
   const names = (glob: string) => scan(glob, true).map((f) => f.split("/")[2]!).sort();
   const links = names(".claude/skills/*/SKILL.md");

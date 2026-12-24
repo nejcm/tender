@@ -304,6 +304,17 @@ test("with no App file the capture runs gh without the session's GH_CONFIG_DIR, 
   }
 });
 
+test("every capture leaves the directory nono was started from before it looks up gh", () => {
+  const dir = join(root, "clone");
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\npwd\n", { mode: 0o755 });
+  for (const a of ["claude", "codex", "antigravity", "push"]) {
+    const captures = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture;
+    for (const c of Object.values<{ command: string[] }>(captures)) expect(Bun.spawnSync(c.command, { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` } }).stdout.toString().trim()).toMatch(/^(x-access-token:)?\/$/);
+  }
+});
+
 test("a GitHub token minted while its claimant's token is revoked is not returned", async () => {
   const gh = fakeGithub();
   let h: ReturnType<typeof setup>;

@@ -1,7 +1,7 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
+import { bareKeyWarnings, type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
@@ -1038,4 +1038,13 @@ test("doctor: lists the agent CLI copies on the runner's PATH, with the remote h
   expect(lines).toContain(`claude: sessions run ${join(bin, "claude")} (2.1.400)`);
   expect(lines).toContain(`codex: sessions run ${join(bin, "codex")} (2.1.400)`);
   expect(cmds).toContain(`${join(bin, "claude")} --version`);
+});
+
+test("a repo's agent is read from its base clone without a lazy fetch or any transport", async () => {
+  mkdirSync(join(root, "src-web"));
+  const envs: (string | undefined)[][] = [];
+  const { io } = fakeIo((a, o) => void (a[0] === "git" && envs.push([o?.env?.GIT_NO_LAZY_FETCH, o?.env?.GIT_ALLOW_PROTOCOL, o?.env?.PATH])));
+  await bareKeyWarnings(config({ defaults: { sandbox: "none" } }), io);
+  expect(envs.length).toBeGreaterThan(1);
+  for (const e of envs) expect(e).toEqual(["1", "", process.env.PATH]);
 });

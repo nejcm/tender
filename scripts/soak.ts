@@ -71,7 +71,7 @@ const cleanup = () => {
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (cleanup(), process.exit(130)));
 
 try {
-  const built = Bun.spawnSync(["bun", "build", "--compile", "tender.ts", "--outfile", BIN], { cwd: ROOT, stdout: "ignore" });
+  const built = Bun.spawnSync(["bun", "run", "build"], { cwd: ROOT, stdout: "ignore" });
   if (built.exitCode !== 0) throw new Error(`compile failed: ${built.stderr.toString()}`);
 
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });

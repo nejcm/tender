@@ -120,7 +120,7 @@ intake:
     secrets: [SENTRY_TOKEN]
     network: [sentry.io]
     labels: [sentry]
-    autoLabel: [{ minEvents: 100, level: error }]
+    autoLabel: []   # shadow; see Auto-labeling below
     recheck: true
     recheckAfter: 24h
 ```
@@ -128,6 +128,7 @@ intake:
 - **Token:** an internal integration or personal token with only `project:read` and `event:read`, as `SENTRY_TOKEN` in the runner's `.env` and listed in its `tender.json`: `"runner": { "intakeSecrets": { "owner/repo:sentry-web": ["SENTRY_TOKEN"] } }`.
 - **Host:** `network` must name the host in `--url`. For a US or EU region org use `--url https://us.sentry.io` or `https://de.sentry.io` and allow that exact host; self-hosted Sentry is `--url https://sentry.example.com` with that host allowed.
 - **Fixes:** each line carries the issue's short ID as `fixes`, which tender renders as `tender-intake-fixes: WEB-1A2` (see [Script protocol](#script-protocol)); tender's prompt then has the agent add `Fixes WEB-1A2` to the commit message and the PR description if its change fixes that issue. It needs Sentry's GitHub integration on the repo so Sentry sees the commits and PRs, and Sentry resolves the issue when a release containing that commit or the PR's merge commit is created, not on merge ([resolve via commits](https://docs.sentry.io/product/releases/associate-commits/), [GitHub integration](https://docs.sentry.io/organization/integrations/source-code-mgmt/github/)). With squash merges the PR description is the safer place: Sentry warns it may not tie a squashed commit to a release. Tender's recheck is independent: a recurrence on a newer release still reopens the ticket. Without the integration, pass `--no-fixes`.
+- **Auto-labeling:** `events`, `users` and `level` come from events, which anyone can send with the project's DSN, public in every browser or mobile app, so forged errors would meet `{ minEvents: 100, level: error }`, and the ticket carries their text. Keep the rule shadow unless the DSN is private or you accept that.
 - **Recheck:** `still` means the issue has events since the merge (`TENDER_DONE_AT`) on a release created after it; events only on older releases, or none, are `gone`. It lists the project's releases, archived ones included, newest first until a page has none newer than the merge, then searches the issue's events on those releases (`release:[…]`, 20 at a time). Over 10 pages (1000 releases) of newer releases it cannot decide and exits non-zero, which reopens nothing and is retried next run.
 
 ### PostHog

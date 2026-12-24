@@ -533,6 +533,8 @@ async function main(argv: string[]) {
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
   if (ignored) console.error("./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one");
+  // `bun run build` turns bun's own loading off, since it reads the `.env` of any directory.
+  if (COMPILED && same(".", dirname(path)) && existsSync(".env")) process.loadEnvFile(".env");
   // Off argv, where any process on the host could read it.
   const credential = async () => {
     if (opts["--pool"] === undefined) return id!;

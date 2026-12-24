@@ -66,7 +66,7 @@ function unmatched(dir: string, globs: Map<string, [string, string]>): Item[] {
   return [...globs].flatMap(([key, [field, glob]]) => {
     const re = globRe(glob);
     if (files.some((f) => re.test(f))) return [];
-    const body = `\`${glob}\` in \`${field}\` of \`.tender/config.yaml\` matches no tracked file, so it protects or trusts nothing. Point it at the files it was meant for (they may have moved) or remove it. Proof in the PR: \`bun <tender>/tender.ts check .\` passes and the glob matches a file in \`git ls-files\`.`;
+    const body = `\`${glob}\` in \`${field}\` of \`.tender/config.yaml\` matches no tracked file, so it protects or trusts nothing. Point it at the files it was meant for (they may have moved) or remove it. Proof in the PR: \`tender check .\` passes and the glob matches a file in \`git ls-files\`.`;
     return [{ key, title: `tender contract: ${field} glob ${glob} matches no file`, body, facts: { check: field, glob: glob.slice(0, 200) } }];
   });
 }
@@ -82,7 +82,7 @@ export async function main(args: string[], dir = process.cwd(), parser = PARSER)
   if (recheck === CONFIG_KEY && !existsSync(parser)) throw new Error(`--recheck ${CONFIG_KEY}: tender's parser is not at ${parser}`);
   const host = configured ?? process.env.TENDER_CONFIG;
   const err = await configError(dir, parser, host, configured !== undefined);
-  const cmd = `bun <tender>/tender.ts check .${host ? " --config <tender.json>" : ""}`;
+  const cmd = `tender check .${host ? " --config <tender.json>" : ""}`;
   const config = err ? [{ key: CONFIG_KEY, title: "tender contract: .tender/ fails tender check", body: `\`${cmd}\` reports:\n\n\`\`\`\n${err}\n\`\`\`\n\nUntil it passes on the base branch, tender starts no tickets in this repo.`, facts: { check: "config" } }] : [];
   let globs = new Map<string, [string, string]>();
   if (recheck !== CONFIG_KEY) {
