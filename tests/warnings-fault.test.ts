@@ -10,16 +10,18 @@ import { hubEvents } from "../src/hub/runs";
 import { claim, propose } from "../src/hub/tasks";
 import { call } from "../src/node/cli";
 import { claimFiles } from "../src/node/claim-files";
+import { forward } from "../src/node/client";
 import { intakeRunner } from "../src/node/intake-run";
 import { AGENTS } from "../src/agents";
 import type { Grant } from "../src/node/tender";
 import type { Row } from "../src/node/worker";
 import { checkFeedbackClone, KeptClone } from "../src/session/dispose";
+import { linearUserId } from "../src/trackers/linear";
 import * as plugins from "../src/trackers/plugins";
 import type { Io } from "../src/types";
 import { notOurs, ours } from "../src/util";
 import { clearing, fault, faultOf, reporting, WARNINGS, warningVolume } from "../src/warnings";
-import { config, fakeIo, fakeTracker, gateRig, hubPass, hubTracker, root, ticket, useTempRoot, web, worktree } from "./helpers";
+import { config, fakeIo, fakeTracker, gateRig, hubPass, hubTracker, nodeStore, root, ticket, useTempRoot, web, withEnv, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -170,6 +172,27 @@ test("a gate check that throws in tender's code is recorded; one its tracker fai
   expect(await gateWith(down)).toEqual({ logged: true, w: [] });
 });
 
+test("a store that fails while a gate check throws is recorded, and the round goes on", async () => {
+  const h = gateRig();
+  const w = capture(h.io);
+  const locked = Object.assign(new Error("database is locked"), { name: "SQLiteError", code: "SQLITE_BUSY" });
+  const query = h.db.query.bind(h.db);
+  h.f.tr.view = async () => {
+    h.db.query = (() => {
+      throw locked;
+    }) as never;
+    throw locked;
+  };
+  await h.round(false).finally(() => (h.db.query = query)).catch(() => {});
+  expect(w).toEqual([{ repo: "acme/web", ticket: "T-1", code: "gate_check.store", data: { sqlite: "busy" } }]);
+});
+
+test("a Linear answer that is not its JSON is a failed call, not tender's crash", async () => {
+  const io = { fetch: async () => new Response("<html>"), log: () => {} } as never;
+  const e = await withEnv({ LINEAR_API_KEY: "lin_test" }, () => thrown(() => linearUserId(io, "a@b.c")));
+  expect([e.message.startsWith("linear 200"), faultOf(e)]).toEqual([true, undefined]);
+});
+
 const outbox = async (fail: () => Promise<never>) => {
   const { tr } = fakeTracker({});
   const db = memoryDb();
@@ -252,14 +275,14 @@ test("a claim's App, login and session token files that stay are each recorded, 
 });
 
 test("an intake result the hub refuses as malformed is recorded; a verdict, the agent's own reply, and a lost lease are not", async () => {
-  const run = async (answer: { result: object } | { verdict: object }, status: number, code: string) => {
+  const run = async (answer: { result: object } | { verdict: object }, status: number, code: string, error = new Error("no")) => {
     const { io } = fakeIo();
     const w = capture(io);
     let sent = 0;
     const r = intakeRunner(config({ workspaceRoot: root }), io, {
       post: async (_, body = {}) => {
         if ("outcome" in body) return { state: "working", requeue_ms: INTAKE_CMD_MS + 60_000 };
-        if (!sent++) throw Object.assign(new Error("no"), { status, code });
+        if (!sent++) throw status ? Object.assign(error, { status, code }) : error;
         return {};
       },
       renew: () => [Promise.reject(Object.assign(new Error("gone"), { code: "fence_stale" }))],
@@ -270,10 +293,29 @@ test("an intake result the hub refuses as malformed is recorded; a verdict, the 
       granted: new Map(),
     });
     r.intake({ task: { id: "T-7", repo: "acme/web" }, attempt_id: 2, fence: 1, taken: [], at: Date.now() } as unknown as Grant, async () => answer);
-    for (let i = 0; i < 200 && r.intakes.size; i++) await Bun.sleep(5);
+    for (let i = 0; i < 200 && r.intakes.size && !w.length && sent < 2; i++) await Bun.sleep(5);
     return w;
   };
-  expect(await run({ result: {} }, 400, "bad_result")).toEqual([{ repo: "acme/web", ticket: "T-7", code: "intake_result.refused", data: { by: "hub" } }]);
+  const ok = { findings: [], rechecks: [] };
+  expect(await run({ result: ok }, 400, "bad_result")).toEqual([{ repo: "acme/web", ticket: "T-7", code: "intake_result.refused", data: { by: "hub" } }]);
   expect(await run({ verdict: {} }, 400, "bad_result")).toEqual([]);
-  expect(await run({ result: {} }, 409, "fence_stale")).toEqual([]);
+  expect(await run({ result: ok }, 409, "fence_stale")).toEqual([]);
+  const token = `ghp_${"a".repeat(36)}`;
+  expect(await run({ result: { findings: [{ key: token, title: "t", body: "b" }], rechecks: [] } }, 400, "bad_request")).toEqual([]);
+  expect(await run({ result: { findings: [{ key: "k", title: "t", body: "b", facts: { [token]: 1 } }], rechecks: [] } }, 400, "bad_request")).toEqual([]);
+  expect(await run({ result: { findings: [], rechecks: [{ key: token }] } }, 400, "bad_request")).toEqual([]);
+  for (const bad of [null, { findings: [null], rechecks: null }]) expect((await run({ result: bad as never }, 400, "bad_request")).map((x) => x.code)).toEqual(["intake_result.refused"]);
+  expect(await run({ result: ok }, 0, "", await thrown(crash))).toEqual([{ repo: "acme/web", ticket: "T-7", code: "intake_result.crash", data: { error: "TypeError" } }]);
+  expect(await run({ result: ok }, 0, "", new Error("hub: down"))).toEqual([]);
+});
+
+test("an intake run's warning names its own task, for the hub to bind; another event of a T-<n> ticket names none", async () => {
+  const sent: object[] = [];
+  const db = nodeStore(join(root, "node.db"));
+  writeFileSync(join(root, "token"), "t");
+  const send = forward({ fetch: (async (r: Request) => (sent.push((await r.json()) as object), Response.json({}))) as never }, { hub: "http://hub", tokenFile: join(root, "token") }, db, () => {});
+  await send("warning", "acme/web", "T-7", { code: "intake_result.refused", data: { by: "hub" } });
+  await send("done", "acme/web", "T-7", {});
+  expect(sent).toMatchObject([{ kind: "warning", ticket: "T-7", task: "T-7" }, { kind: "done", ticket: "T-7" }]);
+  expect(sent[1]).not.toHaveProperty("task");
 });

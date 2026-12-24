@@ -37,7 +37,7 @@ export const WARNINGS = {
   ...causes("gate_check", "A gate check of a task threw", "Search the hub's log for `gate T-<n> failed`, written by `gate` in `src/hub/gate.ts`.", "file", "store", "crash"),
   ...causes("source_pass", "The runner's whole pass over its tasks failed", "Search the runner's log for `source failed` or `list in-progress failed`, written by `pass` and `reconcileSource` in `src/pass.ts`; the repo is only the runner's first one.", "file", "store", "crash"),
   ...causes("event_record", "An event was not recorded", "Search the hub's log for `event <kind> <repo>/<ID> not recorded`, written by `hubEvents` in `src/hub/runs.ts`.", "file", "store", "crash"),
-  ...causes("intake_result", "An intake run's result was not recorded", "Search the runner's log for `in place of the refused answer` or `intake T-<n>:`, written by `deliver` and `intake` in `src/node/intake-run.ts`.", "file", "crash", "refused"),
+  ...causes("intake_result", "An intake run's result was not recorded", "Search the runner's log for `in place of the refused answer`, `answer not recorded yet` or `intake T-<n>:`, written by `deliver` and `intake` in `src/node/intake-run.ts`.", "crash", "refused"),
   ...causes("tracker_write", "A tracker write kept failing", "Search the hub's log for `outbox <n> (T-<n> <op>) failed` or `unconfirmed`, written by `drain` in `src/hub/outbox.ts`.", "file", "store", "crash"),
   "token_file.kept": {
     data: { file: ["app", "login", "session"] },
@@ -93,7 +93,7 @@ type Site = "session_start" | "clone_cleanup" | "gate_check" | "source_pass" | "
 type Reporter = Pick<Io, "event" | "log">;
 
 // A socket's EACCES or EPERM is the network's.
-const SOCKET = ["connect", "bind", "listen", "send", "recv", "getaddrinfo"];
+const SOCKET = ["socket", "connect", "bind", "listen", "accept", "send", "sendto", "recv", "recvfrom", "getaddrinfo"];
 const FILE_CODES = [...CAUSES.file.data.errno, "EBUSY", "EDQUOT", "EEXIST", "EFBIG", "EISDIR", "ELOOP", "ENAMETOOLONG", "ENFILE", "ENOTDIR", "ENOTEMPTY", "EXDEV", "ERR_FS_EISDIR"] as readonly string[];
 const pick = (values: readonly string[], v: string) => (values.includes(v) ? v : "other");
 
