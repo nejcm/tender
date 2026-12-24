@@ -267,16 +267,18 @@ test("propose, refs and report take only the task's own repo's tickets and PRs, 
   const narrow = join(h.db, T0, newAgent(h.db, T0, "narrow")).token;
   h.scoped(narrow, { repos: ["acme/web"], actions: ["*"] });
   await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/api", title: "Theirs", refs: [{ system: "github", external_id: "acme/api#1", kind: "ticket" }, { system: "linear", external_id: "ENG-1", kind: "ticket" }, { system: "pr", external_id: pull("acme/api", 1), kind: "pr" }] });
-  await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Mine" });
+  await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Mine", dedupe_key: "mine" });
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Someone else's" });
   const { attempt_id, fence } = (await h.call(narrow, "POST", "/v1/tasks/T-2/claim", {})).body;
   const tasks = h.count("tasks");
   const refs = h.count("external_refs");
   for (const n of [1, 2]) {
     for (const [system, external_id] of [["github", `acme/api#${n}`], ["linear", `ENG-${n}`], ["pr", pull("acme/api", n)]]) {
       const refusal = { status: 403, body: { error: "scope_denied", message: `${system}:${external_id} is not known to be in acme/web` } };
-      expect(await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Probe", refs: [{ system, external_id }] })).toMatchObject(refusal);
-      expect(await h.call(narrow, "POST", "/v1/tasks/T-2/refs", { system, external_id })).toMatchObject(refusal);
+      for (const dedupe_key of [undefined, "mine"]) expect(await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Probe", dedupe_key, refs: [{ system, external_id }] })).toMatchObject(refusal);
+      for (const id of ["T-2", "T-3"]) expect(await h.call(narrow, "POST", `/v1/tasks/${id}/refs`, { system, external_id })).toMatchObject(refusal);
     }
+    expect(await h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Probe", ticket: `ENG-${n}` })).toMatchObject({ status: 403, body: { error: "scope_denied", message: `linear:ENG-${n} is not known to be in acme/web` } });
     for (const outcome of ["working", "in_review"]) expect((await h.call(narrow, "POST", "/v1/tasks/T-2/report", { attempt_id, fence, outcome, pr: pull("acme/api", n) })).body).toMatchObject({ error: "scope_denied" });
   }
   expect(await h.call(h.owner, "POST", "/v1/tasks/T-2/refs", { system: "github", external_id: "acme/api#2" })).toMatchObject({ status: 403 });

@@ -28,7 +28,7 @@ import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, type RunEvent, runs } from "./runs";
 import { inbox, status, tokenEnd } from "./status";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, IN_SCOPE, inScopes, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, ROUTED, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread, whoIs } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type Accept, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
@@ -580,7 +580,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const hit = t ? undefined : route(r.system, r.externalId);
     // A ticket that names no repo is taken only from a token with no repo restriction.
     const ok = t ? grants(c.scopes.repos, slug(t.repo_id)) : !hit || (hit.ticket.repo === undefined ? grants(c.scopes.repos, "*") : hit.ticket.repo === repo);
-    if (!ok) throw foreignRef(r, repo);
+    if (!ok || otherRepoPr(r, repo)) throw foreignRef(r, repo);
     return r;
   };
   const found = (ref: string) => {
