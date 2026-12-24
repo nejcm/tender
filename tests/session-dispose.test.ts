@@ -9,7 +9,7 @@ import { config, fakeIo, root, tenderFixture, noSessionSecrets, repoSecret, SESS
 
 useTempRoot();
 
-const sh = (...a: string[]) => shEnv(undefined, ...a);
+const sh = (...a: string[]) => shEnv(process.env as Record<string, string>, ...a);
 const shEnv = (env: Record<string, string> | undefined, ...a: string[]) => Bun.spawnSync(a, { env, stdout: "pipe", stderr: "pipe" });
 const git = (dir: string, ...a: string[]) => expect(sh("git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a).exitCode).toBe(0);
 const real = (x: string[], env?: Record<string, string>) => {
@@ -51,7 +51,7 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
 test("a session clone runs the host's git-lfs filter on its base, never on the branch a session pushed", async () => {
   const ran = join(root, "lfs-ran");
   writeFileSync(join(root, "gitconfig"), `[filter "lfs"]\n\tclean = cat\n\tsmudge = "cat; echo %f >> ${ran}; true"\n\trequired = true\n`);
-  await withEnv({ GIT_CONFIG_GLOBAL: join(root, "gitconfig") }, async () => {
+  await withEnv({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig") }, async () => {
     const { base, r } = await fixture([]);
     writeFileSync(join(base, ".gitattributes"), "*.bin filter=lfs\n");
     writeFileSync(join(base, "kept.bin"), "kept");
