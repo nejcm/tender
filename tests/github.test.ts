@@ -8,7 +8,7 @@ import { findPr, githubForge } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { register } from "../src/trackers";
-import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases } from "./helpers";
+import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, writePhases, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -92,11 +92,11 @@ test("github adapter: status moves resolve once the label edit lands, whatever t
 test("github adapter: phases become sub-issues that are never picked up as work", async () => {
   const c = config();
   const issues: { number: number; title: string; body: string; url: string; labels: string[]; open: boolean; parent?: string }[] = [{ number: 1, title: "t", body: "", url: "u", labels: ["agent", "in-progress"], open: true }];
-  let prs = "[]";
+  let prs = prRows();
   let stuck = false;
   const { io, cmds, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-1"]);
-    if (a[1] === "pr") return { out: prs };
+    if (prBranch(a)) return prs;
     const v = (k: string) => a.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
     if (a[2] === "graphql" && v("query")!.startsWith("mutation")) {
       issues.push({ number: issues.length + 1, title: v("title")!, body: "", url: "u", labels: [], open: true, parent: v("parent")!.slice(2) });
@@ -302,15 +302,18 @@ test("github adapter: markerTickets lists exact-line matches with authorship by 
   expect(denied.cmds.some((c) => c.startsWith("gh issue create"))).toBe(false);
 });
 
-test("findPr skips fork PRs and PRs merged before the run started", async () => {
-  const pr = (n: number, state: string, o: object = {}) => ({ url: `https://github.com/acme/web/pull/${n}`, state, ...o });
-  const prs = [pr(3, "OPEN", { isCrossRepository: true }), pr(2, "MERGED", { mergedAt: new Date(Date.now() - 86_400_000).toISOString() }), pr(1, "MERGED", { mergedAt: new Date(Date.now() - 86_400_000).toISOString() })];
-  const { io } = fakeIo(() => ({ out: JSON.stringify(prs) }));
-  expect(await findPr("acme/web", "gh-1", io, root)).toBe(pr(2, "MERGED").url);
+test("findPr asks for the repo's own branch and skips fork PRs, closed PRs and PRs merged before the run started", async () => {
+  const pr = (n: number, state: string, o: object = {}) => ({ html_url: `https://github.com/acme/web/pull/${n}`, state, merged_at: null as string | null, head: { repo: { full_name: "acme/web" } as object | null }, base: { repo: { full_name: "acme/web" } }, ...o });
+  const old = { merged_at: new Date(Date.now() - 86_400_000).toISOString() };
+  const prs = [pr(5, "open", { head: { repo: null } }), pr(4, "open", { head: { repo: { full_name: "acme/web-fork" } } }), pr(3, "closed"), pr(2, "closed", old), pr(1, "closed", old)];
+  const { io, cmds } = fakeIo(() => ({ out: JSON.stringify(prs) }));
+  expect(await findPr("acme/web", "gh-1", io, root)).toBe(pr(2, "closed").html_url);
+  // The owner in the query keeps other accounts' branches of that name out of the page.
+  expect(cmds).toEqual(["gh api repos/acme/web/pulls?head=acme:agent%2Fgh-1&state=all&per_page=100"]);
   writeFileSync(join(root, "gh-1.source"), "github");
   expect(await findPr("acme/web", "gh-1", io, root)).toBeUndefined();
-  const later = fakeIo(() => ({ out: JSON.stringify([pr(4, "MERGED", { mergedAt: new Date(Date.now() + 60_000).toISOString() })]) }));
-  expect(await findPr("acme/web", "gh-1", later.io, root)).toBe(pr(4, "MERGED").url);
+  const later = fakeIo(() => ({ out: JSON.stringify([pr(4, "closed", { merged_at: new Date(Date.now() + 60_000).toISOString() })]) }));
+  expect(await findPr("acme/web", "gh-1", later.io, root)).toBe(pr(4, "closed").html_url);
 });
 
 const prMd = (text: string, id = "gh-1") => {
@@ -325,7 +328,7 @@ const prIo = (over: (a: string[]) => { code?: number; out?: string; err?: string
     if (a[3] === "ls-remote") return { out: `${"b".repeat(40)}\trefs/heads/agent/gh-1\n` };
     if (a[1] === "api" && a[4] === "repos/acme/web/pulls") return { out: JSON.stringify({ number: 7, html_url: PULL }) };
     if (a[1] === "api" && a[2] === "repos/acme/web/labels/tender") return { code: 1, err: "gh: Not Found (HTTP 404)" };
-    if (a[1] === "pr") return { out: "[]" };
+    if (prBranch(a)) return prRows();
   }, dry);
 const dirOf = () => join(root, "acme/web");
 const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: true, closes: "Closes #1" } });
@@ -367,7 +370,7 @@ test("openPr: no file or an unpushed branch opens nothing; an existing PR is ado
   prMd("fix: x\n");
   const exists = prIo((a) => {
     if (a[4] === "repos/acme/web/pulls") return { code: 1, out: '{"message":"Validation Failed","errors":[{"message":"A pull request already exists for acme:agent/gh-1."}]}', err: "gh: Validation Failed (HTTP 422)" };
-    if (a[1] === "pr") return { out: JSON.stringify([{ url: PULL, state: "OPEN" }]) };
+    if (prBranch(a)) return prRows(PULL);
   });
   expect(await openPr(web(c), t1(), exists.io, dirOf())).toBe(PULL);
   expect(exists.cmds).toContain("gh api -X POST repos/acme/web/issues/7/labels -f labels[]=tender");

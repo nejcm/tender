@@ -15,7 +15,7 @@ import { runs } from "../src/hub/runs";
 import { park, propose, unpark } from "../src/hub/tasks";
 import { pass } from "../src/pass";
 import type { Ticket } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -50,7 +50,7 @@ const world = () => {
   writeFileSync(join(ws, "token"), token);
   const cfg = config({ workspaceRoot: ws, repos, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[], pr: "" };
-  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : prBranch(a) && live.pr ? prRows(live.pr) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const ndb = nodeStore(join(ws, NODE_DB));
   const wk = nodeWorker({ ...cfg, node: cfg.node! }, node.io, ndb);
@@ -60,7 +60,7 @@ const world = () => {
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const round = () => gate(db, () => T0, config({ repos }), hubIo.io, route);
@@ -127,7 +127,8 @@ const nativeWorld = (o: { sources: boolean }) => {
   const live = { wins: [] as string[], opened: new Map<string, string>() };
   const node = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(live.wins);
-    if (a[1] === "pr" && a[2] === "list") return { out: JSON.stringify(live.opened.has(a[6]!) ? [{ url: live.opened.get(a[6]!), state: "OPEN" }] : []) };
+    const branch = prBranch(a);
+    if (branch) return live.opened.has(branch) ? prRows(live.opened.get(branch)!) : prRows();
     if (a[3] === "ls-remote" && a.at(-1)?.startsWith("refs/heads/agent/")) return { out: `${"a".repeat(40)}\t${a.at(-1)}\n` };
     if (a[1] === "api" && a[4]?.endsWith("/pulls")) {
       live.opened.set(a.find((x) => x.startsWith("head="))!.slice(5), PR);
@@ -141,7 +142,7 @@ const nativeWorld = (o: { sources: boolean }) => {
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const id = o.sources ? "T-2" : "T-1";
@@ -152,7 +153,7 @@ const nativeWorld = (o: { sources: boolean }) => {
     mkdirSync(join(ws, "acme/web", id, ".tender/run"), { recursive: true });
     writeFileSync(join(ws, "acme/web", id, ".tender/run/pr.md"), "Native work\n\nDone.");
   };
-  return { db, f, cfg, live, node, run, round, id, task, writePr, gh, pulls: () => node.cmds.filter((c) => c.includes("/pulls")) };
+  return { db, f, cfg, live, node, run, round, id, task, writePr, gh, pulls: () => node.cmds.filter((c) => c.includes("/pulls") && !c.includes("/pulls?head=")) };
 };
 
 for (const sources of [true, false])

@@ -6,7 +6,7 @@ import { gate } from "../src/hub/gate";
 import { notifyOwners } from "../src/hub/outbox";
 import { cancel, claim, propose, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -29,7 +29,7 @@ const round = async (how: "ok" | "gh fails" | "comment fails" | "queued") => {
     a[1] === "pr" && a[2] === "view" && gh.state === "null" && a.at(-1) === "state" ? { out: "null" }
     : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify({ ...facts, state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) }
     : a[1] === "pr" && a[2] === "merge" ? ((gh.state = how === "queued" ? "OPEN" : "MERGED"), cancel(db, T0, 1, 1), how === "gh fails" ? { code: 1, err: "gh: timeout" } : undefined)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });

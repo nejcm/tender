@@ -14,7 +14,7 @@ import { RESUME } from "../src/pass";
 import { agentPane, answerFrame, EARLY_PR_POINTER, historyFrame, HUB_POINTER, INTERRUPT_POINTER, liveStates, MESSAGE_POINTER, POINTER, stillWaits, takeAnswer } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment } from "../src/types";
-import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture } from "./helpers";
+import { claudeFile, config, FAKE_TOKEN, fakeIo, hubTracker as fakeTracker, noPr, root, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, nodeStore, tenderFixture, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -30,7 +30,7 @@ const sidecar = () => join(root, "acme/web/gh-1.question");
 const setup = (open = ["acme/web/gh-1"], o: { dry?: boolean; pr?: boolean } = {}) => {
   worktree("gh-1");
   const f = fakeTracker({ inProgress: [ticket(1)] });
-  const pr = (a: string[]) => (a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : undefined);
+  const pr = (a: string[]) => (prBranch(a) ? prRows("https://github.com/acme/web/pull/1") : undefined);
   const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(open) : o.pr ? pr(a) : noPr(a)), o.dry);
   return { ...f, logs, run: () => pass(config(), io, () => f.tr, tenderFixture()) };
 };
@@ -352,7 +352,7 @@ test("answer: Claude with a live inbox waiter in its scope gets the pointer in .
 
 test("answer: in a feedback round (a PR, no pr.md yet) a busy Claude with a live waiter waits for idle", async () => {
   let pr = false;
-  const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
+  const d = deliver({ agent: "claude", respond: (a) => (pr && prBranch(a) ? prRows("https://github.com/acme/web/pull/1") : waiter(true)(a)) });
   await d.run();
   d.db.run("UPDATE tasks SET feedback = 'f'");
   pr = true;
@@ -1014,7 +1014,7 @@ test("message: a pane in copy mode, or comments the hub fails to list, hold the 
 
 test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no read, Escape or inbox write; an idle one still gets its messages", async () => {
   let pr = false;
-  const d = deliver({ agent: "claude", respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : waiter(true)(a)) });
+  const d = deliver({ agent: "claude", respond: (a) => (pr && prBranch(a) ? prRows("https://github.com/acme/web/pull/1") : waiter(true)(a)) });
   await d.run();
   d.db.run("UPDATE tasks SET feedback = 'f'");
   pr = true;
@@ -1035,7 +1035,7 @@ test("message: in a feedback round (a PR, no pr.md yet) a busy session gets no r
 const taskState = (d: ReturnType<typeof deliver>) => d.db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
 const inRound = async () => {
   let pr = false;
-  const d = deliver({ respond: (a) => (pr && a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/9","state":"OPEN"}]' } : undefined) });
+  const d = deliver({ respond: (a) => (pr && prBranch(a) ? prRows("https://github.com/acme/web/pull/9") : undefined) });
   await d.run();
   d.db.run("UPDATE tasks SET feedback = 'f'");
   pr = true;
@@ -1178,7 +1178,7 @@ test("message: delivered while parked; nothing once a PR exists", async () => {
   listed(d, [c("m1", iso(at + 1000), "op")]);
   await d.run();
   expect(d.keys()).toEqual(pasted(MESSAGE_POINTER));
-  const pr = deliver({ respond: (a) => (a[1] === "pr" ? { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' } : undefined) });
+  const pr = deliver({ respond: (a) => (prBranch(a) ? prRows("https://github.com/acme/web/pull/1") : undefined) });
   steer(0);
   listed(pr, [c("m1", iso(at + 1000), "op")]);
   await pr.run();

@@ -9,7 +9,7 @@ import { handoff, nodePark, ticketClone } from "../src/session/handoff";
 import { coAuthorHook, intakeRoot, resume, scopeUnit } from "../src/session/launcher";
 import { loadSession } from "../src/config/repo-config";
 import { passLocked } from "../src/util";
-import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld } from "./helpers";
+import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 beforeEach(() => void onPath("claude", "codex"));
@@ -151,7 +151,7 @@ test("a handed-off ticket is parked: no ended-without-PR comment or stall check;
   for (const id of ["gh-1", "gh-2", "gh-3"]) writeFileSync(join(root, `acme/web/${id}.handoff`), "claude\n");
   worktree("gh-3");
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(3)], done: ["gh-2"] });
-  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[1] === "pr" ? { out: a.includes("agent/gh-3") ? '[{"url":"https://pr/3","state":"OPEN"}]' : "[]" } : undefined));
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : prBranch(a) === "agent/gh-3" ? prRows("https://pr/3") : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
   expect(calls).toEqual(["review gh-3 PR: https://pr/3"]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);

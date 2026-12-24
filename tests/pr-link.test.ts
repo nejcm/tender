@@ -18,7 +18,7 @@ import type { SeenPr } from "../src/forges/forge";
 import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck } from "./helpers";
+import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -1031,7 +1031,7 @@ async function gated(linked: boolean, view: object = facts, during?: (h: ReturnT
   const g = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? (a.some((x) => x.includes("headRefOid")) && (during?.(h), (during = undefined)), { out: JSON.stringify(merged ? { ...view, state: "MERGED", mergedAt: new Date(T0).toISOString() } : view) })
     : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : a[1] === "api" && a[2] === "repos/acme/web/pulls/7" && a.at(-1) === ".user.id" ? { out: "101\n" }
     : undefined);

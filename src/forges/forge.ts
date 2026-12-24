@@ -93,7 +93,10 @@ export interface Forge {
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
   /** The heads force-pushes replaced on PR `n`, so each was on the remote once; none unless the PR merged. */
   replacedHeads(io: Io, repo: string, n: string): Promise<string[]>;
+  /** The files of whatever head PR `n` has when read; a gate on one head reads `compareFiles`. */
   prFiles(io: Io, repo: string, n: string): Promise<PrFile[]>;
+  /** The files of the `base...head` compare; GitHub cuts the list at 300, so check it against the PR's `changedFiles`. */
+  compareFiles(io: Io, repo: string, base: string, head: string): Promise<PrFile[]>;
   /** The `base...head` compare diff, cut at `max` + 1 bytes so an oversized one shows; a failed read under that throws. */
   diff(io: Io, repo: string, base: string, head: string, max: number): Promise<string>;
   /** The stable patch-id of the `base...head` compare, undefined when unread. */

@@ -361,7 +361,13 @@ export const phase = (key: string, status: unknown, over: object = {}) => ({ key
 
 // Activity defaults to now: a window with recent output, so never idle.
 export const windowsOut = (names: string[], at = Math.floor(Date.now() / 1000)) => ({ out: names.map((n, i) => `@${i} ${at} ${n}`).join("\n") });
-export const noPr = (argv: string[]) => (argv[1] === "pr" ? { out: "[]" } : undefined);
+/** The branch a `findPr` listing asks for, undefined for any other command. */
+export const prBranch = (a: string[]) => (a[1] === "api" && a[2]?.includes("/pulls?head=") ? decodeURIComponent(/head=[^:]+:([^&]+)/.exec(a[2])![1]!) : undefined);
+/** A `findPr` answer: these PRs, open and from the repo itself. */
+export const prRows = (...urls: string[]) => ({ out: JSON.stringify(urls.map((html_url) => ({ html_url, state: "open", merged_at: null, head: { repo: { full_name: "acme/web" } }, base: { repo: { full_name: "acme/web" } } }))) });
+/** Whether `a` reads a PR's files, by number or as the compare of two commits. */
+export const listsFiles = (a: string[]) => a[1] === "api" && (a[2] === "--paginate" ? !!a[3]?.includes("/files?") : !!a[2]?.includes("/compare/"));
+export const noPr = (argv: string[]) => (argv[1] === "pr" || prBranch(argv) ? { out: "[]" } : undefined);
 
 export const two = (over: object = {}) =>
   config({ runner: { maxConcurrent: 4 }, repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api"), ...over }], hub: { sources: [src({ name: "gh" }), src({ name: "lin", tracker: "linear", team: "ENG" })] } });
@@ -830,7 +836,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
     : a[0] === "sh" ? { out: gh.log }
-    : a[1] === "api" && a.some((x) => x.includes("/files?")) ? { out: JSON.stringify({ filename: "src/a.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", previous_filename: null, status: "modified", additions: 1, deletions: 0 }) }
     : a[1] === "api" ? { out: "[]" } : undefined);
   const events: string[] = [];
   const rounds: unknown[] = [];
