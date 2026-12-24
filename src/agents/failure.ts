@@ -1,12 +1,15 @@
 import type { FailureCause } from "../protocol";
 
-/** The provider error a session's transcript reports, and when the provider says it passes (ms). */
-export type Failure = { cause: FailureCause; until?: number };
+/** The provider error a session's transcript reports, and when the provider says it passes (ms); with `waitingSince` (ms) the session has not stopped: it waits since then and goes on by itself at `until`. */
+export type Failure = { cause: FailureCause; until?: number; waitingSince?: number };
 
 /** A subscription limit in an API error's text: `You've hit your session limit`, `… weekly limit`, `<model> requires usage credits`. */
 export const USAGE_LIMIT = /hit your [\w -]{0,40}limit|requires usage credits/i;
 /** A safety refusal in an API error's text: `API Error: <model>'s safeguards flagged this message`. */
 export const SAFEGUARDS = /safeguards flagged/i;
+
+const WAITS = /^Usage limit reached(?: again)? · set to continue automatically at (\d{1,2}(?::\d{2})? ?[ap]m)$/i;
+const WAIT_OVER = /^Usage limit reset\b/i;
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const RESETS = /resets (?:([a-z]{3})[a-z]* (\d{1,2}), )?(\d{1,2})(?::(\d{2}))? ?(am|pm) \(([^()\s]{1,64})\)/i;
@@ -47,5 +50,17 @@ export function resetAt(text: string, at: number): number | undefined {
   const next = (n: number) => (month === undefined ? wallTime(zone!, now.year, now.month, now.day + n, hour, minute) : wallTime(zone!, now.year + n, month, Number(date), hour, minute));
   const first = next(0);
   if (first >= at) return first;
-  return at - first < JUST_PASSED ? at : next(1);
+  // The second of an hour repeated when the clocks go back.
+  const again = first + 3_600_000;
+  const last = partsIn(zone!, again).hour === hour ? again : first;
+  if (last >= at) return last;
+  return at - last < JUST_PASSED ? at : next(1);
+}
+
+/** The wait Claude Code's notice written at `at` (ms) starts, its time read in this host's zone, which the notice leaves out; null when the notice ends one, none for any other text. */
+export function usageWait(text: string, at: number): Failure | null | undefined {
+  if (WAIT_OVER.test(text)) return null;
+  const time = WAITS.exec(text)?.[1];
+  const until = time && resetAt(`resets ${time} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`, at);
+  return until ? { cause: "quota", until, waitingSince: at } : undefined;
 }

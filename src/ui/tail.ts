@@ -70,12 +70,12 @@ export function lastSay(wt: string, agent: AgentName, since = 0) {
   return o && sayText(o);
 }
 
-/** The provider error `wt`'s newest transcript (since `since` ms) ends on: a line that reports one with no assistant text or tool call after it. */
+/** The provider error `wt`'s newest transcript (since `since` ms) ends on: a line that reports one with no assistant text, tool call or notice that the session goes on after it. */
 export function lastFailure(wt: string, agent: AgentName, since: number): Failure | undefined {
   const rs = tailRecords(wt, agent, since) ?? [];
   for (let i = 0; i < rs.length; i++) {
     const f = AGENTS[agent].failure?.(rs[i], since, () => rs.slice(i + 1));
-    if (f) return f;
+    if (f !== undefined) return f ?? undefined;
     if (AGENTS[agent].events(rs[i]).length) return undefined;
   }
 }

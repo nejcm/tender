@@ -25,7 +25,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows } from "./helpers";
+import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
 
 useTempRoot();
 
@@ -2368,6 +2368,182 @@ test("a stop retried after tender auth's clear exits with no pause end and leave
   expect(exits[0]).not.toHaveProperty("until");
   expect(db.query<{ end_reason: string }, []>("SELECT end_reason FROM attempts").all()).toEqual([{ end_reason: "agent_quota" }]);
   expect(authState(cfg, { home: root }, "claude").status).toBe("ok");
+});
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+const wentOn = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "going on" }] } });
+
+// gh-<n> with a live window, waiting since `at` for a limit that resets at `until`; its transcript then holds `after`.
+function limitWait(n: number, at: number, until: number, ...after: string[]) {
+  worktree(`gh-${n}`);
+  const wt = join(root, `acme/web/gh-${n}`);
+  if (!existsSync(`${wt}.sh`)) {
+    writeFileSync(`${wt}.sh`, "");
+    utimesSync(`${wt}.sh`, new Date(at - 60_000), new Date(at - 60_000));
+  }
+  const tx = claudeFile(wt, "s.jsonl", JSON.stringify(claudeNotice(new Date(at).toISOString(), `Usage limit reached · set to continue automatically at ${clock(until)}`)), ...after);
+  utimesSync(tx, new Date(at), new Date(at));
+}
+
+function waitRig(windows: number[], state: State = "idle", inProgress = windows, prs: { code?: number; out?: string } = prRows()) {
+  const cfg = { ...config(), maxConcurrent: 4 };
+  const f = fakeTracker({ inProgress: inProgress.map((n) => ticket(n)), ready: [ticket(9)] });
+  const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(windows.map((n) => `acme/web/gh-${n}`)) : a[5] === "--quiet" ? { code: 1 } : prBranch(a) ? prs : undefined));
+  const seen: unknown[][] = [];
+  io.event = (kind, ...rest) => void (kind === "agent-paused" && seen.push(rest));
+  return { ...f, cfg, io, cmds, logs, seen, run: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => state), auth: () => authState(cfg, io, "claude"), opened: () => cmds.filter((c) => c.startsWith("tmux new-window")).length };
+}
+const MIN = 60_000;
+const NOON = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+
+test("a session waiting for its usage limit is left alone while its agent is paused until the reset, said once; the pause ends when it goes on", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - MIN, NOON + 40 * MIN);
+    const r = waitRig([1]);
+    for (let i = 0; i < 3; i++) await r.run();
+    expect(r.auth()).toEqual({ source: "token", status: "paused", reason: "usage limit", until: NOON + 40 * MIN });
+    expect(r.seen).toEqual([["acme/web", "gh-1", { agent: "claude", cause: "quota", until: NOON + 40 * MIN }, `claude:${NOON + 40 * MIN}`, { title: "Fix thing 1", url: "https://x/1" }]]);
+    expect(r.logs.filter((l) => l.includes("gh-1: claude"))).toEqual([`[tender] wait gh-1: claude quota until ${new Date(NOON + 40 * MIN).toISOString()}`]);
+    expect([r.opened(), r.cmds.some((c) => c.startsWith("tmux kill-window")), r.calls]).toEqual([0, false, []]);
+    expect(r.db.query("SELECT end_reason FROM attempts WHERE end_reason NOT IN ('given_back')").all()).toEqual([]);
+    setSystemTime(NOON + 10 * MIN);
+    limitWait(1, NOON - MIN, NOON + 40 * MIN, wentOn);
+    await r.run();
+    expect(r.auth().status).toBe("ok");
+    await r.run();
+    expect(r.opened()).toBe(1);
+    expect(r.seen).toHaveLength(1);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("one waiting session that goes on keeps the pause another waiting session, or one its limit ended, still has", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - 2 * MIN, NOON + 40 * MIN);
+    limitWait(2, NOON - MIN, NOON + 40 * MIN);
+    const r = waitRig([1, 2]);
+    await r.run();
+    limitWait(1, NOON - 2 * MIN, NOON + 40 * MIN, JSON.stringify(claudeNotice(new Date(NOON).toISOString(), "Usage limit reset · Continuing automatically")));
+    await r.run();
+    expect([r.auth().status, r.auth().until]).toEqual(["paused", NOON + 40 * MIN]);
+    pauseAgent(r.cfg, r.io, "claude", "network", undefined, NOON - 1, () => {});
+    limitWait(2, NOON - MIN, NOON + 40 * MIN, wentOn);
+    await r.run();
+    expect(r.auth()).toMatchObject({ status: "paused", reason: "provider unreachable" });
+    expect(r.seen).toHaveLength(1);
+    expect(r.opened()).toBe(0);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a usage-limit wait pauses for at most 6 hours from its record, also on a runner that first reads it later, and not once its time passed or its window is gone", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - 60 * MIN, NOON + 9 * 60 * MIN);
+    const r = waitRig([1]);
+    await r.run();
+    expect(r.auth().until).toBe(NOON + 5 * 60 * MIN);
+    setSystemTime(NOON + 5 * 60 * MIN);
+    await r.run();
+    expect([r.auth().status, r.seen.length]).toEqual(["ok", 1]);
+    limitWait(2, NOON, NOON + 5 * 60 * MIN);
+    limitWait(3, NOON + 4 * 60 * MIN, NOON + 6 * 60 * MIN);
+    const late = waitRig([2], "idle", [2, 3]);
+    await late.run();
+    expect([late.auth().status, late.seen]).toEqual(["ok", []]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a newer wait notice of the same session moves its running pause to the new end, with no second event", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - MIN, NOON + 20 * MIN);
+    const r = waitRig([1]);
+    await r.run();
+    expect(r.auth().until).toBe(NOON + 20 * MIN);
+    setSystemTime(NOON + 2 * MIN);
+    limitWait(1, NOON + MIN, NOON + 90 * MIN);
+    await r.run();
+    expect([r.auth().until, r.seen.length]).toEqual([NOON + 90 * MIN, 1]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a usage-limit wait's agent-paused names the ticket's PR, and a failed PR lookup does not hold back the pause", async () => {
+  try {
+    setSystemTime(NOON);
+    const pr = "https://github.com/acme/web/pull/7";
+    limitWait(1, NOON - MIN, NOON + 40 * MIN);
+    const r = waitRig([1], "idle", [1], prRows(pr));
+    await r.run();
+    expect(r.seen.map((e) => e[4])).toEqual([{ title: "Fix thing 1", url: "https://x/1", pr }]);
+    clearPauses(r.cfg, r.io, "claude");
+    setSystemTime(NOON + 5 * MIN);
+    limitWait(2, NOON + 4 * MIN, NOON + 40 * MIN);
+    const down = waitRig([2], "idle", [2], { code: 1 });
+    await down.run();
+    expect([down.auth().status, down.seen.map((e) => e[4])]).toEqual(["paused", [{ title: "Fix thing 2", url: "https://x/2" }]]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a parked ticket's session waiting for its usage limit pauses the agent too", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - MIN, NOON + 40 * MIN);
+    const r = waitRig([1]);
+    (await r.tr.listInProgress())[0]!.labels = ["needs-human"];
+    await r.run();
+    expect([r.auth().until, r.seen.length]).toEqual([NOON + 40 * MIN, 1]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("after tender auth's clear, a usage-limit wait of a session started before it pauses nothing, though its notice is newer; one started after it does", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - MIN, NOON + 40 * MIN);
+    limitWait(2, NOON - 10 * MIN, NOON + 40 * MIN, wentOn);
+    const r = waitRig([1, 2]);
+    await r.run();
+    expect(r.auth().status).toBe("paused");
+    clearPauses(r.cfg, r.io, "claude");
+    setSystemTime(NOON + 2 * MIN);
+    limitWait(2, NOON + MIN, NOON + 50 * MIN);
+    await r.run();
+    expect([r.auth().status, r.seen.length]).toEqual(["ok", 1]);
+    setSystemTime(NOON + 5 * MIN);
+    limitWait(3, NOON + 4 * MIN, NOON + 50 * MIN);
+    const later = waitRig([3]);
+    await later.run();
+    expect([later.auth().until, later.seen.length]).toEqual([NOON + 50 * MIN, 1]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("stall: a session waiting for its usage limit gets no resume prompt or park, and stallMinutes count from the end of the wait", async () => {
+  try {
+    setSystemTime(NOON);
+    limitWait(1, NOON - 50 * MIN, NOON + MIN);
+    limitWait(2, NOON - 90 * MIN, NOON - 10 * MIN);
+    limitWait(3, NOON - 90 * MIN, NOON - 31 * MIN);
+    const r = waitRig([1, 2, 3], "working");
+    await r.run();
+    expect(r.calls.filter((c) => c.startsWith("park"))).toEqual(["park gh-3"]);
+    expect(r.logs.filter((l) => l.includes("resume gh-"))).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?: Config; swapped?: boolean; pane?: string; home?: string } = {}) {

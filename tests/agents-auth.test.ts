@@ -2,7 +2,7 @@ import { expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, pauseAgent } from "../src/agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, endWait, pauseAgent } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
 import { NODE_DB, openNodeDb } from "../src/db";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
@@ -442,4 +442,34 @@ test("a retried stop of a second session that reused a running pause pauses noth
   expect(pauseAgent(cfg, io, "claude", "quota", undefined, s2)).toBeUndefined();
   expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
   expect(pauseAgent(cfg, io, "claude", "quota", undefined, Date.now() + 1000)).toBeGreaterThan(Date.now());
+});
+
+test("a waiting session's pause ends for it alone; tender auth's clear ends it for good, though the session still waits or went on", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  const started = Date.now() - 2000;
+  const [one, two] = [Date.now() + 1_800_000, Date.now() + 3_600_000];
+  const seen: number[] = [];
+  const wait = (id: string, until: number, noticed = started + 1000) => pauseAgent(cfg, io, "claude", "quota", until, started, (end) => seen.push(end), { session: `acme/web/${id}`, since: noticed });
+  expect([wait("gh-1", one), wait("gh-2", two), wait("gh-2", two)]).toEqual([one, two, two]);
+  expect(seen).toEqual([one]);
+  expect(authState(cfg, io, "claude").until).toBe(two);
+  endWait(cfg, io, "acme/web/gh-2");
+  expect(authState(cfg, io, "claude").until).toBe(one);
+  clearPauses(cfg, io, "claude");
+  expect(wait("gh-1", one)).toBeUndefined();
+  expect(wait("gh-3", two, Date.now() + 1000)).toBeUndefined();
+  endWait(cfg, io, "acme/web/gh-1");
+  expect(pauseAgent(cfg, io, "claude", "quota", undefined, started)).toBeUndefined();
+  expect(authState(cfg, io, "claude")).toEqual({ source: "token", status: "ok" });
+});
+
+test("a rejected login reads broken though another session's usage-limit wait pauses the agent for longer", () => {
+  const { io } = fakeIo();
+  const cfg = config();
+  const now = Date.now();
+  pauseAgent(cfg, io, "claude", "quota", now + 3 * 3_600_000, now, undefined, { session: "acme/web/gh-1", since: now });
+  pauseAgent(cfg, io, "claude", "auth", undefined, now + 1000);
+  expect(authState(cfg, io, "claude")).toMatchObject({ source: "token", status: "broken" });
 });

@@ -855,6 +855,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
 }
 
 const codexDone = (timestamp: string, message: string, codex_error_info: unknown) => ({ timestamp, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message, codex_error_info } } });
+export const claudeNotice = (timestamp: string, content: string) => ({ type: "system", subtype: "informational", content, isMeta: false, timestamp, level: "notice" });
 const claudeError = (timestamp: string, error: string, text: string, apiErrorStatus?: number) => ({ type: "assistant", timestamp, message: { model: "<synthetic>", role: "assistant", type: "message", content: [{ type: "text", text }] }, error, isApiErrorMessage: true, ...(apiErrorStatus && { apiErrorStatus }) });
 /** Provider error lines as each CLI writes them: `live` from the owner's own runs (ids and usage dropped), the rest shaped from the CLI's source or this host's transcripts. */
 export const PROVIDER_ERRORS = {
@@ -877,5 +878,7 @@ export const PROVIDER_ERRORS = {
   claudeCredits: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "Opus requires usage credits"),
   claudeRateLimit: claudeError("2026-12-15T06:10:00.000Z", "rate_limit", "API Error: Request rejected (429) · rate limited", 429),
   claudeRefused: claudeError("2026-12-15T06:10:00.000Z", "invalid_request", "API Error: Opus's safeguards flagged this message"),
+  claudeWait: claudeNotice("2026-12-15T06:10:00.000Z", "Usage limit reached · set to continue automatically at 2:20am"),
+  claudeReset: claudeNotice("2026-12-15T06:10:00.000Z", "Usage limit reset · Continuing automatically"),
   claudeUnknown: claudeError("2026-12-15T06:10:00.000Z", "unknown", "API Error: 400 bad request"),
 };
