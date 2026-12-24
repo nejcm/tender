@@ -607,7 +607,7 @@ test("a type's agent replaces the repo's whole agent config, so a switch to code
   expect(sh).toContain(`-- codex --no-daemon --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -m 'gpt-5' -c 'model_reasoning_effort="minimal"' -C `);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.agent"), "utf8"))).toEqual({ name: "codex", model: "gpt-5", effort: "minimal" });
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-1.type"), "utf8"))).toMatchObject({ name: "default", mirrorPhases: true });
-  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("mirrors each phase as a sub-ticket of gh-1");
+  expect(readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8")).toContain("mirrors each phase as a sub-ticket\nof gh-1");
 });
 
 test("agent-model: and agent-effort: labels override the type's agent; an invalid one keeps it and comments once; resume keeps the override", async () => {
@@ -3099,20 +3099,20 @@ test("the tmux server tender starts gets no agent secret in its global env", asy
   }
 });
 
-test("{{mirror}}, {{filing}} and {{sandbox}} are filled only in tender's protocol: an instruction file and the ticket keep them literal", async () => {
+test("{{mirror}}, {{filing}}, {{sandbox}}, {{history}}, {{notes}} and {{feedback}} are filled only in tender's protocol: an instruction file and the ticket keep them literal", async () => {
   onPath("codex");
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });
-  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} for {{id}}.");
+  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for {{id}}.");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
-  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}}" }] });
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}} {{history}} {{notes}} {{feedback}}" }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
-  expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} for gh-1.");
-  expect(prompt).toContain("ticket {{sandbox}}");
+  expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for gh-1.");
+  expect(prompt).toContain("ticket {{sandbox}} {{history}} {{notes}} {{feedback}}");
   expect(prompt).toContain("run a helper\n`codex` with `-s danger-full-access`");
-  expect(prompt).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.");
+  expect(prompt).toContain("The tool mirrors each phase as a sub-ticket\nof gh-1, as history only: never wait for it.");
 });
 
 test("only a nono session with a codex on PATH is told to run a helper codex with -s danger-full-access", async () => {
@@ -3132,22 +3132,25 @@ test("only a nono session with a codex on PATH is told to run a helper codex wit
   }
 });
 
-test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and a feedback round's stable keys for every type", async () => {
+test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and the keys kept for a feedback round for every type", async () => {
   const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }, ticket(2)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
   const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
-  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`A tool outside this session files each one once as a new ticket\nand links them from ${id}; nobody works on them automatically. Set an entry's optional \`type\` to the kind of problem it is, one of \`planned\`, \`bug\`, \`docs\`,\nand its ticket gets that type's label where the tracker supports it; leave \`type\` out when none fits. At most 5 entries,`);
-  expect(planned).toContain("A tool outside this session mirrors each phase as a sub-ticket of gh-1, as history only.\nIt is not a gate: never wait for it, and do not touch the tracker yourself. Format:");
-  expect(def).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`The tool files each\none once as a new ticket and links it from ${id}; nobody works on it automatically. Set an entry's optional \`type\`, the kind of problem,\nto one of \`planned\`, \`bug\`, \`docs\` to label its ticket where the tracker supports it; leave it out when none fits. At most 5`);
+  expect(planned).toContain("The tool mirrors each phase as a sub-ticket\nof gh-1, as history only: never wait for it. Write it before you start the");
+  expect(def).toContain("your progress for the operator. Nothing mirrors it to the tracker. Write it before you start the");
   expect(def).not.toContain("mirrors each phase");
-  const progress = 'Record the work as phases in the phases file (below) before you start the first step. If the instructions before\n"When the work is done" say when to write the phases file or which phases it holds, they win, within the rules\nbelow. Otherwise, use one phase per top-level part of the work. Record stages repeated within a part (for example\nbuild, review and fix rounds) as `steps` of that phase, not as extra phases; keep a review of the whole change as\nits own phase. Add steps as they start, including ones a skill shows after you wrote the file. The file is your\nprogress for the operator.\n\nPhases file:';
-  for (const p of [planned, def]) expect(p).toContain(progress);
+  const flat = (p: string) => p.replace(/\s+/g, " ");
+  const progress = 'Write it before you start the first step, with one phase per top-level part of the work. If the instructions before "When the work is done" say when to write it or which phases it holds, they win, within the rules below. Record stages repeated within a part (for example build, review and fix rounds) as `steps` of that phase, not as extra phases; keep a review of the whole change as its own phase. Add steps as they start, including ones a skill shows after you wrote the file. Format:';
+  for (const p of [planned, def]) {
+    expect(flat(p!)).toContain(progress);
+    expect(p).toContain("- Never comment on the ticket or touch the tracker yourself.");
+  }
   expect(planned).toContain("Change no files and do not write the phases file yet.");
-  const kept = "Never rename a key or\n  reuse one for a different part; after a restart, keep the keys already in the phases file. `feedback` and\n  `review` are kept for a feedback round (below): use other keys before it.\n- `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two:\n  group parts if there are more.";
-  const skipped = "There is no `skipped` status:\n  mark a skipped phase `done` and say why in its title.";
-  const round = 'Record the round as phases `feedback` and, if the instructions before "When the work is done" have a review, `review`\n(run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those\ninstructions say.';
-  for (const p of [planned, def]) for (const text of [kept, skipped, round]) expect(p).toContain(text);
+  const kept = "Never rename a key or reuse one for a different part; after a restart, keep the keys already in the file. Use `feedback` and `review` as keys only in a feedback round on the open PR. - `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases (a feedback round adds two): group parts if there are more.";
+  const skipped = "There is no `skipped` status: mark a skipped phase `done` and say why in its title.";
+  for (const p of [planned, def]) for (const text of [kept, skipped]) expect(flat(p!)).toContain(text);
   expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-2.type"), "utf8")).labels).toEqual({ planned: "type:planned", bug: "type:bug", docs: "type:docs" });
 });
@@ -3158,7 +3161,7 @@ test("a type with mirrorPhases on a tracker without phases is not promised mirro
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
-  expect(prompt).toContain("It is progress only: nothing mirrors it to the tracker; do not touch the tracker yourself. Format:");
+  expect(prompt).toContain("your progress for the operator. Nothing mirrors it to the tracker. Write it before you start the");
   expect(prompt).not.toContain("mirrors each phase");
 });
 
