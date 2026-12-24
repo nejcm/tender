@@ -188,15 +188,15 @@ test.skipIf(IN_NONO || !Bun.which("tmux"))("dashboard starts, moves and quits cl
     expect(pane()).toMatch(/▌. PER-2\s+process gone\s+acme\/web/);
     expect(pane().split("\n").at(-1)).not.toContain("t tree");
     tmux("send-keys", "Enter");
-    expect(await until(() => pane().includes("t tree") && pane().includes("├─ ◐ Verify behavior"))).toBe(true);
+    expect(await until(() => pane().includes("t tree") && pane().includes("Verify behavior") && pane().includes("◐ Active"))).toBe(true);
     expect(pane()).toContain("PER-2");
     expect(pane()).toContain("Review result");
     expect(pane()).not.toContain("PHASES");
     tmux("send-keys", "t");
-    expect(await until(() => pane().includes("PHASES") && !pane().includes("├─ ◐"))).toBe(true);
+    expect(await until(() => pane().includes("PHASES") && !pane().includes("◐ Active"))).toBe(true);
     expect(pane()).toContain("Verify behavior");
     tmux("send-keys", "t");
-    expect(await until(() => pane().includes("├─ ◐") && !pane().includes("PHASES"))).toBe(true);
+    expect(await until(() => pane().includes("◐ Active") && !pane().includes("PHASES"))).toBe(true);
     tmux("send-keys", "Escape");
     expect(await until(() => /▌. PER-2\s+process gone\s+acme\/web/.test(pane()))).toBe(true);
     const restored = async (status: string) => {
@@ -526,12 +526,12 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
   const P = palette({});
   const many = row({
     phases: {
-      done: 24,
-      total: 40,
-      items: Array.from({ length: 40 }, (_, i) => ({
+      done: 12,
+      total: 20,
+      items: Array.from({ length: 20 }, (_, i) => ({
         key: `p${i + 1}`,
         title: `Phase ${i + 1}: step`,
-        status: i < 24 ? "done" : i === 24 ? "in-progress" : "todo",
+        status: i < 12 ? "done" : i === 12 ? "in-progress" : "todo",
         startedAt: null,
         endedAt: null,
       })),
@@ -595,22 +595,22 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     paint();
     await renderOnce();
     expect(out.treeH).toBe(18);
-    expect(out.treeOffset).toBe(16);
-    expect(out.maxTreeScroll).toBe(22);
+    expect(out.treeOffset).toBe(25);
+    expect(out.maxTreeScroll).toBe(29);
     expect(captureCharFrame()).toContain("pgup/dn scroll tree");
 
     await mockMouse.scroll(40, 5, "up");
     await renderOnce();
-    expect(view.treeScroll).toBe(13);
+    expect(view.treeScroll).toBe(22);
     expect(view.back).toBe(0);
 
     await mockMouse.scroll(40, 5, "down");
     await renderOnce();
-    expect(view.treeScroll).toBe(16);
+    expect(view.treeScroll).toBe(25);
 
     await mockMouse.scroll(40, out.tailRect.y + 2, "up");
     await renderOnce();
-    expect(view.treeScroll).toBe(16);
+    expect(view.treeScroll).toBe(25);
     expect(view.back).toBe(3);
 
     view = { ...view, back: 2, unseen: 5 };
@@ -622,7 +622,7 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     await mockMouse.scroll(40, out.treeY - 1, "up");
     await mockMouse.scroll(40, out.treeY + out.treeH, "up");
     await renderOnce();
-    expect(view.treeScroll).toBe(16);
+    expect(view.treeScroll).toBe(25);
     expect(view.back).toBe(0);
 
     view = { ...view, help: true };
@@ -631,7 +631,7 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     await mockMouse.scroll(40, 5, "up");
     await mockMouse.scroll(40, out.tailRect.y + 2, "up");
     await renderOnce();
-    expect(view.treeScroll).toBe(16);
+    expect(view.treeScroll).toBe(25);
     expect(view.back).toBe(0);
 
     view = v({ max: false, pane: "list", tree: true });

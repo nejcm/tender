@@ -6,7 +6,7 @@ import type { PhaseStatus } from "../review/phases";
 import type { Action } from "./dash";
 import { authWord, label, sessionLook, type Row, WAITS } from "./status";
 import { fit, KIND } from "./tail";
-import { hasPhases, motionOf, spinner, treeView } from "./tree";
+import { hasPhases, treeView } from "./tree";
 import { agentBranch, clean, dur } from "../util";
 
 export interface Span {
@@ -111,6 +111,16 @@ export function put(lines: Line[], x: number, y: number, content: Line[]) {
 export function spread(left: Line, right: Line, n: number, pad: Omit<Span, "t"> = {}): Line {
   const gap = n - w(left) - w(right);
   return gap >= 1 ? [...left, { ...pad, t: " ".repeat(gap) }, ...right] : clip(left, n, pad);
+}
+
+const EIGHTHS = "▏▎▍▌▋▊▉";
+/** A `width`-cell bar `done/total` full in eighth blocks; the unfilled track is spaces. */
+export function bar(done: number, total: number, width: number) {
+  if (width <= 0) return "";
+  const e = total > 0 ? Math.round((Math.max(0, Math.min(done, total)) / total) * width * 8) : 0;
+  const full = Math.floor(e / 8);
+  const part = e % 8 ? EIGHTHS[(e % 8) - 1]! : "";
+  return "█".repeat(full) + part + " ".repeat(width - full - (part ? 1 : 0));
 }
 
 export const barTone = (r: Row): Tone => (r.phases && r.phases.total > 0 && r.phases.done >= r.phases.total ? "ok" : ({ working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "idle", answered: "idle", handoff: "idle", orphan: "gone", ended: "gone" } as const)[label(r)]);
@@ -591,14 +601,10 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
   ];
 }
 
-/** The ticket's title row; its state badge moves with `frame`. */
-function ticketTitle(r: Row, ctx: DetailCtx, P: Palette, frame?: number): Line {
+function ticketTitle(r: Row, ctx: DetailCtx, P: Palette): Line {
   const look = label(r);
   const badge = (t: string, tone: Tone) => badgeSpan(P, t, tone);
-  const motion = frame === undefined ? undefined : motionOf(r);
-  const off = motion === "pulse" && frame! % 16 >= 8;
-  const state: Span = { ...badge(`${motion === "spin" ? spinner(frame!) : GLYPH[look]} ${look}`, off ? "ember" : TONE[look]), ...(motion === "pulse" && { b: !off, r: P.mono && !off ? true : undefined }) };
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, state];
+  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
@@ -697,25 +703,6 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
 
 /** The fewest rows a maximised transcript needs to be drawn with its frame. */
 export const FRAME_MIN = 3;
-
-/** The maximised view's rows above the transcript, at most `rows` of `n` columns: the title with the phase tree hanging from it, and the fields beside the tree or, on a narrow page, below it. */
-function maxHead(m: Model, r: Row, n: number, rows: number, treeCap: number, P: Palette) {
-  const side = n >= 92 ? Math.min(52, Math.floor(n * 0.45)) : 0;
-  const left = side ? n - side - 4 : n;
-  const tree = treeView(r, left, Math.min(treeCap, rows - 1), P, m.frame, m.treeScroll);
-  const { meta } = ticketMeta(r, side || n, m.ctx, P);
-  const p = r.phases!;
-  const name = ticketTitle(r, m.ctx, P, m.frame);
-  const count = s(P, "fg", ` ${p.done}/${p.total}`);
-  const bar = [...meter(P, barTone(r), p.done, p.total, 20), count];
-  const col = side ? left + 4 : n - w(bar);
-  const title = w(name) < col ? [...clip(name, col), ...bar] : [...clip(name, n - w([count])), count];
-  const gap = 1 + tree.lines.length + 1 + meta.length <= rows ? [[]] : [];
-  const under = side
-    ? Array.from({ length: Math.max(tree.lines.length, meta.length) }, (_, i) => [...clip(tree.lines[i] ?? [], left + 4), ...(meta[i] ?? [])])
-    : [...tree.lines, ...gap, ...meta];
-  return { lines: [title, ...under].slice(0, rows), tree };
-}
 
 /** One transcript event as styled rows, the message wrapped under its own column. */
 export function event(ev: string, n: number, P: Palette): Line[] {
@@ -852,8 +839,12 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
   const page = pageOf(n);
   const detailW = Math.max(0, (m.max ? page.w : n - (isWide(n, h) ? sidebarW(n) : 0)) - 4);
   const top = maxTop(bodyH);
-  const head = m.max && m.tree && row && hasPhases(row) && top ? maxHead(m, row, detailW, top, Math.ceil(bodyH * 0.4), P) : undefined;
-  const info = m.max ? (head?.lines ?? detail(sel, detailW, top, m.ctx, P)) : [];
+  const inset = (l: Line, x: number): Line => [{ t: " ".repeat(x) }, ...l];
+  // The cards may use the whole terminal; only text keeps to the page.
+  const tree = m.max && m.tree && row && hasPhases(row) && top ? treeView(row, n, Math.min(top, Math.ceil(bodyH * 0.4)), P, m.frame, m.treeScroll) : { lines: [], offset: 0, maxScroll: 0 };
+  const facts = tree.lines.length ? [ticketTitle(row!, m.ctx, P), ...ticketMeta(row!, detailW, m.ctx, P).meta] : m.max ? detail(sel, detailW, top, m.ctx, P) : [];
+  const gap = tree.lines.length && tree.lines.length + 1 + facts.length <= top ? [[]] : [];
+  const info = [...tree.lines, ...gap, ...facts.map((l) => inset(clip(l, detailW), page.x + 2))];
   // Spare rows go to air: first above the transcript, then under the header.
   const above = top >= info.length + 2 ? 1 : 0;
   const need = m.max ? above + info.length + 1 : detail(sel, detailW, Infinity, m.ctx, P).length;
@@ -931,8 +922,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
 
   let body: Line[];
   if (L.mode === "max") {
-    const inset = (l: Line, x: number): Line => [{ t: " ".repeat(x) }, ...l];
-    const rows = Array.from({ length: L.detailH }, (_, i) => inset(clip(info[i - above] ?? [], detailW), page.x + 2));
+    const rows = Array.from({ length: L.detailH }, (_, i) => info[i - above] ?? []);
     body = [...rows, ...tailBox(page.w, L.tailH, L.tailH < FRAME_MIN).map((l) => inset(l, page.x))];
   } else if (L.mode === "tiny") {
     const tailLines = L.tailH > 1 ? tailBox(n, L.tailH - 1, true) : [];
@@ -957,7 +947,7 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     const right = [...detailBox(n - L.listW, L.detailH), ...tailBox(n - L.listW, L.tailH)];
     body = left.map((l, i) => [...l, ...(right[i] ?? [])]);
   }
-  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, remote: !!sel && !row, history: !!history, window: !!row?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: !!head?.tree.maxScroll };
+  const hints = { pane: m.pane, max: m.max, help: m.help, ticket: !!sel, remote: !!sel && !row, history: !!history, window: !!row?.window, pr: !!sel?.pr, filter: m.filter, treeScroll: tree.maxScroll > 0 };
   let lines = [header(m.rs.filter(isRow), m.host, m.at, m.every, n, P, m.note, m.chip, m.short), ...body.slice(0, L.body).map((l) => clip(l, n))];
   while (lines.length < h - 1) lines.push(clip([], n));
   const footX = m.max ? page.x + 1 : 0;
@@ -979,10 +969,10 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     maxBack,
     tailW,
     tailH,
-    treeY: 2 + above,
-    treeH: head?.tree.lines.length ?? 0,
-    treeOffset: head?.tree.offset ?? 0,
-    maxTreeScroll: head?.tree.maxScroll ?? 0,
+    treeY: 1 + above,
+    treeH: tree.lines.length,
+    treeOffset: tree.offset,
+    maxTreeScroll: tree.maxScroll,
     tailRect,
     lists,
   };

@@ -232,7 +232,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
 
 const maxed = (r: ReturnType<typeof row>, w: number, h: number, over: Partial<Model> = {}, P = C) => screen(model({ rs: [r], max: true, pane: "tail", events: ["12:00:00 say    hello", "12:00:01 Bash   ls"], ...over }), w, h, P);
 
-test("the maximised view hangs the phase tree from one title row above a transcript that keeps half the body", () => {
+test("the maximised view draws the phase cards in at most 40% of the body, above the fields and a transcript that keeps half", () => {
   for (const [w, h] of [[80, 24], [120, 40], [160, 45], [200, 50]] as const)
     for (const total of [1, 3, 20])
       for (const P of [C, M]) {
@@ -242,23 +242,23 @@ test("the maximised view hangs the phase tree from one title row above a transcr
         for (const l of o.lines) expect(W(l)).toBe(w);
         if (P.mono) expect(o.lines.flat().some((s) => s.fg || s.bg)).toBe(false);
         const rows = o.lines.map(text);
+        const cap = Math.ceil((h - 2) * 0.4);
+        const fields = rows.findIndex((l) => l.includes("PER-1  acme/web"));
         const tail = rows.findIndex((l) => l.includes("╭─ transcript"));
-        expect(rows[o.treeY - 1]).toContain("PER-1  acme/web");
-        expect(rows[o.treeY - 1]).toContain(` ${done}/${total}`);
-        expect(rows.join("\n").split("PER-1  acme/web")).toHaveLength(2);
-        expect(o.treeH).toBe(Math.min(total, Math.ceil((h - 2) * 0.4)));
-        expect(o.treeY + o.treeH).toBeLessThanOrEqual(tail);
+        expect(fields).toBeGreaterThanOrEqual(o.treeY + o.treeH);
+        expect(tail).toBeGreaterThan(fields);
         expect(h - 1 - tail).toBeGreaterThanOrEqual(Math.ceil((h - 2) / 2));
         const tree = rows.slice(o.treeY, o.treeY + o.treeH).join("\n");
-        expect(tree).toContain(`◐ Phase ${done}`);
-        expect(tree.includes("↓ ")).toBe(total > o.treeH);
+        expect(tree).toContain("Active");
+        if (total === 20) expect([o.treeH, tree.includes("↓ ")]).toEqual([cap, true]);
+        else expect([o.treeH, tree.includes("phase · p0"), tree.includes("0 / 1")]).toEqual(cap >= 17 ? [17, true, true] : [9, false, false]);
         expect(rows.join("\n")).not.toContain("PHASES");
       }
 
   const hidden = maxed(row(), 120, 40, { tree: false }).lines.map(text).join("\n");
   expect(hidden).toContain("PHASES  1/3  33%");
   expect(hidden).toContain("◐ Do b");
-  expect(hidden).not.toContain("├─");
+  expect(hidden).not.toContain("◐ Active");
   for (const phases of [null, { done: 0, total: 0, items: [] }]) {
     const o = maxed(row({ phases }), 120, 40);
     expect(o.treeH).toBe(0);
@@ -267,7 +267,7 @@ test("the maximised view hangs the phase tree from one title row above a transcr
   }
 });
 
-test("the maximised view is one centred page of at most 132 columns with one left edge at every width", () => {
+test("the maximised text is one centred page of at most 132 columns with one left edge, and the cards may use the whole width", () => {
   for (const [w, h] of [[80, 24], [100, 30], [140, 36], [180, 40], [220, 55], [300, 70]] as const)
     for (const tree of [true, false]) {
       const rows = maxed(row(), w, h, { tree }).lines.map(text);
@@ -276,31 +276,14 @@ test("the maximised view is one centred page of at most 132 columns with one lef
       const x = frame.indexOf("╭");
       expect(frame.trim()).toHaveLength(Math.min(w, 132));
       expect(Math.abs(w - 1 - frame.lastIndexOf("╮") - x)).toBeLessThanOrEqual(1);
-      const edges = [rows.find((l) => l.includes("PER-1"))!.indexOf("PER-1"), rows.find((l) => l.includes("Do a"))!.search(/[├✓]/), rows[tail + 1]!.indexOf("12:00:00"), rows.at(-1)!.search(/\S/)];
+      const edges = [rows.find((l) => l.includes("PER-1  acme/web"))!.indexOf("PER-1"), rows.find((l) => l.includes("runtime"))!.indexOf("runtime"), rows[tail + 1]!.indexOf("12:00:00"), rows.at(-1)!.search(/\S/)];
       expect(edges).toEqual([x + 2, x + 2, x + 2, x + 2]);
       expect(rows.at(-1)!.trimEnd().length).toBeLessThanOrEqual(frame.trimEnd().length);
     }
-});
-
-test("the maximised fields sit beside the tree under the meter on a wide page, and below it on a narrow one", () => {
-  const at = (w: number, h: number, r = row()) => maxed(r, w, h).lines.map(text);
-  for (const w of [100, 220]) {
-    const rows = at(w, 40);
-    const beside = rows.find((l) => l.includes("Do a"))!;
-    expect(beside).toContain("runtime");
-    expect(rows.find((l) => l.includes("PER-1"))!.indexOf("━")).toBe(beside.indexOf("runtime"));
-  }
-  const rows = at(80, 40);
-  expect(rows.findIndex((l) => l.includes("runtime"))).toBeGreaterThan(rows.findIndex((l) => l.includes("Do c")));
-  const long = row({ id: "PER-123456789", repo: "acme/a-repository-with-a-long-name", state: "waiting", waitingFor: "permission: Bash git push --force-with-lease origin main" });
-  for (const w of [80, 100]) expect(at(w, 40, long)[2]!.trimEnd()).toEndWith(" 1/3");
-});
-
-test("the maximised title's badge spins while working and pulses while waiting, and holds still without a frame", () => {
-  const badge = (state: "working" | "waiting", frame?: number, P = C) => maxed(row({ state }), 120, 40, { frame }, P).lines.slice(1).flat().find((s) => s.t.includes(state))!;
-  expect([badge("working", 0).t, badge("working", 1).t, badge("working").t]).toEqual([" ⠋ working ", " ⠙ working ", " ● working "]);
-  expect([badge("waiting", 0), badge("waiting", 8)].map((s) => [s.fg, s.b])).toEqual([[C.warn, true], [C.ember, false]]);
-  expect([badge("waiting", 0, M).r, badge("waiting", 8, M).r]).toEqual([true, undefined]);
+  const o = maxed(row({ phases: { done: 1, total: 5, items: items(5, 1) } }), 220, 55);
+  const cards = text(o.lines[o.treeY + 10]!);
+  expect(cards.match(/╭/g)).toHaveLength(5);
+  expect(cards.trim().length).toBeGreaterThan(132);
 });
 
 test("the maxInReview note stays in the header at narrow widths", () => {

@@ -12,7 +12,7 @@ import type { AuthState, Board, BoardTask } from "../protocol";
 import { agentLogins, type Row, snapshot, startLimits } from "./status";
 import { follower } from "./tail";
 import { agentBranch, clean } from "../util";
-import { hasPhases, motionOf } from "./tree";
+import { hasPhases, treeLive } from "./tree";
 import type { Config, Io } from "../types";
 
 export type CopyAction = "copyId" | "copyPr" | "copyBranch" | "copyWorktree";
@@ -276,7 +276,7 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
 
 /** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
 export const animates = (v: View, r: Item | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
-  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && !!motionOf(r) && hasPhases(r);
+  v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && treeLive(r) && hasPhases(r);
 
 // The hub and tender.json may spell a repo in different case.
 const key = (r: Item | undefined) => (r ? `${r.repo.toLowerCase()}/${r.id}` : undefined);
