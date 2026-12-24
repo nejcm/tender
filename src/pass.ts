@@ -11,7 +11,7 @@ import { forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
 import { claim, restart, start } from "./session/launcher";
 import { secretNames, withoutSessionSecrets } from "./session/grants";
-import { dropLogins, handedOff, hasRoom, running, scopeUnit, setAside, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName } from "./session/windows";
+import { dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -26,13 +26,9 @@ import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, clean, Kept, hasLabel, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, subdirs, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, clean, Kept, hasLabel, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
 import { openPr, pushPhases } from "./session/publish";
 
-export const sourceOf = (dir: string, id: string) => {
-  const f = join(dir, `${id}.source`);
-  return existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
-};
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
 const mergeFile = (io: Io, dir: string, id: string) => {
   try {
@@ -386,10 +382,6 @@ async function recordClose(io: Io, repo: string, dir: string, id: string, ended:
   if (n && (!state || state === "unknown")) return;
   put(io, f, state === "merged" ? "merged" : end);
 }
-
-export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
-
-export const IN_REVIEW_FILE = ".in-review";
 
 // This host's In Review plus Ready to merge tickets per repo, and the claims it still holds that will open a PR, only when a limit is set (else an empty map); undefined if a listing failed.
 async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: HubTracker }, worker: Worker) {
