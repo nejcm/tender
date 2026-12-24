@@ -127,6 +127,12 @@ test("a task or ask outside the token's repos answers as an unknown one; its own
   const refusal = { error: "scope_denied", message: "this token does not cover T-1" };
   expect(await h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...own, reason: "x" })).toMatchObject({ status: 403, body: refusal });
   expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [{ task: "T-1", ...own }] })).body.leases).toEqual([{ task: "T-1", ...refusal }]);
+  // Its attempt outlives its claim: a feedback round reopens the task, then another identity claims it.
+  h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
+  const cleanup = () => Promise.all([h.call(h.agent, "GET", "/v1/tasks/T-1"), h.call(h.agent, "POST", "/v1/tasks/T-1/exited", own), h.call(h.agent, "POST", "/v1/tasks/T-1/release", { ...own, reason: "x" })]);
+  for (const r of await cleanup()) expect(r).toMatchObject({ status: 403, body: refusal });
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/claim", {})).status).toBe(200);
+  for (const r of await cleanup()) expect(r).toMatchObject({ status: 403, body: refusal });
 });
 
 test("GET /v1/why answers a task or ticket outside the caller's repos as not_found, with no tracker read", async () => {

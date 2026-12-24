@@ -112,6 +112,32 @@ test("two worker nodes racing for one ready ticket start exactly one session, ev
   }
 });
 
+for (const after of ["a feedback round reopened its task", "another runner claimed its task"])
+  test(`a runner whose token no longer covers a repo keeps its session and clone there after ${after}`, async () => {
+    const h = setup();
+    const a = h.node("a");
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    const dir = join(root, "a", "acme", "web");
+    const files = () => readdirSync(dir).sort();
+    const before = files();
+    expect(before).toContain("gh-1");
+    if (after.startsWith("a feedback")) h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'x' WHERE id = 1");
+    else {
+      h.step(3 * LEASE);
+      h.sweep();
+      const b = h.node("b");
+      await b.run(fakeTracker({ ready: [t1()] }).tr);
+      expect(b.starts()).toBe(1);
+    }
+    h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [JSON.stringify({ repos: ["acme/api"], actions: ["*"] })]);
+    const ran = a.cmds.length;
+    await a.run(fakeTracker({}).tr);
+    expect(a.logs.join("\n")).toContain("cleanup acme/web/gh-1 failed: hub: scope_denied: this token does not cover T-1");
+    expect(a.cmds.slice(ran).filter((c) => /kill|rm -rf/.test(c))).toEqual([]);
+    expect(files()).toEqual(before);
+  });
+
 test("a dead session's report requeues its task at once and only once", async () => {
   const h = setup();
   const a = h.node("a");

@@ -469,10 +469,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
-  // Out of scope reads as unknown, so a token cannot probe other repos' tasks; a claimer knows its task, and `not_found` would stop its session at once.
+  // Out of scope reads as unknown, so a token cannot probe other repos' tasks; one that ever claimed the task knows it, and its runner takes `not_found` as deleted and removes the clone.
   const taskInScope = (c: Caller, t: Task, what: string) => {
     if (grants(c.scopes.repos, slug(t.repo_id))) return;
-    if (t.claimed_by === c.identityId) throw new HubError("scope_denied", 403, `this token does not cover T-${t.id}`);
+    if (db.query("SELECT 1 FROM attempts WHERE task_id = ? AND agent_id = ?").get(t.id, c.identityId)) throw new HubError("scope_denied", 403, `this token does not cover T-${t.id}`);
     throw new HubError("not_found", 404, `no ${what}`);
   };
   // Identity, time, attempt, stored ticket and `once` come from hub state; a task binds only while the caller live-holds it.
