@@ -186,7 +186,7 @@ test("a session on a hub task's own agent/T-<n> branch links that task, even wit
 test("a claim made in a session on a hub task's own agent/T-<n> branch records that task as its ticket", async () => {
   const h = setup("agent/T-1");
   const t = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Native", reservedFor: 1 }).task.id;
-  const mine = claim(h.hubDb, h.now(), 3, t, true, undefined, {}, true);
+  const mine = claim(h.hubDb, h.now(), 3, t, { reservedOnly: true, session: true });
   expect(await bindClaim(h.io, h.node, h.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self)).toBe(true);
   expect(h.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "T-1" });
 });
@@ -389,7 +389,7 @@ test("a claim made in a session releases the claim it held; claiming the task it
   const h = setup();
   await h.run();
   const t2 = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "b", reservedFor: 1 }).task.id;
-  const hold = claim(h.hubDb, h.now(), 3, t2, true);
+  const hold = claim(h.hubDb, h.now(), 3, t2, { reservedOnly: true });
   expect(await bindClaim(h.io, h.node, h.d, `T-${t2}`, { attempt_id: hold.attemptId, fence: hold.fence }, self)).toBe(true);
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null });
   expect(h.events("task.released").map((e) => e.reason)).toEqual([`session took T-${t2}`]);
@@ -401,7 +401,7 @@ test("a claim made in a session releases the claim it held; claiming the task it
   await g.run();
   release(g.hubDb, g.now(), g.cloud, { taskId: t, attemptId: cloud.attemptId, fence: cloud.fence, reason: "done" });
   reserve(g.hubDb, g.now(), 1, t);
-  const mine = claim(g.hubDb, g.now(), 3, t, true);
+  const mine = claim(g.hubDb, g.now(), 3, t, { reservedOnly: true });
   await bindClaim(g.io, g.node, g.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self);
   expect(g.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "ENG-123" });
 });
@@ -439,9 +439,9 @@ test("a worker's lapsed claim on a reserved task is orphaned as before; a sessio
   const laptop = createIdentity(db, T0, "agent", "laptop", nejc);
   const reserved = propose(db, T0, nejc, { repo: "acme/web", title: "a", reservedFor: nejc }).task.id;
   const open = propose(db, T0, nejc, { repo: "acme/web", title: "b" }).task.id;
-  const w = claim(db, T0, laptop, reserved, true);
+  const w = claim(db, T0, laptop, reserved, { reservedOnly: true });
   report(db, T0, laptop, { taskId: reserved, attemptId: w.attemptId, fence: w.fence, outcome: "working" });
-  claim(db, T0, nejc, open, false, undefined, {}, true);
+  claim(db, T0, nejc, open, { session: true });
   expect(sweep(db, T0 + LEASE)).toEqual({ orphaned: [reserved], requeued: [open], blocked: [] });
   expect(findTask(db, `T-${reserved}`)).toMatchObject({ state: "orphaned", reserved_for: nejc });
   expect(findTask(db, `T-${open}`)).toMatchObject({ state: "open", claimed_by: null, reserved_for: nejc });
@@ -450,7 +450,7 @@ test("a worker's lapsed claim on a reserved task is orphaned as before; a sessio
 test("a claim made in a session on its ticket's branch is released when the branch leaves the ticket", async () => {
   const h = setup();
   const t = propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 }).task.id;
-  const mine = claim(h.hubDb, h.now(), 3, t, true, undefined, {}, true);
+  const mine = claim(h.hubDb, h.now(), 3, t, { reservedOnly: true, session: true });
   expect(await bindClaim(h.io, h.node, h.d, "T-1", { attempt_id: mine.attemptId, fence: mine.fence }, self)).toBe(true);
   expect(h.row()).toEqual({ task: "T-1", attempt_id: mine.attemptId, ticket: "ENG-123" });
   git(h.project, "switch", "-q", "main");

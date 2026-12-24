@@ -33,8 +33,8 @@ function hubWithWork() {
   join(db, T0, newAgent(db, T0, "theirs", "other"));
   const web = propose(db, T0, agentId, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] }).task.id;
   const api = propose(db, T0, agentId, { repo: "acme/api", title: "Other repo", refs: [{ system: "github", externalId: "acme/api#3", kind: "ticket" }] }).task.id;
-  const c = claim(db, T0, agentId, web, false, { paths: ["src/**"], mode: "exclusive" });
-  const d = claim(db, T0, agentId, api, false, { paths: ["lib/**"], mode: "shared" });
+  const c = claim(db, T0, agentId, web, { area: { paths: ["src/**"], mode: "exclusive" } });
+  const d = claim(db, T0, agentId, api, { area: { paths: ["lib/**"], mode: "shared" } });
   observe(db, T0, agentId, [{ repoId: 1, paths: ["docs/a.md"] }]);
   ask(db, T0 + MIN, agentId, { taskId: web, attemptId: c.attemptId, fence: c.fence, question: `Which way?${" x".repeat(300)}` });
   trackerWrite(db, T0, agentId, { taskId: web, attemptId: c.attemptId, fence: c.fence, op: "park" });
@@ -229,8 +229,8 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   const theirs = enroll(db, T0, newPool(db, T0, "other-pool", "other", { max: 1 }), "claude").agentId;
   const login = propose(db, T0, worker, { repo: "acme/web", title: "Fix login" }).task.id;
   const asked = propose(db, T0, worker, { repo: "acme/web", title: "Ask first" }).task.id;
-  claim(db, T0, worker, login, false);
-  const c = claim(db, T0, worker, asked, false);
+  claim(db, T0, worker, login);
+  const c = claim(db, T0, worker, asked);
   ask(db, T0, worker, { taskId: asked, attemptId: c.attemptId, fence: c.fence, question: "Which DB?" });
   report(db, T0, theirs, [{ ref: "claude:a", state: "working", taskId: login, branch: "fix-login", repo: "acme/web", verified: true }]);
   report(db, T0, mine, [{ ref: "claude:b", state: "idle" }]);

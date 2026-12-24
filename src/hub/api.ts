@@ -795,7 +795,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const declared = area(c);
           // Only a claim's area is matched against paths; a proposal's is compared with other areas.
           if (declared && declared.paths.join("").length > MAX_AREA_CHARS) throw bad(`an area's globs are at most ${MAX_AREA_CHARS} characters together; combine paths into broader globs like dir/**`);
-          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved", declared, pace(slug(c.task.repo_id)), c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), c.body.reserve === true, ticketHold, c.caller.tokenId, false, storedFrom(c) === "owner"), declared);
+          return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, { reservedOnly: c.caller.scopes.claim === "reserved", area: declared, pace: pace(slug(c.task.repo_id)), session: c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), reserve: c.body.reserve === true, ticketHold, tokenId: c.caller.tokenId, fromOwner: storedFrom(c) === "owner" }), declared);
         } catch (e) {
           if (e instanceof HubError && e.code === "scope_conflict") return e;
           throw e;

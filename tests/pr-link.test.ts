@@ -84,7 +84,7 @@ function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: b
     for (const x of ws) await serial(x, async () => {});
   };
   const task = (title: string, ticket?: number) => propose(db, T0, 1, { repo: "acme/web", title, refs: ticket ? [{ system: "github", externalId: `acme/web#${ticket}`, kind: "ticket" }] : [] }).task.id;
-  const sessionClaim = (id: number) => claim(db, clock, laptop, id, false, undefined, {}, true);
+  const sessionClaim = (id: number) => claim(db, clock, laptop, id, { session: true });
   const state = (id: number) => findTask(db, `T-${id}`)!.state;
   const refs = (id: number) => db.query<{ external_id: string }, [number]>("SELECT external_id FROM external_refs WHERE task_id = ? AND system = 'pr'").all(id).map((r) => r.external_id);
   const reviews = (db: Database) => db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => JSON.parse(e.data));
@@ -179,7 +179,7 @@ test("a stale presence, or one from the attempt before a reclaim, moves nothing"
   await h.here(t, "old-branch", first.attemptId);
   h.step(LEASE);
   sweep(h.db, h.now());
-  claim(h.db, h.now(), h.laptop, t, true, undefined, {}, true);
+  claim(h.db, h.now(), h.laptop, t, { reservedOnly: true, session: true });
   h.prs.set(7, pr(7, "old-branch"));
   expect(await h.send("opened", 7)).toEqual({ result: "applied", changed: 0 });
   const u = h.task("other");
@@ -931,7 +931,7 @@ test("a developer's PR in review does not count toward a repo's maxInReview", as
   h.prs.set(7, pr(7, "fix-login"));
   await h.send("opened", 7);
   const next = h.task("next");
-  expect(claim(h.db, T0, h.worker, next, false, undefined, { maxInReview: 1 }).attemptId).toBeGreaterThan(0);
+  expect(claim(h.db, T0, h.worker, next, { pace: { maxInReview: 1 } }).attemptId).toBeGreaterThan(0);
 });
 
 test("a hub with no GitHub source still reads its repos' PRs, and only PRs", async () => {
@@ -1126,7 +1126,7 @@ test("a node reports each session's branch and claim with its presence; the hub 
   const node = { hub: "http://hub", tokenFile: join(root, "node.token") };
   writeFileSync(node.tokenFile, `${owner}\n`);
   const t = propose(db, T0, 1, { repo: "acme/web", title: "x" }).task.id;
-  const c = claim(db, T0, 1, t, false, undefined, {}, true);
+  const c = claim(db, T0, 1, t, { session: true });
   const d = nodeStore(join(root, NODE_DB));
   register(d, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: null });
   register(d, T0, { cli: "codex", id: "t1", address: null, repo: null, mode: null });

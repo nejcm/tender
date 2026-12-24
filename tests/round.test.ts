@@ -233,7 +233,7 @@ test("maxInReview counts an open round's PR, and a round is still granted after 
   propose(db, T0, 1, { repo: "acme/web", title: "round" });
   db.run("UPDATE tasks SET feedback = 'f' WHERE id = 2");
   expect(claimNext(db, T0, 2, { repos: ["*"], pace: () => ({ maxInReview: 1 }) })?.task.id).toBe(2);
-  expect(() => claim(db, T0, 2, 1, false, undefined, { maxInReview: 1 })).toThrow(expect.objectContaining({ code: "backpressure" }));
+  expect(() => claim(db, T0, 2, 1, { pace: { maxInReview: 1 } })).toThrow(expect.objectContaining({ code: "backpressure" }));
 });
 
 test("a round is never held back by its repo's maxInReview, since its PR is already counted", () => {
@@ -242,7 +242,7 @@ test("a round is never held back by its repo's maxInReview, since its PR is alre
   propose(db, T0, 1, { repo: "acme/web", title: "round" });
   claim(db, T0, 2, 1);
   db.run("UPDATE tasks SET feedback = 'f' WHERE id = 2");
-  expect(claim(db, T0, 2, 2, false, undefined, { maxInReview: 1 }).task.state).toBe("claimed");
+  expect(claim(db, T0, 2, 2, { pace: { maxInReview: 1 } }).task.state).toBe("claimed");
 });
 
 test("a canceled round gives back its review slot and its feedback", () => {
@@ -252,7 +252,7 @@ test("a canceled round gives back its review slot and its feedback", () => {
   db.run("UPDATE tasks SET feedback = 'f' WHERE id = 1");
   cancel(db, T0, 1, 1, true);
   expect(db.query("SELECT feedback FROM tasks WHERE id = 1").get()).toEqual({ feedback: null });
-  expect(claim(db, T0, 2, 2, false, undefined, { maxInReview: 1 }).task.id).toBe(2);
+  expect(claim(db, T0, 2, 2, { pace: { maxInReview: 1 } }).task.id).toBe(2);
 });
 
 test("claim-next: a repo whose review is full still grants rounds", async () => {

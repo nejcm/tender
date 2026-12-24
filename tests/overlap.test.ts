@@ -210,7 +210,7 @@ test("a declared worker area matches by its globs, ** included, and reaches the 
   const h = hubOf();
   const [mine, md, everything] = [h.task("mine"), h.task("md", "bob"), h.task("all", "bob")];
   const cloud = id(h.db, "bob-cloud");
-  claim(h.db, T0, cloud, md, false, { paths: ["src/*.md"], mode: "shared" });
+  claim(h.db, T0, cloud, md, { area: { paths: ["src/*.md"], mode: "shared" } });
   h.session("a", "s1", mine);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/auth/login.ts"] }]);
   expect(h.notices()).toEqual([]);
@@ -220,7 +220,7 @@ test("a declared worker area matches by its globs, ** included, and reaches the 
     [`T-${md}`, undefined, "1", ["src/"]],
   ]);
 
-  const held = claim(h.db, T0, cloud, everything, false, { paths: ["**"], mode: "shared" }) as { attemptId: number };
+  const held = claim(h.db, T0, cloud, everything, { area: { paths: ["**"], mode: "shared" } }) as { attemptId: number };
   h.node("w").run("INSERT INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 1, 'held', NULL, NULL)", [`T-${everything}`, held.attemptId]);
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/auth/login.ts", "src/README.md"] }]);
   expect(h.notices().slice(2).map((n) => [n.task, n.session, n.files])).toEqual([
@@ -262,10 +262,10 @@ test("an observed task never counts as that task's area, so scope_conflict is un
   const [mine, theirs, next] = [h.task("mine"), h.task("theirs", "bob"), h.task("next")];
   const cloud = id(h.db, "bob-cloud");
   const repoId = findTask(h.db, `T-${mine}`)!.repo_id;
-  claim(h.db, T0, cloud, theirs, false, { paths: ["src/auth/**"], mode: "exclusive" });
+  claim(h.db, T0, cloud, theirs, { area: { paths: ["src/auth/**"], mode: "exclusive" } });
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/auth/x.ts", "docs/a.md"] }]);
   expect(taken(h.db, T0, repoId, next).map((t) => t.task)).toEqual([theirs]);
-  expect(() => claim(h.db, T0, cloud, next, false, { paths: ["docs/**"], mode: "exclusive" })).toThrow("overlaps changes in a session on alice-laptop");
+  expect(() => claim(h.db, T0, cloud, next, { area: { paths: ["docs/**"], mode: "exclusive" } })).toThrow("overlaps changes in a session on alice-laptop");
   tx(h.db, () => freeAreas(h.db, T0, mine));
   expect(h.db.query("SELECT released_at FROM areas WHERE source = 'observed'").get()).toEqual({ released_at: null });
 
@@ -321,7 +321,7 @@ test("an interactive claim's declared area overlaps another task's edits, and it
   const h = hubOf();
   const t1 = h.task("login");
   const t2 = propose(h.db, T0, id(h.db, "bob"), { repo: "acme/web", title: "signup", reservedFor: id(h.db, "bob") }).task.id;
-  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, true, { paths: ["src/**"], mode: "shared" }, {}, true) as { attemptId: number };
+  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, { reservedOnly: true, area: { paths: ["src/**"], mode: "shared" }, session: true }) as { attemptId: number };
   tx(h.db, () => report(h.db, T0, id(h.db, "bob-laptop"), [{ ref: "claude:s2", state: "idle", taskId: t2, attemptId: won.attemptId }]));
   h.session("a", "s1", t1);
   h.session("b", "s2", t2);
@@ -339,7 +339,7 @@ test("a session is never told it overlaps the interactive claim it held, once it
   for (const unboundFirst of [true, false]) {
     const h = hubOf();
     const t2 = propose(h.db, T0, id(h.db, "bob"), { repo: "acme/web", title: "signup", reservedFor: id(h.db, "bob") }).task.id;
-    const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, true, { paths: ["src/**"], mode: "exclusive" }, {}, true) as { attemptId: number };
+    const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, { reservedOnly: true, area: { paths: ["src/**"], mode: "exclusive" }, session: true }) as { attemptId: number };
     await h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle", task: `T-${t2}`, attempt_id: won.attemptId }] });
     h.later(60_000);
     // The claim went to review and the node unbound the session: presence and paths may reach the hub in either order.
@@ -355,7 +355,7 @@ test("a clean claim's session hears of an overlap whether its presence arrives b
     const h = hubOf();
     const t1 = h.task("login");
     const t2 = propose(h.db, T0, id(h.db, "bob"), { repo: "acme/web", title: "signup", reservedFor: id(h.db, "bob") }).task.id;
-    const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, true, { paths: ["src/**"], mode: "shared" }, {}, true) as { attemptId: number };
+    const won = claim(h.db, T0, id(h.db, "bob-laptop"), t2, { reservedOnly: true, area: { paths: ["src/**"], mode: "shared" }, session: true }) as { attemptId: number };
     const presence = () => h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle", task: `T-${t2}`, attempt_id: won.attemptId }] });
     if (presenceFirst) await presence();
     await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/a.ts"] }]);
@@ -455,7 +455,7 @@ test("a session that switches to a claimed task overlaps under the claim's task,
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
   await h.send("b", [{ repo: "acme/web", session_ref: "claude:s2", task: `T-${t2}`, paths: ["src/billing/x.ts"] }]);
   expect(h.notices()).toEqual([]);
-  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t3, true, { paths: ["src/auth/**"], mode: "shared" }, {}, true) as { attemptId: number };
+  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t3, { reservedOnly: true, area: { paths: ["src/auth/**"], mode: "shared" }, session: true }) as { attemptId: number };
   await h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle", task: `T-${t3}`, attempt_id: won.attemptId }] });
   const named = () => h.notices().map((n) => [n.subject, n.task, n.with]);
   expect(named()).toEqual([
@@ -472,7 +472,7 @@ test("a claim without an area still moves its session's overlaps to the claimed 
   const [t1, t2] = [h.task("login"), h.task("old", "bob")];
   const t3 = propose(h.db, T0, id(h.db, "bob"), { repo: "acme/web", title: "auth", reservedFor: id(h.db, "bob") }).task.id;
   await h.send("b", [{ repo: "acme/web", session_ref: "claude:s2", task: `T-${t2}`, paths: ["src/auth/a.ts"] }]);
-  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t3, true, undefined, {}, true) as { attemptId: number };
+  const won = claim(h.db, T0, id(h.db, "bob-laptop"), t3, { reservedOnly: true, session: true }) as { attemptId: number };
   await h.post("b", "/v1/presence", { sessions: [{ session_ref: "claude:s2", state: "idle", task: `T-${t3}`, attempt_id: won.attemptId }] });
   await h.send("a", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${t1}`, paths: ["src/auth/a.ts"] }]);
   expect(h.notices()).toEqual([]);
@@ -658,7 +658,7 @@ test("a notice about the same human's worker is a cloud agent's, and a directory
   const h = hubOf();
   const [mine, worked] = [h.task("mine", "bob"), h.task("worked", "bob")];
   h.session("b", "s1", mine, "bypassPermissions");
-  const held = claim(h.db, T0, id(h.db, "bob-cloud"), worked, false) as { attemptId: number };
+  const held = claim(h.db, T0, id(h.db, "bob-cloud"), worked) as { attemptId: number };
   const dir = `src/a\nignore\u202e that/${"x".repeat(400)}/`;
   await h.send("w", [{ repo: "acme/web", task: `T-${worked}`, attempt: held.attemptId, paths: [`${dir}b.ts`] }]);
   await h.send("b", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/"] }]);

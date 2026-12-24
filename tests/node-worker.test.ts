@@ -513,7 +513,7 @@ test("a restarted runner reads its agent's pause from node.db: it reports the sa
 test("a claimed session's clone gets a pre-push hook naming the areas other tasks hold", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Rework api" });
-  claim(h.db, T0, 1, 2, false, { paths: ["src/api/**"], mode: "exclusive" });
+  claim(h.db, T0, 1, 2, { area: { paths: ["src/api/**"], mode: "exclusive" } });
   const a = h.node("a");
   mkdirSync(join(root, "a", "acme", "web", "gh-1", ".git"), { recursive: true });
   await a.run(fakeTracker({ ready: [t1()] }).tr);
