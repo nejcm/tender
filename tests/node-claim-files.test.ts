@@ -9,7 +9,7 @@ useTempRoot();
 
 const held: Row = { repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: 1, fence: 1, state: "held", lease_until: null };
 
-const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io) => {
+const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io, revive = async () => false) => {
   const parsed = config({ workspaceRoot: root, runner: { hub: "http://hub", token: "file:/dev/null" } });
   const cfg = { ...parsed, node: parsed.node! };
   let now: Row | undefined = held;
@@ -19,7 +19,7 @@ const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io) => {
     at: (r, op) => `/v1/tasks/${r.task}/${op}`,
     hold: (r) => ({ attempt_id: r.attempt_id, fence: r.fence }),
     refused: () => true,
-    revive: async () => false,
+    revive,
     due: () => false,
     unstopped: new Set(),
   });
@@ -65,4 +65,51 @@ test("a refusal answered after the ticket's next round took the claim leaves tha
   writeFileSync(late.files.appFile(held), "ghs_2");
   expect(await late.files.mint(held)).toBeUndefined();
   expect(readFileSync(late.files.appFile(held), "utf8")).toBe("ghs_2");
+});
+
+const revokes = () => {
+  const { io, logs } = fakeIo();
+  const seen: string[] = [];
+  io.fetch = (async (req: Request) => (seen.push(`${req.method} ${req.headers.get("authorization")}`), new Response(null, { status: 204 }))) as any;
+  return { io, logs, seen };
+};
+const minted = (token: string) => ({ token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+
+test("a refused refresh empties the claim's App token file and revokes the token once", async () => {
+  const { io, seen } = revokes();
+  let no = false;
+  const live = setup(async () => {
+    if (no) throw Object.assign(new Error("not held"), { code: "fence_stale" });
+    return minted("ghs_4");
+  }, io);
+  await live.files.mint(held);
+  no = true;
+  await expect(live.files.mint(held, false)).rejects.toThrow("not held");
+  live.files.unmint(held);
+  expect([readFileSync(live.files.appFile(held), "utf8"), seen]).toEqual(["", ["DELETE Bearer ghs_4"]]);
+});
+
+test("a refused start with no App token file leaves an empty one, so the session cannot fall back to the host's login", async () => {
+  const { io, seen } = revokes();
+  const live = setup(() => Promise.reject(Object.assign(new Error("not held"), { code: "fence_stale" })), io);
+  await expect(live.files.mint(held)).rejects.toThrow("not held");
+  expect([readFileSync(live.files.appFile(held), "utf8"), seen]).toEqual(["", []]);
+});
+
+test("an App token answered after its claim ended is revoked, and the next round's stays", async () => {
+  const { io, seen } = revokes();
+  const late = setup(async () => (late.next(), minted("ghs_5")), io);
+  mkdirSync(dirname(late.files.appFile(held)), { recursive: true });
+  writeFileSync(late.files.appFile(held), "ghs_6");
+  expect(await late.files.mint(held)).toBeUndefined();
+  expect([readFileSync(late.files.appFile(held), "utf8"), seen]).toEqual(["ghs_6", ["DELETE Bearer ghs_5"]]);
+});
+
+test("a refusal whose renew ends after the next round took the claim leaves that round's App token", async () => {
+  const { io, seen } = revokes();
+  const late = setup(() => Promise.reject(Object.assign(new Error("not held"), { code: "fence_stale" })), io, async () => (late.next(), false));
+  mkdirSync(dirname(late.files.appFile(held)), { recursive: true });
+  writeFileSync(late.files.appFile(held), "ghs_7");
+  expect(await late.files.mint(held)).toBeUndefined();
+  expect([readFileSync(late.files.appFile(held), "utf8"), seen]).toEqual(["ghs_7", []]);
 });

@@ -18,7 +18,7 @@ import { register, sessionProcess } from "../src/node/registry";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -395,7 +395,7 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
 });
 
 // The real CLI over the harness's workspace, with tmux, systemctl, codex, t3 and gh stubbed; tmux calls are logged.
-const cli = (h: ReturnType<typeof single>) => {
+const cli = (h: ReturnType<typeof single>, extra: Record<string, string> = {}) => {
   const file = join(root, "tender.json");
   writeFileSync(file, JSON.stringify(raw({ workspaceRoot: h.ws, repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "main", autoMerge: "all" }], runner: { maxConcurrent: 4 }, hub: { sources: [] } })));
   const bin = join(root, "bin");
@@ -406,7 +406,7 @@ const cli = (h: ReturnType<typeof single>) => {
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   // tender's git refuses file:// remotes; the test's origin is a local bare repo.
   writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a; do shift; [ "$a" = protocol.file.allow=never ] && a=protocol.file.allow=always; set -- "$@" "$a"; done\nexec ${Bun.which("git")} "$@"\n`, { mode: 0o755 });
-  const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` };
+  const env = { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, ...extra };
   const spawn = (argv: string[]) => Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", file], { env });
   const run = (...argv: string[]) => {
     const p = spawn(argv);
@@ -476,14 +476,19 @@ test("tender runner open runs the tool's command only with --exec, exiting with 
   expect(c.run("runner", "open", "T-1", "--tool", "t3", "--exec").code).toBe(5);
 }, 20_000);
 
-test("tender runner resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {
-  const h = single(Date.now());
+// The base clone, with one commit on its origin's main.
+const pushedRepo = () => {
   const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
   git("init", "-q", "--bare", "-b", "main", join(root, "origin.git"));
   git("init", "-q", "-b", "main", join(root, "src-web"));
   git("-C", join(root, "src-web"), "commit", "-q", "--allow-empty", "-m", "init");
   git("-C", join(root, "src-web"), "remote", "add", "origin", join(root, "origin.git"));
   git("-C", join(root, "src-web"), "push", "-q", "origin", "main");
+};
+
+test("tender runner resume on a local hub checks the hub's task first: a hand-off canceled meanwhile opens no window and keeps its marker", async () => {
+  const h = single(Date.now());
+  pushedRepo();
   await inReview(h);
   const c = cli(h);
   expect(c.run("runner", "open", "T-1", "--tool", "t3").code).toBe(0);
@@ -492,6 +497,25 @@ test("tender runner resume on a local hub checks the hub's task first: a hand-of
   expect(c.tmux()).not.toContain("new-window");
   expect(existsSync(join(h.ws, "acme/web/T-1.handoff"))).toBe(true);
   expect(r).toEqual({ code: 1, err: "T-1: its hub claim no longer holds or is unconfirmed, so no session started\n" });
+}, 30_000);
+
+test("tender runner resume of a claim the hub canceled exits only once the claim's App token is revoked", async () => {
+  const h = single(Date.now());
+  await h.cli("new", ["acme/web", "Native work"]);
+  pushedRepo();
+  await h.once();
+  writeFileSync(join(h.ws, "acme/web/T-1.handoff"), "claude\n");
+  writeFileSync(join(h.ws, "acme/web/T-1.ghtoken"), "ghs_x");
+  await h.cli("cancel", ["T-1"]);
+  const [net, sent] = [join(root, "net.ts"), join(root, "sent.log")];
+  writeFileSync(net, `globalThis.fetch = async (r) => (await Bun.sleep(300), require("node:fs").appendFileSync(${JSON.stringify(sent)}, r.method + " " + r.url), new Response(null, { status: 204 }));\n`);
+  const c = cli(h, { BUN_OPTIONS: `--preload=${net}` });
+  writeFileSync(join(root, "app.pem"), fakeApp().key, { mode: 0o600 });
+  const file = join(root, "tender.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), hub: { sources: [], githubApp: { id: 1, key: `file:${join(root, "app.pem")}` } } }));
+  const r = c.run("runner", "resume", "T-1");
+  expect([r.code, r.err]).toEqual([1, expect.stringContaining("its hub claim no longer holds")]);
+  expect(readFileSync(sent, "utf8")).toBe("DELETE https://api.github.com/installation/token");
 }, 30_000);
 
 test("tender task new --areas on a local hub resolves the repo's named areas from its clone, as hub serve does", () => {
