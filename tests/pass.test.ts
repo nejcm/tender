@@ -3099,18 +3099,18 @@ test("the tmux server tender starts gets no agent secret in its global env", asy
   }
 });
 
-test("{{mirror}}, {{filing}} and {{sandbox}} are filled only in tender's protocol: an instruction file and the ticket keep them literal", async () => {
+test("{{mirror}}, {{filing}}, {{sandbox}}, {{history}}, {{notes}} and {{feedback}} are filled only in tender's protocol: an instruction file and the ticket keep them literal", async () => {
   onPath("codex");
   const profile = join(root, "profile");
   mkdirSync(join(profile, "instructions"), { recursive: true });
-  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} for {{id}}.");
+  writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for {{id}}.");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
-  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}}" }] });
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}} {{feedback}}" }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
-  expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} for gh-1.");
-  expect(prompt).toContain("ticket {{sandbox}}");
+  expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for gh-1.");
+  expect(prompt).toContain("ticket {{sandbox}} {{feedback}}");
   expect(prompt).toContain("run a helper\n`codex` with `-s danger-full-access`");
   expect(prompt).toContain("The tool mirrors each phase as a sub-ticket\nof gh-1, as history only: never wait for it.");
 });
