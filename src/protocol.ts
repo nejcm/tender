@@ -63,6 +63,26 @@ export type LoginBroker = { due(login: string, now: number): boolean; refresh(lo
 export type HubLoginState = { status: "ok" } | { status: "broken"; reason: string };
 /** The hub's judge: its agent and the repos it may ask for (every repo, for findings triage). */
 export type HubJudge = { agent: string; repos: string[] };
+/** A task in `GET /v1/board`: `id` is its ticket's, as its clone folder is named; `finished_at` is null until it ends. */
+export type BoardTask = {
+  task: string;
+  id: string;
+  repo: string;
+  title: string;
+  state: State;
+  paused: boolean;
+  url: string | null;
+  pr: string | null;
+  pr_state: "open" | "closed" | "merged" | null;
+  cli: string | null;
+  model: string | null;
+  attempts: number;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+};
+/** `GET /v1/board`: `finished_total` counts past the listed ones. */
+export type Board = { queued: BoardTask[]; finished: BoardTask[]; finished_total: number };
 /** `GET /v1/status`. */
 export type HubStatus = {
   nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
