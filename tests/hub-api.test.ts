@@ -451,6 +451,22 @@ test("a task answers its labels, priority, ticket and blockers; a runner's claim
   expect(f.calls).toEqual([]);
 });
 
+test("a task's first ticket is linked by a human or an agent of the task's owner; any agent may add a second ticket or another ref", async () => {
+  const h = setup();
+  ownerToken(h.db, T0, "bob");
+  const bobs = join(h.db, T0, newAgent(h.db, T0, "bob-1", "bob")).token;
+  const link = (token: string, task: string, n: number, kind = "ticket") => h.call(token, "POST", `/v1/tasks/${task}/refs`, { system: "github", external_id: `acme/web#${n}`, kind }).then((r) => [r.status, r.body.error]);
+  for (const title of ["One", "Two", "Three"]) await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title });
+  expect(await link(bobs, "T-1", 1)).toEqual([403, "forbidden"]);
+  expect(await link(bobs, "T-1", 2, "other")).toEqual([200, undefined]);
+  expect(await link(h.agent, "T-1", 1)).toEqual([200, undefined]);
+  expect(await link(bobs, "T-1", 3)).toEqual([200, undefined]);
+  expect(await link(h.owner, "T-2", 4)).toEqual([200, undefined]);
+  expect((await h.call(bobs, "POST", "/v1/tasks/T-3/claim")).status).toBe(200);
+  expect(await link(h.agent, "T-3", 5)).toEqual([403, "forbidden"]);
+  expect(await link(bobs, "T-3", 5)).toEqual([200, undefined]);
+});
+
 test("linking a ticket again or a second one keeps a task's blocker and label read", async () => {
   const f = fakeTracker({});
   const h = setup((system, id) => (system === "github" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));

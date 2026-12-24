@@ -128,6 +128,20 @@ test("only a task's own ticket sets its labels and priority; a priority without 
   expect(db.query("SELECT url FROM external_refs WHERE external_id = 'acme/web#1'").get()).toEqual({ url: "https://github.com/acme/web/issues/1" });
 });
 
+test("only a task's own ticket closes, blocks or reopens it; another linked one only records its close", () => {
+  const { db, agent } = hub();
+  const see = (n: number, o: object) => tx(db, () => apply(db, T0, { adapter: "github", system: "github" }, { tickets: [{ id: `gh-${n}`, ref: `${n}`, repo: "acme/web", externalId: `acme/web#${n}`, title: "Fix", body: "", url: "", state: "ready", ...o }], comments: [] }, () => {}));
+  const { id } = propose(db, T0, agent, { repo: "acme/web", title: "Fix", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task;
+  linkRef(db, T0, agent, id, { system: "github", externalId: "acme/web#2", kind: "ticket" });
+  const state = () => findTask(db, `T-${id}`)!.state;
+  expect([see(2, { state: "closed", completed: true }), state()]).toEqual([0, "open"]);
+  expect(db.query("SELECT completed FROM external_refs WHERE external_id = 'acme/web#2'").get()).toEqual({ completed: 1 });
+  expect([see(2, { otherAssignee: "bob" }), state()]).toEqual([0, "open"]);
+  expect([see(1, { state: "closed" }), state()]).toEqual([1, "canceled"]);
+  expect([see(2, {}), state()]).toEqual([0, "canceled"]);
+  expect([see(1, {}), state()]).toEqual([1, "open"]);
+});
+
 test("a task's author is its own ticket's creator, as hub link stores the id: set on create, filled later while none is stored, never moved; another linked ticket's never counts", () => {
   const { db, agent } = hub();
   const author = (id: number) => db.query("SELECT author_tracker, author_id FROM tasks WHERE id = ?").get(id);

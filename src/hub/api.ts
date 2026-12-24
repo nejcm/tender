@@ -20,7 +20,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
@@ -747,7 +747,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         notIntake(c);
         const had = ticketOf(db, c.task.id);
-        linkRef(db, c.at, c.caller.identityId, c.task.id, refIn(c.caller, slug(c.task.repo_id), ref(c.body)));
+        const r = refIn(c.caller, slug(c.task.repo_id), ref(c.body));
+        // A first ticket becomes the task's own, and its close cancels the task.
+        if (!had && r.kind === "ticket" && c.caller.kind !== "human" && c.caller.ownerId !== ownerOf(db, c.task)) throw new HubError("forbidden", 403, `T-${c.task.id} has no ticket yet; only a human or an agent of its owner may link its first`);
+        linkRef(db, c.at, c.caller.identityId, c.task.id, r);
         if (!had) unread(db, c.task.id, true);
       },
     },
