@@ -223,7 +223,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(text(screen(model({ rs, max: true, pane: "tail" }), 160, 45, C).lines.at(-1)!)).not.toContain("/ filter");
   const help = screen(model({ rs, help: true }), 100, 30, C).lines.map(text).join("\n");
   expect(help).toContain("╭─ keys ─");
-  expect(help).toContain("next / previous pane");
+  expect(help).toContain("previous pane");
   expect(help).toContain("show / hide phase tree");
   expect(help).not.toContain("select tree card");
   expect(help).not.toContain("tree card detail");

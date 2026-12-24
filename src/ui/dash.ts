@@ -23,7 +23,7 @@ export interface Filter {
 }
 export interface View {
   sel: number;
-  /** The selected history row; `from` is set while that row, not `sel`, is the selected ticket: history had the focus last. */
+  /** The selected history row; `from` is set while that row, not `sel`, is the selected ticket: history has the focus, or had it last with no active ticket. */
   hist?: number;
   from?: "history";
   pane: Pane;
@@ -171,18 +171,21 @@ export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules 
     return { ...v, back, unseen: back ? v.unseen : undefined };
   };
   const tail = v.pane === "tail";
+  if (a === "down" && v.pane === "list" && past && at >= n - 1) return select(focusList(v, "history"), past, 0);
+  if (a === "up" && v.pane === "history" && n && at === 0) return select(focusList(v, "list"), n, n - 1);
   if (a === "down") return tail ? scrollTo(v.back - 1) : select(v, len, at + 1);
   if (a === "up") return tail ? scrollTo(v.back + 1) : select(v, len, at - 1);
   if (a === "first") return tail ? scrollTo(maxBack) : select(v, len, 0);
   if (a === "last") return tail ? scrollTo(0) : select(v, len, len - 1);
   if (a === "focus") return v.max ? focusList(v, "list") : v.from && !past ? v : { ...v, max: true, pane: "tail" };
-  if (a === "tab" || a === "prev") {
+  if (a === "tab" || a === "prev" || a === "right" || a === "left") {
+    if (v.max) return a === "right" ? v : focusList(v, "list");
     const ring: Pane[] = past === undefined ? ["list", "tail"] : ["list", "history", "tail"];
-    const to = ring[(ring.indexOf(v.pane) + (a === "tab" ? 1 : ring.length - 1)) % ring.length]!;
-    return to === "tail" ? { ...v, pane: to } : focusList(v, to);
+    const to = ring[(ring.indexOf(v.pane) + (a === "tab" || a === "right" ? 1 : ring.length - 1)) % ring.length]!;
+    if (to !== "tail") return focusList(v, to);
+    // A finished task has no transcript, so the transcript pane goes back to the active ticket.
+    return { ...(n ? focusList(v, "list") : v), pane: to };
   }
-  if (a === "right") return v.max ? v : { ...v, pane: "tail" };
-  if (a === "left") return focusList(v, v.from ?? "list");
   if (a === "back") return v.help ? { ...v, help: false } : v.max ? focusList(v, "list") : v.filter ? { ...v, filter: undefined } : v;
   if (a === "help") return { ...v, help: !v.help };
   return v;
