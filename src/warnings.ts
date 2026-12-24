@@ -99,17 +99,22 @@ const pick = (values: readonly string[], v: string) => (values.includes(v) ? v :
 
 /** Why `e` is tender's own failure, with its closed data; undefined for a network, provider, login or lease error, an expected refusal, and any error whose cause its type does not show. */
 export function faultOf(e: unknown): { cause: Cause; data: Record<string, string> } | undefined {
-  if (!(e instanceof Error)) return;
-  const x = e as Error & { ours?: string | false; code?: unknown; syscall?: unknown };
-  if (x.ours === false) return;
-  if (x.ours === "git") return { cause: "git", data: { how: / timed out after \d+s/.test(x.message) ? "timed_out" : "failed" } };
-  if (x.ours) return { cause: "tool", data: { tool: x.ours } };
-  const code = typeof x.code === "string" ? x.code : "";
-  if (x.name === "SQLiteError") return { cause: "store", data: { sqlite: pick(CAUSES.store.data.sqlite, /^SQLITE_([A-Z]+)/.exec(code)?.[1]?.toLowerCase() ?? "") } };
-  if (typeof x.syscall === "string" && !SOCKET.includes(x.syscall) && FILE_CODES.includes(code)) return { cause: "file", data: { errno: pick(CAUSES.file.data.errno, code) } };
-  if (x.cause !== undefined) return faultOf(x.cause);
-  // A failed fetch is a TypeError too, but carries a code.
-  if (x.code === undefined && (CAUSES.crash.data.error as readonly string[]).includes(x.name)) return { cause: "crash", data: { error: x.name } };
+  const seen = new Set<unknown>();
+  // One that is not extensible could not take the `ours` tag.
+  while (e instanceof Error && Object.isExtensible(e) && !seen.has(e)) {
+    seen.add(e);
+    const x = e as Error & { ours?: string | false; exit?: number; code?: unknown; syscall?: unknown };
+    // `timeout` and `sh` exit 126 or 127 for a command that is not executable or missing.
+    if (x.ours === false || x.exit === 126 || x.exit === 127) return;
+    if (x.ours === "git") return { cause: "git", data: { how: / timed out after \d+s/.test(x.message) ? "timed_out" : "failed" } };
+    if (x.ours) return { cause: "tool", data: { tool: x.ours } };
+    const code = typeof x.code === "string" ? x.code : "";
+    if (x.name === "SQLiteError") return { cause: "store", data: { sqlite: pick(CAUSES.store.data.sqlite, /^SQLITE_([A-Z]+)/.exec(code)?.[1]?.toLowerCase() ?? "") } };
+    if (typeof x.syscall === "string" && !SOCKET.includes(x.syscall) && FILE_CODES.includes(code)) return { cause: "file", data: { errno: pick(CAUSES.file.data.errno, code) } };
+    // A failed fetch is a TypeError too, but carries a code.
+    if (x.cause === undefined) return x.code === undefined && (CAUSES.crash.data.error as readonly string[]).includes(x.name) ? { cause: "crash", data: { error: x.name } } : undefined;
+    e = x.cause;
+  }
 }
 
 // An error that passes through two reporting steps is one failure.

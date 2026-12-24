@@ -19,7 +19,8 @@ import { checkFeedbackClone, KeptClone } from "../src/session/dispose";
 import { linearUserId } from "../src/trackers/linear";
 import * as plugins from "../src/trackers/plugins";
 import type { Io } from "../src/types";
-import { notOurs, ours } from "../src/util";
+import { spawnRun } from "../tender";
+import { notOurs, ours, read } from "../src/util";
 import { clearing, fault, faultOf, reporting, WARNINGS, warningVolume } from "../src/warnings";
 import { config, fakeIo, fakeTracker, gateRig, hubPass, hubTracker, nodeStore, root, ticket, useTempRoot, web, withEnv, worktree } from "./helpers";
 
@@ -70,6 +71,34 @@ test("faultOf takes no network, provider, login, lease, canceled or untyped fail
     undefined,
   ];
   expect(none.map(faultOf)).toEqual(none.map(() => undefined));
+});
+
+test("a local command that is missing or not executable is not tender's failure; one that ran and failed is", async () => {
+  const io = { ...fakeIo().io, run: spawnRun };
+  const run = (...argv: string[]) => thrown(() => ours("git", read(io, argv)));
+  const file = join(root, "plain");
+  writeFileSync(file, "", { mode: 0o600 });
+  for (const e of [await run("tender-no-such-command"), await run(file)]) expect([faultOf(e), faultOf(new KeptClone("/w", "a git check on the clone failed", e))]).toEqual([undefined, undefined]);
+  expect(faultOf(await run("sh", "-c", "exit 128"))).toEqual({ cause: "git", data: { how: "failed" } });
+});
+
+test("a rejection that cannot carry the tag reaches the caller unchanged and is not tender's failure", async () => {
+  for (const v of [null, undefined, "text", 7, Object.freeze(new TypeError("frozen")), Object.freeze(fsError("ENOENT"))])
+    for (const tag of [notOurs, <T>(p: Promise<T>) => ours("git", p)]) {
+      const e = await tag(Promise.reject(v)).then(() => "resolved", (e: unknown) => e);
+      expect(e).toBe(v);
+      expect(faultOf(e)).toBeUndefined();
+    }
+});
+
+test("a cycle of causes ends and is not tender's failure", () => {
+  // In a child with a deadline: a loop here would hang the whole suite.
+  const script = `import { faultOf } from ${JSON.stringify(join(import.meta.dir, "../src/warnings.ts"))};
+    const a = new TypeError("a"), b = new Error("b", { cause: a });
+    a.cause = b;
+    console.log(faultOf(a), faultOf(b));`;
+  const p = Bun.spawnSync([process.execPath, "-e", script], { timeout: 4000, killSignal: "SIGKILL" });
+  expect([p.exitCode, p.stdout.toString()]).toEqual([0, "undefined undefined\n"]);
 });
 
 test("an answer the hub's proxy made is a failed call, not an empty one tender then crashes on", async () => {

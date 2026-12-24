@@ -146,7 +146,7 @@ export const SLOW_SECS = 900;
 
 export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
   const r = await io.run(argv, cwd, secs, opts);
-  if (r.code !== 0) throw new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim().slice(-4096) || `exit ${r.code}`}`);
+  if (r.code !== 0) throw Object.assign(new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim().slice(-4096) || `exit ${r.code}`}`), { exit: r.code });
   return r.out;
 }
 
@@ -155,11 +155,14 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
   return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
 
+// `faultOf` takes no untaggable error for tender's own.
+const tagged = (e: unknown, ours: string | false) => (Object.isExtensible(e) ? Object.assign(e as object, { ours }) : e);
+
 /** Tags the failure of a command that is tender's own and local (no network, no provider), so `faultOf` can tell it from the rest. */
-export const ours = <T>(tool: "git" | "rm" | "tmux", p: Promise<T>): Promise<T> => p.catch((e: Error) => Promise.reject(Object.assign(e, { ours: tool })));
+export const ours = <T>(tool: "git" | "rm" | "tmux", p: Promise<T>): Promise<T> => p.catch((e) => Promise.reject(tagged(e, tool)));
 
 /** Tags the failure of a step that reads the operator's setup, such as a login, so `faultOf` never takes it for tender's own. */
-export const notOurs = <T>(p: Promise<T>): Promise<T> => p.catch((e: Error) => Promise.reject(Object.assign(e, { ours: false })));
+export const notOurs = <T>(p: Promise<T>): Promise<T> => p.catch((e) => Promise.reject(tagged(e, false)));
 
 /** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
 export const save = (file: string, text: string) => {
