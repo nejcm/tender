@@ -184,7 +184,7 @@ const MIRROR = "The tool mirrors each phase as a sub-ticket\nof {{id}}, as histo
 const NO_MIRROR = "Nothing mirrors it to the tracker. ";
 const filing = (types: TaskType[]) => {
   const names = Object.keys(findingLabels(types)).map((n) => `\`${n}\``);
-  const typed = names.length ? `Set an entry's optional \`type\`, the kind of problem,\nto one of ${names.join(", ")} to label its ticket where the tracker supports it; leave it out when none fits.\n` : "";
+  const typed = names.length ? `Set an entry's optional \`type\`, the kind of problem,\nto one of ${names.join(", ")} to label its ticket where the tracker supports it; leave it out when none fits. ` : "";
   return `The tool files each\none once as a new ticket and links it from {{id}}; nobody works on it automatically. ${typed}`;
 };
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";

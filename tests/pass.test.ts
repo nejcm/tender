@@ -3105,12 +3105,12 @@ test("{{mirror}}, {{filing}}, {{sandbox}}, {{history}}, {{notes}} and {{feedback
   mkdirSync(join(profile, "instructions"), { recursive: true });
   writeFileSync(join(profile, "instructions/default.md"), "Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for {{id}}.");
   writeFileSync(join(profile, "types.yaml"), "types:\n  - { name: default, instructions: instructions/default.md, mirrorPhases: true }\n");
-  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}} {{feedback}}" }] });
+  const { tr } = fakeTracker({ ready: [{ ...ticket(1), body: "ticket {{sandbox}} {{history}} {{notes}} {{feedback}}" }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ defaults: { sandbox: "nono", profile } }), io, () => tr, tenderFixture());
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
   expect(prompt).toContain("Literal {{mirror}} {{filing}} {{sandbox}} {{history}} {{notes}} {{feedback}} for gh-1.");
-  expect(prompt).toContain("ticket {{sandbox}} {{feedback}}");
+  expect(prompt).toContain("ticket {{sandbox}} {{history}} {{notes}} {{feedback}}");
   expect(prompt).toContain("run a helper\n`codex` with `-s danger-full-access`");
   expect(prompt).toContain("The tool mirrors each phase as a sub-ticket\nof gh-1, as history only: never wait for it.");
 });
@@ -3137,7 +3137,7 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
   const [planned, def] = ["gh-1", "gh-2"].map((id) => readFileSync(join(root, `acme/web/${id}.prompt.md`), "utf8"));
-  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`The tool files each\none once as a new ticket and links it from ${id}; nobody works on it automatically. Set an entry's optional \`type\`, the kind of problem,\nto one of \`planned\`, \`bug\`, \`docs\` to label its ticket where the tracker supports it; leave it out when none fits.\nAt most 5`);
+  for (const [p, id] of [[planned, "gh-1"], [def, "gh-2"]] as const) expect(p).toContain(`The tool files each\none once as a new ticket and links it from ${id}; nobody works on it automatically. Set an entry's optional \`type\`, the kind of problem,\nto one of \`planned\`, \`bug\`, \`docs\` to label its ticket where the tracker supports it; leave it out when none fits. At most 5`);
   expect(planned).toContain("The tool mirrors each phase as a sub-ticket\nof gh-1, as history only: never wait for it. Write it before you start the");
   expect(def).toContain("your progress for the operator. Nothing mirrors it to the tracker. Write it before you start the");
   expect(def).not.toContain("mirrors each phase");
