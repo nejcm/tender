@@ -556,27 +556,22 @@ export function event(ev: string, n: number, P: Palette): Line[] {
   return wrap(msg, n - indent).map((t, i) => [...(i ? [{ t: " ".repeat(indent) }] : head), s(P, mtone, t)]);
 }
 
-/** Total wrapped rows `evs` take in a transcript pane `n` columns wide. */
-export function tailRowCount(evs: string[], n: number, P: Palette, memo = new Map<string, Line[]>()) {
-  let total = 0;
-  for (const ev of evs) {
+const tailRows = (evs: string[], n: number, P: Palette, memo: Map<string, Line[]>): Line[][] =>
+  evs.map((ev) => {
     const k = `${n}\0${ev}`;
     let r = memo.get(k);
     if (!r) memo.set(k, (r = event(ev, n, P)));
-    total += r.length;
-  }
-  return total;
+    return r;
+  });
+
+/** Total wrapped rows `evs` take in a transcript pane `n` columns wide. */
+export function tailRowCount(evs: string[], n: number, P: Palette, memo = new Map<string, Line[]>()) {
+  return tailRows(evs, n, P, memo).reduce((total, r) => total + r.length, 0);
 }
 
 /** The last `h` transcript rows `back` rows above the end, and how far back it can go. */
 export function tailView(evs: string[], n: number, h: number, back: number, P: Palette, memo = new Map<string, Line[]>()) {
-  const rows: Line[] = [];
-  for (const ev of evs) {
-    const k = `${n}\0${ev}`;
-    let r = memo.get(k);
-    if (!r) memo.set(k, (r = event(ev, n, P)));
-    rows.push(...r);
-  }
+  const rows = tailRows(evs, n, P, memo).flat();
   const maxBack = Math.max(0, rows.length - h);
   const b = Math.max(0, Math.min(back, maxBack));
   return { lines: rows.slice(Math.max(0, rows.length - h - b), rows.length - b), maxBack, back: b };
