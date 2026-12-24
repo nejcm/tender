@@ -5,7 +5,7 @@ import type { FeedEvent } from "../protocol";
 import type { Config, Io } from "../types";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";
-import { type Cli, enqueue, type Session, sessions } from "./registry";
+import { bypasses, type Cli, enqueue, type Session, sessions } from "./registry";
 
 export type Trust = "owner" | "allowlisted-human" | "local-agent" | "cloud-agent" | "external";
 export type Message = { from: string; trust: Trust; task: string; kind: string; body: string };
@@ -25,39 +25,52 @@ const attr = (v: string) => v.replace(/[\x00-\x1f\x7f]/g, " ").replace(/[&<>"]/g
 /** The message as the agent sees it; nothing in a field or the body can close or rewrite the tag. */
 export const envelope = (m: Message) => `<hub-message from="${attr(m.from)}" trust="${attr(m.trust)}" task="${attr(m.task)}" kind="${attr(m.kind)}">${m.body.replace(/[&<>]/g, (c) => ENTITY[c]!)}</hub-message>`;
 
-// A session whose mode never reached a hook is treated as bypassing.
-const bypasses = (s: Session) => s.mode === null || s.mode === "bypassPermissions";
+// The rest is text no trusted human wrote or vetted.
+const VETTED: Trust[] = ["owner", "allowlisted-human", "local-agent"];
 
 /** `now` may interrupt a turn, `turn` waits for the turn boundary, `hold` keeps it from the session for the owner. */
 export function policy(m: Message, s: Session): "now" | "turn" | "hold" {
-  if (m.trust === "cloud-agent" && bypasses(s)) return "hold";
+  if (!VETTED.includes(m.trust) && bypasses(s)) return "hold";
   return (m.trust === "owner" && (m.kind === "status" || m.kind === "system")) || m.task === s.task ? "now" : "turn";
+}
+
+async function hold(db: Database, s: Session, m: Message, text: string, log: (line: string) => void, holder?: Holder, event?: number) {
+  try {
+    if (holder) return void (await holder(s, m, text, event));
+  } catch (e) {
+    if (!fatal(e)) throw e;
+    log(`node: ${s.cli} ${s.id}: hold refused by the hub, kept in node.db: ${(e as Error).message}`);
+  }
+  db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
+}
+
+/** Holds for their owner the messages queued for a session before it came to bypass permissions, which its hook no longer pulls. */
+export async function holdQueued(db: Database, log: (line: string) => void, holder?: Holder) {
+  for (const s of db.query<Session, []>("SELECT * FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private'").all().filter(bypasses))
+    for (const r of db.query<{ seq: number; text: string; unvetted: string }, [string, string]>("SELECT seq, text, unvetted FROM inbox WHERE cli = ? AND session = ? AND unvetted IS NOT NULL ORDER BY seq").all(s.cli, s.id)) {
+      const { m, event } = JSON.parse(r.unvetted) as { m: Message; event?: number };
+      await hold(db, s, m, r.text, log, holder, event);
+      db.run("DELETE FROM inbox WHERE seq = ?", [r.seq]);
+    }
 }
 
 /** Delivers `m` to `s` by policy: natively when it may go now or the session is idle, else, or when the native hop fails, through the session's hook pull. */
 export async function deliver(db: Database, native: Deliverers, s: Session, m: Message, log: (line: string) => void, holder?: Holder, event?: number) {
   const text = envelope(m);
   const how = policy(m, s);
-  if (how === "hold") {
-    try {
-      if (holder) return void (await holder(s, m, text, event));
-    } catch (e) {
-      if (!fatal(e)) throw e;
-      log(`node: ${s.cli} ${s.id}: hold refused by the hub, kept in node.db: ${(e as Error).message}`);
-    }
-    return void db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
-  }
+  if (how === "hold") return hold(db, s, m, text, log, holder, event);
+  const queue = () => enqueue(db, s.cli, s.id, text, VETTED.includes(m.trust) ? undefined : { m, event });
   const hop = s.address ? native[s.cli] : undefined;
-  if (!hop) return void enqueue(db, s.cli, s.id, text);
+  if (!hop) return void queue();
   // The busy check and the insert share a transaction, so a Stop hook that lands in between still pulls the message.
   const busy = () => (db.query<{ busy: number }, [string, string]>("SELECT busy FROM sessions WHERE cli = ? AND id = ?").get(s.cli, s.id) ?? s).busy;
-  if (how === "turn" && tx(db, () => busy() && (enqueue(db, s.cli, s.id, text), true))) return;
+  if (how === "turn" && tx(db, () => busy() && (queue(), true))) return;
   try {
     return await (how === "now" && busy() ? hop.inject(s, text) : hop.wake(s, text));
   } catch (e) {
     log(`node: ${s.cli} ${s.id}: native delivery failed, left for its hook: ${(e as Error).message}`);
   }
-  enqueue(db, s.cli, s.id, text);
+  queue();
 }
 
 /** The message a feed event carries for sessions, if any. */

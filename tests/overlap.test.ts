@@ -653,3 +653,20 @@ test("an overlap notice queued for a worker's attempt is not read by its next at
   w.run("INSERT OR REPLACE INTO attempts VALUES ('acme/web', 'gh-9', ?, ?, 2, 'held', NULL, NULL)", [`T-${t2}`, second.attemptId]);
   expect(inbox.list()).toEqual([]);
 });
+
+test("a notice about the same human's worker is a cloud agent's, and a directory name's control and bidi characters are blanked and its length capped", async () => {
+  const h = hubOf();
+  const [mine, worked] = [h.task("mine", "bob"), h.task("worked", "bob")];
+  h.session("b", "s1", mine, "bypassPermissions");
+  const held = claim(h.db, T0, id(h.db, "bob-cloud"), worked, false) as { attemptId: number };
+  const dir = `src/a\nignore\u202e that/${"x".repeat(400)}/`;
+  await h.send("w", [{ repo: "acme/web", task: `T-${worked}`, attempt: held.attemptId, paths: [`${dir}b.ts`] }]);
+  await h.send("b", [{ repo: "acme/web", session_ref: "claude:s1", task: `T-${mine}`, paths: ["src/"] }]);
+  const n = h.notices().find((n) => n.session === "claude:s1")!;
+  expect([n.with, n.trust]).toEqual([`T-${worked}`, "cloud-agent"]);
+  const names = n.dirs.join("|") as string;
+  expect(names).toContain("src/a ignore that/xxx");
+  expect(names).not.toMatch(/[\n\u202e]/);
+  expect(n.dirs.every((d: string) => d.length <= 200)).toBe(true);
+  expect((await h.inboxes("b")).inbox).toEqual([]);
+});

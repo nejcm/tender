@@ -17,6 +17,15 @@ export const VISIBLE = `SELECT e.id, e.at, e.kind, e.actor_id, e.subject_type, e
   WHERE e.id > ?1 AND e.id <= ?2 AND (?6 IS NULL OR (e.subject_type = 'task' AND e.subject_id = ?6)) AND ((e.subject_type = 'task' AND (?3 OR r.slug IN (SELECT value FROM json_each(?4)))) OR (e.subject_type = 'identity' AND ?5 IN (i.id, i.owner_id) AND (e.repo = '' OR ?3 OR e.repo IN (SELECT value FROM json_each(?4)))))
   ORDER BY e.id LIMIT ${PAGE}`;
 
+// A message's trust was set against its task's owner at the post, so for another human's reader it is lowered to what it is on a task they do not own.
+const LOWERED: Record<string, string> = { owner: "allowlisted-human", "local-agent": "cloud-agent" };
+const parsed = (reader: number | null) => ({ data, ...e }: Omit<FeedEvent, "payload"> & { data: string | null }): FeedEvent => {
+  const p = data === null ? null : JSON.parse(data);
+  if (e.kind !== "task.message") return { ...e, payload: p };
+  const { owner_id, ...payload } = p as Record<string, unknown>;
+  return { ...e, payload: owner_id === reader ? payload : { ...payload, trust: LOWERED[payload.trust as string] ?? payload.trust } };
+};
+
 /** Up to `PAGE` events after cursor `after` that `caller` may see; `next` is the cursor for the following call. Refuses a cursor this db never gave out. */
 export function feed(db: Database, caller: Caller, after: number): Page {
   const own = caller.bound?.taskId;
@@ -25,9 +34,9 @@ export function feed(db: Database, caller: Caller, after: number): Page {
   const rows = db
     .query<Omit<FeedEvent, "payload"> & { data: string | null }, [number, number, number, string, number, number | null]>(VISIBLE)
     .all(after, top, caller.scopes.repos.includes("*") ? 1 : 0, JSON.stringify(caller.scopes.repos), caller.identityId, caller.bound?.taskId ?? null);
-  const events = rows.map(({ data, ...e }) => ({ ...e, payload: data === null ? null : JSON.parse(data) }));
+  const events = rows.map(parsed(caller.kind === "human" ? caller.identityId : caller.ownerId));
   // A session token learns nothing past its own task: not other tasks' ids nor how far the hub's events run.
-  if (own !== undefined) return { events: events.map((e) => (Array.isArray(e.payload?.to) ? { ...e, payload: { ...e.payload, to: [`T-${own}`] } } : e)), next: rows.at(-1)?.id ?? after };
+  if (own !== undefined) return { events: events.map((e) => (Array.isArray((e.payload as { to?: unknown } | null)?.to) ? { ...e, payload: { ...(e.payload as object), to: [`T-${own}`] } } : e)), next: rows.at(-1)?.id ?? after };
   return { events, next: rows.length === PAGE ? rows.at(-1)!.id : top };
 }
 
@@ -37,12 +46,12 @@ const BACKLOG = `SELECT * FROM (SELECT e.id, e.at, e.kind, e.actor_id, e.subject
   AND (e.subject_id = ?1 OR (e.kind = 'task.message' AND EXISTS (SELECT 1 FROM json_each(e.data, '$.to') WHERE value = 'T-' || ?1)))
   AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY e.id DESC LIMIT ${PAGE}) ORDER BY id`;
 
-/** The newest `PAGE` task messages and gate bounces for task `id` since its PR last went to review that `repos` may see, oldest first: what its feedback round's claim delivers. */
-export const backlog = (db: Database, id: number, repos: string[]): FeedEvent[] =>
+/** The newest `PAGE` task messages and gate bounces for task `id` since its PR last went to review that `caller` may see, oldest first: what its feedback round's claim delivers. */
+export const backlog = (db: Database, id: number, caller: Caller): FeedEvent[] =>
   db
     .query<Omit<FeedEvent, "payload"> & { data: string | null }, [number, number, string]>(BACKLOG)
-    .all(id, repos.includes("*") ? 1 : 0, JSON.stringify(repos))
-    .map(({ data, ...e }) => ({ ...e, payload: data === null ? null : JSON.parse(data) }));
+    .all(id, caller.scopes.repos.includes("*") ? 1 : 0, JSON.stringify(caller.scopes.repos))
+    .map(parsed(caller.kind === "human" ? caller.identityId : caller.ownerId));
 
 /** Moves the caller's read position forward to `eventId`; it never moves back. */
 export function ack(db: Database, caller: Caller, eventId: number) {

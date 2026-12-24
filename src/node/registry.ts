@@ -22,6 +22,8 @@ export interface Session {
   busy: number;
   task: string | null;
 }
+/** Whether the session acts without asking; one whose mode never reached a hook is treated so. */
+export const bypasses = (s: Pick<Session, "mode">) => s.mode === null || s.mode === "bypassPermissions";
 type Proc = { pid: number; start: string };
 
 // The agent CLI caps a hook's additionalContext at 10,000 characters.
@@ -140,29 +142,31 @@ export const ticketInbox = (db: Database, repo: string, ticket: string) => ({
   drop: (through: number) => void db.run("DELETE FROM ticket_inbox WHERE repo = ? AND ticket = ? AND seq <= ?", [repo, ticket, through]),
 });
 
-export const enqueue = (db: Database, cli: Cli, session: string, text: string) => db.run("INSERT INTO inbox (cli, session, text) VALUES (?, ?, ?)", [cli, session, text]);
+/** Queues `text` for the session's next hook pull; `unvetted` is the message and its event when a session that bypasses permissions may not pull it. */
+export const enqueue = (db: Database, cli: Cli, session: string, text: string, unvetted?: object) => db.run("INSERT INTO inbox (cli, session, text, unvetted) VALUES (?, ?, ?, ?)", [cli, session, text, unvetted ? JSON.stringify(unvetted) : null]);
 
 /** An overlap notice's envelope; attribute values escape `"` and `>`, so only the tag can match. */
 export const OVERLAP = /^<hub-message [^>]* kind="overlap">/;
 
-/** Removes and returns the session's oldest pending messages, as many as fit one hook's context (always at least one); a private session's overlap notices are dropped. */
+/** Removes and returns the session's oldest pending messages, as many as fit one hook's context (always at least one); a private session's overlap notices are dropped, and what a session that now bypasses permissions may not take stays for `holdQueued`. */
 export const pull = (db: Database, cli: Cli, session: string) =>
   db.transaction(() => {
     const out: string[] = [];
     let size = 0;
-    let last = 0;
-    const hidden = db.query("SELECT 1 FROM sessions WHERE cli = ? AND id = ? AND share IS 'private'").get(cli, session) !== null;
-    for (const m of db.query<{ seq: number; text: string }, [string, string]>("SELECT seq, text FROM inbox WHERE cli = ? AND session = ? ORDER BY seq").all(cli, session)) {
-      if (hidden && OVERLAP.test(m.text)) {
-        last = m.seq;
+    const taken: number[] = [];
+    const s = db.query<{ mode: string | null; share: string | null }, [string, string]>("SELECT mode, share FROM sessions WHERE cli = ? AND id = ?").get(cli, session);
+    for (const m of db.query<{ seq: number; text: string; unvetted: string | null }, [string, string]>("SELECT seq, text, unvetted FROM inbox WHERE cli = ? AND session = ? ORDER BY seq").all(cli, session)) {
+      if (s?.share === "private" && OVERLAP.test(m.text)) {
+        taken.push(m.seq);
         continue;
       }
+      if (m.unvetted !== null && bypasses(s ?? { mode: null })) continue;
       size += m.text.length + 2;
       if (out.length && size > MAX_CONTEXT) break;
       out.push(m.text);
-      last = m.seq;
+      taken.push(m.seq);
     }
-    db.run("DELETE FROM inbox WHERE cli = ? AND session = ? AND seq <= ?", [cli, session, last]);
+    db.run("DELETE FROM inbox WHERE seq IN (SELECT value FROM json_each(?))", [JSON.stringify(taken)]);
     return out;
   }).immediate();
 
