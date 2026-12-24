@@ -29,7 +29,7 @@ export function parseAssessment(raw: string): Assessment {
 }
 
 export const CRITICAL_PATHS: readonly string[] = [
-  ".github/**", "**/Dockerfile*", "**/Containerfile", "**/Containerfile.*", "docker-compose*", "compose.y*ml", "compose.*.y*ml", "**/migrations/**", "**/*.sql",
+  ".github/**", "**/Dockerfile*", "**/Containerfile", "**/Containerfile.*", "docker-compose*", "compose.y*ml", "compose.*.y*ml", "compose-*.y*ml", "compose_*.y*ml", "**/migrations/**", "**/*.sql",
   "package.json", "bun.lock*", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".pnpmfile.*", "yarn.lock", ".yarnrc*", "**/.yarn/**", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "pyproject.toml", "setup.py", "requirements*.txt",
   "**/auth/**", "**/*secret*", "**/*.env*", "**/*.pem", "**/*.key", "nono/**", "tender.json", ".tender/**", "**/.agents/**", "**/SKILL.md", "**/infra/**", "**/terraform/**", "**/deploy/**",
   "AGENTS.md", "CLAUDE.md", "**/.claude/**", "**/.codex/**", ".mcp.json", "CLAUDE.local.md", "GEMINI.md", "**/.gemini/**", "**/.cursor/**", ".cursorrules", "uv.lock", "poetry.lock", "Gemfile", "Gemfile.lock", "**/*.tf", "**/k8s/**", "**/helm/**",
@@ -37,7 +37,7 @@ export const CRITICAL_PATHS: readonly string[] = [
   "conftest.py", "pytest.ini", "jest.config.*", "vitest.config.*", "playwright.config.*",
   "tsconfig*.json", "eslint.config.*", ".eslintrc*", "biome.json*", "ruff.toml", ".ruff.toml", "mypy.ini", "setup.cfg", "tox.ini", ".golangci.*",
   ".eslintignore", "jsconfig.json", "deno.json*", ".flake8", "pylintrc", ".pylintrc", "pyrightconfig.json", ".mypy.ini", "clippy.toml", ".clippy.toml", "**/.cargo/**", "go.work*",
-  "vite.config.*", "vitest.workspace.*", "karma.conf.*", ".mocharc*", "cypress.config.*", "noxfile.py", ".coveragerc", ".nycrc*", "codecov.y*ml", ".codecov.y*ml", ".c8rc*", "nyc.config.*", "jest.setup.*", "vitest.setup.*", "phpunit.xml*", "justfile", ".justfile", "Taskfile*.y*ml", "Rakefile", "turbo.json", "nx.json", "lefthook*.y*ml", ".lefthook*.y*ml", ".oxlintrc*",
+  "vite.config.*", "vitest.workspace.*", "karma.conf.*", ".mocharc*", "cypress.config.*", "noxfile.py", ".coveragerc", ".nycrc*", "codecov.y*ml", ".codecov.y*ml", ".c8rc*", "nyc.config.*", "jest.setup.*", "vitest.setup.*", "phpunit.xml*", "justfile", ".justfile", "Taskfile*.y*ml", "Rakefile", "turbo.json", "nx.json", "lefthook*.y*ml", ".lefthook*.y*ml", "lefthook*.toml", ".lefthook*.toml", "lefthook*.json*", ".lefthook*.json*", ".oxlintrc*",
   ".circleci/**", ".buildkite/**", "azure-pipelines*.yml", "Jenkinsfile", ".travis.yml", ".drone.yml", "appveyor.yml", ".appveyor.yml", ".gitattributes",
   "node_modules",
 ];

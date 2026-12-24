@@ -127,10 +127,10 @@ test("critical paths: agent config, manifests and infra, dot dirs at any depth",
 });
 
 test("critical paths: other names the same tools read, and no ordinary file with a similar name", () => {
-  for (const p of ["Containerfile", "svc/Containerfile.dev", "compose.yml", "compose.yaml", "svc/compose.prod.yaml", "npm-shrinkwrap.json", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".yarnrc", ".yarnrc.yml", ".yarn/releases/yarn-4.cjs", "web/.yarn/plugins/x.cjs",
-    "setup.py", "GNUmakefile", "makefile", ".justfile", "lefthook.yaml", "lefthook-local.yaml", ".lefthook.yml", ".lefthook-local.yaml"])
+  for (const p of ["Containerfile", "svc/Containerfile.dev", "compose.yml", "compose.yaml", "svc/compose.prod.yaml", "compose-dev.yaml", "svc/compose_prod.yml", "npm-shrinkwrap.json", "pnpm-workspace.yaml", ".pnpmfile.cjs", ".yarnrc", ".yarnrc.yml", ".yarn/releases/yarn-4.cjs", "web/.yarn/plugins/x.cjs",
+    "setup.py", "GNUmakefile", "makefile", ".justfile", "lefthook.yaml", "lefthook-local.yaml", ".lefthook.yml", ".lefthook-local.yaml", "lefthook.toml", ".lefthook.toml", ".config/lefthook.json", "lefthook-local.jsonc", ".lefthook.jsonc"])
     expect([p, isCritical(p)]).toEqual([p, true]);
-  for (const p of ["composer.yaml", "src/composer.ts", "src/components/a.tsx", "src/compose.ts", "compose.md", "src/compose/x.yml", "decompose.yml", "src/containerfile-parser.ts", "docs/containers.md", "src/setup.ts", "docs/setup.py.md", "src/yarn.ts", "docs/lefthook.md", "src/pnpmfile.ts"])
+  for (const p of ["composer.yaml", "src/compose-form.ts", "src/lefthook.ts", "src/composer.ts", "src/components/a.tsx", "src/compose.ts", "compose.md", "src/compose/x.yml", "decompose.yml", "src/containerfile-parser.ts", "docs/containers.md", "src/setup.ts", "docs/setup.py.md", "src/yarn.ts", "docs/lefthook.md", "src/pnpmfile.ts"])
     expect([p, isCritical(p)]).toEqual([p, false]);
 });
 
