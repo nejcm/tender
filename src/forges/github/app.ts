@@ -28,7 +28,8 @@ async function gh(app: GithubApp, path: string, bearer: string, body?: object) {
     throw new HubError("github_failed", 502, `${what}: ${(e as Error).message}`);
   });
   const json = (await res.json().catch(() => ({}))) as Record<string, any>;
-  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? json.message.slice(0, 200) : ""}`.trim());
+  const moved = res.status >= 300 && res.status < 400 ? " (the repo was renamed or moved: put its new name in the config)" : "";
+  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? json.message.slice(0, 200) : ""}`.trim() + moved);
   return json;
 }
 

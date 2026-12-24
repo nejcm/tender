@@ -83,7 +83,7 @@ test("a repo GitHub answers for under another name gets no token", async () => {
     },
   });
   const c = claim(h.db, Date.now(), h.agentId, h.task.id);
-  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 502, body: { error: "github_failed", message: "GitHub GET /repos/acme/web/installation: 301 Moved Permanently" } });
+  expect(await h.mint({ attempt_id: c.attemptId, fence: c.fence })).toEqual({ status: 502, body: { error: "github_failed", message: "GitHub GET /repos/acme/web/installation: 301 Moved Permanently (the repo was renamed or moved: put its new name in the config)" } });
   expect(asked).toEqual(["/repos/acme/web/installation"]);
 });
 
