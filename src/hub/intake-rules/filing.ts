@@ -24,6 +24,7 @@ interface Seen {
   seq: number;
 }
 export type Save = (sql: string, ...params: (string | number | null)[]) => void;
+export type RuleRun = { cfg: Config; io: Io; db: Database; save: Save; id: string; r: Session; rule: IntakeRule; now: number; tracker: (s: Source) => Tracker };
 
 // What both scheduling and filing check: tender's own labels, a source that can file, and `private` on a private repo. A string says why the rule files nothing, undefined that its source cannot file (`canFile` logged it); a throw is a failure to retry.
 export async function preflight(cfg: Config, io: Io, r: Session, rule: IntakeRule, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
@@ -49,7 +50,7 @@ export async function preflight(cfg: Config, io: Io, r: Session, rule: IntakeRul
 export type Pending = { result: IntakeResult; private?: true };
 
 // Files a done run's result: its filing errors once filed, false when set aside for good; throws to be retried. `resolved`: why this pass's unresolved-filing lookups failed, when they already ran.
-export async function settle(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, rule: IntakeRule, run: Partial<Pending> & { label: string }, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, resolved?: string[]) {
+export async function settle({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, run: Partial<Pending> & { label: string }, vis: Map<string, string>, resolved?: string[]) {
   const note = (...errors: string[]) => {
     const all = errors.join("; ");
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", all ? clean(all, 300) : null, id);
@@ -201,7 +202,7 @@ async function mergedAt(io: Io, repo: string, id: string) {
 const factLine = (f: Facts, to: string) => unmention(Object.entries(f).map(([k, v]) => `${k}=${v}`).join(", "), to);
 export const hasFiling = (db: Database, id: string) => db.query("SELECT 1 FROM intake_seen WHERE rule = ? AND state = 'filing' LIMIT 1").get(id) !== null;
 
-export async function resolveRuleFiling(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, rule: Pick<IntakeRule, "recheck">, now: number, tracker: (s: Source) => Tracker) {
+export async function resolveRuleFiling({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun) {
   const s = intakeSource(cfg, r);
   const tr = tracker(s);
   if (!canFile(io, tr, s, "intake")) return [];
