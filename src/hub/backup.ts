@@ -29,9 +29,12 @@ const liveHead = (file: string) => ofReplaced(file, (old) => ({ events: headOf(o
 
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
+const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
+
 // A warning for each kind of access that works in the backup's store `db` and that the store it replaces, `old`, had ended.
 function broughtBack(old: Database, db: Database, now: number) {
-  const ended = old.query("SELECT 1 FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ? AND (t.revoked_at IS NOT NULL OR i.disabled_at IS NOT NULL)");
+  // Each enrollment of a pool instance revokes its last token; only `pool revoke` disables it.
+  const ended = old.query("SELECT 1 FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ? AND ((t.revoked_at IS NOT NULL AND i.pool_id IS NULL) OR i.disabled_at IS NOT NULL)");
   const tokens = db
     .query<{ hash: string; kind: string; name: string; pool: string | null }, [number]>("SELECT t.hash, i.kind, i.name, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN pools p ON p.id = i.pool_id WHERE t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1 AND i.disabled_at IS NULL ORDER BY t.id")
     .all(now)
@@ -43,7 +46,10 @@ function broughtBack(old: Database, db: Database, now: number) {
     ...pools.map((p) => `tender pool revoke ${p.name}`),
   ]);
   const was = old.query<{ name: string; trust: Trust }, [string, string]>("SELECT i.name, e.trust FROM external_identities e JOIN identities i ON i.id = e.identity_id WHERE e.tracker = ? AND e.external_user_id = ?");
+  const last = db.query<{ id: number; at: string }, []>("SELECT id, at FROM events ORDER BY id DESC LIMIT 1 OFFSET 1").get();
+  const continues = !last || old.query("SELECT 1 FROM events WHERE id = ?1 AND at = ?2 AND NOT EXISTS (SELECT 1 FROM events WHERE id > ?1 AND kind = 'hub.restored')").get(last.id, last.at);
   return [
+    ...(continues ? [] : [UNREAD]),
     ...(revokes.size ? [`WARN ${many(tokens.length, "token")} and ${many(pools.length, "pool secret")} revoked since this backup work again; before you start the hub, revoke them: ${[...revokes].join("; ")}`] : []),
     ...links(db).flatMap((l) => {
       const w = was.get(l.tracker, l.user);
@@ -51,8 +57,6 @@ function broughtBack(old: Database, db: Database, now: number) {
     }),
   ];
 }
-
-const UNREAD = "WARN the replaced store is missing or could not be read: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
 
 // A rename is durable only once its directory is synced too.
 function sync(path: string) {

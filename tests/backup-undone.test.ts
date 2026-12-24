@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
-import { authenticate, join as redeem, linkHuman, newAgent, ownerToken, revokeTokensOf, trustOf } from "../src/hub/auth";
+import { ALL, authenticate, issue, join as redeem, linkHuman, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { backup, restore } from "../src/hub/backup";
 import { enroll, newPool, revokePool } from "../src/hub/pools";
 import { root, useTempRoot } from "./helpers";
@@ -11,7 +11,7 @@ useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const file = () => join(root, "hub.db");
-const UNREAD = "WARN the replaced store is missing or could not be read: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
+const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
 
 function restored() {
   const lines: string[] = [];
@@ -23,13 +23,19 @@ test("a restore names what the replaced store had revoked or lowered since the b
   let db = openHubDb(file());
   const owner = ownerToken(db, T0, "nejc");
   const laptop = redeem(db, T0, newAgent(db, T0, "laptop", "nejc")).token;
-  redeem(db, T0, newAgent(db, T0, "kept", "nejc"));
+  const kept = redeem(db, T0, newAgent(db, T0, "kept", "nejc")).agentId;
+  issue(db, T0, kept, SESSION_LIFE, null, ALL, 1);
+  const long = T0 - 40 * 86_400_000;
+  redeem(db, long, newAgent(db, long, "expired", "nejc"));
   redeem(db, T0, newAgent(db, T0, "before", "nejc"));
   revokeTokensOf(db, T0, "agent", "before");
-  const [cloud, spare] = ["cloud", "spare"].map((n) => newPool(db, T0, n, "nejc", { max: 2 }));
+  const [cloud, spare] = ["cloud", "spare"].map((n) => newPool(db, T0, n, "nejc", { max: 4 }));
   enroll(db, T0, cloud!, "pod-1");
   enroll(db, T0, cloud!, "pod-2");
   enroll(db, T0, spare!, "pod-3");
+  enroll(db, T0, cloud!, "restarted");
+  enroll(db, T0, cloud!, "revoked-before");
+  revokePool(db, T0, "cloud", "revoked-before");
   linkHuman(db, T0, "nejc", "github", "1", "owner");
   linkHuman(db, T0, "nejc", "github", "2", "allowlisted");
   linkHuman(db, T0, "nejc", "github", "3", "owner");
@@ -39,6 +45,9 @@ test("a restore names what the replaced store had revoked or lowered since the b
   revokeTokensOf(db, T0, "human", "nejc");
   revokeTokensOf(db, T0, "agent", "laptop");
   revokePool(db, T0, "cloud", "pod-1");
+  enroll(db, T0, cloud!, "restarted");
+  revokeTokensOf(db, long, "agent", "expired");
+  db.run("UPDATE tokens SET revoked_at = ? WHERE attempt_id = 1", [T0]);
   revokePool(db, T0, "spare");
   linkHuman(db, T0, "nejc", "github", "1", "allowlisted");
   linkHuman(db, T0, "ana", "github", "2", "allowlisted");
@@ -61,6 +70,23 @@ test("a restore that brings nothing back says nothing", () => {
   newAgent(db, T0, "laptop");
   db.close();
   expect(restored()).toEqual([]);
+});
+
+test("a restore over a store that does not continue the backup, one begun after it or one restored before, warns that more may count again", () => {
+  let db = openHubDb(file());
+  const owner = ownerToken(db, T0, "nejc");
+  backup(file());
+  revokeTokensOf(db, T0, "human", "nejc");
+  db.close();
+  const named = "WARN 1 token and 0 pool secrets revoked since this backup work again; before you start the hub, revoke them: tender hub revoke-owner nejc";
+  expect(restored()).toEqual([named]);
+  expect(restored()).toEqual([UNREAD]);
+  for (const f of ["", "-wal", "-shm"]) rmSync(file() + f, { force: true });
+  openHubDb(file()).close();
+  expect(restored()).toEqual([UNREAD]);
+  db = openHubDb(file());
+  expect(authenticate(db, T0 + 1, owner).kind).toBe("human");
+  db.close();
 });
 
 test("a restore over a missing or unreadable store goes through with a general warning", () => {
