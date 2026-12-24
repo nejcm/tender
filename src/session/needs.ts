@@ -1,15 +1,16 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { repoDir } from "../config/config";
+import { isCritical } from "../review/merge";
 import type { Config, Io } from "../types";
 import { GIT, Kept, read, SLOW_SECS } from "../util";
 import { scopePrefix } from "./launcher";
 
 /** What `<ID>.compose/job.json` records before `up`, so a crash still knows what to tear down. */
-export type ComposeJob = { project: string; repo: string; sha: string; file: string; ports: number[] };
+export type ComposeJob = { project: string; repo: string; sha: string; file: string; ports: number[]; critical: string[] };
 
 // Below Linux's ephemeral range (32768+), so an outgoing connection never takes one.
 const FIRST = 20000;
@@ -122,6 +123,47 @@ export function checkSources(yaml: string) {
   for (const [name, s] of Object.entries<any>(doc?.services ?? {})) if (s?.extends?.file !== undefined) throw new Error(`compose: service ${name} extends another file; keep the services in the declared file`);
 }
 
+const filesIn = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesIn(join(dir, e.name)) : [join(dir, e.name)]));
+
+function checkInput(what: string, path: string, tree: string, critical: string[]) {
+  const rel = relative(tree, path);
+  if (rel === ".." || rel.startsWith("../")) throw new Error(`compose: ${what} uses ${path}, which is outside the repo; use a named volume or a path in the repo`);
+  let at = tree;
+  for (const part of rel.split("/").filter(Boolean)) {
+    at = join(at, part);
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (!st) return;
+    if (st.isSymbolicLink()) throw new Error(`compose: ${what} uses ${rel}, but ${relative(tree, at)} is a symlink; name the real path`);
+  }
+  const loose = (lstatSync(at).isDirectory() ? filesIn(at) : [at]).map((f) => relative(tree, f)).find((f) => !isCritical(f, critical));
+  if (loose) throw new Error(`compose: ${what} uses ${loose}, which is not a critical path, so it could change without review; add "${rel ? `/${rel}` : "**"}" to criticalPaths in .tender/config.yaml`);
+}
+
+/** Throws if a build uses an SSH key path, a local cache or an oci-layout context, and unless every local path the services use is in `tree`, free of symlinks and covered by a critical path; `json` needs `--no-env-resolution`, which keeps `env_file`. */
+export function checkInputs(json: string, tree: string, critical: string[]) {
+  const c = JSON.parse(json);
+  const each = (kind: string, of: Record<string, any> | undefined, paths: (v: any) => string[]) => {
+    for (const [name, v] of Object.entries(of ?? {})) for (const p of paths(v)) checkInput(`${kind} ${name}`, resolve(tree, p), tree, critical);
+  };
+  // Compose leaves these paths relative or points them at a key on the host, so none can be checked as a repo file.
+  for (const [name, { build: b }] of Object.entries<any>(c.services ?? {})) {
+    const bad = [...(b?.ssh ?? []).filter((v: string) => v.includes("=")), ...[...(b?.cache_from ?? []), ...(b?.cache_to ?? [])].filter((v: string) => /type\W*local/i.test(v)), ...Object.values<string>(b?.additional_contexts ?? {}).filter((v) => /^oci-layout:/i.test(v))][0];
+    if (bad) throw new Error(`compose: service ${name} builds with ${bad}; an SSH key path, a local cache or an oci-layout context is not allowed`);
+  }
+  // Compose prints every other local path as absolute, except the Dockerfile and a seccomp profile.
+  const local = (p: string) => p.startsWith("/");
+  each("service", c.services, ({ build: b, ...s }) => [
+    ...(s.volumes ?? []).filter((v: any) => v.type === "bind").map((v: any) => v.source),
+    ...(s.env_file ?? []).map((e: any) => e.path),
+    ...(s.label_file ?? []),
+    ...(s.security_opt ?? []).flatMap((o: string) => /^seccomp[=:](.+)$/.exec(o)?.[1] ?? []),
+    ...(b?.context && local(b.context) ? [b.context, ...(b.dockerfile ? [resolve(b.context, b.dockerfile)] : [])] : []),
+    ...Object.values<string>(b?.additional_contexts ?? {}).filter(local),
+  ]);
+  for (const kind of ["config", "secret"]) each(kind, c[`${kind}s`], (v) => (v.file ? [v.file] : []));
+  each("volume", c.volumes, ({ driver_opts: o }) => (/\br?bind\b/.test(o?.o ?? "") ? [resolve("/", o.device ?? "")] : []));
+}
+
 /** Removes the project's containers, networks and volumes by name alone; a no-op when it has none. */
 export const composeDown = (io: Io, project: string) => compose(io, ["-p", project, "down", "-v"], 120);
 
@@ -135,12 +177,15 @@ export async function composeUp(io: Io, j: ComposeJob, dir: string, secs: number
   await read(io, [...GIT, "-C", j.repo, "archive", "--format=tar", "-o", tar, j.sha], undefined, SLOW_SECS);
   await read(io, ["tar", "-x", "-f", tar, "-C", tree], undefined, SLOW_SECS);
   rmSync(tar, { force: true });
-  const file = join(tree, j.file);
-  if (!existsSync(file) || !realpathSync(file).startsWith(`${realpathSync(tree)}/`) || !statSync(file).isFile()) throw new Error(`compose: ${j.file} is not a file in ${j.sha.slice(0, 12)}`);
+  const real = realpathSync(tree);
+  const file = join(real, j.file);
+  if (!existsSync(file) || realpathSync(file) !== file || !statSync(file).isFile()) throw new Error(`compose: ${j.file} is not a regular file in ${j.sha.slice(0, 12)}`);
   checkSources(readFileSync(file, "utf8"));
   // `--env-file /dev/null`: a committed `.env` is not critical, so it must not feed interpolation.
-  const f = ["-p", j.project, "--project-directory", tree, "-f", file, "--env-file", "/dev/null"];
-  checkMappings(await compose(io, [...f, "config", "--format", "json"], 60, j.ports), j.ports);
+  const f = ["-p", j.project, "--project-directory", real, "-f", file, "--env-file", "/dev/null"];
+  const json = await compose(io, [...f, "config", "--no-env-resolution", "--format", "json"], 60, j.ports);
+  checkMappings(json, j.ports);
+  checkInputs(json, real, j.critical);
   await compose(io, [...f, "up", "-d", "--wait"], secs, j.ports);
 }
 

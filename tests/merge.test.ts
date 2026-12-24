@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
 import type { Check, Pr } from "../src/forges/forge";
@@ -270,6 +270,36 @@ test("escape hatches: only added lines count, by hunk counts rather than by pref
   const s = { ...smart, autoMerge: "all" as const };
   expect(mergeDecision(prFacts({ hatch: 'adds escape hatch "@ts-ignore" in src/a.ts' }), undefined, s).reason).toBe('adds escape hatch "@ts-ignore" in src/a.ts');
   expect(mergeDecision(prFacts({ hatch: "" }), undefined, s).merge).toBe(true);
+});
+
+test("a file git shows no lines for holds the merge; a rename, a mode change, an empty file and a deletion do not", async () => {
+  const dir = join(root, "bin");
+  const git = (...a: string[]) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", dir, ...a], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } });
+    if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+    return r.stdout.toString();
+  };
+  const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
+  for (const d of ["a dir", "x and /dev"]) mkdirSync(join(dir, d), { recursive: true });
+  git("init", "-q");
+  const png = `\0${"png".repeat(50)}`;
+  for (const [name, text] of [["run.sh", "a\n"], ["old.png", png], ["gone.png", `${png}gone`], ["src.js", "ok()\n"], ["a dir/\u00e9.bin", "\0x"]]) put(name!, text!);
+  const diff = (change: () => void) => {
+    git("add", "-A"), git("commit", "-q", "--allow-empty", "-m", "x");
+    change();
+    git("add", "-A");
+    return git("diff", "--cached", "-M");
+  };
+  const quiet = diff(() => (chmodSync(join(dir, "run.sh"), 0o755), git("mv", "old.png", "new.png"), put("empty", ""), rmSync(join(dir, "gone.png"))));
+  for (const part of ["new mode 100755", "rename to new.png", "new file mode 100644", "deleted file mode 100644\nindex", "and /dev/null differ"]) expect(quiet).toContain(part);
+  expect(await hatchInWorker(quiet, [])).toBe("");
+  const why = (file: string) => `changes binary file ${file}, whose content no line count or diff shows`;
+  expect(await hatchInWorker(diff(() => put("src.js", "ok() /*\0*/\n")), [])).toBe(why("src.js"));
+  expect(await hatchInWorker(diff(() => put("add.js", "/*\0*/ more()\n")), [])).toBe(why("add.js"));
+  expect(await hatchInWorker(diff(() => (git("mv", "new.png", "moved.png"), put("moved.png", `${png}!`))), [])).toBe(why("moved.png"));
+  expect(await hatchInWorker(diff(() => put("a dir/\u00e9.bin", "\0y")), [])).toBe(why("a dir/\\303\\251.bin"));
+  expect(await hatchInWorker(diff(() => put("x and /dev/null", "\0")), [])).toBe(why("x and /dev/null"));
+  expect(await hatchInWorker(hunk("docs/a.md", "+Binary files a/x and b/x differ"), [])).toBe("");
 });
 
 test("escape hatches: repo regexes run in a worker cut off after its time limit, which holds the merge back", async () => {

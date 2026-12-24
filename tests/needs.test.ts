@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { rmTree } from "../src/session/dispose";
-import { join } from "node:path";
-import { parseRepoConfig } from "../src/config/repo-config";
+import { dirname, join } from "node:path";
+import { configCache, parseRepoConfig } from "../src/config/repo-config";
 import { exitLines } from "../src/redact";
-import { launcher, scopeUnit } from "../src/session/launcher";
-import { allocatePorts, checkMappings, checkSources, composeDown, composeProject, portFree, requireLandlock } from "../src/session/needs";
+import { launcher, resume, scopeUnit } from "../src/session/launcher";
+import { allocatePorts, checkMappings, checkSources, composeDown, composeProject, composeUp, portFree, requireLandlock } from "../src/session/needs";
 import type { AgentName } from "../src/agents";
 import type { Config } from "../src/types";
 import { Kept } from "../src/util";
 import { check } from "../tender";
-import { BARE, config, fakeIo, IN_NONO, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { BARE, config, fakeHeld, fakeIo, IN_NONO, hubTracker as fakeTracker, noPr, repoFiles, root, ticket, useTempRoot, web, windowsOut, worktree, hubPass as pass, tenderFixture } from "./helpers";
 
 useTempRoot();
 
@@ -96,10 +96,103 @@ test("a start with a type that needs ports and services records both before the 
   const dir = join(root, "acme/web");
   const { ports } = JSON.parse(readFileSync(join(dir, "gh-1.needs"), "utf8"));
   expect(ports).toHaveLength(2);
-  expect(JSON.parse(readFileSync(join(dir, "gh-1.compose/job.json"), "utf8"))).toEqual({ project: composeProject(c, "acme/web", "gh-1"), repo: `${root}/src-web`, sha: "a".repeat(40), file: "compose.yaml", ports });
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.compose/job.json"), "utf8"))).toEqual({ project: composeProject(c, "acme/web", "gh-1"), repo: `${root}/src-web`, sha: "a".repeat(40), file: "compose.yaml", ports, critical: ["compose.yaml"] });
   const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
   expect(script).toContain(`'${dir}/gh-1.compose') || exit 1\n`);
   expect(script).toContain(`--open-port '${ports[0]}' --open-port '${ports[1]}' --`);
+});
+
+// `files` maps a path to its text, or to a symlink as `-> <target>`; `model` is what `docker compose config` prints.
+const up = async (files: Record<string, string>, model: (tree: string) => object, critical: string[] = [], file = "dev/compose.yaml") => {
+  const dir = join(root, "job");
+  rmSync(dir, { recursive: true, force: true });
+  const x = fakeIo((a) => {
+    if (a[0] === "tar") {
+      for (const [name, text] of Object.entries({ "dev/compose.yaml": "services: {}\n", ...files })) {
+        const at = join(a.at(-1)!, name);
+        mkdirSync(dirname(at), { recursive: true });
+        if (text.startsWith("-> ")) symlinkSync(text.slice(3), at);
+        else writeFileSync(at, text);
+      }
+      return {};
+    }
+    return a[0] === "docker" && a.includes("config") ? { out: JSON.stringify(model(realpathSync(join(dir, "tree")))) } : undefined;
+  });
+  const error = await composeUp(x.io, { project: "p", repo: "/r", sha: "a".repeat(40), file, ports: [20001], critical: ["dev/compose.yaml", ...critical] }, dir, 5).then(() => "", (e: Error) => e.message);
+  return { error, started: x.cmds.some((c) => c.includes(" up -d --wait")), cmds: x.cmds };
+};
+const bind = (source: string) => ({ services: { db: { image: "x", volumes: [{ type: "bind", source, target: "/x" }] } } });
+const HINT = "in .tender/config.yaml";
+
+test("compose up: every repo file a service reads must be a critical path, and the error names the one to add", async () => {
+  const files = { "dev/init.sh": "x", "dev/app.conf": "x", "ctx/Dockerfile": "x", "ctx/src/.hidden": "x", "ctx/run.sh": "x" };
+  for (const [model, path] of [
+    [(t: string) => bind(`${t}/dev/init.sh`), "dev/init.sh"],
+    [(t: string) => ({ services: { db: { build: { context: `${t}/ctx`, dockerfile: "Dockerfile" } } } }), "ctx"],
+    [(t: string) => ({ services: { db: { build: { context: "https://example.com/x.git", additional_contexts: { more: `${t}/ctx` } } } } }), "ctx"],
+    [(t: string) => ({ services: { db: { build: { context: `${t}/none`, dockerfile: "../dev/app.conf" } } } }), "dev/app.conf"],
+    [(t: string) => ({ services: { db: { env_file: [{ path: `${t}/dev/app.conf` }] } } }), "dev/app.conf"],
+    [(t: string) => ({ services: { db: { label_file: [`${t}/dev/app.conf`] } } }), "dev/app.conf"],
+    [() => ({ services: { db: { security_opt: ["no-new-privileges", "seccomp=dev/app.conf"] } } }), "dev/app.conf"],
+    [(t: string) => ({ configs: { c: { file: `${t}/dev/app.conf` } } }), "dev/app.conf"],
+    [(t: string) => ({ secrets: { s: { file: `${t}/dev/app.conf` } } }), "dev/app.conf"],
+  ] as const) {
+    const held = await up(files, model);
+    expect([held.error.includes(`add "/${path}" to criticalPaths ${HINT}`), held.started, held.error]).toEqual([true, false, held.error]);
+    const ok = await up(files, model, [`/${path}`]);
+    expect([ok.error, ok.started]).toEqual(["", true]);
+  }
+  const whole = await up(files, (t) => bind(t));
+  expect([whole.error.includes(`add "**" to criticalPaths ${HINT}`), whole.started]).toEqual([true, false]);
+  const partly = await up(files, (t) => bind(`${t}/ctx`), ["/ctx/run.sh"]);
+  expect([partly.error.includes("ctx/src/.hidden"), partly.started]).toEqual([true, false]);
+});
+
+test("compose up: named volumes, images, remote build contexts and paths not in the commit need no critical path", async () => {
+  const r = await up({}, (t) => ({ services: { db: { image: "x", volumes: [{ type: "volume", source: "data", target: "/d" }, { type: "bind", source: `${t}/dev/new`, target: "/n" }] }, app: { build: { context: "https://example.com/x.git", dockerfile: "Dockerfile", ssh: ["default"], cache_from: ["acme/app:cache", "type=registry,ref=acme/app"], cache_to: ["type=inline"], additional_contexts: { base: "docker-image://alpine" } } } }, volumes: { data: { name: "p_data" } } }));
+  expect([r.error, r.started]).toEqual(["", true]);
+});
+
+test("compose up: nothing starts when a build uses an SSH key path, a local cache or an oci-layout context", async () => {
+  for (const build of [{ ssh: ["default=/home/me/.ssh/id"] }, { cache_from: ["acme/app:cache", "type=local,src=./cache"] }, { cache_to: ["mode=max,type=local,dest=./cache"] }, { additional_contexts: { base: "oci-layout://./oci" } }]) {
+    const r = await up({}, () => ({ services: { app: { build } } }), ["**"]);
+    expect([r.error.includes("is not allowed"), r.started]).toEqual([true, false]);
+  }
+});
+
+test("compose up: nothing starts from a symlinked Compose file, or with a path that is outside the commit or reached through a symlink", async () => {
+  mkdirSync(join(root, "outside"));
+  const file = await up({ "dev/other.yaml": "services: {}\n", "dev/link.yaml": "-> other.yaml" }, () => ({}), ["**"], "dev/link.yaml");
+  expect([file.error, file.started]).toEqual(["compose: dev/link.yaml is not a regular file in aaaaaaaaaaaa", false]);
+  const files = { "dev/out": `-> ${join(root, "outside")}`, "dev/gone": "-> /no/such/dir", "dev/in": "-> real", "dev/real/a": "x" };
+  for (const [model, msg] of [
+    [() => bind("/var/run/docker.sock"), "/var/run/docker.sock"],
+    [(t: string) => bind(`${t}/../x`), "outside the repo"],
+    [(t: string) => bind(`${t}/dev/out`), "dev/out"],
+    [(t: string) => bind(`${t}/dev/out/new`), "dev/out/new"],
+    [(t: string) => bind(`${t}/dev/gone`), "dev/gone"],
+    [(t: string) => bind(`${t}/dev/in`), "dev/in"],
+    [() => ({ volumes: { v: { driver_opts: { type: "none", o: "bind,ro", device: "/etc" } } } }), "/etc"],
+  ] as const) {
+    const r = await up(files, model, ["**"]);
+    expect([r.error.startsWith("compose: "), r.error.includes(msg), r.started]).toEqual([true, true, false]);
+  }
+});
+
+test("a resume starts the recorded Compose file only while a task type still declares it, and keeps its ports", async () => {
+  const dir = join(root, "acme/web");
+  worktree("gh-1");
+  for (const [declared, compose] of [["compose.yaml", true], ["other.yaml", false]] as const) {
+    configCache.clear();
+    repoFiles["config.yaml"] = TYPES.replace("dev/compose.yaml", declared);
+    writeFileSync(join(dir, "gh-1.prompt.md"), "Original task\n");
+    writeFileSync(join(dir, "gh-1.handoff"), "claude\n");
+    writeFileSync(join(dir, "gh-1.needs"), JSON.stringify({ ports: [20001, 20002], compose: "compose.yaml" }));
+    const x = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : undefined));
+    await resume(config(), x.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+    const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
+    expect([script.includes("gh-1.compose"), script.includes("TENDER_PORT_1=20002"), x.logs.some((l) => l.includes("compose.yaml: no task type declares it any more"))]).toEqual([compose, true, !compose]);
+  }
 });
 
 test("a compose error keeps its last 64 KiB from a line start, so the cut cannot split a value from its name", async () => {

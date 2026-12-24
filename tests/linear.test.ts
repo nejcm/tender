@@ -194,7 +194,7 @@ test("a local hub's project map comes from every allowlisted repo's .tender/ on 
   }) as any;
   expect(await routed(c, io)).toEqual([["ENG-1", "acme/web"], ["ENG-2", "acme/api"], ["ENG-3", undefined]]);
   expect(cmds.filter((x) => x.startsWith("gh repo clone ")).map((x) => x.split(" ")[3])).toEqual(["acme/web"]);
-  expect(cmds.filter((x) => / fetch origin main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web")]);
+  expect(cmds.filter((x) => / fetch origin \+refs\/heads\/main:refs\/remotes\/origin\/main$/.test(x)).map((x) => x.split(" ")[2]).sort()).toEqual([join(root, "src-api"), join(root, "src-web")]);
 });
 
 test("while any repo's claims cannot be read, project-routed tickets wait; explicit ones still arrive", async () => {

@@ -1,11 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, createIdentity, join as redeem, linkExternal, newAgent, ownerToken, revokeTokensOf } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { linkPr, poll, serial, type Watch } from "../src/hub/intake";
 import { report as reportPresence, STALE_MS } from "../src/hub/presence";
@@ -1016,8 +1016,10 @@ test("a PR read before a ticket that fails in the same listing is still applied"
 const t1 = (): Ticket => ({ id: "gh-1", ref: "1", externalId: "acme/web#1", title: "", body: "", url: "", repo: "acme/web", labels: [] });
 const facts = { number: 7, url: url(7), state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "1-fix-login", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [] };
 
-async function gated(linked: boolean, view: object = facts, during?: (h: ReturnType<typeof world>) => void, open = true) {
+// PR 7 is by GitHub user 101, linked to nejc, whose laptop holds the claim, unless `link` does otherwise.
+async function gated(linked: boolean, view: object = facts, during?: (h: ReturnType<typeof world>) => void, open = true, link = (h: ReturnType<typeof world>) => linkExternal(h.db, T0, 1, 1, "github", "101", "owner"), autoMerge = "all") {
   const h = world();
+  link(h);
   const t = h.task("Fix thing 1", 1);
   const c = h.sessionClaim(t);
   if (linked) {
@@ -1031,9 +1033,10 @@ async function gated(linked: boolean, view: object = facts, during?: (h: ReturnT
     : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
     : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
+    : a[1] === "api" && a[2] === "repos/acme/web/pulls/7" && a.at(-1) === ".user.id" ? { out: "101\n" }
     : undefined);
   const f = fakeTracker({ inReview: [t1()], views: { "gh-1": { labels: [], open } } });
-  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] });
   h.step(1000);
   await gate(h.db, h.now, cfg, g.io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: t1() } : undefined));
   return { state: h.state(t), merges: g.cmds.filter((x) => x.startsWith("gh pr merge")), logs: g.logs, calls: f.calls };
@@ -1046,12 +1049,46 @@ test("the gate merges a linked developer branch under autoMerge and closes the t
   expect(r.calls).toContain("done gh-1");
 });
 
+test("the gate merges a linked developer branch only when its author is linked to the human who holds the claim", async () => {
+  type H = ReturnType<typeof world>;
+  const reason = "the PR's author is not linked to the claim's owner (`tender hub link`)";
+  const unlinked: ((h: H) => void)[] = [
+    () => {},
+    (h) => linkExternal(h.db, T0, 1, createIdentity(h.db, T0, "human", "ana"), "github", "101", "owner"),
+    (h) => linkExternal(h.db, T0, 1, 1, "github", "202", "owner"),
+    (h) => linkExternal(h.db, T0, 1, 1, "github", "101", "other"),
+  ];
+  for (const link of unlinked) {
+    rmSync(join(root, "acme"), { recursive: true, force: true });
+    const r = await gated(true, facts, undefined, true, link);
+    expect([r.state, r.merges]).toEqual(["in_review", []]);
+    expect(r.calls.some((c) => c.startsWith(`comment gh-1 not auto-merged: ${reason}`))).toBe(true);
+  }
+  rmSync(join(root, "acme"), { recursive: true });
+  const shadow = await gated(true, facts, undefined, true, () => {}, "shadow");
+  expect(shadow.calls.some((c) => c.startsWith(`comment gh-1 not auto-merged: ${reason}`))).toBe(true);
+  expect((await gated(true, facts, undefined, true, (h) => linkExternal(h.db, T0, 1, 1, "github", "101", "allowlisted"))).state).toBe("done");
+});
+
 test("the gate refuses the same developer branch when the hub did not link it", async () => {
   const r = await gated(false);
   expect([r.state, r.merges, r.calls]).toEqual(["in_review", [], []]);
   expect(r.logs).toContain(`merge gh-1: ${url(7)} is not this attempt's PR`);
   const { headRefName: _, ...headless } = facts;
   expect((await gated(false, headless)).merges).toEqual([]);
+});
+
+test("a revoked holder's leftover presence links no PR", async () => {
+  const h = world();
+  const t = h.task("Login loops");
+  const c = h.sessionClaim(t);
+  await h.here(t, "fix-login", c.attemptId);
+  // An expired token is never marked revoked.
+  h.db.run("INSERT INTO tokens (identity_id, hash, scopes, created_at, last_used_at, idle_expires_at, expires_at) SELECT identity_id, hash || '-old', scopes, 0, 0, 1, 1 FROM tokens WHERE attempt_id IS NULL");
+  revokeTokensOf(h.db, h.now(), "agent", "laptop");
+  h.prs.set(7, pr(7, "fix-login"));
+  await h.send("opened", 7);
+  expect([h.state(t), h.reviews(), h.refs(t)]).toEqual(["claimed", [], []]);
 });
 
 test("the gate does not merge a PR converted to draft while it judged it", async () => {

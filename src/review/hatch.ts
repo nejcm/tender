@@ -28,10 +28,11 @@ export const ESCAPE_HATCHES = BUILTIN.map(([p]) => p);
 const HIDDEN = ["invisible or bidi character", new RegExp(`[${INVISIBLE}${BIDI}]`, "u")] as const;
 const HATCH_MS = 5000;
 
-/** Added lines of a unified diff with their file; hunk counts decide what is content, so an added "+++ x" line is not a header. */
+/** Added lines of a unified diff with their file, and an entry for each binary file it only names (a deleted one aside); hunk counts decide what is content, so an added "+++ x" line is not a header. */
 export function addedLines(diff: string) {
-  const out: { file: string; line: string }[] = [];
+  const out: { file: string; line: string; binary?: true }[] = [];
   let file = "";
+  let deleted = false;
   let old = 0;
   let neu = 0;
   for (const l of diff.split("\n")) {
@@ -44,14 +45,18 @@ export function addedLines(diff: string) {
     const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
     if (h) [old, neu] = [Number(h[1] ?? 1), Number(h[2] ?? 1)];
     else if (l.startsWith("+++ ")) file = l.slice(4).replace(/^b\//, "");
+    else if (l.startsWith("diff --git ")) [file, deleted] = [/^diff --git .* "?b\/(.*?)"?$/.exec(l)?.[1] ?? l, false];
+    else if (l.startsWith("deleted file mode ")) deleted = true;
+    else if (!deleted && /^(?:Binary files .* differ|GIT binary patch)$/.test(l)) out.push({ file, line: "", binary: true });
   }
   return out;
 }
 
-/** The first added line matching a built-in escape hatch or one of the repo's regexes, as a reason. */
+/** The first binary file, or added line matching a built-in escape hatch or one of the repo's regexes, as a reason. */
 export function escapeHatch(diff: string, extra: string[]) {
   const pats = [...BUILTIN, HIDDEN, ...extra.map((p) => [p, new RegExp(p)] as const)];
-  for (const { file, line } of addedLines(diff)) {
+  for (const { file, line, binary } of addedLines(diff)) {
+    if (binary) return `changes binary file ${file}, whose content no line count or diff shows`;
     const hit = pats.find(([, re]) => re.test(line));
     if (hit) return `adds escape hatch ${JSON.stringify(hit[0])} in ${file}`;
   }

@@ -336,6 +336,7 @@ export const githubForge: Forge = {
   label: (io, repo, url) => label(io, repo, url.slice(url.lastIndexOf("/") + 1)),
   viewPr,
   prState: (io, repo, n) => view(io, repo, n, "state"),
+  prAuthor: async (io, repo, n) => (await read(io, ["gh", "api", `repos/${repo}/pulls/${n}`, "--jq", ".user.id"])).trim(),
   prOwner: (io, repo, n) => view(io, repo, n, "url,state,isCrossRepository,headRefName"),
   prHistory: (io, repo, n) => view(io, repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"),
   replacedHeads,

@@ -87,6 +87,8 @@ export interface Forge {
   /** `talk` adds reviews and comments, `branch` the head branch and merge time. */
   viewPr(io: Io, repo: string, n: string, extra?: ("talk" | "branch")[]): Promise<Pr>;
   prState(io: Io, repo: string, n: string): Promise<Pick<Pr, "state">>;
+  /** Who opened PR `n`, as the immutable user id `tender hub link` stores. */
+  prAuthor(io: Io, repo: string, n: string): Promise<string>;
   prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
   /** The heads force-pushes replaced on PR `n`, so each was on the remote once; none unless the PR merged. */
