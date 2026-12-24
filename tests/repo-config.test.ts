@@ -14,7 +14,7 @@ import { gate } from "../src/hub/gate";
 import { claim, propose, report } from "../src/hub/tasks";
 import type { Io, Tracker } from "../src/types";
 import { check, parseArgs, spawnRun } from "../tender";
-import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -483,7 +483,7 @@ test("in review: each gate round fetches the base once, so a policy tightened th
     const { tr, calls } = fakeTracker({});
     const { io, cmds } = fakeIo((a) =>
       a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(pr(Number(a[3]!.split("/").at(-1)))) }
-      : a[1] === "api" && a[2] === "--paginate" ? { out: files.map((f) => JSON.stringify(f)).join("\n") }
+      : listsFiles(a) ? { out: files.map((f) => JSON.stringify(f)).join("\n") }
       : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined);
     await reviewing(tr, [1, 2])(io);
     return { calls, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin +refs/heads/main:refs/remotes/origin/main")).length };

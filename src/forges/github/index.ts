@@ -47,10 +47,11 @@ const prKey = (url: string) => url.replace(/^https:\/\/(?:www\.)?github\.com\/([
 
 /** The ticket's open or merged PR, recorded in `<dir>/<ID>.pr` for status. */
 export async function findPr(repo: string, id: string, io: Io, dir: string): Promise<string | undefined> {
-  const prs: any[] = JSON.parse(await read(io, ["gh", "pr", "list", "--repo", repo, "--head", agentBranch(id), "--state", "all", "--json", "url,state,mergedAt,isCrossRepository"]));
-  // `--head` also matches fork branches; a merge before this run's start (`<ID>.source`) is a reopened ticket's earlier run.
+  // REST, not `gh pr list --head`, which also lists every fork's branch of that name. An owner can fork its own repo, so the head's repo is checked too.
+  const prs: any[] = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls?head=${repo.split("/")[0]}:${encodeURIComponent(agentBranch(id))}&state=all&per_page=100`]));
+  // A merge before this run's start (`<ID>.source`) is a reopened ticket's earlier run.
   const since = mtime(join(dir, `${id}.source`));
-  const url: string | undefined = prs.find((p) => !p.isCrossRepository && (p.state === "OPEN" || (p.state === "MERGED" && !(since && Date.parse(p.mergedAt) < since))))?.url;
+  const url: string | undefined = prs.find((p) => p.head.repo?.full_name === p.base.repo.full_name && (p.state === "open" || (p.merged_at && !(since && Date.parse(p.merged_at) < since))))?.html_url;
   const f = join(dir, `${id}.pr`);
   if (url && (!existsSync(f) || readFileSync(f, "utf8") !== url)) put(io, f, url);
   return url;
@@ -111,8 +112,10 @@ const view = async <T>(io: Io, repo: string, n: string, fields: string) => toPr(
 const viewPr = (io: Io, repo: string, n: string, extra: ("talk" | "branch")[] = []) => view<Pr>(io, repo, n, PR_FIELDS + (extra.includes("branch") ? ",headRefName,mergedAt" : "") + (extra.includes("talk") ? ",reviews,comments" : ""));
 
 // REST, not `gh pr view --json files`: it has a rename's old path and is not capped at 100 files.
-const prFiles = async (io: Io, repo: string, n: string) =>
-  (await read(io, ["gh", "api", "--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`, "--jq", ".[] | {filename, previous_filename, status, additions, deletions}"])).split("\n").filter(Boolean).map((l) => toFile(JSON.parse(l)));
+const files = async (io: Io, args: string[], rows: string) =>
+  (await read(io, ["gh", "api", ...args, "--jq", `${rows} | {filename, previous_filename, status, additions, deletions}`])).split("\n").filter(Boolean).map((l) => toFile(JSON.parse(l)));
+const prFiles = (io: Io, repo: string, n: string) => files(io, ["--paginate", `repos/${repo}/pulls/${n}/files?per_page=100`], ".[]");
+const compareFiles = (io: Io, repo: string, base: string, head: string) => files(io, [`repos/${repo}/compare/${base}...${head}`], ".files[]");
 
 async function diff(io: Io, repo: string, base: string, head: string, max: number) {
   const script = 'set -o pipefail; gh api -H "Accept: application/vnd.github.diff" "$1" | head -c "$2"';
@@ -341,6 +344,7 @@ export const githubForge: Forge = {
   prHistory: (io, repo, n) => view(io, repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"),
   replacedHeads,
   prFiles,
+  compareFiles,
   diff,
   patchId,
   baseFailures,

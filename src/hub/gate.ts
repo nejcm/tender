@@ -111,7 +111,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   // File gates only refuse, so the files are fetched only when everything else would merge.
   const fetch = d.merge === true || policyHoldMayBeOff(pr, r);
   if (fetch) {
-    pr.files = await forge.prFiles(io, r.key, n);
+    pr.files = await forge.compareFiles(io, r.key, pr.baseSha, pr.headSha);
     d = mergeDecision(pr, a, r, t.labels);
     if (d.merge === true) {
       pr.hatch = await prHatch(io, r.key, pr, r.escapeHatches);
@@ -152,10 +152,10 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     // A marker kept as `held` names the old head.
     if (now.headSha !== pr.headSha) return void remove(io, f);
     if (now.baseSha !== pr.baseSha) return;
-    if (mergeDecision(now, a, r, t.labels).merge !== true) return;
-    // The listing may predate a human parking it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
+    // The listing may predate a human parking, relabelling or closing it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
-      if ((await tr.parked(t)) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
+      const { open, labels } = await tr.view(t);
+      if (!open || mergeDecision(now, a, r, labels).merge !== true || (await tr.parked(t)) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
       hub.merging.set();
       await forge.merge(io, r.key, n, pr.headSha, del);
       return true;

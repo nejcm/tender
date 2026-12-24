@@ -25,7 +25,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E } from "./helpers";
+import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -1438,7 +1438,7 @@ test("in-progress: PR moves to review; a missing window is reported to the hub, 
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
   const { io, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-3"]);
-    if (a[1] === "pr") return { out: a.includes("agent/gh-1") ? '[{"url":"https://pr/1","state":"OPEN"}]' : "[]" };
+    if (prBranch(a)) return prBranch(a) === "agent/gh-1" ? prRows("https://pr/1") : prRows();
   });
   await pass(c, io, () => tr, tenderFixture());
   await pass(c, io, () => tr, tenderFixture());
@@ -2378,7 +2378,7 @@ function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?:
     // A human's split lists first.
     : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
     : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
-    : a[1] === "pr" && a[2] === "list" ? { out: o.inReview ? JSON.stringify([{ url: "https://github.com/acme/web/pull/7", state: "OPEN" }]) : "[]" } : undefined);
+    : prBranch(a) ? prRows(...(o.inReview ? ["https://github.com/acme/web/pull/7"] : [])) : undefined);
   if (o.home) io.home = o.home;
   let state: State = "working";
   return {
@@ -2828,7 +2828,7 @@ test("in-progress: a pushed PR file opens the PR and moves to review in the same
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3), { ...ticket(4), labels: ["needs-human"] }] });
   let opened = false;
   const { io, cmds, logs } = fakeIo((a) => {
-    if (a[1] === "pr") return { out: opened && a.includes("agent/gh-1") ? JSON.stringify([{ url: pull, state: "OPEN" }]) : "[]" };
+    if (prBranch(a)) return opened && prBranch(a) === "agent/gh-1" ? prRows(pull) : prRows();
     if (a.includes("head=agent/gh-1")) opened = true;
     if (a[3] === "ls-remote") return a.at(-1) === "refs/heads/agent/gh-3" ? { out: "" } : { out: `${"b".repeat(40)}\t${a.at(-1)}\n` };
     if (a[4] === "repos/acme/web/pulls") return a.includes("head=agent/gh-1") ? { out: JSON.stringify({ number: 9, html_url: pull }) } : { code: 1, err: "gh: HTTP 502" };
@@ -3035,7 +3035,7 @@ test("wip push: skipped while parked or handed off, and once a PR exists or was 
   const wins = ["gh-1", "gh-2", "gh-3", "gh-4"].map((id) => `acme/web/${id}`);
   const { io, cmds } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(wins);
-    if (a[1] === "pr") return { out: a.join(" ").includes("gh-3") ? '[{"url":"https://github.com/acme/web/pull/3","state":"OPEN"}]' : "[]" };
+    if (prBranch(a)) return prBranch(a) === "agent/gh-3" ? prRows("https://github.com/acme/web/pull/3") : prRows();
     if (a[0] === "gh" && a.includes("repos/acme/web/pulls")) return { out: JSON.stringify({ html_url: "https://github.com/acme/web/pull/4" }) };
     if (a.includes("ls-remote")) return { out: "abc\trefs/heads/agent/gh-4\n" };
     return unpushed(a);
@@ -3316,7 +3316,7 @@ const waitingRig = (o: { ids?: number[]; runner?: object; repo?: object; ready?:
       wins.push(a[6]!);
     }
     if (a.includes("ls-remote")) return { code: live.lsRemote };
-    if (a[1] === "pr" && live.pr) return { out: '[{"url":"https://github.com/acme/web/pull/1","state":"OPEN"}]' };
+    if (prBranch(a) && live.pr) return prRows("https://github.com/acme/web/pull/1");
     return a[5] === "--quiet" ? { code: 1 } : noPr(a);
   });
   const events: string[] = [];

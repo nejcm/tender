@@ -11,7 +11,7 @@ import { claim, type Pace, propose, report, sweep } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, nodeWorker, tenderFixture, greenCheck } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, root, ticket, windowsOut, nodeStore, nodeWorker, tenderFixture, greenCheck, listsFiles, prBranch, prRows } from "./helpers";
 
 export const T0 = Date.UTC(2026, 10, 1);
 export const PR = "https://github.com/acme/web/pull/7";
@@ -35,7 +35,7 @@ export function gateSetup(labels: string[] = []) {
   const { io, cmds, logs } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...facts, state: "MERGED", mergedAt: new Date(T0).toISOString() } : facts) }
     : a[1] === "pr" && a[2] === "merge" ? (gh.onMerge?.(a) ?? void (gh.merged = true))
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
@@ -75,7 +75,7 @@ export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
     const live = { wins: [] as string[], pr: "", drop: "", down: false, onClone: undefined as (() => void | Promise<void>) | undefined };
     const f = fakeIo((a) => {
       if (a[1] === "list-windows") return windowsOut(live.wins);
-      if (a[1] === "pr" && live.pr) return { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) };
+      if (prBranch(a) && live.pr) return prRows(live.pr);
       return a[5] === "--quiet" ? { code: 1 } : noPr(a);
     });
     const run0 = f.io.run;

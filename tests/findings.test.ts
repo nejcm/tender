@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileFindings, parseFindings } from "../src/review/findings";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
-import { config, fakeIo, hubTracker as fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -206,7 +206,7 @@ test("findings: Linear files a typed one with its label id; a label it cannot fi
 
 test("findings: the hub files them at the review move and links each from its ticket; skipped while parked, and once in review, with no claim to send them under", async () => {
   const c = config();
-  const pr = (a: string[]) => (a[1] === "pr" ? { out: '[{"url":"https://pr/1","state":"OPEN"}]' } : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1", "acme/web/gh-2", "acme/web/gh-3"]) : undefined);
+  const pr = (a: string[]) => (prBranch(a) ? prRows("https://pr/1") : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1", "acme/web/gh-2", "acme/web/gh-3"]) : undefined);
   for (const id of ["gh-1", "gh-2", "gh-3"]) writeFindings(id, [f(1)]);
   const parked = { ...ticket(3), labels: ["needs-human"] };
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), parked], inReview: [ticket(2), parked] });

@@ -18,7 +18,7 @@ import { register, sessionProcess } from "../src/node/registry";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture } from "./helpers";
+import { config, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -39,7 +39,7 @@ const single = (at = T0) => {
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const local = localHub(cfg, () => {}, hubIo.io, { node: true, now });
@@ -47,7 +47,8 @@ const single = (at = T0) => {
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify(gh.pr) };
     if (a[1] === "list-windows") return windowsOut(live.wins);
     if (a[1] === "list-panes") return { out: `%5 0 ${join(ws, "acme/web/T-1")}.sh\n` };
-    if (a[1] === "pr" && a[2] === "list") return { out: JSON.stringify(live.opened.has(a[6]!) ? [{ url: live.opened.get(a[6]!), state: "OPEN" }] : []) };
+    const branch = prBranch(a);
+    if (branch) return live.opened.has(branch) ? prRows(live.opened.get(branch)!) : prRows();
     if (a[3] === "ls-remote" && a.at(-1)?.startsWith("refs/heads/agent/")) return { out: `${"a".repeat(40)}\t${a.at(-1)}\n` };
     if (a[1] === "api" && a[4]?.endsWith("/pulls")) {
       live.opened.set(a.find((x) => x.startsWith("head="))!.slice(5), PR);
@@ -73,7 +74,7 @@ const single = (at = T0) => {
   };
   const starts = () => node.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" -n ")[1]!.split(" ")[0]);
   const tick = () => sweep(local.db, now());
-  return { owner, clock, cfg, ws, local, live, node, gh, once, restart, tick, hubIo, round: () => gate(local.db, now, cfg, hubIo.io, () => undefined), cli, row, writePr, starts, pulls: () => node.cmds.filter((c) => c.includes("/pulls")) };
+  return { owner, clock, cfg, ws, local, live, node, gh, once, restart, tick, hubIo, round: () => gate(local.db, now, cfg, hubIo.io, () => undefined), cli, row, writePr, starts, pulls: () => node.cmds.filter((c) => c.includes("/pulls") && !c.includes("/pulls?head=")) };
 };
 
 test("no node, no sources: tender task new, a run pass picks it up, reports it in review and the embedded gate merges it", async () => {

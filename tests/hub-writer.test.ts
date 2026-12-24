@@ -12,7 +12,7 @@ import { claim, propose, release, report } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { pass } from "../src/pass";
 import type { Ticket, Tracker } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore, nodeWorker, tenderFixture } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, requiredOnly, root, ticket, useTempRoot, web, windowsOut, worktree, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -37,7 +37,7 @@ const world = (key = (tr: Tracker) => tr) => {
   writeFileSync(join(ws, "token"), redeem(db, T0, newAgent(db, T0, "box")).token);
   const cfg = config({ workspaceRoot: ws, repos, runner: { hub: "http://hub", token: `file:${join(ws, "token")}` } });
   const live = { wins: [] as string[], pr: "" };
-  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : a[1] === "pr" && live.pr ? { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) } : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
+  const node = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live.wins) : a[1] === "list-panes" ? { out: `%5 0 ${join(ws, "acme/web/gh-1")}.sh\n` } : prBranch(a) && live.pr ? prRows(live.pr) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   node.io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
   const wk = nodeWorker({ ...cfg, node: cfg.node! }, node.io, nodeStore(join(ws, NODE_DB)));
   const run = () => pass(cfg, node.io, wk, tenderFixture(), async () => "idle");
@@ -46,7 +46,7 @@ const world = (key = (tr: Tracker) => tr) => {
   const hubIo = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(merged ? { ...gh, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh) }
     : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
-    : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
+    : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }) }
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const ops = () => db.query<{ op: string }, []>("SELECT op FROM outbox WHERE done_at IS NULL ORDER BY id").all().map((r) => r.op);

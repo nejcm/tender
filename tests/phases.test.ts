@@ -6,7 +6,7 @@ import type { Pr } from "../src/forges/forge";
 import { prFeedback } from "../src/hub/feedback";
 import { MAX_PHASES, MAX_STEPS, parsePhases, type Phase, phaseProgress, type PhaseStatus, readPhaseTimes, recordPhaseTimes, ROUND_KEYS, savedType, saveType, syncPhases } from "../src/review/phases";
 import type { TaskType } from "../src/types";
-import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture } from "./helpers";
+import { config, fakeIo, hubTracker as fakeTracker, fakeTracker as nodeTracker, mirrors, noPr, phase, root, ticket, useTempRoot, web, windowsOut, worktree, writePhases, hubPass as pass, tenderFixture, prBranch, prRows } from "./helpers";
 import { nodeSetup, PR, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -118,13 +118,13 @@ test("phases: created once, status synced forward only, survives restart", async
 test("phases: done is held at in-progress until the PR exists, then closed before review", async () => {
   const c = config();
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
-  let prs = "[]";
-  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[1] === "pr" ? { out: prs } : undefined));
+  let prs = prRows();
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : prBranch(a) ? prs : undefined));
   writePhases("gh-1", [phase("a", "done")]);
   mirrors("gh-1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["create gh-1 gh-1: Do a", "set sub-1 in-progress"]);
-  prs = '[{"url":"https://pr/1","state":"OPEN"}]';
+  prs = prRows("https://pr/1");
   await pass(c, io, () => tr, tenderFixture());
   expect(calls.slice(2)).toEqual(["set sub-1 done", "review gh-1 PR: https://pr/1"]);
 });
@@ -168,7 +168,7 @@ test("phases: only the last body line is the key marker", async () => {
 test("phases: bad or symlinked file is logged and the parent still moves to review", async () => {
   const c = config();
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
-  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1", "acme/web/gh-2", "acme/web/gh-3"]) : a[1] === "pr" ? { out: `[{"url":"https://pr/${/gh-(\d+)/.exec(a.join(" "))?.[1]}","state":"OPEN"}]` } : undefined));
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1", "acme/web/gh-2", "acme/web/gh-3"]) : prBranch(a) ? prRows(`https://pr/${prBranch(a)!.replace("agent/gh-", "")}`) : undefined));
   writePhases("gh-1", "x".repeat(70 * 1024));
   worktree("gh-2");
   mkdirSync(join(root, "outside"));
