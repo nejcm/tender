@@ -1454,9 +1454,17 @@ test("parked: no ended-without-PR comment, and a done parked ticket is still cle
   worktree("gh-1");
   worktree("gh-2");
   mkdirSync(join(root, "src-web"), { recursive: true });
-  const { tr, calls } = fakeTracker({ inProgress: [parked(1)], inReview: [parked(2)], done: ["gh-2"] });
-  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-2"]) : noPr(a)));
+  const { tr, calls, wire } = fakeTracker({ inProgress: [parked(1)], inReview: [parked(2)], done: ["gh-2"] });
+  const token = join(root, "acme/web/gh-2.ghtoken");
+  const { io, cmds } = fakeIo((a) => {
+    // One left behind by the time the clone goes.
+    if (a.join(" ") === rmTree(`${root}/acme/web/gh-2`).join(" ")) writeFileSync(token, "ghs_x");
+    return a[1] === "list-windows" ? windowsOut(["acme/web/gh-2"]) : noPr(a);
+  });
+  const revoked: string[] = [];
+  wire.cut = async (r, send) => (r.url === "https://api.github.com/installation/token" ? (revoked.push(`${r.method} ${r.headers.get("authorization")}`), new Response(null, { status: 204 })) : send());
   await pass(c, io, () => tr, tenderFixture());
+  expect([existsSync(token), revoked]).toEqual([false, ["DELETE Bearer ghs_x"]]);
   expect(calls).toEqual([]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
   expect(cmds).toContain("tmux kill-window -t @0");

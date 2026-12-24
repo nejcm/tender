@@ -70,8 +70,8 @@ export function claimFiles(
       if (!refused(e)) throw e;
       if (!revived && (await revive(r))) return mint(r, start, true);
       if (gone(r)) return;
-      emptyApp(r);
-      save(appFile(r), "");
+      if (existsSync(appFile(r))) emptyApp(r);
+      else save(appFile(r), "");
       throw e;
     }
   };

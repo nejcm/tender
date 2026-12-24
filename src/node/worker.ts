@@ -90,6 +90,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
   const same = (r: Row, t: HubTask) => t.attempt_id === r.attempt_id && t.fence === r.fence;
   const { emptyApp, expiry, fresh, logins, mint, minted, revoked, seat, unlogin, unloginLater, unmint, unseat } = claimFiles(cfg, io, { post, row, at, hold, refused, revive: (r) => revive(r), due: (r) => due(r), unstopped });
+  const settled = () => Promise.race([revoked(), Bun.sleep(retryMs)]);
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
   // A held row whose report the hub took, but whose answer was lost or never recorded.
   const reported = (r: Row) => send("GET", fenced(r)).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
@@ -639,6 +640,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         unlogin({ repo, ticket });
         rmSync(hubTokenFile(repoDir(cfg, repo), ticket), { force: true });
       }),
+    /** Resolves once each App token revoke in flight has ended, or after `retryMs`; for a caller about to exit. */
+    settled,
     /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
     fresh,
     /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
@@ -742,8 +745,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         // Proofs only once every stop held, each on a short timeout, so an unreachable hub delays no stop or retry; stopped rows stay held for the next pass.
         if (!stopped) return false;
         for (const r of unproven) await prove(r, why, retryMs, true).catch((x) => io.log(`exit proof for ${r.repo}/${r.ticket} failed: ${x.message}`));
-        // The caller exits next, which would cut a revoke still in flight.
-        await Promise.race([revoked(), Bun.sleep(retryMs)]);
+        await settled();
         return stopped;
       });
     },
