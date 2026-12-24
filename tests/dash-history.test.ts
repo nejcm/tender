@@ -41,10 +41,11 @@ test("each list's selection follows its task across a refresh, and only a change
   expect(claimed.rs[0]!.id).toBe("gh-5");
 });
 
-test("one filter covers both lists, a hub task by its title too", () => {
+test("one filter covers both lists, a hub task by its title and agent too", () => {
   const b = of([task({ id: "gh-1", title: "Retry delay" }), task({ id: "gh-2", title: "Other" })], [done("gh-3", { title: "Other" }), done("gh-4", { title: "Fix RETRY" })]);
   expect(ids(lists([row()], b, "retry"))).toEqual([["gh-1"], ["gh-4"]]);
   expect(ids(lists([row()], b, "PER"))).toEqual([["PER-1"], []]);
+  expect(ids(lists([row()], of([task({ id: "gh-1", cli: "codex" }), task({ id: "gh-2", cli: null })], []), "CODEX"))).toEqual([["gh-1"], []]);
   let view: View = { ...v, sel: 1, hist: 1, from: "history", pane: "history", filter: { text: "", editing: true } };
   view = filterKey(view, { name: "r" }, [row()], b);
   for (const name of ["e", "t"]) view = filterKey(view, { name }, [row()], b);
@@ -70,5 +71,8 @@ test("board reads the hub's lists, and a refusal, an outage or a malformed answe
   expect(await read((r) => api.fetch(r))).toMatchObject({ queued: [{ id: "T-1", title: "Fix it" }], finished: [], finished_total: 0 });
   expect(await read(async () => Promise.reject(new Error("no route to host")))).toEqual({ error: expect.stringContaining("no route to host") });
   expect(await read(async () => Response.json({ error: "scope_denied", message: "no" }, { status: 403 }))).toEqual({ error: expect.any(String) });
-  for (const bad of [{}, { queued: [{}], finished: [], finished_total: 0 }, { queued: [], finished: [] }]) expect(await read(async () => Response.json(bad))).toEqual({ error: "hub: malformed answer for the task lists" });
+  const { finished_at: _, ...timeless } = done("gh-1");
+  const finished = (t: object) => ({ queued: [], finished: [t], finished_total: 1 });
+  expect(await read(async () => Response.json(finished(done("gh-1"))))).toEqual(finished(done("gh-1")) as Board);
+  for (const bad of [null, finished(timeless), finished(done("gh-1", { created_at: 1e300 })), finished({ ...done("gh-1"), attempts: "2" }), {}, { queued: [{}], finished: [], finished_total: 0 }, { queued: [], finished: [] }]) expect(await read(async () => Response.json(bad))).toEqual({ error: "hub: malformed answer for the task lists" });
 });

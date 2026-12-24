@@ -253,7 +253,7 @@ function taskLook(t: BoardTask): { glyph: string; tone: Tone; word: string } {
 }
 
 /** A hub task's list card, sized as `card`: a queued one's label or a finished one's result and age. */
-export function taskCard(t: BoardTask, n: number, two: boolean, selected: boolean, P: Palette, idW: number, now: number): Line[] {
+function taskCard(t: BoardTask, n: number, two: boolean, selected: boolean, P: Palette, idW: number, now: number): Line[] {
   const { glyph, tone, word } = taskLook(t);
   const st = { bg: selected ? P.sel : undefined, r: selected && P.mono ? true : undefined };
   const x = (tone: Tone, text: string, o: Omit<Span, "t"> = {}) => s(P, tone, text, { ...st, ...o });
@@ -901,10 +901,12 @@ export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<st
     y: L.mode === "max" ? 1 + L.treeH + L.detailH : L.mode === "wide" ? 1 + L.detailH : L.mode === "narrow" ? 1 + L.listH + L.detailH : 1 + L.listH,
     h: L.tailH,
   };
-  const lists: ListRect[] = [
-    { pane: "list", w: L.listW, y: 1, h: L.listH, n: m.rs.length },
-    { pane: "history", w: L.listW, y: 1 + L.listH, h: L.histH, n: history?.items?.length ?? 0 },
-  ];
+  const lists: ListRect[] = L.histH
+    ? [
+        { pane: "list", w: L.listW, y: 1, h: L.listH, n: m.rs.length },
+        { pane: "history", w: L.listW, y: 1 + L.listH, h: L.histH, n: history?.items?.length ?? 0 },
+      ]
+    : [];
   return {
     lines: m.help ? helpOverlay(lines, n, P, "tickets", m.msg) : lines,
     maxBack,

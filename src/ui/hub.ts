@@ -1,4 +1,4 @@
-import type { Board, HubStatus } from "../protocol";
+import type { Board, BoardTask, HubStatus } from "../protocol";
 import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
@@ -20,12 +20,22 @@ export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"
     (e) => ({ error: (e as Error).message }),
   );
 
+const str = (x: unknown) => typeof x === "string";
+// Past 8.64e15 ms a `Date` is invalid and throws when drawn.
+const num = (x: unknown) => typeof x === "number" && Math.abs(x) <= 8.64e15;
+const orNull = (is: (x: unknown) => boolean) => (x: unknown) => x === null || is(x);
+const TASK: Record<keyof BoardTask, (x: unknown) => boolean> = {
+  task: str, id: str, repo: str, title: str, state: str, paused: (x) => typeof x === "boolean",
+  url: orNull(str), pr: orNull(str), pr_state: orNull(str), cli: orNull(str), model: orNull(str),
+  attempts: num, created_at: num, started_at: orNull(num), finished_at: orNull(num),
+};
+
 /** The hub's `GET /v1/board` for this node's token; a failure is `{error}`. */
 export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Board | { error: string }> =>
   call(io, node, "GET", "/v1/board", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
     (r) => {
-      const ok = [r.queued, r.finished].every((ts) => Array.isArray(ts) && ts.every((t) => [t?.id, t?.repo, t?.title, t?.state].every((x) => typeof x === "string")));
-      return ok && typeof r.finished_total === "number" ? (r as Board) : { error: "hub: malformed answer for the task lists" };
+      const ok = [r?.queued, r?.finished].every((ts) => Array.isArray(ts) && ts.every((t) => Object.entries(TASK).every(([k, is]) => is(t?.[k]))));
+      return ok && num(r.finished_total) ? (r as Board) : { error: "hub: malformed answer for the task lists" };
     },
     (e) => ({ error: (e as Error).message }),
   );

@@ -26,7 +26,7 @@ Colours are truecolor; `NO_COLOR` (set and non-empty) switches to bold, dim and 
 | key | |
 |---|---|
 | `t` | show/hide the phase tree inside the maximised ticket view (shown by default) |
-| `PgUp`/`PgDn`, `Ctrl-u`/`Ctrl-d`, wheel | scroll the phase tree while it overflows in the maximised view (mouse wheel over the transcript scrolls the transcript); outside it, the wheel over a list focuses it and moves its selection |
+| `PgUp`/`PgDn`, `Ctrl-u`/`Ctrl-d`, wheel | scroll the phase tree while it overflows in the maximised view (mouse wheel over the transcript scrolls the transcript); while the history box shows, the wheel over a list focuses it and moves its selection |
 | `i` | switch list/intake; in intake `j`/`k` select a rule, `g`/`G` first/last, `Enter` or `→` opens the selected rule's full error and any unresolved/quarantined filings (`j`/`k`/`g`/`G` scroll it, `Enter`/`Esc`/`←` close it), `Esc`, `←` or `i` returns to the list |
 | `w` | switch list/team; in team `j`/`k`/`g`/`G` select a row, `Esc`, `←` or `w` returns to the list |
 | `j`/`k`, `↓`/`↑` | select in the focused list; scroll the focused transcript |

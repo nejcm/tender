@@ -623,6 +623,13 @@ test("wheelScroll hit-tests tree rows vs transcript rows and works through OpenT
     await mockMouse.scroll(5, top!.y + 2, "down");
     expect(view).toMatchObject({ sel: 1, hist: 1, pane: "history" });
 
+    view = v({ max: false, pane: "list" });
+    for (const unsplit of [screen({ ...makeModel(view), history: undefined }, width, height, P), screen(makeModel(view), 100, height, P)]) {
+      out = unsplit;
+      await mockMouse.scroll(5, 3, "down");
+      expect(view.sel).toBe(0);
+    }
+
     view = v({ max: true, pane: "tail", tree: true });
     active = false;
     paint();
