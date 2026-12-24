@@ -2,7 +2,7 @@ import { AGENTS, type AgentName } from "../../agents";
 import type { Failure } from "../../agents/failure";
 import type { AuthState, BoardTask, FailureCause } from "../../protocol";
 import type { PhaseStatus } from "../../review/phases";
-import type { Action } from "./index";
+import type { Action } from "./state";
 import { barTone, box, clip, cut, GLYPH, hintBar, type HintItem, hintKey, type Line, type Look, meter, type Palette, put, s, scroll, type Span, spread, type Tone, TONE, w, wrap } from "../spans";
 import { authWord, label, sessionLook, type Row, WAITS } from "../status";
 import { fit, KIND } from "../tail";

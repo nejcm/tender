@@ -4,7 +4,7 @@ import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
 import type { Board, BoardTask } from "../src/protocol";
-import { filterKey, keepLists, lists, picked, refreshed, type View } from "../src/ui/dash";
+import { filterKey, keepLists, lists, picked, refreshed, type View } from "../src/ui/dash/state";
 import { board } from "../src/ui/hub";
 import { boardTask as task, root, statusRow as row, useTempRoot } from "./helpers";
 
