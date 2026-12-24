@@ -9,7 +9,7 @@ import { CODEX_AUTH } from "../src/agents/codex/login";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { runIntake, runJudge, runTask } from "../src/session/intake";
 import { TENDER_DIR } from "../src/util";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { baseSha, CODEX_FEATURES, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot, withEnv } from "./helpers";
 
 useTempRoot();

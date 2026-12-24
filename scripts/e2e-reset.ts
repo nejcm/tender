@@ -4,7 +4,7 @@ import type { Io } from "../src/types";
 import { validRepo } from "../src/config/config";
 import { canonical, sameRepo } from "../src/forges/github";
 import { hasLabel, read, write } from "../src/util";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 
 type GitHubSeed = { repo: string; issue: number; labels: string[] };
 type LinearSeed = { linear: string; labels: string[]; state?: string };

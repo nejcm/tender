@@ -13,7 +13,8 @@ import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import * as warnings from "../src/warnings";
 import { SNAPSHOT_MAX, WARNINGS, warningsSnapshot } from "../src/warnings";
-import { check, spawnRun } from "../tender";
+import { check } from "../tender";
+import { spawnRun } from "../src/run";
 import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, useTempRoot } from "./helpers";
 
 useTempRoot();

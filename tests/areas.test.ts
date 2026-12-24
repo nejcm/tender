@@ -16,7 +16,7 @@ import type { Ticket } from "../src/types";
 import { pushPhases } from "../src/pass";
 import type { Io } from "../src/types";
 import { agentBranch } from "../src/util";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { BARE, config, fakeIo, fakeTracker, fast, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
 
 useTempRoot();

@@ -14,7 +14,7 @@ import { claimNext, findTask, propose, report } from "../src/hub/tasks";
 import { adapter, register } from "../src/trackers";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
-import { spawnRun } from "../tender";
+import { spawnRun } from "../src/run";
 import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, requiredOnly, root, intakeCycle as cycle, runIntakeTasks, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
@@ -91,7 +91,7 @@ test("a command given no byte cap still fails once it printed 64 MiB", async () 
 
 test.skipIf(IN_NONO || process.platform !== "linux" || !Bun.which("script"))("protocol: from a terminal, a detached command has none to prompt on, an attached one waits on it until its deadline", () => {
   const file = join(root, "tty.ts");
-  writeFileSync(file, `import { spawnRun } from ${JSON.stringify(join(import.meta.dir, "../tender.ts"))};\nfor (const detached of [true, false]) console.log(String((await spawnRun(["sh", "-c", "exec 3</dev/tty && read -r x <&3"], undefined, 1, { detached })).code));\nprocess.exit(0);\n`);
+  writeFileSync(file, `import { spawnRun } from ${JSON.stringify(join(import.meta.dir, "../src/run.ts"))};\nfor (const detached of [true, false]) console.log(String((await spawnRun(["sh", "-c", "exec 3</dev/tty && read -r x <&3"], undefined, 1, { detached })).code));\nprocess.exit(0);\n`);
   const out = Bun.spawnSync(["script", "-qec", `${quote(process.execPath)} ${quote(file)}`, "/dev/null"], { stdin: "ignore", env: { ...process.env, SHELL: "/bin/sh" } }).stdout.toString();
   const [detached, attached] = out.split(/\r?\n/).filter(Boolean);
   expect([detached !== "124", attached]).toEqual([true, "124"]);

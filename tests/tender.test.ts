@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { configPath, execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines, spawnRun } from "../tender";
+import { configPath, execHandoff, holdLock, hubPolicy, lockFd, parseArgs, sourceLines } from "../tender";
+import { spawnRun } from "../src/run";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
@@ -296,7 +297,7 @@ test("a second run on the same workspace is refused; the lock dies with its hold
 }, 15_000);
 
 test("spawnRun drops repository-local GIT_* variables", () => {
-  const script = `import { spawnRun } from "./tender"; console.log((await spawnRun(["sh", "-c", "echo \${GIT_DIR:-unset} \${GIT_INDEX_FILE:-unset} \${HOME:+home} \${GIT_CONFIG_COUNT:-unset}"])).out.trim());`;
+  const script = `import { spawnRun } from "./src/run"; console.log((await spawnRun(["sh", "-c", "echo \${GIT_DIR:-unset} \${GIT_INDEX_FILE:-unset} \${HOME:+home} \${GIT_CONFIG_COUNT:-unset}"])).out.trim());`;
   const r = Bun.spawnSync(["bun", "-e", script], { cwd: join(import.meta.dir, ".."), env: { ...process.env, GIT_DIR: "/x", GIT_INDEX_FILE: "/y", GIT_CONFIG_COUNT: "1" }, stdout: "pipe" });
   expect(r.stdout.toString().trim()).toBe("unset unset home 1");
 });
