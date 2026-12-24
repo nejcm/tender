@@ -94,7 +94,7 @@ const hubRule = (url: string) => {
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
 /** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, ports: number[] = [], services?: string, systemd = SYSTEMD, hub?: { file: string; url: string }, auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }, exeGrant: [string, string][] = []) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, { ports = [], services, systemd = SYSTEMD, hub, auth, exeGrant = [] }: { ports?: number[]; services?: string; systemd?: boolean; hub?: { file: string; url: string }; auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }; exeGrant?: [string, string][] } = {}) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -165,7 +165,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message; a round's start past those it carries, so one made while it waited still is.
   const seen = after ?? cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, s.name, type, history, seen, feedback, bounds, notes);
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes });
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   // A feedback round's ticket stays In Review.
@@ -248,8 +248,9 @@ async function launch(...a: Parameters<typeof seedAndOpen>) {
   }
 }
 
-// `source` marks a fresh start (owner, end markers, message cursor, `history`, `notes`, `<ID>.claim`); `bounds` become the pre-push hook; `held` opens the window.
-async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, source?: string, type?: TaskType, history?: string, seen = 0, feedback?: string, bounds?: Bounds, notes?: string) {
+// `fresh` marks a fresh start (owner, end markers, message cursor, `history`, `notes`, `<ID>.claim`); its `bounds` become the pre-push hook; `held` opens the window.
+async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string }) {
+  const { type, history, feedback, bounds, notes } = fresh ?? {};
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
   const branch = agentBranch(id);
@@ -273,9 +274,9 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   const secrets = await notOurs(repoSecrets(io, r, wt, nono, "primary"));
   const needsFile = join(dir, `${id}.needs`);
   // A fresh start gets new ports; a resume keeps the ones its session already had.
-  if (source !== undefined) remove(io, needsFile);
+  if (fresh !== undefined) remove(io, needsFile);
   const want = type?.needs;
-  const needs: { ports: number[]; compose?: string } | undefined = source === undefined ? (existsSync(needsFile) ? JSON.parse(readFileSync(needsFile, "utf8")) : undefined) : want && { ports: allocatePorts(cfg, want.ports), ...(want.compose && { compose: want.compose }) };
+  const needs: { ports: number[]; compose?: string } | undefined = fresh === undefined ? (existsSync(needsFile) ? JSON.parse(readFileSync(needsFile, "utf8")) : undefined) : want && { ports: allocatePorts(cfg, want.ports), ...(want.compose && { compose: want.compose }) };
   if (needs?.compose && !r.types.some((t) => t.needs?.compose === needs.compose)) {
     io.log(`${id}: services not started from ${needs.compose}: no task type declares it any more`);
     delete needs.compose;
@@ -347,8 +348,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
     if (!io.dry) await rm(wt, { recursive: true, force: true });
   }
-  const fresh = !existsSync(wt);
-  if (!fresh) io.log(`reuse ${wt}`);
+  const newClone = !existsSync(wt);
+  if (!newClone) io.log(`reuse ${wt}`);
   else {
     remove(io, join(dir, `${id}.pushed`));
     remove(io, join(dir, `${id}.phases.json`));
@@ -356,8 +357,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     await cloneSession(io, r, wt, branch, feedback !== undefined, from);
   }
   // After the clone: a lone `<ID>.source` would route a non-repo-native ticket to this repo with nothing to clean it up.
-  if (source !== undefined) {
-    put(io, join(dir, `${id}.source`), source);
+  if (fresh !== undefined) {
+    put(io, join(dir, `${id}.source`), fresh.source);
     remove(io, join(dir, `${id}.ended`));
     remove(io, join(dir, `${id}.kept`));
     remove(io, join(dir, `${id}.closed`));
@@ -367,7 +368,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     remove(io, waitingFile(dir, id));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
-    put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: seen }));
+    put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: fresh.seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
   if (type) saveType(io, join(dir, `${id}.type`), type, r.types);
@@ -383,8 +384,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     if (!io.dry) writeAuthFiles(auth[n]!, root);
   }
   io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", ".gitignore")}`);
-  if (source !== undefined && history) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "history.md")}`);
-  if (source !== undefined && notes) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "notes.md")}`);
+  if (fresh !== undefined && history) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "history.md")}`);
+  if (fresh !== undefined && notes) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "notes.md")}`);
   if (feedback !== undefined) io.log(`${io.dry ? "dry: " : ""}write ${join(wt, ".tender", "run", "feedback.md")}`);
   if (!io.dry) {
     mkdirSync(join(wt, ".tender"), { recursive: true });
@@ -392,9 +393,9 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     // Unlink + exclusive create: never write through a symlink or hardlink the agent left there.
     inRun(wt, (d) => (rmSync(`${d}/.gitignore`, { force: true }), writeFileSync(`${d}/.gitignore`, "*\n", { flag: "wx" })));
     // The last run's question was never asked by this session; its answer would be delivered to it.
-    if (source !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "notes.md", "handoff.md", "pr.md", "feedback.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
-    if (source !== undefined && history) writeRun(wt, "history.md", history);
-    if (source !== undefined && notes) writeRun(wt, "notes.md", notes);
+    if (fresh !== undefined) inRun(wt, (d) => ["question.md", "answer.md", "message.md", "history.md", "notes.md", "handoff.md", "pr.md", "feedback.md"].forEach((f) => rmSync(`${d}/${f}`, { recursive: true, force: true })));
+    if (fresh !== undefined && history) writeRun(wt, "history.md", history);
+    if (fresh !== undefined && notes) writeRun(wt, "notes.md", notes);
     if (feedback !== undefined) writeRun(wt, "feedback.md", feedback);
   }
   if (bounds) {
@@ -420,15 +421,15 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, profile, JSON.stringify(p), 0o600);
   }
   remove(io, `${wt}.exit`);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, ports, services, SYSTEMD, hub, { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, grants), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
-  if (source !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
+  if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
   if (await held(open)) return;
-  if (source !== undefined) remove(io, join(dir, `${id}.claim`));
+  if (fresh !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.
-  if (fresh && !io.dry) rmSync(wt, { recursive: true, force: true });
-  if (fresh) remove(io, join(dir, `${id}.source`));
+  if (newClone && !io.dry) rmSync(wt, { recursive: true, force: true });
+  if (newClone) remove(io, join(dir, `${id}.source`));
   throw new Error(`${id}: its hub claim no longer holds or is unconfirmed, so no session started`);
 }
 

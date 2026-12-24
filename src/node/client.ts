@@ -24,7 +24,7 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
     stop.addEventListener("abort", relay, { once: true });
     void wait(DEAD_MS, ctrl.signal).then(() => ctrl.abort(new Error(`no answer from the hub in ${DEAD_MS / 1000}s`)));
     try {
-      return await call(io, node, method, path, body, bearer, ctrl.signal);
+      return await call(io, node, method, path, body, { bearer, signal: ctrl.signal });
     } finally {
       ctrl.abort();
       stop.removeEventListener("abort", relay);
@@ -92,7 +92,7 @@ export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Databa
     const task = a?.task ?? (kind === "warning" && /^T-\d+$/.test(ticket) ? ticket : undefined);
     // A stall binds to its attempt, which the hub counts it against alone.
     const hold = a && kind === "stall" ? { attempt_id: a.attempt_id } : {};
-    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task, ...hold }, undefined, AbortSignal.timeout(DEAD_MS));
+    await call(io, node, "POST", "/v1/events", { kind, repo, ticket, data, once, task, ...hold }, { signal: AbortSignal.timeout(DEAD_MS) });
   };
   return (kind: EventKind, repo: string, ticket: string, data?: object, once?: string) => send(kind, repo, ticket, data, once).catch((e) => log(`event ${kind} ${repo}/${ticket} not sent: ${(e as Error).message}`));
 }

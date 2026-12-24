@@ -22,21 +22,21 @@ class Timeout extends Error {}
 // The command's wall-clock kill, as `spawnRun` reports it, not a script or agent that exits 124 by itself.
 const ranOut = (res: { code: number; err: string }) => (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err);
 
-async function runBoxed(
-  io: Io,
-  dir: string,
-  cwd: string,
-  exe: string,
-  sandbox: Repo["sandbox"],
-  id: string,
-  rule: IntakeRule,
-  tenderDir: string,
-  rechecksAsked: IntakeRun["rechecks"],
-  prior: string,
-  extraGrants: [string, string][],
-  vars: Record<string, string>,
-  rechecks: IntakeResult["rechecks"],
-): Promise<IntakeResult> {
+async function runBoxed({ io, dir, cwd, exe, sandbox, id, rule, tenderDir, rechecksAsked, prior, extraGrants, vars, rechecks }: {
+  io: Io;
+  dir: string;
+  cwd: string;
+  exe: string;
+  sandbox: Repo["sandbox"];
+  id: string;
+  rule: IntakeRule;
+  tenderDir: string;
+  rechecksAsked: IntakeRun["rechecks"];
+  prior: string;
+  extraGrants: [string, string][];
+  vars: Record<string, string>;
+  rechecks: IntakeResult["rechecks"];
+}): Promise<IntakeResult> {
   const tmp = join(dir, "tmp");
   mkdirSync(tmp);
   const state = join(dir, "state");
@@ -102,7 +102,7 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
     try {
       const clone = join(dir, "clone");
       await read(io, [...GIT, "-c", "protocol.file.allow=always", "-c", "advice.detachedHead=false", "clone", "-q", "--shared", "--revision", r.baseSha!, "--", r.path, clone], undefined, LIMITS.secs);
-      return await runBoxed(io, dir, clone, join(clone, rule.run), r.sandbox, run.rule, rule, tenderDir, run.rechecks, state, [["--read", join(r.path, ".git", "objects")]], secrets, rechecks);
+      return await runBoxed({ io, dir, cwd: clone, exe: join(clone, rule.run), sandbox: r.sandbox, id: run.rule, rule, tenderDir, rechecksAsked: run.rechecks, prior: state, extraGrants: [["--read", join(r.path, ".git", "objects")]], vars: secrets, rechecks });
     } finally {
       await scrap(io, dir);
     }
@@ -141,7 +141,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
         grants.push(["--read-file", file]);
         vars.TENDER_WARNINGS = file;
       }
-      return await runBoxed(io, dir, cwd, exe, repo.sandbox, id, rule, tenderDir, rechecksAsked, state, grants, vars, rechecks);
+      return await runBoxed({ io, dir, cwd, exe, sandbox: repo.sandbox, id, rule, tenderDir, rechecksAsked, prior: state, extraGrants: grants, vars, rechecks });
     } finally {
       await scrap(io, dir);
     }

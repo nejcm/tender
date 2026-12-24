@@ -167,7 +167,7 @@ test("a served hub names its version in health and refuses a machine on another 
     }
   };
   const health = async (origin: string) => (await fetch(`${origin}/v1/health`)).json();
-  const tasks = (origin: string) => call({ fetch }, { hub: origin, tokenFile: "" }, "GET", "/v1/tasks", undefined, token);
+  const tasks = (origin: string) => call({ fetch }, { hub: origin, tokenFile: "" }, "GET", "/v1/tasks", undefined, { bearer: token });
   await served(process.env.TENDER_VERSION, async (origin) => {
     expect(await health(origin)).toEqual({ ok: true, version: "0.30.2" });
     expect(await tasks(origin)).toEqual({ tasks: [] });

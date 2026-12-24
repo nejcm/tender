@@ -40,7 +40,7 @@ export function repoShare(top: string): Share {
   }
 }
 
-const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, undefined, AbortSignal.timeout(DEAD_MS), key);
+const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, { signal: AbortSignal.timeout(DEAD_MS), key });
 const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
 
 /** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. Returns the sessions (`<cli>:<id> <repo>`) whose origin it found on that repo. */

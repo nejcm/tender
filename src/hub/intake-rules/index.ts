@@ -20,7 +20,7 @@ import type { Route } from "../outbox";
 import { freeAreas } from "../areas";
 import { attach } from "../messages";
 import { cancel, endAttempt, findTask, held, type Hold, propose, requeue, type Task } from "../tasks";
-import { hasFiling, type Pending, preflight, resolveRuleFiling, type Save, settle, sweep } from "./filing";
+import { hasFiling, type Pending, preflight, resolveRuleFiling, type RuleRun, type Save, settle, sweep } from "./filing";
 
 // Its own file, touched only by a full pass: the dashboard reads its mtime.
 function heartbeat(cfg: Config, now: number) {
@@ -164,13 +164,14 @@ export const ticketId = (system: string, id: string) => {
 // Every visibility check here reads afresh (a new map, never the pass's), since an earlier rule's script or this rule's fetch may outlast that answer.
 async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, exec?: OperatorRunner) {
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+  const c: RuleRun = { cfg, io, db, save, id, r, rule: op, now, tracker };
   const run = db.query<{ ran_at: string; pending_state: string | null }, [string]>("SELECT ran_at, pending_state FROM intake_runs WHERE rule = ?").get(id);
   const fail = (e: Error, ...more: string[]) => {
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean([e.message, ...more].join("; "), 300), id);
   };
   const file = async (p: Pending, resolved?: string[]) => {
-    const filed = await settle(cfg, io, db, save, id, r, op, { label: "the last run", ...p }, now, tracker, new Map(), resolved);
+    const filed = await settle(c, { label: "the last run", ...p }, new Map(), resolved);
     save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, pending_state = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
     return filed;
   };
@@ -181,7 +182,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     if (filed) resolved = filed;
   }
   // Before the sweep, whose status reads may fail, so a create that may have landed is searched every pass.
-  if (!resolved && hasFiling(db, id)) resolved = await resolveRuleFiling(cfg, io, db, save, id, r, op, now, tracker).catch((e: Error) => (fail(e), [e.message]));
+  if (!resolved && hasFiling(db, id)) resolved = await resolveRuleFiling(c).catch((e: Error) => (fail(e), [e.message]));
   if (!force && run && slotOf(Date.parse(run.ran_at), op.every) >= slotOf(now, op.every)) return;
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at", id, new Date(now).toISOString());
   let pending: Pending;
@@ -204,6 +205,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
 
 async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
   const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+  const c: RuleRun = { cfg, io, db, save, id, r, rule, now, tracker };
   const run = db.query<{ ran_at: string; task_id: number | null }, [string]>("SELECT ran_at, task_id FROM intake_runs WHERE rule = ?").get(id);
   const last = run?.task_id ? findTask(db, `T-${run.task_id}`) : undefined;
   const fail = (e: Error) => {
@@ -211,13 +213,13 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(e.message, 300), id);
   };
   if (last && !CLOSED.includes(last.state)) {
-    if (hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, rule, now, tracker).catch(fail);
+    if (hasFiling(db, id)) await resolveRuleFiling(c).catch(fail);
     return io.log(`intake ${id}: T-${last.id} is ${last.state}; the rule waits for a runner to finish it`);
   }
   let collected = false;
   if (last) {
     // Pending until filed: a result that fails to file is filed again on the next pass, and the rule waits for it.
-    const filed = last.state === "done" && (await settle(cfg, io, db, save, id, r, rule, taskRun(db, last), now, tracker, vis).catch((e: Error) => (fail(e), undefined)));
+    const filed = last.state === "done" && (await settle(c, taskRun(db, last), vis).catch((e: Error) => (fail(e), undefined)));
     if (filed === undefined) return;
     collected = !!filed;
     if (last.state !== "done") {
@@ -227,11 +229,11 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     // The run's state becomes the rule's only with a result that filed.
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(pending_state, state) ELSE state END, pending_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
-  if (!collected && hasFiling(db, id)) await resolveRuleFiling(cfg, io, db, save, id, r, rule, now, tracker).catch(fail);
-  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(cfg, io, db, save, id, r, rule, force, now, tracker, vis).catch(fail);
+  if (!collected && hasFiling(db, id)) await resolveRuleFiling(c).catch(fail);
+  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(c, force, vis).catch(fail);
 }
 
-async function schedule(cfg: Config, io: Io, db: Database, save: Save, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
+async function schedule({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, force: boolean, vis: Map<string, string>) {
   // Marked first, unless a run is pending: a rule that cannot run waits for its next slot like one that ran.
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at WHERE intake_runs.task_id IS NULL", id, new Date(now).toISOString());
   const ok = await preflight(cfg, io, r, rule, tracker, vis);

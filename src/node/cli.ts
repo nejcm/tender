@@ -40,8 +40,8 @@ export const MAX_RETRY_MS = 60_000;
 const CALL_MAX_TRIES = 3;
 const CALL_MAX_WAIT_MS = 30_000;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
-/** `strict`: an OK answer that is not JSON, as one cut off or a proxy's page, throws instead of reading as empty. */
-export type CallOpts = { retry?: boolean; wait?: Sleep; strict?: boolean };
+/** `bearer`: `""` sends no token, undefined the node's own; `strict`: an OK answer that is not JSON, as one cut off or a proxy's page, throws instead of reading as empty. */
+export type CallOpts = { bearer?: string; signal?: AbortSignal; key?: string; retry?: boolean; wait?: Sleep; strict?: boolean };
 
 export const sleep: Sleep = (ms, signal) =>
   signal?.aborted
@@ -71,7 +71,7 @@ export function token(node: Node) {
 }
 
 /** One hub call; a refusal throws an error carrying the HTTP `status`, hub `code` and optional `retryAfter` seconds. */
-export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, bearer: string | undefined = token(node), signal?: AbortSignal, key: string = crypto.randomUUID(), opts?: CallOpts): Promise<Wire> {
+export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, { bearer = token(node), signal, key = crypto.randomUUID(), retry, wait = sleep, strict }: CallOpts = {}): Promise<Wire> {
   if (method === "POST") refuseOwnerWrite(node, bearer);
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
@@ -79,12 +79,11 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   const version = tenderVersion();
   if (version) headers["tender-version"] = version;
   const payload = body && JSON.stringify(body);
-  const wait = opts?.wait ?? sleep;
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
     const res = await io.fetch(new Request(node.hub + path, { method, headers, body: payload, signal }));
     const ms = retryAfter(res);
-    if (opts?.retry && (res.status === 429 || res.status === 503) && ms !== undefined && attempt < CALL_MAX_TRIES && waited + ms <= CALL_MAX_WAIT_MS && !signal?.aborted) {
+    if (retry && (res.status === 429 || res.status === 503) && ms !== undefined && attempt < CALL_MAX_TRIES && waited + ms <= CALL_MAX_WAIT_MS && !signal?.aborted) {
       await res.body?.cancel();
       waited += ms;
       await wait(ms, signal);
@@ -94,7 +93,7 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
     // A body cut off by the deadline is a failed call, not an empty answer.
     const json = (await res.json().catch((e) => {
       if (signal?.aborted) throw e;
-      if (opts?.strict && res.ok && res.status !== 204) throw new Error(`hub: ${res.status}: unreadable answer: ${(e as Error).message}`);
+      if (strict && res.ok && res.status !== 204) throw new Error(`hub: ${res.status}: unreadable answer: ${(e as Error).message}`);
       return {};
     })) as Wire;
     if (!res.ok) {
@@ -141,7 +140,7 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
   try {
     if (!flock(lock)) throw new Error(`a tender runner run or another join holds ${held}; stop it first`);
     for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);
-    const r = code.startsWith("tdp_") ? await call(io, node, "POST", "/v1/enroll", { secret: code, name }, "") : await call(io, node, "POST", "/v1/join", { code }, "");
+    const r = code.startsWith("tdp_") ? await call(io, node, "POST", "/v1/enroll", { secret: code, name }, { bearer: "" }) : await call(io, node, "POST", "/v1/join", { code }, { bearer: "" });
     try {
       save(file, `${r.token}\n`);
     } catch (e) {
@@ -189,27 +188,27 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
   const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
   const retry: CallOpts = { retry: true, wait };
   if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }, undefined, undefined, undefined, retry));
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }, retry));
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
-    const r = await call(io, node, "GET", `/v1/tasks?${q}`, undefined, undefined, undefined, undefined, retry);
+    const r = await call(io, node, "GET", `/v1/tasks?${q}`, undefined, retry);
     return (r.tasks as Wire[]).map((t) => `${clean(t.id)}\t${clean(t.state)}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
   }
-  if (sub === "show") return show(await call(io, node, "GET", at(id), undefined, undefined, undefined, undefined, retry));
+  if (sub === "show") return show(await call(io, node, "GET", at(id), undefined, retry));
   if (sub === "claim") {
-    const r = await call(io, node, "POST", `${at(id)}/claim`, { ...area, session: true }, undefined, undefined, undefined, retry);
+    const r = await call(io, node, "POST", `${at(id)}/claim`, { ...area, session: true }, retry);
     await claimed?.(r.task.id, { attempt_id: r.attempt_id, fence: r.fence });
     return show(r);
   }
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
     return show(
-      await call(io, node, "POST", `${at(id)}/${sub}`, undefined, undefined, undefined, undefined, retry).catch((e: Error & { code?: string }) => {
+      await call(io, node, "POST", `${at(id)}/${sub}`, undefined, retry).catch((e: Error & { code?: string }) => {
         if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender task ${sub} ${quote(id)} --config <that file>\``;
         throw e;
       }),
     );
-  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] }, undefined, undefined, undefined, retry)).leases?.[0]));
-  if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }, undefined, undefined, undefined, retry));
+  if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] }, retry)).leases?.[0]));
+  if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }, retry));
   throw new Error(`unknown task command ${sub}`);
 }
 
@@ -236,7 +235,7 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
 
 /** Posts a `kind` message with `body` on task `id` (`tender msg`, and `tender task status` for a status). */
 export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep) =>
-  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, undefined, undefined, undefined, { retry: true, wait }));
+  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, { retry: true, wait }));
 
 /** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>)[ re <reply id>]: <body as a JSON string>` each (`tender msg ls`). */
 export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log, wait: Sleep = sleep) =>
@@ -249,21 +248,21 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
 /** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[], wait: Sleep = sleep) {
   const retry: CallOpts = { retry: true, wait };
-  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, undefined, undefined, undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
-  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, undefined, undefined, undefined, retry));
+  if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
+  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, retry));
 }
 
 /** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. Following without `of`, a failed poll other than a `fatal` refusal is retried from the same cursor with `node`'s backoff. */
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {
   const bearer = token(node);
   const callOpts: CallOpts = { retry: true, wait };
-  const only = of && Number((await call(io, node, "GET", at(of), undefined, bearer, undefined, undefined, callOpts)).task.id.slice(2));
+  const only = of && Number((await call(io, node, "GET", at(of), undefined, { ...callOpts, bearer })).task.id.slice(2));
   const retries = follow && !of;
   for (let cursor = after, retry = RETRY_MS; ; ) {
     const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
     let page: Wire;
     try {
-      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, bearer, undefined, undefined, callOpts);
+      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, { ...callOpts, bearer });
       if (!Array.isArray(page.events) || typeof page.next !== "number") throw new Error("hub: the feed page was cut off");
     } catch (e) {
       if (!retries || fatal(e)) throw e;

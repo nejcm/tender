@@ -80,11 +80,11 @@ test("compose sources: a file that pulls in another is rejected, since only the 
 
 test("launcher: each assigned port is granted in nono and exported; services start on the host from `/` before the agent", () => {
   const c = config();
-  const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", [20001, 20002], "/ws/web/gh-1.compose");
+  const s = launcher(ses(c), "/ws/web/gh-1", "/ws/web/gh-1.prompt.md", scopeUnit(c, "acme/web", "gh-1"), "/tender", "/b/bun", { ports: [20001, 20002], services: "/ws/web/gh-1.compose" });
   expect(s).toContain(`--read '${root}/src-web/.git/objects' --open-port '20001' --open-port '20002' -- claude`);
   expect(s).toContain("unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\n(cd / && exec '/b/bun' --no-env-file '/tender/src/session/needs.ts' '/ws/web/gh-1.compose') || exit 1\nexport TMPDIR=");
   expect(s).toContain("\nexport TENDER_PORT_0=20001 TENDER_PORT_1=20002\n");
-  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE })), "/w", "/p", "u.scope", "/tender", "", [20001]);
+  const none = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE })), "/w", "/p", "u.scope", "/tender", "", { ports: [20001] });
   expect([none.includes("--open-port"), none.includes("TENDER_PORT_0=20001"), none.includes("needs.ts")]).toEqual([false, true, false]);
 });
 
@@ -272,7 +272,7 @@ test.skipIf(IN_NONO || !Bun.which("tmux"))("launcher: an agent that cannot start
   const run = async (codex: string, at = wt) => {
     rmSync(`${at}.exit`, { force: true });
     writeFileSync(join(bin, "codex"), codex, { mode: 0o755 });
-    writeFileSync(`${at}.sh`, launcher(ses(c, "codex"), at, `${wt}.prompt.md`, "u.scope", "/tender", "", [], undefined, false), { mode: 0o755 });
+    writeFileSync(`${at}.sh`, launcher(ses(c, "codex"), at, `${wt}.prompt.md`, "u.scope", "/tender", "", { systemd: false }), { mode: 0o755 });
     expect(start("-x", "80", "-y", "20", `${at}.sh`)).toBe(0);
     const pane = (f: string) => tmux("display", "-p", f).stdout.toString().trim();
     for (let i = 0; i < 100 && pane("#{pane_dead}") !== "1"; i++) await Bun.sleep(50);
@@ -298,7 +298,7 @@ test.skipIf(IN_NONO || !Bun.which("tmux"))("launcher: an agent that cannot start
     const hangUp = async (shellEnv?: string, systemd = false, prompt = `${wt}.prompt.md`) => {
       rmSync(`${wt}.exit`, { force: true });
       rmSync(`${wt}.up`, { force: true });
-      writeFileSync(`${wt}.sh`, launcher(ses(c, "codex"), wt, prompt, "u.scope", "/tender", "", [], undefined, systemd, undefined, { shellEnv }), { mode: 0o755 });
+      writeFileSync(`${wt}.sh`, launcher(ses(c, "codex"), wt, prompt, "u.scope", "/tender", "", { systemd, auth: { shellEnv } }), { mode: 0o755 });
       expect(start(`${wt}.sh`)).toBe(0);
       for (let i = 0; i < 100 && !existsSync(`${wt}.up`); i++) await Bun.sleep(50);
       tmux("kill-server");

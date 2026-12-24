@@ -134,7 +134,7 @@ export const presence = (db: Database, full = false, verified = new Set<string>(
     .map(({ task, attempt_id, head, repo, ...s }) => ({ ...s, ...(task && { task }), ...(full && task && attempt_id !== null && { attempt_id }), ...(full && head && { branch: head }), ...(full && repo && { repo }), ...(full && verified.has(`${s.session_ref} ${repo}`) && { verified: true }) }));
 
 /** Sends the hub this node's sessions, replacing its last report; `tender node` sends one every minute. */
-export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database, verified?: Set<string>) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true, verified) }, undefined, AbortSignal.timeout(DEAD_MS));
+export const reportPresence = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, db: Database, verified?: Set<string>) => call(io, node, "POST", "/v1/presence", { sessions: presence(db, true, verified) }, { signal: AbortSignal.timeout(DEAD_MS) });
 
 /** The task messages queued for a worker ticket's session, oldest first, less those queued for an earlier attempt, and their removal once delivered. */
 export const ticketInbox = (db: Database, repo: string, ticket: string) => ({

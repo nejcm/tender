@@ -16,7 +16,7 @@ const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes
 
 /** The hub's `GET /v1/status` for this node's token; a refusal or an unreachable hub is `{error}`, so the worktrees still show. A `local` hub, opened in-process by this command, never sees the feed polls of the process serving it, so its `following` is unknown (`null`). */
 export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
-  call(io, node, "GET", "/v1/status", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
+  call(io, node, "GET", "/v1/status", undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
     (e) => ({ error: (e as Error).message }),
   );
@@ -33,7 +33,7 @@ const TASK: Record<keyof BoardTask, (x: unknown) => boolean> = {
 
 /** The hub's `GET /v1/board` for this node's token; a failure is `{error}`. */
 export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Board | { error: string }> =>
-  call(io, node, "GET", "/v1/board", undefined, undefined, AbortSignal.timeout(TIMEOUT_MS)).then(
+  call(io, node, "GET", "/v1/board", undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => {
       const ok = [r?.queued, r?.finished].every((ts) => Array.isArray(ts) && ts.every((t) => Object.entries(TASK).every(([k, is]) => is(t?.[k]))));
       return ok && num(r.finished_total) ? (r as Board) : { error: "hub: malformed answer for the task lists" };
@@ -51,7 +51,7 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
     const sibling = new AbortController();
     const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), sibling.signal, ...(cancel ? [cancel] : [])]);
     const bearer = token(node);
-    const get = (path: string) => call(io, node, "GET", path, undefined, bearer, signal);
+    const get = (path: string) => call(io, node, "GET", path, undefined, { bearer, signal });
     const claims = async (after = "", got: Wire[] = []): Promise<Wire[]> => {
       const { tasks } = await get(`/v1/tasks?held=1${after && `&after=${after}`}`);
       if (!Array.isArray(tasks) || tasks.some((t) => typeof t?.id !== "string" || t.holder === undefined)) throw new Error(MALFORMED);
@@ -174,7 +174,7 @@ const itemLine = (i: Wire) => {
 
 /** `tender inbox`: one page from offset `after` of what waits on the token's human, a line each, then how to get the next page. */
 export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, after = 0, wait: Sleep = sleep) {
-  const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`, undefined, undefined, undefined, undefined, { retry: true, wait })).inbox as Inbox;
+  const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`, undefined, { retry: true, wait })).inbox as Inbox;
   return [...page.items.map(itemLine), ...(page.next === null ? [] : [`more: tender inbox --after ${page.next}`])].join("\n");
 }
 

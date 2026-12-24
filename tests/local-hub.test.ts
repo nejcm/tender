@@ -385,10 +385,10 @@ test("the node token survives past SESSION_LIFE: the route re-mints it, and a ca
   h.clock.at += SESSION_LIFE.idle + 1;
   expect(() => authenticate(h.local.db, h.clock.at, old)).toThrow("token unknown or expired");
   const io = { fetch: h.local.route((() => Promise.reject(new Error("no network"))) as unknown as typeof fetch) };
-  expect(await call(io, h.local.node, "GET", "/v1/feed?wait=0", undefined, old)).toHaveProperty("events");
+  expect(await call(io, h.local.node, "GET", "/v1/feed?wait=0", undefined, { bearer: old })).toHaveProperty("events");
   const fresh = readFileSync(h.local.node.tokenFile, "utf8").trim();
   expect(fresh).not.toBe(old);
-  expect(await call(io, h.local.node, "GET", "/v1/feed?wait=0", undefined, old)).toHaveProperty("events");
+  expect(await call(io, h.local.node, "GET", "/v1/feed?wait=0", undefined, { bearer: old })).toHaveProperty("events");
   expect(readFileSync(h.local.node.tokenFile, "utf8").trim()).toBe(fresh);
   await h.cli("new", ["acme/web", "Native work"]);
   await h.once();

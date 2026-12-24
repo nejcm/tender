@@ -103,7 +103,7 @@ test("a cycle of causes ends and is not tender's failure", () => {
 
 test("an answer the hub's proxy made is a failed call, not an empty one tender then crashes on", async () => {
   const io = { fetch: (async () => new Response("<html>")) as never };
-  const e = await thrown(() => call(io, { hub: "http://hub", tokenFile: "/dev/null" }, "GET", "/v1/tasks", undefined, "t", undefined, undefined, { strict: true }));
+  const e = await thrown(() => call(io, { hub: "http://hub", tokenFile: "/dev/null" }, "GET", "/v1/tasks", undefined, { bearer: "t", strict: true }));
   expect([e.message.startsWith("hub: 200: unreadable answer"), faultOf(e)]).toEqual([true, undefined]);
 });
 
