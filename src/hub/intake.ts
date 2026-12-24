@@ -23,7 +23,7 @@ export type Watch = {
   forge?: boolean;
   /** A repo's `feedbackAuthors`, whose ticket comments are `allowlisted`; set only for a tracker whose comment `author` is a handle no one else can take. */
   authors?: (repo: string) => string[];
-  /** The needs-human and lifecycle labels tender sets on the source's tickets, never its ready label: what a close outside the gate's merge leaves behind. Set only for a tracker with `removeLabels`. */
+  /** The lifecycle labels tender sets on the source's tickets, which a close outside the gate's merge leaves behind; never its ready or needs-human label. Set only for a tracker with `removeLabels`. */
   stateLabels?: string[];
 };
 
