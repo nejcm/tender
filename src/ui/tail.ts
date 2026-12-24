@@ -139,11 +139,17 @@ export function follower() {
   };
 }
 
-/** Prints the last `n` events of `<ID>` or `<owner/repo>/<ID>`'s newest transcript; with `follow`, keeps printing (switching to a newer transcript) until `wait` resolves false. */
-export async function tail(cfg: Config, target: string, n: number, follow: boolean, home = homedir(), print = (s: string) => console.log(s), wait = () => Bun.sleep(1000).then(() => true)) {
+/** Splits `<ID>` or `<owner/repo>/<ID>`; checks only the repo, so the caller checks the ID. */
+export function ticketTarget(target: string): { repo?: string; id: string } {
   const i = target.lastIndexOf("/");
   const [repo, id] = [i < 0 ? undefined : target.slice(0, i), target.slice(i + 1)];
   if (repo !== undefined && !validRepo(repo)) throw new Error(`invalid repo ${JSON.stringify(repo.slice(0, 70))}`);
+  return { repo, id };
+}
+
+/** Prints the last `n` events of `<ID>` or `<owner/repo>/<ID>`'s newest transcript; with `follow`, keeps printing (switching to a newer transcript) until `wait` resolves false. */
+export async function tail(cfg: Config, target: string, n: number, follow: boolean, home = homedir(), print = (s: string) => console.log(s), wait = () => Bun.sleep(1000).then(() => true)) {
+  const { repo, id } = ticketTarget(target);
   const all = worktreesFor(cfg, id);
   const candidates = repo ? [{ key: repo, wt: join(repoDir(cfg, repo), id) }] : all;
   const found = candidates.flatMap(({ key, wt }) => {
