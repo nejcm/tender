@@ -204,7 +204,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(text(screen(model({ rs, max: true, pane: "tail" }), 160, 45, C).lines.at(-1)!)).not.toContain("/ filter");
   const help = screen(model({ rs, help: true }), 100, 30, C).lines.map(text).join("\n");
   expect(help).toContain("╭─ keys ─");
-  expect(help).toContain("switch list ↔ history ↔ transcript");
+  expect(help).toContain("next / previous pane");
   expect(help).toContain("show / hide phase tree");
   expect(help).not.toContain("select tree card");
   expect(help).not.toContain("tree card detail");
@@ -737,7 +737,7 @@ test("a finished task shows its merged PR or state and its age, a queued one why
     "│ ✕ gh-439  failed            5s ago │",
   ]);
   const long = sidebar(screen(model({ rs, history: { total: 1, items: [past(1, { id: "a-long-owner/with-a-long-repo#12345", pr, pr_state: "merged" })] } }), 120, 32, C))[16]!;
-  expect(long).toMatch(/^│▌✓ a-long-.*…  merged #486 +3h ago │$/);
+  expect(long).toMatch(/^│▌✓ a-.*…#12345  merged #486 +3h ago │$/);
 });
 
 test("a hub task's detail and transcript panes say what the hub knows, with escape codes removed", () => {

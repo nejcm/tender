@@ -74,5 +74,5 @@ test("board reads the hub's lists, and a refusal, an outage or a malformed answe
   const { finished_at: _, ...timeless } = done("gh-1");
   const finished = (t: object) => ({ queued: [], finished: [t], finished_total: 1 });
   expect(await read(async () => Response.json(finished(done("gh-1"))))).toEqual(finished(done("gh-1")) as Board);
-  for (const bad of [null, finished(timeless), finished(done("gh-1", { created_at: 1e300 })), finished({ ...done("gh-1"), attempts: "2" }), {}, { queued: [{}], finished: [], finished_total: 0 }, { queued: [], finished: [] }]) expect(await read(async () => Response.json(bad))).toEqual({ error: "hub: malformed answer for the task lists" });
+  for (const bad of [null, finished(timeless), ...["created_at", "started_at", "finished_at"].map((k) => finished(done("gh-1", { [k]: 1e300 }))), finished({ ...done("gh-1"), attempts: "2" }), {}, { queued: [{}], finished: [], finished_total: 0 }, { queued: [], finished: [] }]) expect(await read(async () => Response.json(bad))).toEqual({ error: "hub: malformed answer for the task lists" });
 });

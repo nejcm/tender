@@ -263,9 +263,10 @@ function taskCard(t: BoardTask, n: number, two: boolean, selected: boolean, P: P
   const right = past ? x("dim", `${/^\d+\D/.exec(dur(Math.max(0, now - t.finished_at!)))?.[0] ?? "?"} ago`) : x(tone, word);
   const rightW = Bun.stringWidth(right.t);
   const result = past ? `${word}  ` : "";
-  const full = clean(t.id, 40);
+  const full = clean(t.id, 200);
+  const num = /#\d+$/.exec(full)?.[0] ?? "";
   const idMax = Math.max(6, inner - rightW - result.length - 5);
-  const id = Bun.stringWidth(full) > idMax ? fit(full, idMax) : full;
+  const id = Bun.stringWidth(full) > idMax ? fit(full.slice(0, full.length - num.length), idMax - num.length) + num : full;
   const left = [x(tone, glyph), x("fg", " "), x(past ? "dim" : "fg", id, { b: true }), x("fg", " ".repeat(Math.max(0, Math.min(idW, idMax) - Bun.stringWidth(id)) + 2)), x(tone, result)];
   const repo = clean(t.repo, 80);
   const room = inner - w(left) - rightW - 1;
@@ -458,7 +459,7 @@ export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
   tickets: [
     { key: "j k ↓ ↑", what: "select ticket / scroll transcript", actions: ["down", "up"] },
     { key: "g G", what: "first / last (top / follow in tail)", actions: ["first", "last"] },
-    { key: "tab ⇧tab", what: "switch list ↔ history ↔ transcript", actions: ["tab", "prev"] },
+    { key: "tab ⇧tab", what: "next / previous pane", actions: ["tab", "prev"] },
     { key: "← →", what: "focus list / transcript (← restores)", actions: ["left", "right"] },
     { key: "enter", what: "maximise / restore ticket", actions: ["focus"] },
     { key: "t", what: "show / hide phase tree (maximised)", actions: ["tree"] },
@@ -558,7 +559,7 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
   const cols = (...ls: Line[]) => ls.flatMap((l) => clip(l, Math.floor(n / ls.length)));
   const at = (ms: number | null) => (ms === null ? null : when(ms, ctx.now));
   return [
-    [s(P, "fg", clean(t.id, 40), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
+    [s(P, "fg", clean(t.id, 200), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
     [s(P, "fg", clean(t.title, 300))],
     kv("PR", t.pr && `${clean(t.pr, 300)}${t.pr_state ? `  ${clean(t.pr_state, 16)}` : ""}`),
     kv("ticket", t.url && clean(t.url, 300)),
