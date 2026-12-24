@@ -3132,7 +3132,7 @@ test("only a nono session with a codex on PATH is told to run a helper codex wit
   }
 });
 
-test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and a feedback round's stable keys for every type", async () => {
+test("a full tracker's prompt promises phase mirroring only for a type with mirrorPhases, and findings filing, restart keys and the keys kept for a feedback round for every type", async () => {
   const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["type:planned"] }, ticket(2)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
   await pass(config({ runner: { maxConcurrent: 2 } }), io, () => tr, tenderFixture());
@@ -3150,8 +3150,7 @@ test("a full tracker's prompt promises phase mirroring only for a type with mirr
   expect(planned).toContain("Change no files and do not write the phases file yet.");
   const kept = "Never rename a key or reuse one for a different part; after a restart, keep the keys already in the file. Use `feedback` and `review` as keys only in a feedback round on the open PR. - `title`: one line, max 120 chars. `body`: max 4000 chars. At most 18 phases, so a feedback round can add its two: group parts if there are more.";
   const skipped = "There is no `skipped` status: mark a skipped phase `done` and say why in its title.";
-  const round = "Record the round as phases `feedback` and, if those instructions have a review, `review` (run or skipped): only these keys, the same every round, in place of the phases asked for above, whatever those instructions say.";
-  for (const p of [planned, def]) for (const text of [kept, skipped, round]) expect(flat(p!)).toContain(text);
+  for (const p of [planned, def]) for (const text of [kept, skipped]) expect(flat(p!)).toContain(text);
   expect(["gh-1", "gh-2"].map((id) => JSON.parse(readFileSync(join(root, `acme/web/${id}.type`), "utf8")).mirrorPhases)).toEqual([true, undefined]);
   expect(JSON.parse(readFileSync(join(root, "acme/web/gh-2.type"), "utf8")).labels).toEqual({ planned: "type:planned", bug: "type:bug", docs: "type:docs" });
 });
