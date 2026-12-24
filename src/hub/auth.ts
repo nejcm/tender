@@ -134,7 +134,8 @@ export function revokeTokensOf(db: Database, at: number, kind: "human" | "agent"
     for (const t of live) revokeToken(db, at, holder.owner_id ?? holder.id, t.id);
     // Left unrevoked, a claim's session token would work again once a new token of the identity renews the claim.
     db.run("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND attempt_id IS NOT NULL AND revoked_at IS NULL", [holder.id, at]);
-    db.run("UPDATE join_codes SET expires_at = ?2 WHERE agent_id = ?1 AND used_at IS NULL AND expires_at > ?2", [holder.id, at]);
+    // 0, not `at`: a join may have read its clock before this commits.
+    db.run("UPDATE join_codes SET expires_at = 0 WHERE agent_id = ? AND used_at IS NULL", [holder.id]);
     return live.length;
   });
 }

@@ -344,6 +344,16 @@ test("agent revoke ends an agent's token, its claims' session tokens and its unu
   expect(join(db, T0, newAgent(db, T0, "laptop")).agentId).toBe(laptop.agentId);
 });
 
+test("a join that read its clock before an agent revoke cannot redeem the revoked code after it", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  for (const revokedAt of [T0 + 5, T0 + JOIN_TTL]) {
+    const code = newAgent(db, T0, "laptop");
+    revokeTokensOf(db, revokedAt, "agent", "laptop");
+    expect(refusal(() => join(db, T0 + 1, code))).toBe("401 join_code_invalid");
+  }
+});
+
 test("a session token from before a revoke stays dead after its agent or owner gets a new token and renews the claim", () => {
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
