@@ -184,7 +184,7 @@ export function hubChip(h: HubView | undefined, P: Palette, short = false): Line
   if ("error" in h) return [s(P, "warn", short ? " hub ✕ (r retry) " : " hub ✕ (check hub; r retry) ", { ...bg, b: true })];
   const f = following(h);
   return [
-    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")} · ${plural(h.areas.length, "area")} · outbox ${h.outbox} `, bg),
+    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")}${h.areas.length ? ` · ${plural(h.areas.length, "area")}` : ""}${h.outbox ? ` · outbox ${h.outbox}` : ""} `, bg),
     ...(h.asks.length ? [s(P, "warn", ` ${plural(h.asks.length, "ask")} `, { ...bg, b: true })] : []),
   ];
 }

@@ -52,8 +52,8 @@ test("sorting puts waiting then question first and orders by state then ID; coun
   expect(counts(rs)).toEqual({ waiting: 1, question: 1, parked: 0, working: 2, idle: 1, unknown: 1, handoff: 1, orphan: 1, ended: 1 });
   expect(text(chips(rs, C, false))).toBe(" ◆ 1 waiting  ◇ 1 question  ● 2 working  ○ 1 idle  ? 1 unknown  ◐ 1 handoff  ◌ 1 orphan  ✕ 1 ended ");
   expect(text(chips(rs.filter((r) => r.id !== "H"), C, false))).not.toContain("handoff");
-  expect(text(chips([], C, true))).toBe(" ◆0  ●0  ○0  ◌0  ✕0 ");
-  expect(text(chips([row({ state: "question" })], C, true))).toBe(" ◆0  ◇1  ●0  ○0  ◌0  ✕0 ");
+  for (const compact of [true, false]) expect(chips([], C, compact)).toEqual([]);
+  expect(text(chips([row({ state: "question" })], C, true))).toBe(" ◇1 ");
   const waiting = chips([row({ state: "waiting" })], C, false)[0]!;
   expect([waiting.bg, waiting.b]).toEqual([C.warn, true]);
 });
@@ -150,6 +150,17 @@ test("the wide detail pane is as tall as its text at its own width, not the term
   }
 });
 
+test("the reason leads the detail fields, a missing PR takes no cell, and fields share column edges", () => {
+  const r = row({ session: "orphan", state: "ended", reason: "process gone", pr: null });
+  for (const n of [142, 90, 60, 40]) {
+    const ls = detail(r, n, Infinity, ctx, C).map(text);
+    expect(ls[2]).toBe("why      process gone");
+    expect(ls.join("\n")).not.toContain("PR ");
+  }
+  const [fields, paths] = detail(row(), 142, Infinity, ctx, C).map(text).filter((l) => /^(runtime|branch)/.test(l));
+  expect(paths!.indexOf("worktree")).toBe(fields!.indexOf("started"));
+});
+
 test("20 phases scroll the checklist to the current one with +N more", () => {
   const r = row({ phases: { done: 12, total: 20, items: items(20, 12) } });
   const ls = detail(r, 60, 12, ctx, C).map(text);
@@ -175,7 +186,7 @@ test("transcript events colour the kind column and wrap under the message", () =
   for (const l of say) expect(W(l)).toBeLessThanOrEqual(60);
   const tool = event("12:00:00 exec_… ls -la", 60, C);
   expect(tool.map(text)).toEqual(["12:00:00 exec_… ls -la"]);
-  expect(tool[0]![2]).toMatchObject({ t: "exec_…", fg: C.accent });
+  expect(tool[0]![2]).toMatchObject({ t: "exec_…", fg: C.idle });
   expect(event("12:00:00 ERROR  boom", 60, C)[0]![2]).toMatchObject({ fg: C.bad, b: true });
   expect(event("12:00:00 漢字…  x", 60, C).map(text)).toEqual(["12:00:00 漢字…  x"]);
   expect(event("no events yet", 60, C).map(text)).toEqual(["no events yet"]);
@@ -199,7 +210,7 @@ test("screen rows are exactly the terminal width at every size, including tiny a
   expect(wide[0]).toMatch(/^ tender  box  ◆ 1 waiting .* 12:00:00 · every 2s $/);
   expect(wide[1]).toMatch(/^╭─ tickets 3 ─+╮╭─ detail ─+╮$/);
   expect(wide[2]).toMatch(/^│▌◆ PER-2 /);
-  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  r refresh  \? help  q quit  i intake  w team  y\/u\/b\/p copy  \/ filter/);
+  expect(wide.at(-1)).toMatch(/^ j\/k select  tab transcript  ⏎ maximise  a attach  o open PR  \/ filter  y\/u\/b\/p copy  i intake  w team  r refresh  \? help  q quit/);
   expect(wide.at(-1)).not.toContain("t tree");
   expect(text(screen(model({ rs: [] }), 160, 45, C).lines.at(-1)!)).not.toContain("y/u/b/p copy");
   expect(wide.join("\n")).toContain("12:00:01 Bash   ls");
@@ -281,7 +292,8 @@ test("the maxInReview note stays in the header at narrow widths", () => {
     const top = text(screen(model({ note }), n, 30, C).lines[0]!);
     expect(top).toContain("review cap 5/5");
     expect(top).toContain("12:00:00");
-    if (n === 80) expect(top).toContain("◆0");
+    expect(top).toContain("●1");
+    expect(top).not.toContain("◆");
     expect(Bun.stringWidth(top)).toBe(n);
   }
   const mid = text(screen(model({ chip: [{ t: " ⏲ intake ~12:45 " }] }), 100, 30, C).lines[0]!);
@@ -642,7 +654,7 @@ test("phase 8: 80-col header keeps review cap + hub down + clock, 80x24 detail k
 
   const det200 = detail(row(), 142, Infinity, ctx, C).map(text);
   const branchLine = det200.find((l) => l.startsWith("branch "))!;
-  expect(branchLine.indexOf("worktree")).toBe(71);
+  expect(branchLine.indexOf("worktree")).toBe(70);
 
   for (const w of [60, 80, 100, 120, 200]) {
     const ls = screen(model({ rs: [failed], ctx: { ...ctx, auth: broken } }), w, 24, C).lines;
@@ -691,7 +703,7 @@ test("a session stopped until its answer has its own count, place in the list, c
   const answered = row({ id: "B", session: "answered", state: "ended", reason: "answered, waiting for a slot", parked: { reason: "label", since: ctx.now } });
   const rs = [row({ id: "H", session: "handoff", state: "ended" }), answered, row({ id: "W" }), awaiting, row({ id: "Q", state: "question" })];
   expect(sortRows(rs).map((r) => r.id)).toEqual(["Q", "A", "W", "B", "H"]);
-  expect(text(chips(rs, C, true))).toBe(" ◆0  ◇1  ◈1  ●1  ○0  ◉1  ◐1  ◌0  ✕0 ");
+  expect(text(chips(rs, C, true))).toBe(" ◇1  ◈1  ●1  ◉1  ◐1 ");
   expect(text(card(awaiting, 98, true, false, C, cols(1))[0]!)).toContain("◈ A  waiting for your answer");
   expect(text(card(answered, 98, true, false, C, cols(1))[0]!)).toContain("◉ B  answered, waiting for a");
   const shown = (r: typeof awaiting) => detail(r, 98, Infinity, ctx, C).map(text).join("\n");
@@ -796,8 +808,12 @@ test("a hub task's detail and transcript panes say what the hub knows, with esca
   const lines = screen(model({ rs: [task({ id: "gh-9", title: evil })], from: "history", pane: "tail", history: { items: [t], total: 1 } }), 140, 40, C).lines.map(text);
   const all = lines.join("\n");
   expect(all).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
-  for (const want of ["gh-467  acme/web", "✓ merged #486", "https://github.com/acme/web/pull/486  merged", "https://github.com/acme/web/issues/467", "claude  opus", "attempts 2", "no transcript: the clone was cleaned up"]) expect(all).toContain(want);
+  for (const want of ["gh-467  acme/web", "✓ merged #486", "https://github.com/acme/web/pull/486", "https://github.com/acme/web/issues/467", "claude  opus", "attempts 2", "no transcript: the clone was cleaned up"]) expect(all).toContain(want);
   expect(all).toMatch(/created .*started .*finished /);
+  expect(all).not.toContain("/pull/486  merged");
+  const bare = detail({ ...t, pr_state: "closed", url: null, cli: null, model: null }, 90, Infinity, ctx, C).map(text).join("\n");
+  expect(bare).toContain("/pull/486  closed");
+  expect(bare).not.toMatch(/^(ticket|agent) /m);
   expect(all).not.toContain("PHASES");
   expect(lines.at(-1)).not.toContain("maximise");
   const queued = (over = {}) => screen(model({ rs: [task(over)], history: { items: [], total: 0 } }), 140, 40, C).lines.map(text).join("\n");

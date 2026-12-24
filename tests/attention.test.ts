@@ -263,7 +263,7 @@ test("parked: the reason survives a long repo at the list widths a 110-column an
   for (const n of [36, 38]) for (const two of [true, false]) expect(card(r, n, two, false, P, { id: 7, pr: 0 })[0]!.map((x) => x.t).join("")).toMatch(/gh-1234  feedback rounds +(claude|1\/3) $/);
 });
 
-test("parked: status and the dashboard show ⏸ parked with its reason and age, after waiting and question; a bad file is not parked", () => {
+test("parked: status and the dashboard show ■ parked with its reason and age, after waiting and question; a bad file is not parked", () => {
   for (const id of ["gh-1", "gh-2", "gh-3"]) worktree(id);
   const since = Date.now() - 5 * 60_000;
   writeFileSync(parkedFile(), JSON.stringify({ reason: "feedback rounds", since }));
@@ -278,7 +278,7 @@ test("parked: status and the dashboard show ⏸ parked with its reason and age, 
   const order = [statusRow({ id: "W", state: "working" }), parked, statusRow({ id: "Q", state: "question" }), statusRow({ id: "A", state: "waiting" })];
   expect(sortRows(order).map((r) => `${r.id}:${label(r)}`)).toEqual(["A:waiting", "Q:question", "P:parked", "W:working"]);
   const head = detail(parked, 80, Infinity, { now: since + 5 * 60_000, wt: "/w", home: "/h" }, palette({})).map((l) => l.map((x) => x.t).join(""))[0];
-  expect(head).toBe("P  acme/web   claude   ⏸ parked  stall 5m");
+  expect(head).toBe("P  acme/web   claude   ■ parked  stall 5m");
 });
 
 test("parked: the tree still moves with a working session, and an ended or orphan session still shows on the card and in the detail", () => {
@@ -289,7 +289,7 @@ test("parked: the tree still moves with a working session, and an ended or orpha
     const r = statusRow({ id: "P", session, state: "ended", parked: { reason: "stall", since: 0 } });
     expect([label(r), treeLive(r), ticketTree(r).motion]).toEqual(["parked", false, undefined]);
     expect(card(r, 40, false, false, P, { id: 1, pr: 0 })[0]!.find((x) => x.t === "P")!.fg).toBe(P.dim);
-    expect(detail(r, 80, Infinity, { now: 0, wt: "/w", home: "/h" }, P)[0]!.map((x) => x.t).join("")).toContain(`⏸ parked  stall 0s  ${glyph} ${session} `);
+    expect(detail(r, 80, Infinity, { now: 0, wt: "/w", home: "/h" }, P)[0]!.map((x) => x.t).join("")).toContain(`■ parked  stall 0s  ${glyph} ${session} `);
   }
   expect(card(working, 40, false, false, P, { id: 1, pr: 0 })[0]!.find((x) => x.t === "P")!.fg).toBe(P.fg);
 });

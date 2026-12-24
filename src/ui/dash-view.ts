@@ -52,7 +52,7 @@ export type Palette = { mono: boolean } & Partial<Record<Tone, string>>;
 export const palette = (env: Record<string, string | undefined> = process.env): Palette => (env.NO_COLOR ? { mono: true } : { mono: false, ...COLORS });
 
 export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "bad", answered: "idle", handoff: "idle", orphan: "orphan", ended: "gone" };
-export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", awaiting: "◈", parked: "⏸", idle: "○", unknown: "?", answered: "◉", handoff: "◐", orphan: "◌", ended: "✕" };
+export const GLYPH: Record<Look, string> = { working: "●", waiting: "◆", question: "◇", awaiting: "◈", parked: "■", idle: "○", unknown: "?", answered: "◉", handoff: "◐", orphan: "◌", ended: "✕" };
 const ORDER: Look[] = ["waiting", "question", "awaiting", "parked", "working", "idle", "unknown", "answered", "handoff", "orphan", "ended"];
 
 export const s = (P: Palette, tone: Tone, t: string, x: Omit<Span, "t"> = {}): Span => ({ t, fg: P[tone], d: P.mono && (tone === "dim" || tone === "faint" || tone === "gone") ? true : undefined, ...x });
@@ -356,14 +356,13 @@ export function layout(width: number, height: number, n: number, max: boolean, n
 /** First row index to show so `sel` stays visible in `visible` lines. */
 export const scroll = (sel: number, n: number, visible: number) => Math.max(0, Math.min(sel - Math.floor(visible / 2), n - visible));
 
-export function chips(rs: Row[], P: Palette, compact: boolean, nonZeroOnly = false): Line {
+export function chips(rs: Row[], P: Palette, compact: boolean): Line {
   const c = counts(rs);
   const out: Line = [];
   for (const k of ORDER) {
-    if ((nonZeroOnly || k in WAITS || k === "unknown" || k === "question" || k === "parked" || k === "handoff") && !c[k]) continue;
+    if (!c[k]) continue;
     const text = compact ? `${GLYPH[k]}${c[k]}` : `${GLYPH[k]} ${c[k]} ${k}`;
-    if (k === "waiting" && c[k]) out.push(P.mono ? { t: ` ${text} `, b: true, r: true } : { t: ` ${text} `, fg: P.ink, bg: P.warn, b: true });
-    else if (!c[k]) out.push(s(P, "faint", ` ${text} `, { bg: P.head }));
+    if (k === "waiting") out.push(P.mono ? { t: ` ${text} `, b: true, r: true } : { t: ` ${text} `, fg: P.ink, bg: P.warn, b: true });
     else out.push(s(P, TONE[k], ` ${GLYPH[k]}`, { bg: P.head }), s(P, "fg", compact ? `${c[k]} ` : ` ${c[k]}`, { bg: P.head, b: true }), ...(compact ? [] : [s(P, "dim", ` ${k} `, { bg: P.head })]));
   }
   return out;
@@ -388,8 +387,7 @@ export function header(rs: Row[], host: string, at: string, every: number, n: nu
     [[mark, h, ...chips(rs, P, false), ...chip, ...warn], time],
     [[mark, h, ...chips(rs, P, true), ...chip, ...warn], time],
     [[mark, ...chips(rs, P, true), ...short, ...shortWarn], clock],
-    [[mark, ...chips(rs, P, true, true), ...short, ...shortWarn], clock],
-    [[mark, ...short, ...shortWarn, ...chips(rs, P, true, true)], []],
+    [[mark, ...short, ...shortWarn, ...chips(rs, P, true)], []],
   ] as [Line, Line][])
     if (w(left) + w(right) + 1 <= n || !right.length) return spread(left, right, n, bg);
   return [];
@@ -448,13 +446,13 @@ export function footer(h: Hints, msg: string, n: number, P: Palette): Line {
         ...(h.treeScroll ? [k("pgup/dn", "scroll tree", 2)] : []),
         ...(h.window ? [k("a", "attach", 2)] : []),
         ...(h.pr ? [k("o", "open PR", 2)] : []),
-        k("r", "refresh", h.max ? 3 : 2),
-        k("?", "help", 1),
-        k("q", "quit", 1),
+        ...(!h.max ? [k("/", "filter", 2)] : []),
+        ...(h.ticket ? [k(h.remote ? "y/u" : "y/u/b/p", "copy", 3)] : []),
         k("i", "intake", 3),
         k("w", "team", 3),
-        ...(h.ticket ? [k(h.remote ? "y/u" : "y/u/b/p", "copy", 3)] : []),
-        ...(!h.max ? [k("/", "filter", 3)] : []),
+        k("r", "refresh", 3),
+        k("?", "help", 1),
+        k("q", "quit", 1),
       ];
   if (msg) return hintBar(items, n, [s(P, "warn", ` ${msg} `, { b: true }), s(P, "faint", "│")]);
   if (h.filter && !h.help)
@@ -567,18 +565,24 @@ export interface DetailCtx {
 
 const badgeSpan = (P: Palette, t: string, tone: Tone): Span => (P.mono ? { t: `[${t}]`, b: true } : s(P, tone, ` ${t} `, { bg: P.badge }));
 
+/** Cells `step` columns apart; the last one runs on. */
+const grid = (ls: Line[], step: number): Line => [...ls.slice(0, -1).flatMap((l) => clip(l, step)), ...(ls.at(-1) ?? [])];
+
 function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[] {
   const { glyph, tone, word } = taskLook(t);
-  const kv = (k: string, v: string | null): Line => [s(P, "dim", k.padEnd(9)), s(P, v ? "fg" : "dim", v || "-")];
-  const cols = (...ls: Line[]) => ls.flatMap((l) => clip(l, Math.floor(n / ls.length)));
   const at = (ms: number | null) => (ms === null ? null : when(ms, ctx.now));
+  const agent = [t.cli, t.model].filter((x) => !!x).map((x) => clean(x!, 64)).join("  ");
+  const rows: [string, string | null][][] = [
+    [["created", at(t.created_at)], ["started", at(t.started_at)], ["finished", at(t.finished_at)]],
+    [["attempts", t.attempts ? `${t.attempts}` : null], ["agent", agent]],
+    [["PR", t.pr && `${clean(t.pr, 300)}${t.pr_state && t.pr_state !== "merged" ? `  ${clean(t.pr_state, 16)}` : ""}`]],
+    [["ticket", t.url && clean(t.url, 300)]],
+  ];
   return [
     [s(P, "fg", clean(t.id, 200), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
     [s(P, "fg", clean(t.title, 300))],
-    kv("PR", t.pr && `${clean(t.pr, 300)}${t.pr_state ? `  ${clean(t.pr_state, 16)}` : ""}`),
-    kv("ticket", t.url && clean(t.url, 300)),
-    cols(kv("agent", [t.cli, t.model].filter((x) => !!x).map((x) => clean(x!, 64)).join("  ")), kv("attempts", `${t.attempts}`)),
-    cols(kv("created", at(t.created_at)), kv("started", at(t.started_at)), kv("finished", at(t.finished_at))),
+    [],
+    ...rows.map((r) => r.filter(([, v]) => v)).filter((r) => r.length).map((r) => grid(r.map(([k, v]) => [s(P, "dim", k.padEnd(9)), s(P, "fg", v!)]), Math.floor(n / 3))),
   ];
 }
 
@@ -594,25 +598,25 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));
   const ses = sessionLook(r);
   if (look === "parked" && r.session !== "running") title.push({ t: " " }, badge(`${GLYPH[ses]} ${ses}`, TONE[ses]));
-  const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [s(P, "dim", "-")];
+  const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
   const val = (t: string): Line => [s(P, "fg", t)];
   const pairs: [string, Line][] = [
     ["runtime", val(dur(r.runtimeMs))],
     ["idle", val(dur(r.idleMs))],
     ["started", val(r.startedAt === null ? "-" : when(r.startedAt, ctx.now))],
-    ["PR", pr],
+    ...(r.pr ? [["PR", pr] as [string, Line]] : []),
   ];
+  const cells = pairs.map((p) => kv(...p));
   const branch = kv("branch", val(agentBranch(clean(r.id, 40))));
   const tree = kv("worktree", val(clean(home(ctx.wt, ctx.home), 300)));
   const type = r.type && kv("type", [s(P, "fg", r.type.name), s(P, "dim", `  ${home(r.type.instructions, ctx.home)}`)]);
-  const cols = (ls: Line[], k: number) => [...ls.slice(0, -1).flatMap((l) => clip(l, Math.floor(n / k))), ...ls.at(-1)!];
   const meta: Line[] =
-    n >= 96
-      ? [cols(pairs.map((p) => kv(...p)), 4), cols([branch, tree], 2)]
+    n >= 84
+      ? [grid(cells, Math.floor(n / 4)), grid([branch, tree], Math.floor(n / 4) * 2)]
       : n >= 56
-        ? [cols([kv(...pairs[0]!), kv(...pairs[1]!)], 2), cols([kv(...pairs[2]!), kv(...pairs[3]!)], 2), branch, tree]
-        : [...pairs.map((p) => kv(...p)), branch, tree];
+        ? [grid(cells.slice(0, 3), Math.floor(n / 3)), ...cells.slice(3), branch, tree]
+        : [...cells, branch, tree];
   if (type) meta.push(type);
   const agentAuth = ctx.auth?.[r.agent];
   const authRow = agentAuth
@@ -621,7 +625,7 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   if (authRow) meta.push(authRow);
   const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
   const whyRow = whyParts.length ? kv("why", [s(P, r.failure && r.failure.waitingSince === undefined ? "bad" : "warn", clean(whyParts.join(" · "), 100))]) : undefined;
-  if (whyRow) meta.push(whyRow);
+  if (whyRow) meta.unshift(whyRow);
   if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
   const p = r.phases;
   const items = p?.items ?? [];
@@ -678,7 +682,7 @@ export function event(ev: string, n: number, P: Palette): Line[] {
   const kind = kindPart.map((x) => x.t).join("");
   const msg = rest.map((x) => x.t).join("").slice(1);
   const k = kind.trim();
-  const tone: Tone = k === "say" ? "fg" : k === "ERROR" ? "bad" : "accent";
+  const tone: Tone = k === "say" ? "fg" : k === "ERROR" ? "bad" : "idle";
   const head: Line = [s(P, "faint", ev.slice(0, 8)), { t: " " }, s(P, tone, kind, { b: k === "ERROR" }), { t: " " }];
   const indent = 9 + KIND + 1;
   const mtone: Tone = k === "say" ? "fg" : k === "ERROR" ? "bad" : "dim";
