@@ -3,7 +3,7 @@ import { join, relative } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
 import { agentBranch, clean, GIT, Kept, localGit, ours, SLOW_SECS, write } from "../util";
-import { nonoRun, withoutSessionSecrets } from "./launcher";
+import { nonoRun, withoutSessionSecrets } from "./grants";
 
 const SCAN_CAP = 100_000;
 const REFLOG_CAP = 500;

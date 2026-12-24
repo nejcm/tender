@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { CLAUDE_MINTED, CLAUDE_TOKEN, claudeToken } from "../src/agents/claude/auth";
-import { nonoAuthProfile } from "../src/session/launcher";
+import { nonoAuthProfile } from "../src/session/grants";
 import { hostExe, TENDER_DIR } from "../src/util";
 
 let t: string;

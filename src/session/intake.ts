@@ -10,7 +10,7 @@ import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, pa
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
 import { clean, findExe, GIT, read, strip } from "../util";
-import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./launcher";
+import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
 
 const JUDGE_SECS = 180;
 /** The longest one intake command (clone, fetch, script, judge) runs, `timeout`'s 5 s kill grace included: a run stopped this long before its claim's requeue never overlaps the next attempt. */

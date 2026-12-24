@@ -6,7 +6,7 @@ import { forgeOf } from "../forges";
 import { CLOSED } from "../protocol";
 import { branchTicket, ticketRefs } from "../trackers/registry";
 import type { Config, Io, Share } from "../types";
-import { secretNames, withoutSessionSecrets } from "../session/launcher";
+import { secretNames, withoutSessionSecrets } from "../session/grants";
 import { GIT, read } from "../util";
 import { call, renewed, type Wire } from "./cli";
 import { DEAD_MS, fatal } from "./client";
