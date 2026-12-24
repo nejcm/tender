@@ -263,6 +263,23 @@ test("a guardrail ask on a repo with no sandbox is a proposal the runner's judge
   expect(judge.cmds.some((c) => c.startsWith("nono"))).toBe(false);
 });
 
+test("a ticket with the marker that tender did not file stops no guardrail; one of unknown author files none and says so", async () => {
+  const m = guardrailMarker("acme/web", 1);
+  const url = "https://github.com/acme/web/issues/50";
+  const s = setup();
+  s.tr.markerTickets = async () => [{ url, body: m, own: false }];
+  s.tr.findMarker = async () => url;
+  await s.go();
+  expect(s.filed()).toHaveLength(1);
+  const t = setup({ markers: { [m]: url } });
+  t.tr.markerTickets = undefined;
+  await t.go();
+  expect(t.prompts).toEqual([]);
+  expect(t.filed()).toEqual([]);
+  expect(t.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), fromMarker: true }]);
+  expect(t.logs).toContain(`guardrail acme/web#1: none filed, ${url} carries its marker but its author is unknown`);
+});
+
 test("a source whose workflow label is guardrail files nothing and makes no call", async () => {
   for (const source of [{ readyLabel: "Guardrail" }, { needsHumanLabel: "guardrail" }]) {
     const s = setup({ source });

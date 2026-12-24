@@ -58,6 +58,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   // What tender itself posted (`comment` prefixes it) is not read back as someone's comment.
   const own = async (c: any) => String(c.body ?? "").startsWith("tender: ") && String(c.user ?? "").toLowerCase() === (await viewer());
   const note = (repo: string, n: string, c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.created_at ?? "", author: c.user ?? undefined, authorId: c.user_id == null ? undefined : String(c.user_id), externalId: `${repo}#${n}` });
+  const talk = async (t: Ticket): Promise<any[]> => JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "comments"])).comments ?? [];
+  const said = (c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login ?? undefined });
   // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket: undefined then.
   const restIssue = async (repo: string, n: number) => {
     const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
@@ -130,13 +132,12 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     },
     parked: async (t) => hasLabel((JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "labels"])).labels ?? []).map((x: any) => x.name), l.needsHumanLabel),
     comment,
-    async comments(t) {
-      const cs: any[] = JSON.parse(await read(io, ["gh", "issue", "view", t.ref, "--repo", t.repo!, "--json", "comments"])).comments ?? [];
-      return cs.map((c) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.author?.login ?? undefined }));
-    },
-    async ownComments(t, since) {
-      const me = await viewer();
-      return (await this.comments(t, since)).filter((c) => c.author?.toLowerCase() === me);
+    comments: async (t) => (await talk(t)).map(said),
+    async ownComments(t) {
+      const cs = await talk(t);
+      // gh compares ids, so a renamed login still owns its comments; the login is asked only when it did not say.
+      const me = cs.some((c) => c.viewerDidAuthor === undefined) ? await viewer() : "";
+      return cs.filter((c) => c.viewerDidAuthor ?? String(c.author?.login ?? "").toLowerCase() === me).map(said);
     },
     // One mutation each, after every read, so `go` runs right before what is sent (`gh issue create` reads the repo after it).
     async createPhase(parent, title, body, go) {

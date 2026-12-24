@@ -44,8 +44,8 @@ export type Pr = {
   noise?: string[];
   /** What auto-merge waits for before it merges this otherwise mergeable PR. */
   waits?: string;
-  /** Reviews with something to say, then comments; `changes` marks a review requesting changes. */
-  talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean }[];
+  /** Reviews with something to say, then comments; `changes` marks a review requesting changes, `own` a comment by the CLI's own login. */
+  talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean; own?: boolean }[];
 };
 export type OpenPr = Pick<Pr, "number" | "title" | "url" | "author" | "head" | "fork" | "draft" | "mergeable" | "mergeState" | "checks" | "createdAt" | "updatedAt">;
 export type SincePr = Pick<Pr, "number" | "url" | "state" | "head" | "headSha" | "fork" | "createdAt" | "mergedAt" | "body" | "files">;

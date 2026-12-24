@@ -15,7 +15,7 @@ import { adapter, makeTracker, refRouter } from "../trackers";
 import { plugins } from "../trackers/plugins";
 import { CLOSED, type Finding, INTAKE_KIND, type IntakeResult, type IntakeRun, type JudgeResult, type JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Session, Source, Target, Ticket, Tracker, With } from "../types";
-import { agentBranch, clean, defang, hasLabel, hasMarker, SLOW_SECS } from "../util";
+import { agentBranch, clean, defang, hasLabel, landed, SLOW_SECS } from "../util";
 import { warningsSnapshot } from "../warnings";
 import { HubError } from "./auth";
 import { adapterIdentity } from "./intake";
@@ -375,7 +375,7 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
       if (row.state === "reopening") {
         set(row.key, "reopened");
         const returned = rule.onReturn === "reopen" ? { doneAt: row.done_at! } : undefined;
-        if (await rechecked(tr, t, returned ? returnMarker(id, row.key, returned.doneAt) : recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still", returned);
+        if (await landed(tr, t, 0, returned ? returnMarker(id, row.key, returned.doneAt) : recheckMarker(id, row.key))) recorded(io, repo, t, id, row.key, "still", returned);
       }
       continue;
     }
@@ -402,7 +402,7 @@ async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: So
     const doneAt = row.state === "done" ? row.done_at! : ((await mergedAt(io, repo, t.id)) ?? iso);
     if (row.state !== "done") set(row.key, "done", doneAt);
     if (now - Date.parse(doneAt) < ms(rule.recheckAfter)) continue;
-    if (await rechecked(tr, t, m)) {
+    if (await landed(tr, t, 0, m)) {
       set(row.key, "closed");
       continue;
     }
@@ -440,14 +440,12 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
   }
 }
 
-const rechecked = async (tr: Tracker, t: Ticket, m: string) => (await tr.comments(t, 0)).some((c) => hasMarker(c.body, m));
-
 const stillSeen = (id: string) => `intake ${id} still sees this after it was done, so it is reopened without the ready label.`;
 
 // The marked comment is the tracker's record, so it must land before the reopen; with the db lost, its presence stops any retry.
 // A reopen that failed but finds the ticket open landed, so a human close before the next run is not reopened again.
 async function reopenOnce(tr: With<"reopen">, t: Ticket, repo: string, m: string, text: string) {
-  if (!(await rechecked(tr, t, m))) await tr.comment(t, `${text}\n\n${m}`);
+  if (!(await landed(tr, t, 0, m))) await tr.comment(t, `${text}\n\n${m}`);
   await tr.reopen(t).catch(async (e) => {
     if (await tr.closed(t.id, repo).catch(() => "unread")) throw e;
   });

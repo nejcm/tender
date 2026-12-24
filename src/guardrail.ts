@@ -5,7 +5,7 @@ import { forgeOf } from "./forges";
 import { prItems } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
 import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
-import { canFile, intakeSource, intakeTarget, ownLabels } from "./intake";
+import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import { CLOSED, type JudgeRun } from "./protocol";
 import type { Task } from "./hub/tasks";
@@ -109,7 +109,9 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
     if (!canFile(io, tr, s, "guardrails")) return `source ${s.name} cannot file tickets`;
     const target = intakeTarget(r, s);
     const m = guardrailMarker(repo, Number(n));
-    return { s, tr, target, m, existing: await tr.findMarker(target, m) };
+    const found = (await markerLookup(tr, target, m)).find((x) => x.own !== false);
+    if (found && !found.own) io.log(`guardrail ${repo}#${n}: none filed, ${clean(found.url)} carries its marker but its author is unknown`);
+    return { s, tr, target, m, existing: !!found };
   };
   // The ask's proposal, or undefined (logged) when it failed or is no proposal, so it is asked again.
   const proposalOf = (last: Task, pr: string) => {

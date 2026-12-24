@@ -191,6 +191,26 @@ test("a comment that landed though its answer was lost is not posted again on th
   expect(s.rows()[0]).toMatchObject({ attempts: 2, done_at: T0 + BACKOFF, error: null });
 });
 
+test("a retried note counts as sent only by a comment of tender's own account; when that account cannot be read it waits, unposted", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
+  const { comment } = s.f.tr;
+  s.f.tr.comment = async () => Promise.reject(new Error("socket hang up"));
+  await drain(s.db, () => T0, s.route, () => {});
+  s.f.tr.comment = comment;
+  s.comments["gh-12"]!.push({ id: "x", body: hubMarker(s.taskId, key), createdAt: "", author: "someone" });
+  s.f.tr.ownComments = async () => Promise.reject(new Error("no account"));
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect(s.f.calls).toEqual([]);
+  const row = s.rows()[0]!;
+  expect(row).toMatchObject({ done_at: null, error: "no account" });
+  s.f.tr.ownComments = async (t, since) => (await s.f.tr.comments(t, since)).filter((c) => c.author === "tender");
+  await drain(s.db, () => row.next_try_at, s.route, () => {});
+  expect(s.f.calls).toEqual([`comment gh-12 hi\n\n${hubMarker(s.taskId, key)}`]);
+  expect(s.rows()[0]).toMatchObject({ done_at: row.next_try_at, error: null });
+});
+
 test("a hub that dies after the send and before done_at does not send again after a restart", async () => {
   const file = path(root, "hub.db");
   const sent = path(root, "sent.jsonl");
@@ -447,10 +467,10 @@ test("an unlabel waits until its task is closed and drops as superseded if the t
 });
 
 // A code host whose PR views answer with `pr` and the comments posted so far; `lose` posts the first comment but loses its answer.
-const prHost = (pr: object, lose = false) => {
+const prHost = (pr: object, lose = false, others: object = {}) => {
   const posted: string[] = [];
   const f = fakeIo((argv) => {
-    if (argv[1] === "pr" && argv[2] === "view") return { out: JSON.stringify({ state: "OPEN", isCrossRepository: false, headRefName: "agent/T-1", ...pr, reviews: [], comments: posted.map((body, i) => ({ id: `c${i}`, body, createdAt: new Date(T0).toISOString(), author: { login: "nejc" } })) }) };
+    if (argv[1] === "pr" && argv[2] === "view") return { out: JSON.stringify({ state: "OPEN", isCrossRepository: false, headRefName: "agent/T-1", ...pr, reviews: [], comments: posted.map((body, i) => ({ id: `c${i}`, body, createdAt: new Date(T0).toISOString(), author: { login: "nejc" }, viewerDidAuthor: true })), ...others }) };
     if (argv[1] === "pr" && argv[2] === "comment") {
       posted.push(argv.at(-1)!);
       if (lose && posted.length === 1) return { code: 1, err: "connection reset" };
@@ -498,6 +518,19 @@ test("a PR alert whose post landed though its answer was lost is not posted agai
   await drain(s.db, () => T0 + BACKOFF, () => undefined, () => {}, h.io);
   expect(h.comments()).toHaveLength(1);
   expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: null, done_at: T0 + BACKOFF });
+});
+
+test("a retried PR alert is posted though someone else's comment or review carries its marker", async () => {
+  const s = noTicket();
+  report(s.db, T0, s.agentId, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/5" });
+  s.raise("stall", "x", { quiet_minutes: 30 });
+  notifyOwners(s.db, T0);
+  s.db.run("UPDATE outbox SET attempts = 1");
+  const body = hubMarker(s.taskId, s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key);
+  const at = new Date(T0).toISOString();
+  const h = prHost({ url: "https://github.com/acme/web/pull/5" }, false, { comments: [{ id: "c", body, createdAt: at, author: { login: "someone" }, viewerDidAuthor: false }], reviews: [{ id: "r", body, submittedAt: at, state: "COMMENTED", author: { login: "someone" } }] });
+  await drain(s.db, () => T0, () => undefined, () => {}, h.io);
+  expect(h.comments()).toHaveLength(1);
 });
 
 test("a PR-bound alert stays on its PR when a ticket is linked before it is queued, with no tracker write", async () => {

@@ -7,7 +7,7 @@ import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "..
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
 import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
 import { plugins } from "../trackers/plugins";
-import { ownLabels } from "../intake";
+import { markerLookup, ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, type Standing, standing } from "./tasks";
@@ -190,8 +190,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     if (r.result) return;
     // A create that may have landed is never sent again: a finding left to the owner beats a duplicate.
     if (r.result === "") {
-      const found = tr.findMarker && (await tr.findMarker({ repo: t.repo ?? repo! }, marker));
-      if (found) return void keep(db, r, found);
+      const found = has(tr, "findMarker") && (await markerLookup(tr, { repo: t.repo ?? repo! }, marker)).find((x) => x.own !== false);
+      if (found) return void keep(db, r, found.url);
       // A miss may be the search lagging the create, so it is tried again until `drain` ends it unconfirmed `ALERT_AFTER` tries after the create.
       if (tr.findMarker) throw new Error("an earlier try may have filed it and its marker was not found");
       throw new Unconfirmed(`an earlier try may have filed it and ${r.adapter_id} cannot search for its marker`);

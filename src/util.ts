@@ -84,8 +84,9 @@ export const tenderVersion = (env: Record<string, string | undefined> = process.
 /** Whether `body` has `marker` as a whole line, so a marker for key `a` never matches one for `abc`. */
 export const hasMarker = (body: string, marker: string) => body.split("\n").some((l) => l.trim() === marker);
 
-/** Whether a comment since `since` on `t`'s thread carries `marker`: a write whose answer was lost may have landed. */
-export const landed = async <T>(thread: { comments(t: T, since: number): Promise<TicketComment[]> }, t: T, since: number, marker: string) => (await thread.comments(t, since)).some((c) => hasMarker(c.body, marker));
+type Thread<T> = { comments(t: T, since: number): Promise<TicketComment[]>; ownComments?(t: T, since: number): Promise<TicketComment[]> };
+/** Whether a comment of tender's own account since `since` on `t`'s thread carries `marker`, so a write whose answer was lost landed; without `ownComments` anyone's counts, as a second post is worse. */
+export const landed = async <T>(thread: Thread<T>, t: T, since: number, marker: string) => (await (thread.ownComments ? thread.ownComments(t, since) : thread.comments(t, since))).some((c) => hasMarker(c.body, marker));
 
 /** Whether `sig` is the hex HMAC-SHA256 of `body` under `secret`; never without a secret. */
 export function signed(secret: string | undefined, body: string | Uint8Array, sig: string | null | undefined) {

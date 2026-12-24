@@ -31,5 +31,8 @@ export async function baseBranch(io: Io, r: Repo) {
 /** PR `n` of `repo` as a ticket's comment thread, for a task with no ticket: `tender: `-prefixed comments, so feedback never reads them as a human's. */
 export const prThread = (io: Io, repo: string, n: string) => ({
   comment: async (_t: Ticket | undefined, body: string) => void (await forgeOf(repo).comment(io, repo, n, `tender: ${body}`)),
-  comments: async (_t: Ticket | undefined, since: number): Promise<TicketComment[]> => ((await forgeOf(repo).viewPr(io, repo, n, ["talk"])).talk ?? []).filter((c) => Date.parse(c.createdAt) >= since),
+  comments: async (_t: Ticket | undefined, since: number): Promise<(TicketComment & { own?: boolean })[]> => ((await forgeOf(repo).viewPr(io, repo, n, ["talk"])).talk ?? []).filter((c) => Date.parse(c.createdAt) >= since),
+  async ownComments(t: Ticket | undefined, since: number) {
+    return (await this.comments(t, since)).filter((c) => c.own);
+  },
 });

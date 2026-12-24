@@ -1517,3 +1517,36 @@ test("return: a later marker on a ticket tender did not file quarantines the key
   expect(filings()).toEqual([{ key: "a", state: "quarantined", seq: 2, done_at: null, url: null }]);
   expect(creates(s)).toHaveLength(1);
 });
+
+test("recheck and return: someone else's comment with the marker neither closes the row nor stands in for tender's own", async () => {
+  const foreign = (s: ReturnType<typeof setup>, body: string) => {
+    const { comments } = s.tr;
+    s.tr.comments = async (t, since) => [{ id: "x", body, createdAt: "" }, ...(await comments(t, since))];
+    s.tr.ownComments = comments;
+  };
+  const s = setup(STILL, { done: ["gh-101"] });
+  foreign(s, "tender-intake-recheck: acme/web:errs:a");
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  await s.go(T0 + 27 * HOUR);
+  expect(sideCalls(s)).toEqual([RECHECKED, "reopen gh-101"]);
+  dropDb();
+  const r = await doneRule(ON("reopen"));
+  foreign(r, `tender-intake-return: acme/web:errs:a ${at(2)}`);
+  r.box.out = back("a", 27);
+  await r.go(T0 + 28 * HOUR);
+  expect(sideCalls(r)).toEqual([RETURNED(at(27), at(2)), "reopen gh-101"]);
+});
+
+test("recheck: while tender's own account cannot be read, nothing is posted or reopened; then it is, once", async () => {
+  const s = setup(STILL, { done: ["gh-101"] });
+  const { ownComments } = s.tr;
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  s.tr.ownComments = async () => Promise.reject(new Error("no account"));
+  await s.go(T0 + 27 * HOUR);
+  expect(sideCalls(s)).toEqual([]);
+  s.tr.ownComments = ownComments;
+  for (const h of [29, 31, 33]) await s.go(T0 + h * HOUR);
+  expect(sideCalls(s)).toEqual([RECHECKED, "reopen gh-101"]);
+});

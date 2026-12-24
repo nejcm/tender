@@ -30,3 +30,11 @@ test("a failed lookup of tender's own login is retried on the next comment, not 
   up = true;
   expect(await seen()).toEqual([]);
 });
+
+test("own comments are the ones GitHub says the login wrote, so a renamed login keeps them", async () => {
+  const c = (id: string, login: string, viewerDidAuthor: boolean) => ({ id, body: id, createdAt: "", author: { login }, viewerDidAuthor });
+  const { io, cmds } = fakeIo((a) => (a[2] === "user" ? { out: "old-name\n" } : a[2] === "view" ? { out: JSON.stringify({ comments: [c("mine", "new-name", true), c("theirs", "old-name", false)] }) } : undefined));
+  const own = await github(config().sources[0] as GitHubSource, io, ["acme/web"]).ownComments({ id: "gh-7", ref: "7", repo: "acme/web", title: "", body: "", url: "" }, 0);
+  expect(own.map((x) => x.id)).toEqual(["mine"]);
+  expect(cmds.some((x) => x.startsWith("gh api user"))).toBe(false);
+});
