@@ -132,8 +132,11 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
 // `git rev-parse --local-env-vars` minus the config ones: inherited, they would point every git call at another repository.
 const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR"]);
 
+// Per stream, for a command given no `max`: git in a session's clone runs the session's filters and hooks, which can print without end.
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes.
-export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = Infinity, signal, detached } = {}) => {
+export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = MAX_OUTPUT, signal, detached } = {}) => {
   const start = performance.now();
   const cmd = argv.slice(0, 3).join(" ");
   const clean = Object.fromEntries(Object.entries(env ?? process.env).filter(([k]) => !LOCAL_GIT.has(k)));

@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, dur, fdPath, GIT, localGit, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
-import { root, useTempRoot } from "./helpers";
+import { defang, dur, fdPath, GIT, localGit, read, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
+import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -117,4 +117,10 @@ test("tenderVersion reads its own checkout's tag, whatever repo an inherited GIT
   const own = seen({});
   expect(own).not.toContain("99.0.0");
   for (const name of ["GIT_DIR", "GIT_COMMON_DIR"]) expect(seen({ [name]: join(root, ".git") })).toBe(own);
+});
+
+test("a failed command's error keeps the last 4096 characters it printed", async () => {
+  const { io } = fakeIo(() => ({ code: 1, err: `${"x".repeat(1e6)}error: failed to push\n` }));
+  const said = await read(io, ["gh", "api", "x"]).catch((e: Error) => e.message);
+  expect([(said as string).length, (said as string).endsWith("xerror: failed to push")]).toEqual(["gh api x: ".length + 4096, true]);
 });

@@ -138,7 +138,7 @@ export const SLOW_SECS = 900;
 
 export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
   const r = await io.run(argv, cwd, secs, opts);
-  if (r.code !== 0) throw new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim() || `exit ${r.code}`}`);
+  if (r.code !== 0) throw new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim().slice(-4096) || `exit ${r.code}`}`);
   return r.out;
 }
 

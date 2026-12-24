@@ -85,6 +85,10 @@ test("protocol: output over the byte cap kills the command and fails it", async 
   expect((await spawnRun(["sh", "-c", "echo $X"], undefined, 10, { env: { X: "only" } })).out).toBe("only\n");
 });
 
+test("a command given no byte cap still fails once it printed 64 MiB", async () => {
+  expect((await spawnRun(["sh", "-c", "head -c 70000000 /dev/zero >&2"], undefined, 10)).err).toBe("sh -c head -c 70000000 /dev/zero >&2 printed over 67108864 bytes");
+});
+
 test.skipIf(IN_NONO || process.platform !== "linux" || !Bun.which("script"))("protocol: from a terminal, a detached command has none to prompt on, an attached one waits on it until its deadline", () => {
   const file = join(root, "tty.ts");
   writeFileSync(file, `import { spawnRun } from ${JSON.stringify(join(import.meta.dir, "../tender.ts"))};\nfor (const detached of [true, false]) console.log(String((await spawnRun(["sh", "-c", "exec 3</dev/tty && read -r x <&3"], undefined, 1, { detached })).code));\nprocess.exit(0);\n`);
