@@ -467,6 +467,21 @@ test("recheck: a failed reopen whose verify read fails stays reopening for the n
   expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
 });
 
+test("recheck: a reopen that keeps failing does not stop the rule's other findings", async () => {
+  let found = line("a");
+  const s = setup((a) => (a.includes("--recheck") ? STILL(a) : { out: found }), { done: ["gh-101"] });
+  await s.go();
+  await s.go(T0 + 2 * HOUR);
+  s.tr.reopen = async () => Promise.reject(new Error("no transition from Done"));
+  await s.go(T0 + 27 * HOUR);
+  expect(seen()[0]!.state).toBe("reopening");
+  found = [line("a"), line("b")].join("\n");
+  await s.go(T0 + 29 * HOUR);
+  expect(seen()).toMatchObject([{ key: "a", state: "reopening" }, { key: "b", state: "open" }]);
+  expect(s.logs).toContain("intake acme/web:errs: recheck a failed: no transition from Done");
+  expect(sideCalls(s)).toEqual([RECHECKED]);
+});
+
 test("recheck: a human reopen after a failed comment is not counted as tender's", async () => {
   const s = setup(STILL, { done: ["gh-101"] });
   await s.go();

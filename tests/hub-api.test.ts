@@ -203,7 +203,7 @@ test("over the write or open-claim limit the answer is 429 with Retry-After, and
   for (let i = 0; i < WRITES_PER_MINUTE; i++) expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, `a${i}`)).status).toBe(200);
   const over = await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 });
   expect([over.status, over.body.error, over.retryAfter]).toEqual([429, "rate_limited", "45"]);
-  expect(over.body.message).toBe(`more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token); wait a minute and retry`);
+  expect(over.body.message).toBe(`more than ${WRITES_PER_MINUTE} writes a minute (shared by every session on this token)`);
   expect((await h.call(h.agent, "POST", "/v1/ack", { event_id: 1 }, "a0")).status).toBe(200);
   expect((await h.call(h.owner, "POST", "/v1/ack", { event_id: 1 })).status).toBe(200);
   h.step(45_000);

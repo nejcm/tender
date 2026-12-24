@@ -15,7 +15,7 @@ export type Wire = Record<string, any>;
 
 export const OWNER_TOKEN_REFUSAL =
   "this machine's hub token is <owner>'s own; a coding agent must not write as you. Run `tender agent new <you>-laptop --owner <you> --interactive` on the hub host and `tender join` with its code.";
-export const isOwnerToken = (t: string) => t.startsWith("tdo_");
+const isOwnerToken = (t: string) => t.startsWith("tdo_");
 
 /** Whether `node` holds a human owner token (`tdo_…`); false when its token file cannot be read. */
 export function hasOwnerToken(node: Node): boolean {

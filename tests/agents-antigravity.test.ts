@@ -899,10 +899,10 @@ test("without a trusted agy the wrapper exits 127 instead of searching the sessi
   expect([out.exitCode, out.stderr.toString()]).toEqual([127, "agy: not found on PATH\n"]);
 });
 
-test("another CLI or MCP grant cannot reopen the owner's login or another ticket's sidecar through a link", async () => {
+test("another CLI or MCP grant cannot reopen the owner's login, another ticket's sidecar or a judge call's dir through a link", async () => {
   fakeAgyLogin();
   const alias = join(root, ".cursor");
-  for (const [target, denied] of [[join(root, ".gemini"), join(root, ".gemini")], [join(root, "acme/web/gh-2.antigravity"), join(root, "acme/web")]] as const) {
+  for (const [target, denied] of [[join(root, ".gemini"), join(root, ".gemini")], [join(root, "acme/web/gh-2.antigravity"), join(root, "acme/web")], [join(root, ".intake/T-2.1"), join(root, ".intake")]] as const) {
     mkdirSync(target, { recursive: true });
     symlinkSync(target, alias);
     for (const mcp of [false, true]) {

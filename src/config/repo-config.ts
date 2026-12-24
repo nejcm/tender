@@ -102,11 +102,14 @@ export const INTAKE_INPUTS = ["warnings"] as const;
 /** A `categories` fact listing SECURITY, as splinter's lints do: such a finding never gets the ready label. */
 export const securityFact = (v: unknown) => typeof v === "string" && v.toUpperCase().split(",").some((c) => c.trim() === "SECURITY");
 export const SECRET = /^[A-Z][A-Z0-9_]{0,63}$/;
+// Bash would not set these from a none session's launch script, or exporting them changes how that script runs.
+const CONTROL_NAME = /^(BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS)$/;
 // No gh token and no tracker key ever reach a script: every tracker's `<SYSTEM>_` prefix and secret names; the rest is the environment tender sets itself, a session profile passes through or sets, nono 0.81.0 sets (proxy, CA bundles, browser helper), or that makes git, a loader, a shell or a runtime run or print other code.
 const trackerPrefixes = () => ["GH", ...adapters().filter((a) => a.parse).map((a) => a.system.toUpperCase().replace(/-/g, "_"))];
 export const reserved = (k: string) =>
   [...trackerPrefixes(), "GITHUB", "TENDER", "NONO", "LC", "GIT", "LD", "DYLD", "BASH", ...agentPrefixes()].some((p) => k.startsWith(`${p}_`)) ||
   secretEnv().includes(k) ||
+  CONTROL_NAME.test(k) ||
   /^(PATH|HOME|LANG|TZ|TMPDIR|TMP|TEMP|USER|LOGNAME|SHELL|SHLVL|TERM|COLORTERM|TMUX|TMUX_PANE|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|CACHE_HOME|STATE_HOME)|NPM_CONFIG_CACHE|(HTTPS?|ALL)_PROXY|NO_PROXY|NODE_USE_ENV_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|AWS_CA_BUNDLE|BROWSER|ENV|NODE_OPTIONS|NODE_PATH|PYTHON(STARTUP|PATH|HOME)|PERL5(OPT|LIB)|RUBY(OPT|LIB)|JAVA_TOOL_OPTIONS|PROMPT_COMMAND|PS[1-4])$/.test(k);
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;

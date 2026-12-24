@@ -105,8 +105,6 @@ export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
-// Bash would not set these from a none session's launch script, or exporting them changes how that script runs.
-const CONTROL_NAME = /^(BASHOPTS|SHELLOPTS|UID|EUID|PPID|BASHPID|RANDOM|SRANDOM|SECONDS|LINENO|HISTCMD|EPOCHSECONDS|EPOCHREALTIME|GROUPS|FUNCNAME|DIRSTACK|OPTIND|SHLVL|IFS|PWD|OLDPWD|PIPESTATUS|COMP_WORDBREAKS)$/;
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const HEADER = /^[A-Za-z0-9-]{1,64}$/;
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -287,7 +285,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {
-      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`) && !CONTROL_NAME.test(k), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_, GIT_, LD_, DYLD_ or BASH_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, TMUX_PANE, XDG_CONFIG_HOME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, a runtime one: NODE_OPTIONS, PYTHONPATH, ENV, PS4, …, or a bash special variable: UID, SHELLOPTS, RANDOM, …)`);
+      check(SECRET.test(k) && !reserved(k) && !reserved(`${k}_`), `${at}.secrets.${k}: an env var name, [A-Z][A-Z0-9_], not reserved (agent, tracker, GITHUB_, TENDER_, NONO_, LC_, GIT_, LD_, DYLD_ or BASH_ names, those prefixes bare, a name a session gets: PATH, HOME, USER, TERM, TMUX_PANE, XDG_CONFIG_HOME, HTTPS_PROXY, SSL_CERT_FILE, BROWSER, …, a runtime one: NODE_OPTIONS, PYTHONPATH, ENV, PS4, …, or a bash special variable: UID, SHELLOPTS, RANDOM, …)`);
       const route = k.replace(/_BASE_URL$/, "");
       check(!key || r.sandbox !== "nono" || route === k || !Object.hasOwn(r.secrets, route), `${at}.secrets.${k}: nono sets it to the local proxy URL of the ${route} secret's route: rename it`);
       check(obj(x) && Object.keys(x).every((y) => SECRET_KEYS.includes(y)) && str(x.file) && https(x.url) && (x.header === undefined || (typeof x.header === "string" && HEADER.test(x.header))) && (x.format === undefined || (typeof x.format === "string" && x.format.includes("{}"))), `${at}.secrets.${k}: { file, url: "https://…", header?: a header name, format?: a template with "{}" }`);

@@ -585,7 +585,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
       for (const p of s.read ?? []) grants.push(["--read", p]);
       for (const p of s.allow ?? []) grants.push(["--allow", p]);
     }
-    if (privateClis(cfg).length) refuseGrants(grants.filter(([, path]) => path !== mcpFile), Object.keys(cfg.repos).map((key) => repoDir(cfg, key)), "which holds private sessions");
+    if (privateClis(cfg).length) refuseGrants(grants.filter(([, path]) => path !== mcpFile), [...Object.keys(cfg.repos).map((key) => repoDir(cfg, key)), intakeRoot(cfg)], "which holds private sessions");
     refuseLoginGrants(io.home, [...grants, ...sessionGrants(wt, r.path, ports)], cfg);
   }
   let bun = needs?.compose ? findBun([cfg.workspaceRoot]) : "";
