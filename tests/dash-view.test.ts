@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { authChip, card, chips, clip, counts, cut, detail, event, layout, type Line, meter, type Model, palette, screen, scroll, segments, sortRows, tailView, wrap } from "../src/ui/dash-view";
+import { authChip, card, chips, counts, detail, event, layout, type Model, screen, segments, sortRows, tailView } from "../src/ui/dash/view";
+import { clip, cut, type Line, meter, palette, scroll, wrap } from "../src/ui/spans";
 import { hubChip } from "../src/ui/hub";
 import { boardTask as task, statusRow as row } from "./helpers";
 import { label, type PhaseItem } from "../src/ui/status";

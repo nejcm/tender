@@ -1,4 +1,4 @@
-import { bar, barTone, box, clip, GLYPH, put, s, spread, TONE, type Line, type Look, type Palette, type Tone } from "./dash-view";
+import { bar, barTone, box, clip, GLYPH, put, s, spread, TONE, type Line, type Look, type Palette, type Tone } from "./spans";
 import { label, prLabel, sessionLook, type Row } from "./status";
 import { clean } from "../util";
 

@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RGBA, StyledText, TextAttributes as A, TextRenderable, type Selection } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { action, animates, attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, reduce, refreshed, reselect, settled, syncLines, type View, watch, wheelScroll } from "../src/ui/dash";
-import { FRAME_MIN, palette, screen, type Line, type Model } from "../src/ui/dash-view";
+import { attachCmd, bindWheel, cleanSelection, copy, copySelection, copyTicket, exclusive, installed, openable, syncLines, watch } from "../src/ui/dash";
+import { action, animates, reduce, refreshed, reselect, settled, type View, wheelScroll } from "../src/ui/dash/state";
+import { FRAME_MIN, screen, type Model } from "../src/ui/dash/view";
+import { palette, type Line } from "../src/ui/spans";
 import { boardTask, IN_NONO, statusRow as row } from "./helpers";
 
 const v = (over: Partial<View> = {}): View => ({ sel: 0, pane: "list", max: false, tree: true, help: false, back: 0, ...over });

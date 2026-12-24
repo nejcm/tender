@@ -122,7 +122,7 @@ Adding a forge:
 - `repoToken` only if the hub should mint per-claim tokens for it; it takes a `GithubApp` today, so the hub's App config needs a forge-neutral shape first.
 - Route the calls that use `forgeOf()` with no repo, which all get GitHub today:
   - by the session's repo: the launcher's `RESTART`, `CONTINUE` and `RELAUNCH` prompt fragments (built once at module load, `src/session/launcher.ts`) and the sandbox env line (`sessionEnv` in `launcher`);
-  - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash.ts` and `src/ui/status.ts`;
+  - by the URL's host, for calls that have only a PR URL: `prKey` in `src/hub/tasks.ts` (`prOwner`, `addRef`, `report`), `sameRepo` in the gate's `foreign` and `parsePr`/`prKey` in its merge-marker `reconcile` (`src/hub/gate.ts`), and `isPrUrl` in `src/ui/dash/index.ts` and `src/ui/status.ts`;
   - by the remote's host: `remoteRepo` in `originRepo` (`src/config/config.ts`), which names a session's repo and `check`'s profile, and in `tend` (`src/node/link.ts`), which verifies it; `sshAliases` from `tender.json` is passed through as the hosts that stand for this one;
   - over every configured repo's forge: the service's tool list (`tools`, `src/service.ts`) and doctor's sandbox probe text (`sandboxProbe`, `src/doctor.ts`) and its network profile (`sessionHosts` and `contentHosts`, which `launch()` already takes from the session's repo).
 - `prFeed`: the hub's PR intake for its repos, the watch `<name>.prs` on the route `/v1/hooks/<name>`; PRs a worker reports itself (`/v1/tasks/:id/report`) skip it. `watches` adds it only when no GitHub source carries the PRs, so a second forge also needs `watches` to add its feed beside a GitHub source.
@@ -191,8 +191,10 @@ What a session leaves in `.tender/run/` and the merge decision.
 
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
 - `src/ui/hub.ts`: with a hub URL, the hub's status for `status` (one line per node, area, open ask and overlap, then `team`'s sessions and claims), `inbox` (one line per inbox item), `team` (one line per session, then per live pool instance, then per live claim), the dashboard's hub chip, queued and finished tasks (`board`) and team view (`w`); for `status` an unreachable hub is one line, not a failure.
-- `src/ui/dash.ts`: the `watch` dashboard (OpenTUI): keys, the ticket and history lists with their selections, OSC 52 copy, attach/open and the renderer wiring.
-- `src/ui/dash-view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
+- `src/ui/dash/index.ts`: the `watch` dashboard (OpenTUI): input and renderer wiring, OSC 52 copy, attach/open.
+- `src/ui/dash/state.ts`: the dashboard's pure state: what a key or the wheel does to the view, the ticket and history lists with their filter and selections.
+- `src/ui/dash/view.ts`: the dashboard's pure view: layout, cards, detail, help and transcript rows, every screen line as styled spans.
+- `src/ui/spans.ts`: styled text for the dashboard, tree, hub and intake views: palette, state tones and glyphs, clipping and wrapping, boxes, progress bars and key hints.
 - `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout (full 7-row cards when room allows, compact 4-row cards on smaller terminals) and auto-scrolled embedded tree rows using the dashboard's spans, drawn for a given animation frame.
 - `src/ui/intake.ts`: the dashboard's intake chip and intake view (`i`): each rule's mode, last and next run, errors and ticket counts, unresolved or quarantined filings across every rule, and the last 7 days' warnings, read without `hub.intake`.
 - `src/ui/tail.ts`: transcript lookup by recorded cwd, line condensing, `tail`, and `lastFailure`, the provider error a transcript ends on.

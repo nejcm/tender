@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "
 import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
 import { notifyEvent, notifying, notifyTest } from "../src/notify";
-import { card, detail, palette, sortRows } from "../src/ui/dash-view";
+import { card, detail, sortRows } from "../src/ui/dash/view";
+import { palette } from "../src/ui/spans";
 import { label, rows, table } from "../src/ui/status";
 import { ticketTree, treeLive } from "../src/ui/tree";
 import type { EventKind } from "../src/types";
