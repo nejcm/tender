@@ -5,7 +5,7 @@ import { ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { claim, propose, reopen, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -25,7 +25,7 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   const files = { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 1, deletions: 0 }) };
   const { io } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(facts) }
-    : a[1] === "api" && a[2] === "--paginate" ? files
+    : listsFiles(a) ? files
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const f = fakeTracker({ inReview: [t1], views: { "gh-1": { labels: [] } } });

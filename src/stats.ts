@@ -10,7 +10,7 @@ import { agentTicket } from "./prs";
 import { prMode, trustRule } from "./review/merge";
 import { PHASE_KEY } from "./review/phases";
 import type { AutoMerge, Config, Io, Session } from "./types";
-import { clean, dur } from "./util";
+import { clean, dur, strip } from "./util";
 import { type WarningCode, warningVolume, WARNINGS } from "./warnings";
 
 const DAY = 86_400_000;
@@ -113,7 +113,7 @@ function pathOf(s: Session, pr: SincePr) {
 async function session(io: Io, cfg: Config, key: string) {
   const r = cfg.repos[key]!;
   const base = await baseBranch(io, r);
-  const c = await repoConfig(io, r, base).catch((e: Error) => ({ error: e.message, config: undefined }));
+  const c = await repoConfig(io, r, base).catch((e: Error) => ({ error: strip(e.message), config: undefined }));
   if (!c.config) io.log(`stats ${key}: .tender/ unreadable, so paths are guessed and nothing is recommended: ${c.error}`);
   return { s: combine(r, base, c.config ?? parseRepoConfig([])), configError: c.config ? undefined : c.error };
 }
@@ -283,7 +283,8 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
   const db = new Database(file, { readonly: true });
   try {
     if (!isStore(db, SCHEMA, file)) return none;
-    const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? ORDER BY id").all(since);
+    // Only the hub writes these kinds, so one with an actor is a token's claim.
+    const evs = db.query<Ev, [string]>("SELECT id, repo, ticket, kind, data FROM events WHERE at >= ? AND (actor_id IS NULL OR kind NOT IN ('gate', 'merged', 'judge')) ORDER BY id").all(since);
     const rows = db.query<{ rule: string; ticket_url: string; state: string }, []>("SELECT rule, ticket_url, state FROM intake_seen WHERE ticket_url IS NOT NULL").all();
     const seen: Seen = new Map(
       rows.flatMap((r) => {
@@ -344,5 +345,5 @@ export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
     lines.push("", "by agent", ...grid([["repo", "agent/model", "merged", "reverted", "rounds", "parks", "hours"], ...rows]), `  * fewer than ${MIN_MERGED} merged PRs, a small sample.`, parksNote);
   }
   lines.push("", ...(r.recommendations.length ? r.recommendations : ["No recommendations."]), "", `Note: ${r.shadowAssumes}.`);
-  return lines.join("\n");
+  return lines.map(strip).join("\n");
 }

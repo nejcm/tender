@@ -16,7 +16,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck } from "./helpers";
+import { config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -41,7 +41,7 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: 
   const { io, cmds, logs } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.merged ? { ...gh.pr, state: "MERGED", mergedAt: new Date(T0).toISOString() } : gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? (gh.refuse ? { code: 1, err: "GraphQL: merge refused" } : void (gh.merged = true))
-    : a[1] === "api" && a[2] === "--paginate" ? { out: gh.files.map((x) => JSON.stringify(x)).join("\n") }
+    : listsFiles(a) ? { out: gh.files.map((x) => JSON.stringify(x)).join("\n") }
     : a[1] === "api" && a[2] === "graphql" ? { out: JSON.stringify(gh.base) }
     : a[1] === "api" && a[2]!.includes("/comments") ? { out: "[]" }
     : a[0] === "bash" && a[2]!.includes("patch-id") ? { out: gh.pid && `${gh.pid} ${"0".repeat(40)}\n` }
@@ -69,6 +69,74 @@ test("green checks and a passing merge decision move a task in_review → verify
   expect(h.f.calls).toEqual([`comment gh-1 auto-merged ${PR}: autoMerge all${MARK}`, "done gh-1"]);
   expect(await h.round()).toBe(0);
   expect(h.f.calls).toHaveLength(2);
+});
+
+// Answers `gh` calls `over` matches, before the rig's own fake.
+const answer = (h: ReturnType<typeof setup>, over: (a: string[]) => { code?: number; out?: string; err?: string } | undefined) => {
+  const run = h.io.run;
+  h.io.run = async (argv, ...rest) => {
+    const o = over(argv);
+    return o ? { code: 0, out: "", err: "", ...o } : run(argv, ...rest);
+  };
+};
+
+test("the merge gate judges the files of the head it judged, not what the PR's number lists now", async () => {
+  const h = setup();
+  h.gh.files = [{ filename: "package.json", status: "modified", additions: 10, deletions: 5 }];
+  answer(h, (a) => (a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) } : undefined));
+  await h.round();
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
+  expect(h.f.calls[0]).toContain("not auto-merged: touches critical path package.json");
+  expect(h.cmds.filter((c) => c.includes("/compare/") && c.includes("--jq"))).toEqual([expect.stringContaining(`gh api repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)} --jq .files[]`)]);
+});
+
+test("a PR with more files than the compare lists is held, in every mode", async () => {
+  const h = setup();
+  h.gh.pr = facts({ changedFiles: 301 });
+  h.gh.files = Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}.ts`, status: "modified", additions: 1, deletions: 0 }));
+  await h.round();
+  expect([h.state(), h.merges()]).toEqual(["in_review", []]);
+  expect(h.f.calls[0]).toContain("not auto-merged: file list has 300 of 301 files");
+});
+
+test("the ticket is read again right before the merge: a new hold label, a closed ticket or a failed read stops it", async () => {
+  const reads = (h: ReturnType<typeof setup>, late: () => object, from = 2) => {
+    let n = 0;
+    const view = h.f.tr.view;
+    h.f.tr.view = async (t) => ({ ...(await view(t)), ...(++n >= from && late()) });
+    return () => n;
+  };
+  const lates: (() => object)[] = [
+    () => ({ labels: ["no-automerge"] }),
+    () => ({ open: false }),
+    () => {
+      throw new Error("HTTP 502");
+    },
+  ];
+  for (const late of lates) {
+    const h = setup();
+    const n = reads(h, late);
+    await h.round();
+    expect([n(), h.state(), h.merges()]).toEqual([2, "in_review", []]);
+
+    // A base branch with a merge queue refuses the first command, so the ticket is read once more before the second.
+    const q = setup();
+    const m = reads(q, late, 3);
+    const sent: string[] = [];
+    answer(q, (a) => (a[1] === "pr" && a[2] === "merge" ? (sent.push(a.includes("--delete-branch") ? "delete" : "queue"), { code: 1, err: "X Cannot use `-d` or `--delete-branch` when merge queue enabled" }) : undefined));
+    await q.round();
+    expect([m(), q.state() === "done", sent]).toEqual([3, false, ["delete"]]);
+  }
+
+  const same = setup();
+  const n = reads(same, () => ({}));
+  await same.round();
+  expect([n(), same.state()]).toEqual([2, "done"]);
+  const held = setup();
+  held.gh.pr = facts({ labels: [{ name: "no-automerge" }] });
+  const once = reads(held, () => ({}));
+  await held.round();
+  expect([once(), held.merges()]).toEqual([1, []]);
 });
 
 test("a gate round stopped before its next task merges nothing", async () => {
@@ -116,7 +184,7 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
     const { io } = fakeIo((a) =>
       a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(facts({ headRefName: "dev-shout", ...(merged && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) })) }
       : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
-      : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
+      : listsFiles(a) ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
       : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
       : a[1] === "api" && a[2] === "repos/acme/web/pulls/7" ? { out: "101\n" }
       : undefined);
@@ -542,12 +610,14 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
   const merged = new Set<string>();
   // PR numbers whose next file list read fails; `over[n].error` fails its view instead.
   const once = new Set<string>();
-  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${n === "8" ? 1 : 2}`, changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
+  const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${n === "8" ? 1 : 2}`, headRefOid: n.repeat(40), changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
+  // A PR's head SHA is its number repeated, so a compare names its PR too.
+  const fileNo = (a: string[]) => Number(/pulls\/(\d+)\/|\.\.\.(\d)/.exec(a.join(" "))!.slice(1).find(Boolean));
   const { io, cmds } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? ("error" in (over[Number(a[3])] ?? {}) ? { code: 1, err: (over[Number(a[3])] as { error: string }).error } : { out: JSON.stringify(view(a[3]!)) })
     : a[1] === "pr" && a[2] === "merge" ? void merged.add(a[3]!)
     : a[1] === "api" && a[2] === "--paginate" && once.delete(/pulls\/(\d+)\//.exec(a[3]!)![1]!) ? { code: 1, err: "HTTP 502" }
-    : a[1] === "api" && a[2] === "--paginate" ? (files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])] ? { out: files[Number(/pulls\/(\d+)\//.exec(a[3]!)![1])]!.map((f) => JSON.stringify(file(f))).join("\n") } : { code: 1, err: "boom" })
+    : listsFiles(a) ? (files[fileNo(a)] ? { out: files[fileNo(a)]!.map((f) => JSON.stringify(file(f))).join("\n") } : { code: 1, err: "boom" })
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   const f = fakeTracker({ inReview: tickets, readyToMerge: true });

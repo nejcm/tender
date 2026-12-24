@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { hubEvents } from "../src/hub/runs";
 import { LIMIT, MIN_MERGED, MIN_SHADOW, recommend, stats, statsTable } from "../src/stats";
 import { parseArgs } from "../tender";
 import { config, fakeIo, repoFiles, root, useTempRoot } from "./helpers";
@@ -309,6 +310,29 @@ test("POST /v1/events accepts phase events into the hub store for tender stats -
   ]);
 });
 
+test("stats: a gate, merged or judge event a token posts is stored but never counts; the hub's own do", async () => {
+  const file = join(root, "hub.db");
+  const db = openHubDb(file);
+  ownerToken(db, NOW, "nejc");
+  const token = redeem(db, NOW, newAgent(db, NOW, "w1")).token;
+  const api = hub(db, () => NOW, [], () => {});
+  const post = (kind: string, n: number, data: object) =>
+    api.fetch(new Request("http://hub/v1/events", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ kind, repo: "acme/web", ticket: `gh-${n}`, data }) }));
+  const verdict = (n: number, merge: boolean) => ({ pr: url(n), head: `sha${n}`, mode: "shadow", merge, reason: "r" });
+  for (const n of [1, 2]) hubEvents(db, "hub", () => {})("gate", "acme/web", `gh-${n}`, verdict(n, n === 1));
+  hubEvents(db, "hub", () => {})("judge", "acme/web", "gh-1", { rule: "r", labels: [] });
+  for (const res of [await post("judge", 2, { rule: "r", labels: [] }), await post("gate", 2, verdict(2, true)), await post("gate", 3, verdict(3, true)), await post("merged", 1, { pr: url(1), auto: true })]) expect(res.status).toBe(200);
+  expect(db.query("SELECT count(*) AS n FROM events WHERE kind IN ('gate', 'merged', 'judge')").get()).toEqual({ n: 7 });
+  db.close();
+
+  repoFiles["config.yaml"] = "autoMerge: shadow\n";
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }], hub: { db: file } });
+  const { io } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: JSON.stringify([pr(1), pr(2), pr(3)]) } : undefined));
+  const r = (await stats(cfg, io, { now: NOW })).repos[0]!;
+  expect(r.paths[0]!.shadow).toEqual({ agreed: 1, total: 2 });
+  expect(r.judge).toEqual({ agreed: 0, disagreed: 0, ignored: 1 });
+});
+
 test("stats --by type: a hub type with control or escape characters prints on one row, and one with nothing left is (unknown)", async () => {
   const s = setup([], (ev) => {
     ev("start", "gh-1", { type: "bug\n  acme/web  fake  9\x1b[31m" });
@@ -449,6 +473,19 @@ test("stats never creates or writes tender.db's content, live or not, and refuse
   writer.run(`PRAGMA user_version = ${SCHEMA.version + 1}`);
   writer.close();
   expect(none.go()).rejects.toThrow("tender.db is not a tender store of this tender version (application_id");
+});
+
+test("stats: a trust path or config error with control characters prints on one row, without them", async () => {
+  const s = setup([pr(1, { files: [{ path: "a\x1b[2J\nfake 40 merged\u202e/x.md" }] })]);
+  repoFiles["config.yaml"] = 'autoMerge: shadow\ntrust:\n  - { paths: ["a\\e[2J\\nfake 40 merged\\u202e/**"], autoMerge: intelligent }\n';
+  const table = statsTable(await s.go());
+  expect(table).toContain("  a fake 40 merged /**");
+  expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
+
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
+  const { io, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: "[]" } : a[0] === "git" && a[3] === "rev-parse" ? { code: 1, err: "no\x1b]0;x\x07 clone\u202e" } : undefined));
+  const r = await stats(cfg, io, { now: NOW });
+  for (const x of [r.repos[0]!.configError!, statsTable(r), ...logs]) expect(x).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
 });
 
 test("stats: an unreadable .tender/ keeps the totals but recommends nothing, and says so", async () => {

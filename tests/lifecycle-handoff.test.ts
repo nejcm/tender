@@ -46,7 +46,7 @@ test("a cancel or park during gh pr merge enqueues nothing on a merge-queue bran
     };
     await g.round();
     expect(g.merges()).toEqual([`gh pr merge 7 --repo acme/web --squash --delete-branch --match-head-commit ${"a".repeat(40)}`]);
-    expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
+    expect(g.logs).toContain("merge gh-1: held, parked or closed during gh pr merge, so not enqueued");
   }
 });
 
@@ -255,7 +255,7 @@ test("a park queued during gh pr merge stops the merge-queue retry", async () =>
   };
   await g.round();
   expect(g.merges().length).toBe(1);
-  expect(g.logs).toContain("merge gh-1: parked or closed during gh pr merge, so not enqueued");
+  expect(g.logs).toContain("merge gh-1: held, parked or closed during gh pr merge, so not enqueued");
 });
 
 test("open on a hub task with no ticket pauses it through the hub; a merge in flight refuses it before anything is handed off", async () => {

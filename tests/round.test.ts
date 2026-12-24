@@ -86,7 +86,7 @@ test("a round whose PR closed before the gate noticed opens no new PR, even once
   const run0 = a.io.run;
   a.io.run = async (argv, ...rest) => (argv.includes("ls-remote") ? { code: 0, out: `${PUSHED}\trefs/heads/agent/gh-1\n`, err: "" } : run0(argv, ...rest));
   await a.run(tr);
-  expect(a.cmds.filter((c) => c.includes("/pulls"))).toEqual([]);
+  expect(a.cmds.filter((c) => c.includes("/pulls") && !c.includes("/pulls?head="))).toEqual([]);
   expect(h.state()).not.toBe("in_review");
 });
 

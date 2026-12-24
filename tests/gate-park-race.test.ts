@@ -7,7 +7,7 @@ import { trackerWrite } from "../src/hub/outbox";
 import { linkPr } from "../src/hub/intake";
 import { cancel, claim, follow, park, propose, reopen, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck } from "./helpers";
+import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -36,7 +36,7 @@ test("a ticket parked after the gate read its labels gets no stale shadow verdic
   f.tr.parked = async () => reads++ > 0;
   const { io } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(facts) }
-    : a[1] === "api" && a[2] === "--paginate" ? files
+    : listsFiles(a) ? files
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : undefined);
   await gate(db, () => T0, cfg(), io, route(f.tr));
@@ -51,7 +51,7 @@ test("a ticket parked while the gate looks up a fresh head's patch-id gets no st
   f.tr.parked = async () => parked;
   const { io } = fakeIo((a) =>
     a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(facts) }
-    : a[1] === "api" && a[2] === "--paginate" ? files
+    : listsFiles(a) ? files
     : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
     : a[0] === "bash" && a[2]!.includes("patch-id") ? ((parked = true), { out: `${"9".repeat(40)} ${"0".repeat(40)}\n` })
     : undefined);
@@ -68,7 +68,7 @@ test("a task with no ticket paused between the gate's judgement and its merge is
     cmds.push(a.join(" "));
     // The view without `headRefName` is the fresh one autoMerge takes right before `gh pr merge`.
     if (a[1] === "pr" && a[2] === "view") return (!a.at(-1)!.includes("headRefName") && (fresh++, park(db, T0, 1, 1)), { out: JSON.stringify({ ...facts, headRefName: "agent/T-1" }) });
-    return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
+    return listsFiles(a) ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
   });
   await gate(db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), io, () => undefined);
   expect([fresh, cmds.filter((c) => c.startsWith("gh pr merge"))]).toEqual([1, []]);
@@ -85,7 +85,7 @@ const mergeWatch = (db: ReturnType<typeof memoryDb>, queue: boolean) => {
       if (queue && a.includes("--delete-branch")) return { code: 1, err: "X Cannot use `-d` or `--delete-branch` when merge queue enabled" };
     }
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, headRefName: "agent/T-1" }) };
-    return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
+    return listsFiles(a) ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
   });
   const run = () => gate(db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), io, () => undefined);
   return { seen, run, park: () => queueMicrotask(() => expect(() => park(db, T0, 1, 1)).toThrow("merge sent")) };
@@ -127,7 +127,7 @@ const merging = (tracker?: ReturnType<typeof fakeTracker>["tr"]) => {
     if (a[1] === "pr" && a[2] === "view" && gh.nullState && a.at(-1) === "state") return { out: "null" };
     if (a[1] === "pr" && a[2] === "view" && a[3] === "8") return { out: JSON.stringify({ ...facts, number: 8, url: PR8, headRefName: "agent/T-1", state: gh.state8 }) };
     if (a[1] === "pr" && a[2] === "view") return { out: JSON.stringify({ ...facts, ...(gh.pending && { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] }), headRefName: tracker ? "agent/gh-1" : "agent/T-1", state: gh.state, mergedAt: gh.state === "MERGED" ? new Date(T0).toISOString() : null }) };
-    return a[1] === "api" && a[2] === "--paginate" ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
+    return listsFiles(a) ? files : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined;
   });
   const run = io.run;
   io.run = async (argv, ...rest) => {

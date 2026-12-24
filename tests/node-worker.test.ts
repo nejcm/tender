@@ -21,7 +21,7 @@ import { INTAKE_OWNER } from "../src/session/launcher";
 import type { Ticket, Tracker } from "../src/types";
 import { findBun, TENDER_DIR } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture } from "./helpers";
+import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, raw, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -62,8 +62,8 @@ const setup = (ms?: Parameters<typeof nodeWorker>[3]) => {
       if (a[1] === "kill-window" && live.kill) return { code: live.kill, err: "kill failed" };
       if (a.includes("clone") && live.clone) return { code: live.clone, err: "clone failed" };
       if (a[1] === "pr" && a[2] === "view" && live.view) return { out: JSON.stringify(live.view) };
-      if (a[1] === "api" && a[2] === "--paginate" && live.files) return { out: live.files };
-      if (a[1] === "pr" && live.pr) return { out: JSON.stringify([{ url: live.pr, state: "OPEN" }]) };
+      if (listsFiles(a) && live.files) return { out: live.files };
+      if (prBranch(a) && live.pr) return prRows(live.pr);
       return a[5] === "--quiet" ? { code: 1 } : noPr(a);
     });
     // `drop`: the hub handles the call and its answer is lost; `lose`: the next such call never reaches it, `cut`: none does; `hold`: a renew waits for it; `down`: the hub is unreachable.

@@ -6,7 +6,7 @@
 bun tender.ts stats [--days 90] [--by type|agent] [--json]
 ```
 
-`--json` prints the same data as the table. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
+`--json` prints the same data as the table, whose lines have control, escape and bidi characters removed; `--json` writes them as `\uXXXX`. Log lines go to stderr. It reads the hub's store: [`hub.db`](config.md#hub) when set, else `<workspaceRoot>/tender.db`, opened read-only: its content is never written, and it is never created (SQLite may create its `-wal` and `-shm` sidecars). A missing or still-empty file counts as no history; any other file that is not this version's store is an error.
 
 ## Window and bounds
 
@@ -27,7 +27,7 @@ From GitHub, so every host sees the same numbers:
 From this host's store's events. A host with a hub URL (`runner.hub` or `dev.hub`) sends its events, except intake's, to the hub ([`POST /v1/events`](hub-api.md#run-log)) instead of its own `tender.db`, and the hub's gate records its `gate` and `merged` events there, so `stats` on the hub host sees every node's sessions; on a node host it sees only what was recorded there before:
 
 - `rounds`: mean `feedback-round` events per merged PR's ticket.
-- `shadow`: `agreed/total` over PRs that got a `gate` event in `shadow` mode and are no longer open, using the PR's last one. It agrees when `would auto-merge` was then merged at the head it judged, or `not auto-merged` was not (closed, or merged after a new push). A PR tender later auto-merged (its `merged` event says `auto`, e.g. after the path moved to `intelligent`) is left out, as no human judged it; it assumes one host makes merge decisions for a repo: an auto-merge by another host is not seen and counts as a human merge. The table's closing note and `shadowAssumes` in `--json` say so.
+- `shadow`: `agreed/total` over PRs that got a `gate` event in `shadow` mode and are no longer open, using the PR's last one. It agrees when `would auto-merge` was then merged at the head it judged, or `not auto-merged` was not (closed, or merged after a new push). A PR tender later auto-merged (its `merged` event says `auto`, e.g. after the path moved to `intelligent`) is left out, as no human judged it; it assumes one host makes merge decisions for a repo: an auto-merge by another host is not seen and counts as a human merge. Only `gate`, `merged` and `judge` events the hub or runner recorded itself count; one posted with a token to `POST /v1/events` is stored but ignored here. The table's closing note and `shadowAssumes` in `--json` say so.
 
 Per repo, also from events:
 

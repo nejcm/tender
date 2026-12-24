@@ -242,7 +242,7 @@ test("a refused claim is logged once per pass, however many pulls between passes
 
 const prIo = () => {
   const envs: (string | undefined)[] = [];
-  const f = fakeIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/gh-1\n` } : a[1] === "api" && a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 7, html_url: "https://github.com/acme/web/pull/7" }) } : a[1] === "pr" ? { out: "[]" } : undefined));
+  const f = fakeIo((a) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\trefs/heads/agent/gh-1\n` } : a[1] === "api" && a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 7, html_url: "https://github.com/acme/web/pull/7" }) } : noPr(a)));
   const run = f.io.run;
   f.io.run = (argv, cwd, secs, opts) => (argv.includes("repos/acme/web/pulls") && envs.push(opts?.env?.GH_TOKEN), run(argv, cwd, secs, opts));
   return { ...f, envs };
