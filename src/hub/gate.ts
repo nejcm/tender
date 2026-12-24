@@ -258,8 +258,8 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
         holds.push([b.id, a.id]);
         continue;
       }
-      const mine = changed(b.files!);
-      const shared = changed(a.files!).filter((p) => mine.includes(p));
+      const mine = new Set(changed(b.files!));
+      const shared = changed(a.files!).filter((p) => mine.has(p));
       if (!shared.length) continue;
       tx(db, () => {
         db.run("INSERT INTO task_needs VALUES (?, ?)", [b.id, a.id]);
