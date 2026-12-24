@@ -61,6 +61,9 @@ const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
 const MAX_NOTE = 60_000;
 const MAX_EVENT_DATA = 4096;
+const MAX_REFUSAL = 2000;
+// GitHub's own limits: 39 for an owner, 100 for a name.
+const MAX_REPO = 140;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
@@ -72,6 +75,11 @@ const bad = (message: string) => new HubError("bad_request", 400, message);
 const str = (b: Body, k: string) => {
   const v = b[k];
   if (typeof v !== "string") throw bad(`${k} must be a string`);
+  return v;
+};
+const repoIn = (b: Body) => {
+  const v = str(b, "repo");
+  if (!validRepo(v) || v.length > MAX_REPO) throw bad("repo must be owner/name");
   return v;
 };
 const optStr = (b: Body, k: string) => (b[k] === undefined ? undefined : str(b, k));
@@ -384,7 +392,7 @@ const decode = (s: string) => {
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 // Kept in the idempotency table: a message may echo the refused input.
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message), ...e.extra });
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message).slice(0, MAX_REFUSAL), ...e.extra });
 const skewOf = (hub: string | undefined, sent: string | null) => {
   const minor = hub && minorOf(hub);
   if (!minor || (sent && minorOf(sent) === minor)) return undefined;
@@ -626,7 +634,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/propose",
       action: "tasks:propose",
       run: (c) => {
-        const repo = str(c.body, "repo");
+        const repo = repoIn(c.body);
         inScope(c.caller, repo);
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
@@ -975,7 +983,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         const kind = str(c.body, "kind");
         if (!(EVENT_KINDS as readonly string[]).includes(kind)) throw bad(`kind must be one of ${EVENT_KINDS.join(", ")}`);
-        const repo = str(c.body, "repo");
+        const repo = repoIn(c.body);
         inScope(c.caller, repo);
         const ticket = str(c.body, "ticket");
         if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
