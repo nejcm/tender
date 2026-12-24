@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { authenticate, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
@@ -109,7 +109,8 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
     await task({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node, "new", ["acme/web", "Add a shout() util"], flag === "both" ? { "--ticket": "20", "--ref": "github:acme/web#20" } : { [flag]: flag === "--ticket" ? "20" : "github:acme/web#20" });
     expect(db.query<{ kind: string }, []>("SELECT kind FROM external_refs").all().map((r) => r.kind)).toEqual([flag === "--ref" ? "other" : "ticket"]);
     const c = claim(db, T0, 1, 1);
-    // The session's own PR on its developer branch, as the hub links it.
+    // The session's own PR on its developer branch, as the hub links it, opened by its linked human.
+    linkExternal(db, T0, 1, 1, "github", "101", "owner");
     report(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR, branch: "dev-shout" });
     let merged = false;
     const { io } = fakeIo((a) =>
@@ -117,6 +118,7 @@ test("task new --ticket ties the task to its issue, which the gate comments on a
       : a[1] === "pr" && a[2] === "merge" ? void (merged = true)
       : a[1] === "api" && a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) }
       : a[1] === "api" && a[2] === "graphql" ? { out: "[]" }
+      : a[1] === "api" && a[2] === "repos/acme/web/pulls/7" ? { out: "101\n" }
       : undefined);
     await gate(db, () => T0, config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] }), io, (system, id) => (system === "github" && id === "acme/web#20" ? { tracker: f.tr, ticket: { ...ticket(20), externalId: id } } : undefined));
     expect([flag, merged, db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state]).toEqual([flag, true, "done"]);

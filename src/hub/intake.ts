@@ -141,7 +141,7 @@ export function settle(db: Database, at: number, actor: number, repo: string, br
   const inRepo = (id: number) => (repoId === undefined ? db.query("SELECT 1 FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = ? AND lower(r.slug) = lower(?)").get(id, repo) !== null : findTask(db, `T-${id}`)!.repo_id === repoId);
   let changed = 0;
   const bySession = db
-    .query<{ id: number }, [string, string, number]>("SELECT DISTINCT p.task_id AS id FROM presence p JOIN tasks t ON t.id = p.task_id WHERE p.branch = ? AND lower(p.repo) = lower(?) AND t.claimed_by = p.identity_id AND p.attempt_id = t.attempt_id AND p.last_seen_at > ?")
+    .query<{ id: number }, [string, string, number]>("SELECT DISTINCT p.task_id AS id FROM presence p JOIN tasks t ON t.id = p.task_id WHERE p.branch = ? AND lower(p.repo) = lower(?) AND t.claimed_by = p.identity_id AND p.attempt_id = t.attempt_id AND p.last_seen_at > ? AND EXISTS (SELECT 1 FROM tokens k JOIN identities i ON i.id = k.identity_id WHERE k.identity_id = p.identity_id AND k.attempt_id IS NULL AND k.revoked_at IS NULL AND i.disabled_at IS NULL)")
     .all(branch, repo, at - STALE_MS)
     .map((r) => r.id);
   const ticket = branchTicket(branch);
