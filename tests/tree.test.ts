@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { palette, type Line } from "../src/ui/dash/view";
+import { palette, type Line } from "../src/ui/spans";
 import { hasPhases, ticketTree, treeLayout, treeView, type TreeNode } from "../src/ui/tree";
 import { statusRow as row } from "./helpers";
 

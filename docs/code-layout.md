@@ -183,7 +183,8 @@ What a session leaves in `.tender/run/` and the merge decision.
 - `src/ui/status.ts`: per-worktree status rows, the live-state snapshot and the table.
 - `src/ui/hub.ts`: with a hub URL, the hub's status for `status` (one line per node, area, open ask and overlap, then `team`'s sessions and claims), `inbox` (one line per inbox item), `team` (one line per session, then per live pool instance, then per live claim), the dashboard's hub chip, queued and finished tasks (`board`) and team view (`w`); for `status` an unreachable hub is one line, not a failure.
 - `src/ui/dash/index.ts`: the `watch` dashboard (OpenTUI): keys, the ticket and history lists with their selections, OSC 52 copy, attach/open and the renderer wiring.
-- `src/ui/dash/view.ts`: the dashboard's pure view: palette, layout, cards, progress bars, detail and transcript rows, every screen line as styled spans.
+- `src/ui/dash/view.ts`: the dashboard's pure view: layout, cards, detail, help and transcript rows, every screen line as styled spans.
+- `src/ui/spans.ts`: styled text for the dashboard, tree, hub and intake views: palette, state tones and glyphs, clipping and wrapping, boxes, progress bars and key hints.
 - `src/ui/tree.ts`: ticket/phase trees, pure card/connector layout (full 7-row cards when room allows, compact 4-row cards on smaller terminals) and auto-scrolled embedded tree rows using the dashboard's spans, drawn for a given animation frame.
 - `src/ui/intake.ts`: the dashboard's intake chip and intake view (`i`): each rule's mode, last and next run, errors and ticket counts, unresolved or quarantined filings across every rule, and the last 7 days' warnings, read without `hub.intake`.
 - `src/ui/tail.ts`: transcript lookup by recorded cwd, line condensing, `tail`, and `lastFailure`, the provider error a transcript ends on.

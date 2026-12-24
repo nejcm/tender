@@ -11,7 +11,7 @@ import { findTask } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
 import { runOperatorRule } from "../src/session/intake";
 import { intakeInfo, intakeScreen } from "../src/ui/intake";
-import type { Line } from "../src/ui/dash/view";
+import type { Line } from "../src/ui/spans";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../tender";

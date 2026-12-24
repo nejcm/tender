@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { openDb, SCHEMA } from "../src/db";
 import { propose } from "../src/hub/tasks";
 import { INTAKE_KIND } from "../src/protocol";
-import { header, type Line, palette } from "../src/ui/dash/view";
+import { header } from "../src/ui/dash/view";
+import { type Line, palette } from "../src/ui/spans";
 import { errorOf, type IntakeInfo, intakeChip, intakeInfo, intakeScreen, nextRun, tickAt } from "../src/ui/intake";
 import { config, fakeIo, repoFiles, root, setBaseSha, useTempRoot, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
