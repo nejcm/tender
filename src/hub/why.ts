@@ -7,7 +7,8 @@ import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import { printable } from "./intake";
 import { GONE, listed } from "./pools";
 import { shown } from "./status";
-import { authorOf, claimable, HOLDING, inScopes, inSet, LAST_REVIEW, notOwnerText, paced, type Pace, refusals, REVIEWING, routedHere, routedTo, routedText, routeOf, type Routing, stalled, type Task } from "./tasks";
+import { authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf, type Routing } from "./routing";
+import { claimable, HOLDING, inSet, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
 import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
