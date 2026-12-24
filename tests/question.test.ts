@@ -193,6 +193,23 @@ test("question: a symlinked question.md parks once with the errno code, no path"
   expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: ELOOP); parked, left running"]);
 });
 
+test("question: a symlink's target is never read for its time, so a write to it reports nothing again", async () => {
+  const { calls, run } = setup();
+  ask("Which DB?");
+  const f = join(root, "acme/web/gh-1/.tender/run/question.md");
+  const target = join(root, "elsewhere.md");
+  rmSync(f);
+  writeFileSync(target, "x");
+  symlinkSync(target, f);
+  await run();
+  expect(calls).toHaveLength(2);
+  utimesSync(target, new Date(), new Date(Date.now() + 5000));
+  await run();
+  rmSync(target);
+  await run();
+  expect(calls).toHaveLength(2);
+});
+
 test("question: a valid question clears the unposted mark, so the same bad one is reported again", async () => {
   const { calls, run } = setup();
   ask("x".repeat(8001));

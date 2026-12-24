@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { MAX_QUESTION_CHARS } from "../session/question";
 import type { Io } from "../types";
-import { asks, call, say, sleep, task, thread, TOKEN_EXIT, type Sleep } from "./cli";
+import { printable } from "../util";
+import { asks, call, say, show, sleep, task, thread, TOKEN_EXIT, type Sleep } from "./cli";
 
 const FLAGS = new Set(["--body", "--body-file", "--areas", "--paths", "--reply-to", "--mention"]);
 const USAGE = "in this session tender runs only: task show [<task>], task status [<task>] <text>, task new <repo> <title> [--body <text>|--body-file <file>] [--areas a,b] [--paths p,q], msg [<task>] <kind> <body> [--reply-to <id>] [--mention a,b], msg ls [<task>], asks, ask <question>, artifact <kind> <json>|--body-file <file>; -- ends the options";
@@ -58,7 +59,7 @@ export async function sessionCommand(io: Pick<Io, "fetch">, file: string, argv: 
   }
   if (cmd === "artifact" && sub !== undefined && rest.length === (opts["--body-file"] === undefined ? 1 : 0) && takes("--body-file")) {
     const text = opts["--body-file"] === undefined ? rest[0]! : readFileSync(opts["--body-file"], "utf8");
-    return JSON.stringify(await call(io, node, "POST", `/v1/tasks/${encodeURIComponent(own)}/artifacts`, { kind: sub, body: JSON.parse(text) }, undefined, undefined, undefined, { retry: true, wait }), null, 2);
+    return show(await call(io, node, "POST", `/v1/tasks/${encodeURIComponent(own)}/artifacts`, { kind: sub, body: JSON.parse(text) }, undefined, undefined, undefined, { retry: true, wait }));
   }
   throw new Error(USAGE);
 }
@@ -68,7 +69,7 @@ if (import.meta.main) {
     const out = await sessionCommand({ fetch }, process.env.TENDER_SESSION ?? "", process.argv.slice(2));
     if (out) console.log(out);
   } catch (e) {
-    console.error((e as Error).message);
+    console.error(printable((e as Error).message));
     process.exit(TOKEN_EXIT[(e as { code?: string }).code ?? ""] ?? 1);
   }
 }

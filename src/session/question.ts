@@ -103,7 +103,7 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   } catch (e) {
     // Unread, so keyed by its mtime: a rewrite is reported again. An errno message names /proc/self/fd/<n> or host paths.
     const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message.replace(/^question\.md: /, "");
-    return unposted(t, tr, io, dir, hashOf(`${why}\n${mtime(join(wt, ".tender/run/question.md"))}`), why, about);
+    return unposted(t, tr, io, dir, hashOf(`${why}\n${runMtime(wt, "question.md")}`), why, about);
   }
   if (!text) return;
   const hash = hashOf(text);
@@ -116,7 +116,7 @@ export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: st
   // A rewrite after the hub took an answer would hide it from deliverAnswer, which looks it up by the sidecar's ask id.
   if (prev?.askId !== undefined && prev.answerId === undefined && (await answered(prev.askId))) return;
   // The round is the file's generation, its mtime, so a lost sidecar asks again under the same key; the same file asked again after its answer adds that answer.
-  const at = mtime(join(wt, ".tender/run/question.md"));
+  const at = runMtime(wt, "question.md");
   const askId = await ask(text, `${at}${prev?.mtime === at && prev?.answerId ? `:${prev.answerId}` : ""}`);
   const postedAt = Math.max(Date.now(), prev?.postedAt ?? 0);
   put(io, file, JSON.stringify({ hash, postedAt, ...(at !== undefined && { mtime: at }), ...(askId !== undefined && { askId }) } satisfies QuestionSidecar));

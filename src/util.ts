@@ -114,6 +114,13 @@ export const strip = (s: string) =>
     .replace(new RegExp(`[${INVISIBLE}]`, "gu"), "")
     .replace(new RegExp(`[\\p{Cc}${BIDI}]`, "gu"), " ");
 
+/** `s` for a terminal or a log: `strip` line by line, so its line breaks stay. */
+export const printable = (s: string) => s.split("\n").map(strip).join("\n");
+
+/** `v` as JSON that parses to the same value, with the characters `strip` drops written as `\uXXXX`. */
+export const json = (v: unknown, indent?: number) =>
+  JSON.stringify(v, null, indent).replace(new RegExp(`[\\x7f-\\x9f${BIDI}${INVISIBLE}]`, "gu"), (c) => c.split("").map((u) => `\\u${u.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
+
 export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").trim().slice(0, max);
 
 export const dur = (ms: number | null) => {

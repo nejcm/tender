@@ -80,24 +80,26 @@ for (let offset = 0, pages = 1; ; pages++) {
   offset = page.nextOffset ?? offset + 100;
 }
 
-const frame = (f: any) => `- \`${f.source || "?"}${f.line ? `:${f.line}` : ""}\` in \`${f.resolved_name || f.mangled_name || "?"}\``.slice(0, 200);
+// Anyone with the project token writes this text; controls take 6 bytes each in JSON, and over 1 MiB of output fails the run.
+const text = (v: unknown, max: number) => String(v).replace(/[^\P{Cc}\n\t]/gu, " ").slice(0, max);
+const frame = (f: any) => text(`- \`${f.source || "?"}${f.line ? `:${f.line}` : ""}\` in \`${f.resolved_name || f.mangled_name || "?"}\``, 200);
 for (const [n, i] of issues.slice(0, 100).entries()) {
   const ev = n < top ? (await post("issue_events", { issueId: i.id, dateRange, include: ["exception", "stacktrace", "release"], limit: 1 })).results[0] : undefined;
   const props = ev?.properties ?? {};
   const frames = (Array.isArray(props.$exception_list) ? props.$exception_list : []).flatMap((x: any) => x?.stacktrace?.frames ?? []);
   // Reversed like PostHog's own top_in_app_frame: the last frame of the list is the innermost.
   const inApp = frames.filter((f: any) => f.in_app === true).reverse().slice(0, 10);
-  const release = typeof props.$exception_release?.version === "string" ? props.$exception_release.version : undefined;
-  const level = typeof props.$exception_level === "string" ? props.$exception_level : undefined;
+  const release = typeof props.$exception_release?.version === "string" ? text(props.$exception_release.version, 200) : undefined;
+  const level = typeof props.$exception_level === "string" ? text(props.$exception_level, 200) : undefined;
   const body = [
-    `**${String(i.name ?? "Unnamed issue").slice(0, 300)}**`,
-    i.description && `Message: ${i.description}`,
+    `**${text(i.name ?? "Unnamed issue", 300)}**`,
+    i.description && `Message: ${text(i.description, 2000)}`,
     inApp.length ? `In-app frames, innermost first:\n${inApp.map(frame).join("\n")}` : ev ? "No in-app frames in the latest event." : undefined,
     `${count(i, "occurrences")} events from ${count(i, "users")} users in ${days} days. First seen ${i.first_seen}, last seen ${i.last_seen}.`,
     release && `Latest event's release: ${release}`,
     `PostHog: ${host}/project/${encodeURIComponent(a.project)}/error-tracking/${i.id}`,
   ].filter(Boolean);
   const facts = { events: count(i, "occurrences"), users: count(i, "users"), firstSeen: String(i.first_seen), ...(typeof i.severity === "string" ? { severity: i.severity } : {}), ...(level ? { level } : {}), ...(release ? { release } : {}) };
-  const title = `PostHog: ${[i.name, i.description].filter(Boolean).join(": ") || i.id}`;
+  const title = text(`PostHog: ${[i.name, i.description].filter(Boolean).join(": ") || i.id}`, 300);
   console.log(JSON.stringify({ key: `posthog:${i.id}`, title, body: body.join("\n\n"), facts }));
 }

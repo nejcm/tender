@@ -155,6 +155,33 @@ test("runner doctor asks no remote of a repo whose clone check failed, and still
   expect(out).toContain("acme/api: git ls-remote origin failed");
 }, CLI_TIMEOUT);
 
+test("runner doctor, check and the runner's log lines strip control characters from what they print and keep its lines", () => {
+  const repo = join(root, "web");
+  const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo }).exitCode).toBe(0);
+  mkdirSync(join(repo, ".tender"), { recursive: true });
+  writeFileSync(join(repo, ".tender/config.yaml"), '"bad\\e[2J\\x9bkey": 1\n');
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-qm", "x");
+  git("remote", "add", "origin", "ssh://git.invalid/acme/web");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const file = join(root, "tender.json");
+  writeFileSync(file, JSON.stringify(raw({ hub: { sources: [src({ name: "web" })], intake: { enabled: ["acme/web:daily"] } }, repos: [{ name: "acme/web", path: repo }] })));
+  const bin = onPath("nono", "claude", "codex", "agy", "tmux", "loginctl", "systemctl");
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\n[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"acme/web","defaultBranchRef":{"name":"main"}}'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "ssh"), "#!/bin/sh\nprintf 'bad\\033[2J\\302\\233key\\nrefused\\n' >&2\nexit 1\n", { mode: 0o755 });
+  const tender = (...args: string[]) => {
+    const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), ...args, "--config", file], { cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
+    return `${r.stdout}${r.stderr}`;
+  };
+  for (const args of [["intake"], ["check", repo], ["runner", "doctor"]]) {
+    const out = tender(...args);
+    expect(out, args.join(" ")).toMatch(/bad *key/);
+    if (args[0] === "intake") expect(out).toContain("key\nrefused\n");
+    expect(out.replaceAll("\n", ""), args.join(" ")).not.toMatch(/\p{Cc}/u);
+  }
+}, CLI_TIMEOUT);
+
 test("doctor: prints the start window and whether it is open now; nothing with none set", async () => {
   const printed = async (runner: object) => {
     const lines: string[] = [];

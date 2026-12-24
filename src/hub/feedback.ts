@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import type { Pr } from "../forges/forge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
-import { attr } from "../util";
+import { attr, INVISIBLE } from "../util";
 import { enqueue, readyHead, ticketRef } from "./outbox";
 import { pause } from "./tasks";
 
@@ -59,7 +59,7 @@ export function prItems(pr: Pick<Pr, "talk">, lines: any[]): Item[] {
 /** What the gate's PR view fetches for `prFeedback`. */
 export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
-const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(/<\/(feedback|comment|log)/gi, "&lt;/$1");
+const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(feedback|comment|failed-check|log|conflict)\b/gi, "&lt;$1$2");
 
 async function runLog(io: Io, repo: string, run: string) {
   try {
