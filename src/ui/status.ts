@@ -51,7 +51,7 @@ export interface Row {
   /** How the runner last saw the ticket close (`<ID>.closed`): `merged` is done with its PR merged. */
   closed: Closed | null;
   reason: string | null;
-  /** Provider error the session's newest transcript ends on, from `lastFailure()`. */
+  /** Provider error the session's newest transcript ends on, from `lastFailure()`; one with `waitingSince` only while the running session waits for it. */
   failure: Failure | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
@@ -124,7 +124,8 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const closed = closedOf(dir, id);
       const agentName = agent ?? DEFAULT_AGENT;
       const fail = t ? lastFailure(wt, agentName, started ?? 0) : undefined;
-      const failure: Failure | null = fail ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }) } : null;
+      const over = fail?.waitingSince !== undefined && (session !== "running" || fail.until! <= now);
+      const failure: Failure | null = fail && !over ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }), ...(fail.waitingSince !== undefined && { waitingSince: fail.waitingSince }) } : null;
       return {
         id,
         repo: r.key,
@@ -249,6 +250,7 @@ const stateCell = (r: Row) => {
   if (r.waitingFor) return `${r.state}: ${r.waitingFor}`;
   const l = label(r);
   if (l === "parked") return `parked: ${r.parked!.reason}`;
+  if (r.failure?.waitingSince !== undefined) return `waits for usage limit${pausedUntil(r.failure.until)}`;
   if (l === "working" && r.tool) return r.tool.ageMs !== null ? `working (tool running ${dur(r.tool.ageMs)})` : "working (tool running)";
   if (r.reason) return r.reason;
   return l;

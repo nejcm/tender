@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings, unmention } from "./review/findings";
-import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENTS, type AgentName, agentLabel, authState, BrokenAuth, endWait, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { readKey } from "./agents/api-key";
@@ -20,7 +20,7 @@ import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
 import { isOpen, nextChange } from "./start-window";
-import { INTAKE_KIND, MAX_NOTES_ARTIFACT } from "./protocol";
+import { INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Repo, Source, Ticket } from "./types";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
@@ -219,8 +219,7 @@ function exitNote(dir: string, id: string, values: string[]) {
   }
 }
 
-// The provider error the session's transcript ends on; its CLI then waits at the prompt, holding its slot, or has exited.
-function failureOf(dir: string, id: string) {
+function reported(dir: string, id: string) {
   const wt = join(dir, id);
   try {
     const a = recordedAgentConfig(dir, id);
@@ -232,13 +231,38 @@ function failureOf(dir: string, id: string) {
   }
 }
 
+// The provider error the session's transcript ends on; its CLI then waits at the prompt, holding its slot, or has exited.
+function failureOf(dir: string, id: string) {
+  const f = reported(dir, id);
+  return f?.waitingSince === undefined ? f : undefined;
+}
+
+function waitOf(dir: string, id: string) {
+  const f = reported(dir, id);
+  return f?.waitingSince === undefined || f.until === undefined ? undefined : { ...f, until: f.until, waitingSince: f.waitingSince };
+}
+
+// The other causes' pauses clear within minutes, so an alert would be noise.
+const pausedEvent = (io: Io, t: Ticket & { repo: string }, { agent, cause }: Pick<NonNullable<ReturnType<typeof reported>>, "agent" | "cause">, about: NotifyAbout) => (end: number) => {
+  if (cause === "quota" || cause === "auth") io.event?.("agent-paused", t.repo, t.id, { agent, cause, until: end }, `${agent}:${end}`, about);
+};
+
+// Pauses the agent while a session of it waits for its usage limit, until the session goes on; one that died waiting leaves its pause to run out.
+function syncWait(cfg: Config, io: Io, t: Ticket & { repo: string }, dir: string, open: boolean, pr: string | undefined) {
+  const session = winName(t.repo, t.id);
+  const f = waitOf(dir, t.id);
+  if (!f) return void endWait(cfg, io, session);
+  // Capped from the notice, not from now, so a restarted runner reaches the same end.
+  const until = Math.min(f.until, f.waitingSince + MAX_PAUSE);
+  if (!open || until <= Date.now()) return;
+  once(io, `wait ${t.id}: ${f.agent} ${f.cause} until ${new Date(f.until).toISOString()}`, `${session}:wait:${f.waitingSince}`);
+  pauseAgent(cfg, io, f.agent, f.cause, until, f.since, pausedEvent(io, t, f, { title: t.title, url: t.url, ...(pr && { pr }) }), { session, since: f.waitingSince });
+}
+
 // Pauses the agent per its cause, so the hub hears it and this host gives that agent's tasks back until then; the exit sends the same end.
 function stopped(cfg: Config, io: Io, t: Ticket & { repo: string }, f: NonNullable<ReturnType<typeof failureOf>>, about: NotifyAbout) {
   io.log(`stop ${t.id}: ${f.agent} ${f.cause}`);
-  const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since, (end) => {
-    // The other causes' pauses clear within minutes, so an alert would be noise.
-    if (f.cause === "quota" || f.cause === "auth") io.event?.("agent-paused", t.repo, t.id, { agent: f.agent, cause: f.cause, until: end }, `${f.agent}:${end}`, about);
-  });
+  const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since, pausedEvent(io, t, f, about));
   return { cause: f.cause, until, agent: f.agent, model: f.model };
 }
 
@@ -266,7 +290,7 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   const live = await state(dir, t.id, now, true);
   const silent = unstarted(agent, live);
   if (live !== "working" && !silent) return void remove(io, resumed);
-  const at = Math.max(started, stamp(wt, agent, io.home, started) ?? 0);
+  const at = Math.max(started, stamp(wt, agent, io.home, started) ?? 0, waitOf(dir, t.id)?.until ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
     if (silent || !quiet(at, limit / 2) || existsSync(resumed)) return;
@@ -343,7 +367,12 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const dir = repoDir(cfg, key);
         parks.listed(io, key, dir, t.id, hasLabel(t.labels, s.needsHumanLabel));
         const parked = hasLabel(t.labels, s.needsHumanLabel) || handedOff(dir, t.id);
-        let pr = await forgeOf(key).findPr(key, t.id, io, dir);
+        let pr: string | undefined;
+        try {
+          pr = await forgeOf(key).findPr(key, t.id, io, dir);
+        } finally {
+          await step(io, `usage limit ${t.id}`, async () => syncWait(cfg, io, w, dir, wins.has(winName(key, t.id)), pr));
+        }
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
         // Read once: a file written after the comments check below waits for the next poll's.

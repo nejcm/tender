@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID, withOpenTool } from "../agent";
 import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
 import { apiKey } from "../api-key";
-import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT } from "../failure";
+import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT, usageWait } from "../failure";
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
@@ -143,7 +143,12 @@ export const claude: Agent = {
     return [];
   },
   say: (o) => (o?.type === "assistant" ? textOf(o.message?.content) : ""),
-  failure: (o, since) => (o?.isApiErrorMessage === true && Date.parse(o.timestamp) >= since ? apiError(o.error, o.apiError, textOf(o.message?.content).slice(0, 2000), Date.parse(o.timestamp)) : undefined),
+  failure: (o, since) => {
+    const at = Date.parse(o?.timestamp);
+    if (!(at >= since)) return undefined;
+    if (o.isApiErrorMessage === true) return apiError(o.error, o.apiError, textOf(o.message?.content).slice(0, 2000), at);
+    if (o.type === "system" && o.subtype === "informational" && typeof o.content === "string" && at <= Date.now()) return usageWait(o.content, at);
+  },
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["claude", "--resume", session] : ["claude", prompt]),
   inboxWaiter: INBOX_WAITER,

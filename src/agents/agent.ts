@@ -177,8 +177,8 @@ export interface Agent {
   toolEvents?(o: any): ToolEvent[];
   /** One transcript line's assistant text; "" for any other shape. */
   say(o: any): string;
-  /** The provider error one transcript line written at or after `since` (ms) reports; `earlier` gives the lines before it in the transcript's tail, newest first. */
-  failure?(o: any, since: number, earlier: () => any[]): Failure | undefined;
+  /** The provider error one transcript line written at or after `since` (ms) reports, null when it says the session went on after one; `earlier` gives the lines before it in the transcript's tail, newest first. */
+  failure?(o: any, since: number, earlier: () => any[]): Failure | null | undefined;
   /** A transcript path relative to the store's subdir; the capture is the session id `resume` takes. */
   transcriptId: RegExp;
   /** What continues `session` in the person's own CLI, or starts one told `prompt`. */

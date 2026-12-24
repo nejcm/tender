@@ -166,7 +166,7 @@ const FAILURE_DETAIL: Record<FailureCause, string> = {
 
 const failureDetail = (f: Failure, now: number) => {
   const until = f.until !== undefined && Number.isFinite(f.until) && Math.abs(f.until) <= 8.64e15 ? ` (until ${when(f.until, now)})` : "";
-  return `${f.cause}: ${FAILURE_DETAIL[f.cause]}${until}`;
+  return f.waitingSince === undefined ? `${f.cause}: ${FAILURE_DETAIL[f.cause]}${until}` : `waits for its usage limit${until}`;
 };
 
 export const AUTH_EXPIRY_WARN_MS = 14 * 86_400_000;
@@ -213,7 +213,9 @@ export function card(r: Row, n: number, two: boolean, selected: boolean, P: Pale
       : keptNote
         ? ["warn", clean(keptNote, 24)]
         : r.failure
-          ? ["bad", FAILURE_NOTE[r.failure.cause]]
+          ? r.failure.waitingSince === undefined
+            ? ["bad", FAILURE_NOTE[r.failure.cause]]
+            : ["warn", "limit wait"]
           : rowNote(r)
             ? ["warn", clean(rowNote(r)!, 24)]
             : undefined;
@@ -541,7 +543,7 @@ export function detail(r: Row | undefined, n: number, rows: number, ctx: DetailC
     : undefined;
   if (authRow) meta.push(authRow);
   const whyParts = [r.failure ? failureDetail(r.failure, ctx.now) : null, rowNote(r)].filter((x): x is string => !!x);
-  const whyRow = whyParts.length ? kv("why", [s(P, r.failure ? "bad" : "warn", clean(whyParts.join(" · "), 100))]) : undefined;
+  const whyRow = whyParts.length ? kv("why", [s(P, r.failure && r.failure.waitingSince === undefined ? "bad" : "warn", clean(whyParts.join(" · "), 100))]) : undefined;
   if (whyRow) meta.push(whyRow);
   if (!showPhases) return [title, ...meta].slice(0, Math.max(0, rows));
   const p = r.phases;

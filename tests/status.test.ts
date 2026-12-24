@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import { codexHome } from "../src/agents/codex";
+import { resetAt } from "../src/agents/failure";
 import type { State } from "../src/session/state";
 import { agentLogins, authLines, authWord, forgeLogin, label, rows, table } from "../src/ui/status";
-import { claudeFile, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
+import { claudeFile, claudeNotice, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
 
 useTempRoot();
 
@@ -413,6 +414,22 @@ test("rows populates failure from local claude and codex transcripts, clears it 
     ["PER-4", null],
   ]);
   expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
+});
+
+test("a running session waiting for its usage limit says so and until when, until that time or its window is gone", () => {
+  worktree("PER-1");
+  at(join(dir(), "PER-1.sh"), T - 600);
+  const since = (T - 60) * 1000;
+  const day = Math.floor(since / 86_400_000) * 86_400_000;
+  const until = resetAt(`resets 3pm (${Intl.DateTimeFormat().resolvedOptions().timeZone})`, day)!;
+  claudeFile(join(dir(), "PER-1"), "s.jsonl", JSON.stringify(claudeNotice(new Date(until - 3_600_000).toISOString(), "Usage limit reached · set to continue automatically at 3pm")));
+  const row = (now: number, w = wins("PER-1")) => rows(config(), w, root, now)[0]!;
+  const waiting = row(until - 60_000);
+  expect(waiting.failure).toEqual({ cause: "quota", until, waitingSince: until - 3_600_000 });
+  expect(table([waiting])).toContain(`usage limit until ${new Date(until).toISOString().slice(0, 16).replace("T", " ")} UTC`);
+  expect(table([{ ...waiting, parked: { reason: "stall", since } }])).toContain("parked: stall");
+  expect(row(until).failure).toBeNull();
+  expect(row(until - 60_000, wins()).failure).toBeNull();
 });
 
 test("status --json carries each phase's steps as reported with titles cleaned, and none when the phase has none", () => {

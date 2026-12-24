@@ -463,6 +463,15 @@ test("failure class renders as a short list-card note and detail why row only wh
   expect(detail(cleanRow, 120, Infinity, ctx, C).map(text).join("\n")).not.toContain("why ");
 });
 
+test("a session waiting for its usage limit reads as waiting in the card and the why row, not as an error", () => {
+  const until = ctx.now + 2 * 3600_000;
+  const f = row({ failure: { cause: "quota", until, waitingSince: ctx.now } });
+  expect(card(f, 80, false, false, C)[0]!.find((s) => s.t.includes("limit wait"))?.fg).toBe(C.warn);
+  const why = detail(f, 120, Infinity, ctx, C).find((l) => text(l).startsWith("why "))!;
+  expect(text(why)).toBe(`why      waits for its usage limit (until ${new Date(until).toTimeString().slice(0, 5)})`);
+  expect(why.at(-1)!.fg).toBe(C.warn);
+});
+
 test("agent login health shows a header chip when unhealthy and a detail row for the ticket's agent", () => {
   const DAY = 86_400_000;
   const okAuth = {
