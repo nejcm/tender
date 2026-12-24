@@ -119,6 +119,12 @@ test("a task or ask outside the token's repos answers as an unknown one; its own
     await answers(there, not, (task) => h.call(narrow, "POST", "/v1/asks", { task, kind: "hold", question: "q", session: "claude:s1" }));
     await answers(there, not, (task) => h.call(narrow, "POST", "/v1/renew", { holds: [{ task, attempt_id: 1, fence: 1 }] }));
   }
+  // A named repo is checked against the token alone, before the task is looked up.
+  const named = (ref: string, repo: string) => h.call(narrow, "GET", `/v1/tasks/${ref}?${new URLSearchParams({ repo })}`);
+  for (const [repo, status, error] of [["acme/web", 403, "scope_denied"], ["acme/unknown", 403, "scope_denied"], ["acme/api", 404, "not_found"], ["acme", 400, "bad_request"], ["", 400, "bad_request"]] as const) {
+    expect(await named("T-1", repo)).toMatchObject({ status, body: { error } });
+    await answers("T-1", "T-9", (ref) => named(ref, repo));
+  }
   await answers("T-1", "T-9", (n) => h.call(narrow, "POST", "/v1/tasks/propose", { repo: "acme/api", title: "x", needs: [n] }));
   await answers("1", "9", (n) => h.call(narrow, "POST", `/v1/asks/${n}/answer`, {}));
   const held = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;

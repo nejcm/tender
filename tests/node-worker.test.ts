@@ -112,7 +112,7 @@ test("two worker nodes racing for one ready ticket start exactly one session, ev
   }
 });
 
-for (const after of ["a feedback round reopened its task", "another runner claimed its task"])
+for (const after of ["a feedback round reopened its task", "another runner claimed its task", "its host joined again under a new name"])
   test(`a runner whose token no longer covers a repo keeps its session and clone there after ${after}`, async () => {
     const h = setup();
     const a = h.node("a");
@@ -122,7 +122,9 @@ for (const after of ["a feedback round reopened its task", "another runner claim
     const files = () => readdirSync(dir).sort();
     const before = files();
     expect(before).toContain("gh-1");
-    if (after.startsWith("a feedback")) h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'x' WHERE id = 1");
+    const joined = after.startsWith("its host") ? "a2" : "a";
+    if (joined === "a2") writeFileSync(join(root, "a", "token"), redeem(h.db, T0, newAgent(h.db, T0, joined, undefined, {})).token);
+    else if (after.startsWith("a feedback")) h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'x' WHERE id = 1");
     else {
       h.step(3 * LEASE);
       h.sweep();
@@ -130,13 +132,28 @@ for (const after of ["a feedback round reopened its task", "another runner claim
       await b.run(fakeTracker({ ready: [t1()] }).tr);
       expect(b.starts()).toBe(1);
     }
-    h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [JSON.stringify({ repos: ["acme/api"], actions: ["*"] })]);
+    h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = ?)", [JSON.stringify({ repos: ["acme/api"], actions: ["*"] }), joined]);
     const ran = a.cmds.length;
-    await a.run(fakeTracker({}).tr);
-    expect(a.logs.join("\n")).toContain("cleanup acme/web/gh-1 failed: hub: scope_denied: this token does not cover T-1");
+    await a.run(fakeTracker({}).tr, a.restart());
+    expect(a.logs.join("\n")).toContain("cleanup acme/web/gh-1 failed: hub: scope_denied: this token does not cover repo acme/web");
     expect(a.cmds.slice(ran).filter((c) => /kill|rm -rf/.test(c))).toEqual([]);
     expect(files()).toEqual(before);
   });
+
+test("a task the hub no longer has, in a repo the runner's token covers, still has its session stopped and clone removed", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [JSON.stringify({ repos: ["acme/web"], actions: ["*"] })]);
+  h.db.run("PRAGMA foreign_keys = OFF");
+  h.db.run("DELETE FROM tasks WHERE id = 1");
+  const ran = a.cmds.length;
+  await a.run(fakeTracker({}).tr);
+  const cmds = a.cmds.slice(ran);
+  expect(cmds.some((c) => c.startsWith("tmux kill-window"))).toBe(true);
+  expect(cmds).toContain(`rm -rf --one-file-system -- ${join(root, "a", "acme", "web", "gh-1")}`);
+});
 
 test("a dead session's report requeues its task at once and only once", async () => {
   const h = setup();

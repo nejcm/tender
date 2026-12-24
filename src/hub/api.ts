@@ -469,7 +469,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
-  // Out of scope reads as unknown, so a token cannot probe other repos' tasks; one that ever claimed the task knows it, and its runner takes `not_found` as deleted and removes the clone.
+  // Out of scope reads as unknown, so a token cannot probe other repos' tasks; one that ever claimed the task knows it, and `not_found` would stop its session at once.
   const taskInScope = (c: Caller, t: Task, what: string) => {
     if (grants(c.scopes.repos, slug(t.repo_id))) return;
     if (db.query("SELECT 1 FROM attempts WHERE task_id = ? AND agent_id = ?").get(t.id, c.identityId)) throw new HubError("scope_denied", 403, `this token does not cover T-${t.id}`);
@@ -1275,6 +1275,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const keys = caller.bound && SESSION_ROUTES.get(`${m.route.method} ${m.route.path}`);
     if (keys === undefined) throw new HubError("scope_denied", 403, `a session token cannot call ${m.route.method} ${m.route.path}`);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
+    // Before the lookup, so the refusal says nothing about the task.
+    if (m.route.path === "/v1/tasks/:id" && url.searchParams.has("repo")) inScope(caller, repoIn({ repo: url.searchParams.get("repo") }));
     const task = m.id === undefined || !m.route.path.startsWith("/v1/tasks/") ? undefined : findTask(db, m.id);
     if (caller.bound && m.id !== undefined && task?.id !== caller.bound.taskId) throw notOwn(m.id);
     if (m.route.path.startsWith("/v1/tasks/") && m.id !== undefined && !task) throw new HubError("not_found", 404, `no task ${m.id}`);
