@@ -10,7 +10,7 @@ import { gate } from "../src/hub/gate";
 import { adapterIdentity } from "../src/hub/intake";
 import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
-import { cancel, claim, findTask, follow, linkRef, park, propose, report, unpark } from "../src/hub/tasks";
+import { cancel, claim, findTask, follow, linkRef, park, pinned, propose, reopen, report, unpark } from "../src/hub/tasks";
 import { task } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
@@ -688,6 +688,114 @@ test("a closed PR that opens again never merges in one round with a PR it overla
     expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
     await h.round();
     expect(h.merges()).toEqual(["7", "8"]);
+  }
+});
+
+// Two linked PRs, then the older (PR 7, T-2) is closed after `before` and the newer one's checks pass.
+const PENDING = { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] };
+const OLDER = "https://github.com/acme/web/pull/7";
+const closing = async (before: (h: ReturnType<typeof pair>, over: Record<number, object>) => unknown = () => {}) => {
+  const over: Record<number, object> = { 7: PENDING, 8: PENDING };
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, over);
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+  await before(h, over);
+  over[7] = { state: "CLOSED" };
+  over[8] = {};
+  return { h, over, events: () => h.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n };
+};
+
+const session = (h: ReturnType<typeof pair>) => h.db.run("UPDATE attempts SET session = 1 WHERE task_id = 2");
+// As PR intake does on the close webhook, before any gate round.
+const intakeCloses = (h: ReturnType<typeof pair>) => (session(h), expect(pinned(h.db, T0, 2, OLDER, "closed unmerged")).toBe(true));
+const closes: Record<string, Parameters<typeof closing>[0]> = {
+  "in review": undefined,
+  verifying: (h) => h.db.run("UPDATE tasks SET state = 'verifying' WHERE id = 2"),
+  "in an unclaimed feedback round": async (h, over) => {
+    over[7] = { statusCheckRollup: [greenCheck, red] };
+    await h.round();
+    expect(findTask(h.db, "T-2")!.state).toBe("open");
+  },
+  "in a claimed feedback round": async (h, over) => {
+    over[7] = { statusCheckRollup: [greenCheck, red] };
+    await h.round();
+    claim(h.db, T0, 1, 2);
+  },
+  "a session's, in review": session,
+  "a session's, blocked by intake first": intakeCloses,
+  "a session's, blocked by intake and reopened by its owner first": (h) => (intakeCloses(h), reopen(h.db, T0, 1, 2)),
+};
+for (const [how, before] of Object.entries(closes))
+  test(`a link the gate made stops holding the newer PR once the older one is closed: ${how}`, async () => {
+    const { h } = await closing(before);
+    await h.round();
+    expect([h.needs(), h.merges()]).toEqual([[], ["8"]]);
+  });
+
+for (const [how, before] of [["a worker's", undefined], ["a session's, still blocked", intakeCloses]] as const)
+  test(`the wait comes back when the closed older PR is reopened before the newer one merged, and idle rounds add no events: ${how}`, async () => {
+    const { h, over, events } = await closing(before);
+    over[8] = PENDING;
+    await h.round();
+    expect(h.needs()).toEqual([]);
+    const idle = events();
+    await h.round();
+    expect([await h.round(), events()]).toEqual([0, idle]);
+    over[7] = PENDING;
+    over[8] = {};
+    await h.round();
+    expect([h.needs(), h.linked().length, h.merges()]).toEqual([[[1, 2]], 2, []]);
+    const back = events();
+    await h.round();
+    expect([events(), h.merges()]).toEqual([back, []]);
+  });
+
+test("an older PR read as closed that opens again within the round waits for the next one", async () => {
+  const { h, over } = await closing();
+  let views = 0;
+  // The fake reads `over[7]` twice a view.
+  Object.defineProperty(over, 7, { get: () => (views++ < 2 ? { state: "CLOSED" } : {}) });
+  await h.round();
+  expect(h.merges()).toEqual(["8"]);
+  await h.round();
+  expect(h.merges()).toEqual(["8", "7"]);
+});
+
+test("a released newer PR's feedback round can be claimed", async () => {
+  const { h, over } = await closing();
+  over[8] = { statusCheckRollup: [greenCheck, red] };
+  await h.round();
+  expect(claim(h.db, T0, 1, 1).task.state).toBe("claimed");
+});
+
+test("a declared dependency still holds the newer PR after the older one is closed", async () => {
+  const over: Record<number, object> = { 7: { state: "CLOSED" } };
+  const h = pair({ 7: ["src/a.ts"], 8: ["src/a.ts"] }, over);
+  h.db.run("INSERT INTO task_needs VALUES (1, 2)");
+  await h.round();
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2]], []]);
+});
+
+test("a link the gate made holds while the older PR is anything but read as closed", async () => {
+  const held: [object, ((h: ReturnType<typeof pair>) => unknown)?][] = [
+    [{ isDraft: true }],
+    [{ isDraft: true }, (h) => (session(h), pinned(h.db, T0, 2, OLDER, "converted to draft"))],
+    [{ labels: [{ name: "no-automerge" }] }],
+    [{ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }],
+    [{ statusCheckRollup: [greenCheck, red] }],
+    [{ state: "MERGED", mergedAt: "2020-01-01T00:00:00Z" }],
+    [{ state: "SOMETHING" }],
+    [{ state: "CLOSED", headRefName: "agent/gh-9" }],
+    [{ error: "HTTP 502" }],
+    [{ error: "GraphQL: Could not resolve to a PullRequest with the number of 7." }],
+  ];
+  for (const [older, before] of held) {
+    const { h, over } = await closing(before);
+    over[7] = older;
+    await h.round();
+    await h.round();
+    expect([older, h.needs(), h.merges()]).toEqual([older, [[1, 2]], []]);
   }
 });
 
