@@ -155,6 +155,12 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
   return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
 
+/** Tags the failure of a command that is tender's own and local (no network, no provider), so `faultOf` can tell it from the rest. */
+export const ours = <T>(tool: "git" | "rm" | "tmux", p: Promise<T>): Promise<T> => p.catch((e: Error) => Promise.reject(Object.assign(e, { ours: tool })));
+
+/** Tags the failure of a step that reads the operator's setup, such as a login, so `faultOf` never takes it for tender's own. */
+export const notOurs = <T>(p: Promise<T>): Promise<T> => p.catch((e: Error) => Promise.reject(Object.assign(e, { ours: false })));
+
 /** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
 export const save = (file: string, text: string) => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });

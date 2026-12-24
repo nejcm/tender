@@ -6,6 +6,7 @@ import { forgeOf } from "../forges";
 import { hubTokenFile, winName } from "../session/launcher";
 import type { Config, Io } from "../types";
 import { once, save } from "../util";
+import { clearing } from "../warnings";
 import type { Wire } from "./cli";
 import type { Row } from "./worker";
 
@@ -27,13 +28,14 @@ export function claimFiles(
     const sent = forgeOf(r.repo).revokeToken?.(io, token).catch((e: Error) => io.log(`${r.repo}/${r.ticket}: App token not revoked, it expires within the hour: ${e.message}`));
     if (sent) revoking.add(sent), void sent.then(() => revoking.delete(sent));
   };
-  const emptyApp = (r: Pick<Row, "repo" | "ticket">) => {
-    if (!existsSync(appFile(r))) return;
-    const token = readFileSync(appFile(r), "utf8");
-    save(appFile(r), "");
-    // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
-    if (token) revoke(r, token);
-  };
+  const emptyApp = (r: Pick<Row, "repo" | "ticket">) =>
+    clearing(io, "app", r.repo, r.ticket, () => {
+      if (!existsSync(appFile(r))) return;
+      const token = readFileSync(appFile(r), "utf8");
+      save(appFile(r), "");
+      // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
+      if (token) revoke(r, token);
+    });
   // The App token goes with the claim, whether or not its session stopped.
   const unmint = (r: Pick<Row, "repo" | "ticket">) => {
     try {
@@ -87,7 +89,7 @@ export function claimFiles(
   // Gone with the live claim, whichever source wrote it.
   const unlogin = (r: Pick<Row, "repo" | "ticket">) => {
     for (const [n, file] of loginFiles(r, true)) {
-      rmSync(file, { force: true });
+      clearing(io, "login", r.repo, r.ticket, () => rmSync(file, { force: true }));
       loginDue.delete(`${winName(r.repo, r.ticket)} ${n}`);
     }
   };
@@ -124,7 +126,7 @@ export function claimFiles(
   const hubFile = (r: Pick<Row, "repo" | "ticket">) => hubTokenFile(repoDir(cfg, r.repo), r.ticket);
   const unseat = (r: Pick<Row, "repo" | "ticket">) => {
     try {
-      rmSync(hubFile(r), { force: true });
+      clearing(io, "session", r.repo, r.ticket, () => rmSync(hubFile(r), { force: true }));
     } catch (e) {
       io.log(`${r.repo}/${r.ticket}: session token file not removed: ${(e as Error).message}`);
     }

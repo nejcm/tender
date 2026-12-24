@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/launcher";
 import type { Config, Io } from "../types";
+import { fault, warn } from "../warnings";
 import { type Sent, stamp, type Wire } from "./cli";
 import type { Grant } from "./tender";
 
@@ -71,6 +72,8 @@ export function intakeRunner(
     const e = await intakeReport(g, p.answer, p.key).then(() => undefined, (x: Wire) => x);
     if (!e) return io.log(`reported ${g.task.id}: ${reported(p.answer)}${p.fallback ? " in place of the refused answer" : ""}`), finish(g);
     if (e.status === 400 && !p.fallback) {
+      // A verdict is the agent's own reply, so its refusal is not tender's; a result this runner checked before it was sent.
+      if ("result" in p.answer) warn(io, "intake_result.refused", g.task.repo, g.task.id, { by: "hub" });
       const error = `the hub refused the answer: ${e.message}`.slice(0, 500);
       unsent.set(g, { answer: "verdict" in p.answer ? { verdict: { error } } : { result: { error, rechecks: [] } }, key: `${p.key}:refused`, fallback: true });
       return deliver(g, again);
@@ -133,7 +136,7 @@ export function intakeRunner(
       if (answer instanceof Error) return io.log(`intake ${g.task.id}: failed: ${answer.message}`), finish(g), void (await giveBack(g, `intake run failed: ${answer.message}`));
       unsent.set(g, { answer, key: `intake:${g.task.id}:${g.attempt_id}` });
       await serial(() => deliver(g));
-    })().catch((e: Error) => io.log(`intake ${g.task.id}: ${e.message}`));
+    })().catch((e: Error) => (io.log(`intake ${g.task.id}: ${e.message}`), fault(io, "intake_result", g.task.repo, g.task.id, e)));
   };
   return { deliver, intake, intakeLease, intakeLeft, intakeReport, intakes, sweepIntake, unsent };
 }

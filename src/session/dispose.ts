@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { baseBranch, forgeOf } from "../forges";
 import type { Io, Repo } from "../types";
-import { agentBranch, clean, GIT, Kept, localGit, SLOW_SECS, write } from "../util";
+import { agentBranch, clean, GIT, Kept, localGit, ours, SLOW_SECS, write } from "../util";
 import { nonoRun, withoutSessionSecrets } from "./launcher";
 
 const SCAN_CAP = 100_000;
@@ -13,8 +13,10 @@ const SHA = /^[0-9a-f]{40,64}$/;
 export const rmTree = (dir: string, platform = process.platform) => (platform === "darwin" ? ["/bin/rm", "-rf", "-x", "--", dir] : ["rm", "-rf", "--one-file-system", "--", dir]);
 
 export class KeptClone extends Kept {
-  constructor(wt: string, readonly reason: string) {
+  /** `cause`: the error that kept it, unset when it is kept on purpose. */
+  constructor(wt: string, readonly reason: string, cause?: unknown) {
     super(`${wt}: keeping clone, ${reason}`);
+    if (cause !== undefined) this.cause = cause;
   }
 }
 
@@ -22,7 +24,7 @@ const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderD
   // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
   // A planted filter can block git; the runner's deadline kills its whole process group.
   const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
-  return (...c: string[]) => write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) });
+  return (...c: string[]) => ours("git", write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) }));
 };
 
 /** Throws `KeptClone` when a kept clone holds commits that were never pushed, so a feedback round parks instead of deleting it. */
@@ -44,7 +46,7 @@ export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path
   } catch (e) {
     if (e instanceof KeptClone) throw e;
     io.log(`${wt}: clone check failed: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
-    throw new KeptClone(wt, "a git check on the clone failed");
+    throw new KeptClone(wt, "a git check on the clone failed", e);
   }
 }
 
@@ -78,7 +80,7 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   const branch = await baseBranch(io, r);
   const advertised = await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "ls-remote", "origin", "HEAD", "refs/heads/*", ...(prHead ? [prHead] : [])]);
   const remote = new Map(advertised.split("\n").map((l) => l.split("\t").reverse() as [string, string]));
-  const known = await write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]);
+  const known = await ours("git", write(io, [...GIT, "-C", r.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`]));
   // A tip someone else pushed is missing here, and rev-list --ignore-missing would drop it; the clone reads the base's objects.
   const refs = ["HEAD", `refs/heads/${branch}`, `refs/heads/${agentBranch(id)}`, prHead].filter((k): k is string => !!k && remote.has(k));
   const fetchBase = (what: string[]) => write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "--no-tags", "--refmap=", "origin", ...what], undefined, SLOW_SECS);
@@ -115,11 +117,13 @@ export async function dispose(io: Io, r: Repo, dir: string, id: string, tenderDi
   for (const [c, why] of checks) keepIf(await git(...c), why);
   // Last before rm, so a repo created during the git checks is still seen.
   let nested: string | undefined;
+  let unread: unknown;
   try {
     nested = nestedGit(wt);
   } catch (e) {
+    unread = e;
     nested = `an unreadable path (${(e as Error).message})`;
   }
-  if (nested) throw new KeptClone(wt, `may hold a nested repository: ${nested}`);
-  await write(io, rmTree(wt), undefined, SLOW_SECS);
+  if (nested) throw new KeptClone(wt, `may hold a nested repository: ${nested}`, unread);
+  await ours("rm", write(io, rmTree(wt), undefined, SLOW_SECS));
 }

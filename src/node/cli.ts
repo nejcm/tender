@@ -40,7 +40,8 @@ export const MAX_RETRY_MS = 60_000;
 const CALL_MAX_TRIES = 3;
 const CALL_MAX_WAIT_MS = 30_000;
 export type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
-export type CallOpts = { retry?: boolean; wait?: Sleep };
+/** `strict`: an OK answer that is not JSON, as one cut off or a proxy's page, throws instead of reading as empty. */
+export type CallOpts = { retry?: boolean; wait?: Sleep; strict?: boolean };
 
 export const sleep: Sleep = (ms, signal) =>
   signal?.aborted
@@ -91,7 +92,11 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
       continue;
     }
     // A body cut off by the deadline is a failed call, not an empty answer.
-    const json = (await res.json().catch((e) => (signal?.aborted ? Promise.reject(e) : {}))) as Wire;
+    const json = (await res.json().catch((e) => {
+      if (signal?.aborted) throw e;
+      if (opts?.strict && res.ok && res.status !== 204) throw new Error(`hub: ${res.status}: unreadable answer: ${(e as Error).message}`);
+      return {};
+    })) as Wire;
     if (!res.ok) {
       const secs = ms === undefined ? undefined : Math.ceil(ms / 1000);
       const message = json.message ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
