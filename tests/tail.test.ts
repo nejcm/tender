@@ -247,6 +247,19 @@ test("follow prints a file recreated on the vanished one's inode at the same siz
   expect(out.slice(1).map((l) => l.slice(16))).toEqual(["a", "b"]);
 });
 
+test("follow prints a file recreated between two polls on the same inode, at the same size or longer, once", async () => {
+  const wt = join(root, "acme/web/PER-15");
+  const f = claudeFile(wt, "s.jsonl", say("a"));
+  const steps = [() => writeFileSync(f, `${cwdLine(wt)}\n${say("b")}\n`), () => writeFileSync(f, `${cwdLine(wt)}\n${say("c")}\n${say("d")}\n`), () => appendFileSync(f, `${say("e")}\n`)];
+  const wait = async () => {
+    const step = steps.shift();
+    step?.();
+    return !!step;
+  };
+  const out = await run("PER-15", 20, true, wait);
+  expect(out.slice(1).map((l) => l.slice(16))).toEqual(["a", "b", "c", "d", "e"]);
+});
+
 test("follow switches to a newer transcript (restart, /clear) and announces it", async () => {
   const wt = join(root, "acme/web/PER-13");
   const old = claudeFile(wt, "a.jsonl", say("first"));
