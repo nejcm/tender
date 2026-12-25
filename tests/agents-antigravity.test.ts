@@ -610,6 +610,7 @@ test("an antigravity judge on the login source whose output holds a token of its
   const cfg = config({ runner: { auth: { antigravity: "login" } } });
   const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
   try {
+    onPath("agy");
     for (const sandbox of ["nono", "none"] as const) {
       fakeAgyLogin();
       const reply = (reason: string) => ({ out: agyJudge({ worth: 1, reason }) });
@@ -655,13 +656,20 @@ test("a login Google refused fails a session start and a judge call as broken au
       expect(readFileSync(join(opts!.env!.HOME!, TOKEN_FILE), "utf8")).toBe(readFileSync(join(loginStore(), TOKEN_FILE), "utf8"));
       return status;
     }
-    if (argv[0] === "mise") return { code: 1 };
+    if (argv[0] === "mise") return { out: process.execPath };
     if (argv[0] === "nono") return ran.push("judge"), { out: agyJudge({ worth: 1 }) };
     return noPr(argv);
   });
   const state = () => authState(c, io, "antigravity");
   const go = () => start(c, gh(c), web(c), ticket(1), fakeTracker({ ready: [ticket(1)] }).tr, io, tenderFixture(), undefined, fakeHeld);
-  const judge = () => runJudge(c, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
+  const judge = async () => {
+    const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+    try {
+      return await runJudge(c, io, TENDER_DIR, { ask: "verdict", agent: "antigravity", model: "m", prompt: "p" });
+    } finally {
+      which.mockRestore();
+    }
+  };
   const again = (access_token: string) => fakeAgyLogin(agyToken({ access_token, refresh_token: "1//fixture-refresh", expiry: "2020-01-01T00:00:00Z" }));
   const broken = { source: "login", status: "broken", reason: REFUSED_REASON() };
 
