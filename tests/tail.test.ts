@@ -379,6 +379,6 @@ test("a lookup opens at most 100 of a session's transcripts, reads the start of 
 
   const many = join(root, "many");
   mkdirSync(join(many, "sub"), { recursive: true });
-  for (let i = 0; i < 6000; i++) for (const d of [many, join(many, "sub")]) linkSync(old, join(d, `${i}.jsonl`));
+  for (let i = 0; i < 6000; i++) for (const d of [many, join(many, "sub")]) writeFileSync(join(d, `${i}.jsonl`), "");
   expect(files(many, ".jsonl", true).length).toBe(9999);
 });

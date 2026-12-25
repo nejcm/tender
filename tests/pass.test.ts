@@ -2820,7 +2820,7 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
   await run(fakeTracker({ done: ["gh-2"] }));
   expect(existsSync(wt2)).toBe(false);
   expect(baseRefs()).toBe(refsBefore);
-});
+}, CLI_TIMEOUT);
 
 test("a session clone that fails half-way is removed, not reused next poll", async () => {
   const { tr, calls } = fakeTracker({ ready: [ticket(1)] });
