@@ -22,20 +22,17 @@ export const INTAKE_NAME = NAME;
 // Owner may not start with "-" (flag to gh/git) or "." (tender's own dirs in workspaceRoot); keys map 1:1 to <owner>/<name> dirs.
 const REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+$/;
 export const validRepo = (s: unknown) => typeof s === "string" && REPO.test(s) && !s.includes("..") && !s.endsWith("/.") && !/\.git$/i.test(s);
-/** Canonical allowlist key for an untrusted repo string, or undefined. */
 export const allowedRepo = (cfg: Config, raw: unknown) => (validRepo(raw) ? Object.keys(cfg.repos).find((k) => k.toLowerCase() === (raw as string).toLowerCase()) : undefined);
 export const attributionOf = (cfg: Config) => (repo: string) => {
   const key = allowedRepo(cfg, repo);
   return key ? cfg.repos[key]!.attribution : false;
 };
 
-/** `owner/name` from the `origin` remote of the clone at `dir`, if it is on the code host or one of `cfg.sshAliases`. */
 export const originRepo = (dir: string, cfg: Pick<Config, "sshAliases"> = {}) => {
   try {
     return forgeOf().remoteRepo(Bun.spawnSync([...GIT, "-C", dir, "remote", "get-url", "origin"], { env: localGit(process.env), stderr: "ignore" }).stdout.toString().trim(), cfg);
   } catch {}
 };
-/** A working tree's matching host entry and effective profile for `check`. */
 export function checkTarget(cfg: Config, dir: string) {
   const key = allowedRepo(cfg, originRepo(dir, cfg));
   const repo = key ? cfg.repos[key] : undefined;
@@ -45,7 +42,6 @@ export const feedbackWarnings = (cfg: Config) =>
   Object.values(cfg.repos)
     .filter((r) => !r.feedbackAuthors.length)
     .map((r) => `${r.key}: feedbackAuthors is empty: PR comments are never delivered, and ticket comments only from users \`tender hub link\` maps`);
-/** The `hub.judge` this config's hub runs, as `GET /v1/status` shows it: guardrails and findings triage (a source whose tracker lists recent issues) ask it for any repo, judge tasks only for a repo with an enabled rule. */
 export const judgeOf = (cfg: Config): HubJudge | undefined =>
   cfg.judge && { agent: cfg.judge.agent, repos: cfg.judge.guardrails || cfg.sources.some((s) => listsRecent(cfg, s)) ? Object.keys(cfg.repos) : intakeRepos(cfg) };
 /** The repos an enabled repo or operator intake rule files into. */
@@ -61,7 +57,7 @@ const listsRecent = (cfg: Config, s: Source) => {
 // Mirrors `takesIntake`: a runner with a hub-held login or `runner.accept` takes no judge task.
 const judgedHere = (cfg: Config, judge: HubJudge | undefined, a: AgentName, key: string) =>
   !!cfg.runner && judge?.agent === a && !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker) && judge.repos.some((r) => r.toLowerCase() === key.toLowerCase());
-/** `uses`: the agents each repo's config runs sessions with, by repo key; a runner's judge calls for a `none` repo run unboxed too. `hubJudge`: a remote hub's judge from `GET /v1/status`, used when this config has no `hub.judge`. */
+/** A runner's judge calls for a `none` repo run unboxed too. */
 export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJudge?: HubJudge) => {
   const judge = judgeOf(cfg) ?? hubJudge;
   return AGENT_NAMES.filter((a) => authName(cfg, a) === "api-key").flatMap((a) => {
@@ -74,7 +70,6 @@ export const keyWarnings = (cfg: Config, uses: Map<string, Set<AgentName>>, hubJ
     ];
   });
 };
-/** What `hub serve` logs at start, and `runner doctor` prints on a local hub, when no GitHub App limits a session's pushes to its repo. */
 export const NO_APP = `WARN no hub.githubApp: sessions push with the runner host's own GitHub login, so a session's git push can reach every repo and branch that login can write (sandbox "none": git's credential helper or SSH keys, which may be another account than your gh login, or none)`;
 /** What `runner doctor` says once when any repo runs with `sandbox: "none"`; empty otherwise. */
 export const noneWarnings = (cfg: Config) => {

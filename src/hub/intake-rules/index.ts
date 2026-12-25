@@ -39,7 +39,6 @@ const matchesOnly = (id: string, only: string) => {
   return only === name || (isOperatorRule(id) && only === `${OPERATOR_PREFIX}${name}`);
 };
 
-/** `tender intake`: for each enabled repo rule (`only`: that rule now, by `owner/name:rule` or rule name), files the result of its last run and schedules one hub task of kind `intake` when due; for each operator rule (`host:owner/name:rule`, `host:rule` or rule name), runs its script directly via `runOperator` under the target repo's sandbox setting and files the result in-process; with `judge`, files verdicts and asks for new ones, then (on a full pass) runs `triage` and `guardrails`. A full pass also cancels runs of rules no longer enabled, and judge asks no longer active. */
 export async function intake(
   cfg: Config,
   io: Io,
@@ -80,7 +79,6 @@ export async function intake(
 const openAsks = (db: Database, prefixes: readonly string[]) =>
   db.query<{ id: number; dedupe_key: string; body: string; repo: string }, [string, string]>("SELECT id, dedupe_key, body, (SELECT slug FROM repos WHERE repos.id = tasks.repo_id) AS repo FROM tasks WHERE kind = ? AND state NOT IN ('done', 'failed', 'canceled') AND EXISTS (SELECT 1 FROM json_each(?) WHERE substr(dedupe_key, 1, length(value)) = value)").all(INTAKE_KIND, JSON.stringify(prefixes));
 
-// The open judge, guardrail and triage asks; with `retire`, those the judge no longer takes (judge or guardrails off, a rule not enabled, a repo not served, another agent) are canceled instead.
 function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) {
   const active = activeIds(cfg);
   const why = ({ dedupe_key: key, body, repo }: { dedupe_key: string; body: string; repo: string }) => {
@@ -110,7 +108,6 @@ function asking(io: Io, db: Database, at: number, cfg: Config, retire: boolean) 
   });
 }
 
-// Cancels the rule's pending run and judge asks, or drops its unfiled result, and says why on the run; answers how many asks it canceled.
 function retire(io: Io, db: Database, at: number, id: string, why: string) {
   return tx(db, () => {
     const asks = openAsks(db, [`${ASKS[0]}${id}:`]);
@@ -150,7 +147,6 @@ async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolea
   await judgeRule(cfg, io, db, id, r, def, s, tracker(s), budget, now);
 }
 
-/** Whether `id` has the shape of a `system` ticket ref: `<owner/name>#<n>` for a repo-native tracker, else a key its `ownsId` takes. */
 export const ticketId = (system: string, id: string) => {
   const a = adapter(system);
   try {
@@ -256,7 +252,7 @@ async function schedule({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRu
   if (made !== undefined) io.log(`intake ${id}: scheduled T-${made}`);
 }
 
-/** An intake task's report: an intake run's `result` artifact, checked against the rechecks the task asked (all of them unless the run failed), and the rule's next state, or a judge task's `verdict`; after it the task is done for the hub's next `tender intake` to file. A typed timeout is an agent fault instead, which requeues the task once. */
+/** A typed timeout is an agent fault, which requeues the task once. */
 export function reportResult(db: Database, at: number, actor: number, h: Hold & ({ result: IntakeResult } | { verdict: JudgeResult })) {
   return tx(db, () => {
     const t = held(db, at, actor, h);
@@ -287,7 +283,6 @@ function finish(db: Database, at: number, actor: number, h: Hold, t: Task, a: { 
   return { artifact_id };
 }
 
-/** The rule state the hub hands the runner that claimed intake task `taskId`, as base64. */
 export const intakeState = (db: Database, taskId: number) => db.query<{ state: string | null }, [number]>("SELECT state FROM intake_runs WHERE task_id = ?").get(taskId)?.state ?? "";
 
 const taskRun = (db: Database, t: Task) => {

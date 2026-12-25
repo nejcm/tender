@@ -48,7 +48,6 @@ function line(l: Lint) {
   return JSON.stringify({ key: lintKey(l), title: `${l.title}: ${md(l.detail)}`, body: body.join("\n\n"), facts: { name: l.name, level: l.level, categories: [...l.categories, ...(POLICY_LINTS.includes(l.name) ? ["SECURITY"] : [])].join(",") } });
 }
 
-/** stdout for `argv`: one line per lint at or above `--min-level`, most severe first, or the `--recheck` verdict. */
 export async function main(argv: string[], open: Open = openPg) {
   const { values: a } = parseArgs({ args: argv, options: { "min-level": { type: "string", default: "INFO" }, ca: { type: "string" }, recheck: { type: "string" } } });
   const min = LEVELS.indexOf(a["min-level"]);

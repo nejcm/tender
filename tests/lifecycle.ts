@@ -46,7 +46,6 @@ export function gateSetup(labels: string[] = []) {
   return { db, gh, f, cmds, logs, route, round, state: () => stateOf(db), merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
 }
 
-// A hub and worker nodes in temp workspaces, as tests/node-worker.test.ts sets them up.
 export function nodeSetup(route?: Route, pace?: (repo: string) => Pace) {
   let clock = T0;
   const db = memoryDb();

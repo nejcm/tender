@@ -15,9 +15,7 @@ const TICK = 15 * 60_000;
 const WARNING_DAYS = 7;
 const STALE = 20 * 60_000;
 const RULE_ID = /^(?:(?:host:)?[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]+|[a-z0-9-]+):[a-z0-9-]+$/;
-/** SQL: each rule's recheck counts, `gone` and `still`. */
 export const RECHECKS = "SELECT json_extract(data, '$.rule') AS rule, sum(json_extract(data, '$.state') = 'gone') AS gone, sum(json_extract(data, '$.state') = 'still') AS still FROM events WHERE kind = 'recheck' GROUP BY 1";
-/** SQL: when the latest event of kind `?1` happened. */
 export const LAST_OF_KIND = "SELECT max(at) AS at FROM events WHERE kind = ?";
 
 export type Mode = "auto" | "judge" | "judge(off)" | "shadow";
@@ -28,11 +26,9 @@ export interface RuleInfo {
   enabled: boolean;
   every?: string;
   mode?: Mode;
-  /** Set when the rule's definition could not be read. */
   problem?: string;
   ranAt?: number;
   error?: string;
-  /** Its pending run while one is: the task, and whether it waits for a runner, is blocked or waits to be filed. */
   pending?: { task: string; state: "waiting" | "blocked" | "filing" };
   next?: number;
   due?: boolean;
@@ -48,18 +44,15 @@ export interface IntakeInfo {
   beat?: number;
   judge?: { agent: string; model: string; maxPerRun: number; last?: number };
   guardrails?: { last?: number };
-  /** Unresolved and quarantined filings across intake rules. */
   filings?: RuleFiling[];
   rules: RuleInfo[];
   errors: number;
-  /** Set when tender.db could not be read. */
   problem?: string;
 }
 
 /** The first timer tick at or after `at`: the timer fires on the quarter hour. */
 export const tickAt = (at: number) => Math.ceil(at / TICK) * TICK;
 
-/** When the rule next runs, and whether it is due now (never ran, or its last run was in an earlier `every` slot). */
 export function nextRun(ranAt: number | undefined, every: string, now: number) {
   const target = ranAt === undefined ? now : slotOf(ranAt, every) + ms(every);
   return { at: tickAt(Math.max(now, target)), due: target <= now };
@@ -87,7 +80,6 @@ async function definitions(cfg: Config, parent: Io) {
 type Runs = Map<string, { ranAt: number; error?: string; pending?: RuleInfo["pending"] }>;
 type Counts = Map<string, Pick<RuleInfo, "filed" | "open" | "reopened" | "gone" | "still">>;
 
-// Read-only, like stats: a missing or still-empty file is no history.
 function history(file: string) {
   const runs: Runs = new Map();
   const counts: Counts = new Map();
@@ -118,7 +110,7 @@ function history(file: string) {
   }
 }
 
-/** What the dashboard shows about intake; undefined without `intake` in tender.json. Never touches the network. */
+/** Never touches the network. */
 export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise<IntakeInfo | undefined> {
   if (!cfg.intake) return;
   const beat = mtime(join(cfg.workspaceRoot, HEARTBEAT));
@@ -161,7 +153,6 @@ export async function intakeInfo(cfg: Config, io: Io, now = Date.now()): Promise
 
 export type Warnings = { rows: WarningVolume[]; problem?: string };
 
-/** The last 7 days' `warning` volume per code from the hub's store, read-only; needs no `intake` in tender.json. */
 export function warningInfo(cfg: Config, now = Date.now()): Warnings {
   const file = hubFile(cfg);
   if (!existsSync(file)) return { rows: [] };
@@ -180,7 +171,6 @@ export function warningInfo(cfg: Config, now = Date.now()): Warnings {
 const hhmm = (t: number) => new Date(t).toTimeString().slice(0, 5);
 const ago = (t: number | undefined, now: number) => (t === undefined ? "never" : `${when(t, now)} (${dur(Math.max(0, now - t))} ago)`);
 
-/** The header chip: next run, or the error count or a stalled timer in the warn tone; `short` keeps only errors and stalled timers. */
 export function intakeChip(info: IntakeInfo | undefined, P: Palette, short = false): Line {
   if (!info) return [];
   const bg = { bg: P.head };
@@ -267,7 +257,6 @@ function columns(info: IntakeInfo, n: number, now: number): Col[] {
   return cols;
 }
 
-/** The selected rule's failure, if any: its last run's error, else why an enabled rule could not be read. */
 export const ruleError = (info: IntakeInfo | undefined, sel: number) => {
   const r = info?.rules[Math.max(0, Math.min(sel, info.rules.length - 1))];
   return r && (r.error ?? (r.enabled ? r.problem : undefined));
@@ -275,7 +264,6 @@ export const ruleError = (info: IntakeInfo | undefined, sel: number) => {
 
 const hasFilings = (info: IntakeInfo | undefined) => !!info?.filings?.length;
 
-/** The selected rule's id while it has an error, else `"filings"` while any unresolved or quarantined filing is open. */
 export const errorOf = (info: IntakeInfo | undefined, sel: number) =>
   ruleError(info, sel) ? info!.rules[Math.max(0, Math.min(sel, info!.rules.length - 1))]!.id : hasFilings(info) ? "filings" : undefined;
 
@@ -302,7 +290,6 @@ function filingSummary(items: { state: "filing" | "quarantined" }[]) {
   return `filings: ${[unresolved && `${unresolved} unresolved`, quarantined && `${quarantined} quarantined`].filter(Boolean).join(", ")} (⏎ to view)`;
 }
 
-/** The intake view (`i`): globals, unresolved/quarantined filings, the last 7 days' warnings, the rules (scrolled to keep the selected one in view) and its error below them, or with `detail` the full error and filings scrolled by that many lines; every line exactly `n` columns. */
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {
   if (h <= 0) return { lines: [], maxBack: 0 };
   const bg = { bg: P.head };

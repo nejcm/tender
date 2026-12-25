@@ -32,7 +32,7 @@ function wallTime(zone: string, year: number, month: number, day: number, hour: 
   return guess - offsetAt(zone, guess - offsetAt(zone, guess));
 }
 
-/** When a limit text's `resets 2am (Asia/Singapore)` or `resets Oct 12, 11pm (Europe/Paris)` falls next, from `at` (ms); none for an unknown zone or text it cannot read. */
+/** Reads `resets 2am (Asia/Singapore)` and `resets Oct 12, 11pm (Europe/Paris)`. */
 export function resetAt(text: string, at: number): number | undefined {
   const m = RESETS.exec(text);
   if (!m) return undefined;
@@ -57,7 +57,7 @@ export function resetAt(text: string, at: number): number | undefined {
   return at - last < JUST_PASSED ? at : next(1);
 }
 
-/** The wait Claude Code's notice written at `at` (ms) starts, its time read in this host's zone, which the notice leaves out; null when the notice ends one, none for any other text. */
+/** The notice leaves its time zone out, so its time is read in this host's zone; null when the notice ends a wait. */
 export function usageWait(text: string, at: number): Failure | null | undefined {
   if (WAIT_OVER.test(text)) return null;
   const time = WAITS.exec(text)?.[1];

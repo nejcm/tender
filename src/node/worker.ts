@@ -38,7 +38,6 @@ const HELD: unknown[] = ["broken", "paused"];
 const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** A worker node's hub claims in `node.db`: a session starts only under a lease, which `tick` renews; one that loses its lease is stopped. */
 export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database, { callMs = CALL_MS, retryMs = RETRY_MS } = {}) {
   token(cfg.node);
   // Set once the hub refused this node's token (`tender join` refuses while a run lives); every claim then counts as lost.
@@ -71,13 +70,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const hold = (r: Row) => ({ attempt_id: r.attempt_id, fence: r.fence });
   const claimOf = (r: Row) => ({ task: r.task, ...hold(r) });
   const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
-  // This host's agent credentials, as its last pass read them: sent with every renew.
   let auth: Record<string, AuthState> | undefined;
   // Sent with every claim-next and renew: one without it clears what the hub shows this runner accepts.
   const accept = cfg.accept && { accept: { ...(cfg.accept.routedOnly && { routed_only: true }), ...(cfg.accept.from && { from: cfg.accept.from }) } };
-  // Tasks this host gave back because their agent's credential is broken or paused here, passed over until it is not.
   const waiting = new Map<string, string>();
-  // The hub's own state of the agent logins it holds, which a `hub` source's health follows.
   const heard = (x: Wire) => {
     hearHub(x.logins);
     return x;
@@ -97,7 +93,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const reported = (r: Row) => send("GET", fenced(r)).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
-  // Claims whose window `confirmed` is opening right now.
   const opening = new Set<string>();
   // A claim-next whose answer was lost, sent again unchanged so the hub replays a grant it made.
   let unanswered: { key: string; body: object } | undefined;
@@ -110,7 +105,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start, or while an intake grant runs.
   const granted = new Map<string, Grant>();
   let swept = performance.now();
-  // Whether the hub has this run's startup call, which requeues the claims this node no longer holds, and the call in flight.
   let announced = false;
   let announcing: Promise<boolean> | undefined;
   // One fenced hub write at a time per node, so the renew timer never races a pass's report, release or exit; pure reads skip it.
@@ -160,7 +154,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     mark(r, to);
     io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
   };
-  // False when the hub refused the attempt, which is then stopped; true when written, or when no live claim of this node backs the session.
+  // False when the hub refused the attempt, which is then stopped; true also when no live claim of this node backs the session.
   const end = (repo: string, ticket: string, op: string, body: object = {}) =>
     serial(async () => {
       const r = row(repo, ticket);
@@ -306,7 +300,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   const renewLive = (wins?: Awaited<ReturnType<typeof windows>>) => (renewing ??= (wins ? Promise.resolve(wins) : windows(cfg, io)).then(renewAll).finally(() => (renewing = undefined)));
 
-  // Ends the start lease once the window is open; the tick sends it again while the hub's lease still says `claimed`. Answers the error, if any.
+  // The tick sends it again while the hub's lease still says `claimed`.
   const report = (r: Row, ms?: number) => {
     const sent = stamp();
     return post(at(r, "report"), { ...hold(r), outcome: "working" }, undefined, ms).then(
@@ -381,7 +375,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     });
   // A write sent again unchanged after a failure keeps its key, so the hub replays one whose reply was lost.
   const keys = new Map<string, string>();
-  // A held claim, or one whose PR is in review.
   const track = (repo: string, ticket: string, op: object) =>
     serial(async () => {
       const r = row(repo, ticket);
@@ -486,7 +479,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   };
 
   return {
-    /** Claims up to `max` hub tasks in `repos`, passing over those `passOver` named, waiting up to `wait` s for one; none when the hub refuses or is unreachable. */
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; review_full?: string[]; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       if (!(await announce())) return [];
       await giveBackAgain();
@@ -521,22 +513,18 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       for (const [g, e] of lapsed) await giveBack(g, `replayed claim not renewed: ${e.message}`);
       return live;
     },
-    /** Has this host's pulls pass over task `id` until `newPass`. */
     passOver: (id: string) => void passed.add(id),
-    /** Sets the agent credential states each renew reports; a task waiting on an agent no longer broken or paused may be claimed again. */
     auth: (states: Record<string, AuthState>) => {
       auth = states;
       for (const [id, agent] of waiting) if (!HELD.includes(states[agent]?.status)) waiting.delete(id);
     },
-    /** Has this host's pulls pass over task `id` while `agent`'s credential stays broken or paused, and tells the hub so before the give-back, which it then may leave uncounted. */
+    /** Tells the hub before the give-back, which it then may leave uncounted. */
     waitFor: async (id: string, agent: AgentName) => {
       waiting.set(id, agent);
       auth = { ...auth, [agent]: authState(cfg, io, agent) };
       await post("/v1/renew", { holds: [], auth, ...accept }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
     },
-    /** Lets the next pull try again the tasks passed over, and log again a refusal this pass logged. */
     newPass: () => void (passed.clear(), unclaimedLogged.clear(), (countLogged = false)),
-    /** Records grant `g` as the ticket's claim before its session starts, answering the areas its PR must keep to. */
     hold: (repo: string, ticket: string, g: Grant) =>
       serial(async () => {
         const k = winName(repo, ticket);
@@ -550,11 +538,10 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         starting.add(k);
         return { area: g.area?.paths, taken: g.taken } as Bounds;
       }),
-    /** Gives back a grant this host will not start, before it is recorded. */
     giveBack,
-    /** Runs intake grant `g` in the background in `root`, its attempt dir, once the hub has it `working`, then reports what `work` answers; the tick renews it meanwhile, and its slot is held until the hub records the answer or takes the task back. A run whose claim the hub refuses, or whose lease nears its requeue, is stopped through `work`'s signal and reports nothing, and `secs` caps each command's timeout to the time left, throwing past the cutoff; an answer the hub rejects is reported as an error instead. Answers why `g` did not start (its attempt dir could not be made), else undefined. */
+    /** A run whose claim the hub refuses, or whose lease nears its requeue, is stopped through `work`'s signal and reports nothing. */
     intake,
-    /** Intake runs in flight on this host, its own and any other process's in the workspace; past a failed count, no slot is free. */
+    /** Past a failed count, no slot is free. */
     intakeRuns: () => {
       try {
         return intakeRuns(cfg);
@@ -564,18 +551,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }
     },
     held,
-    /** Queues `op` on the hub for the ticket's claim here. */
     track,
-    /** The hub task this node last claimed for the ticket. */
     taskOf: (repo: string, ticket: string) => row(repo, ticket)?.task,
-    /** Attaches a `kind` artifact to the ticket's task, while its claim here holds it or has its PR in review. */
     attach: (repo: string, ticket: string, kind: "phases" | "finding" | "notes", body: object) =>
       serial(async () => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
         return (await post(at(r, "artifacts"), { ...hold(r), kind, body })) as { artifact_id: number | null; dropped?: string[] };
       }),
-    /** The ticket's tracker comments the hub took in after hub event `after`, in that order, page by page, while this node holds its task. */
     comments: async (repo: string, ticket: string, after = 0): Promise<TicketComment[]> => {
       const r = row(repo, ticket);
       if (!r || r.state === "lost") return [];
@@ -586,7 +569,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (comments.length < COMMENTS_PAGE) return all;
       }
     },
-    /** The task's latest run notes, while this node's claim holds it. */
     notes: async (repo: string, ticket: string) => {
       const r = row(repo, ticket);
       if (!r || r.state === "lost") return;
@@ -594,7 +576,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return (artifacts as { kind: string; body: { handoff: string } }[]).findLast((a) => a.kind === "notes")?.body;
     },
     get: (path: string) => send("GET", path),
-    /** Whether this node's attempt of a handed-off ticket has its PR in review, so a resume opens no session and frees the clone for its next feedback round. */
+    /** A resume then opens no session and frees the clone for its next feedback round. */
     reviewing: async (repo: string, ticket: string) => {
       const r = row(repo, ticket);
       if (!r || r.state === "lost") return false;
@@ -605,7 +587,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       io.log(`${repo}/${ticket}: PR in review, no session opened`);
       return true;
     },
-    /** Opens a resumed hand-off's window past a start's check while this attempt holds the task. */
     resumed: (repo: string, ticket: string, open: () => Promise<unknown>) =>
       serial(async () => {
         const r = row(repo, ticket);
@@ -616,7 +597,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "held") await lose(r, `no longer held at resume: ${task.state}, fence ${task.fence}`).catch((x) => io.log(`stop ${repo}/${ticket} failed: ${x.message}`));
         return false;
       }),
-    /** Mints the claim's session token into `<ID>.hubtoken` and its App token into `<ID>.ghtoken`, and fetches its hub-held agent logins, or removes them, before a resume builds its session; throws once the hub refuses the claim, which is then lost. */
     seated: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
@@ -632,7 +612,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         if (r.state === "lost") unlogin(r);
         else await logins(r);
       }),
-    /** Mints the claim's GitHub App token into `<ID>.ghtoken` before its session starts, answering the `Co-authored-by` trailer for its task's human; a hub with no App leaves the host's gh login. */
     github: (repo: string, ticket: string) =>
       serial(async () => {
         const r = row(repo, ticket);
@@ -641,21 +620,14 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         unlogin({ repo, ticket });
         rmSync(hubTokenFile(repoDir(cfg, repo), ticket), { force: true });
       }),
-    /** Resolves once each App token revoke in flight has ended, or after `retryMs`; for a caller about to exit. */
     settled,
-    /** Mints the claim's App token again when it nears expiry; the tick does this for every live session. */
     fresh,
-    /** Ends the start of a claimed ticket: from now on its claim is renewed only while its session lives. */
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    /** Gives back a claim whose session did not start, naming the agent whose credential is broken or that is paused, or parking the task, if that is why. */
     release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
-    /** "mine" while the hub counts this node's attempt on `t` current; a claim recorded but never started is given back, and a session of this node that is neither is stopped. */
     check,
-    /** Whether a session is this node's and not lost; false for one started without a claim. */
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
-    /** Whether this node still holds the ticket's claim: a session not ended, released or lost. */
     holds: (repo: string, ticket: string) => row(repo, ticket)?.state === "held",
-    /** Forgets the claim of a closed ticket; the hub follows the tracker's close itself. */
+    /** The hub follows the tracker's close itself. */
     drop: (repo: string, ticket: string) => {
       db.transaction(() => {
         disarm({ repo, ticket });
@@ -667,9 +639,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       unmint({ repo, ticket });
       unlogin({ repo, ticket });
     },
-    /** The task messages `tender node` queued for the ticket's session. */
     inbox: (repo: string, ticket: string) => ticketInbox(db, repo, ticket),
-    /** Opens the session's question as a hub ask, once per `round`, which blocks its task `awaiting_human` until the owner answers; the hub's ask id, none when a lost attempt asks nothing. */
     ask: (repo: string, ticket: string, question: string, round = "") =>
       serial(async (): Promise<number | undefined> => {
         const r = row(repo, ticket);
@@ -680,7 +650,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         });
         return got?.ask_id;
       }),
-    /** The owner's hub answer to question ask `askId`, as the comment `deliverAnswer` takes; once that ask is answered, the task's latest question ask's instead when it asks the same question, as one asked again after a failed answer.md write does. */
+    /** Once that ask is answered, takes the task's latest question ask when it asks the same question, as one asked again after a failed answer.md write does. */
     answer: async (repo: string, ticket: string, askId: number): Promise<TicketComment | undefined> => {
       const r = row(repo, ticket);
       if (!r) return;
@@ -692,11 +662,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
     report: (repo: string, ticket: string, pr: string, merge?: string, comments?: number) => end(repo, ticket, "report", { outcome: "in_review", pr, merge, comments }),
-    /** Proof that the session is gone, with the provider error that stopped it, if one did. */
     exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }) => end(repo, ticket, "exited", { ...(note && { note }), ...failure }),
-    /** The code of the hub's refusal of this node's token, once a call met one and no new join replaced it. */
     refusedToken: () => (dead as Wire | undefined)?.code as string | undefined,
-    /** Halts until every stop is confirmed, a failed or thrown one retried every 5 seconds. */
     async stopAll(wait: (ms: number) => Promise<unknown> = Bun.sleep) {
       for (;;) {
         if (await this.halt().catch((e: Error) => (io.log(`stopping sessions failed: ${e.message}`), false))) return;
@@ -704,7 +671,6 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         await wait(5_000);
       }
     },
-    /** Stops every session once the hub refused this node's token: a held claim's, which no renew can keep, and any an ended claim left; then sends the held claims' exit proofs, best-effort. False while a stop failed, so the caller tries again before it exits. */
     halt: async () => {
       const runs = [...intakes.values()];
       for (const run of runs) run.stop.abort(new Error(`token refused: ${dead?.message}`));
@@ -750,9 +716,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         return stopped;
       });
     },
-    /** Renews every held claim whose session lives (or whose windows are unknown), one renew at a time and never behind the tick's upkeep; a refused renew stops its session. */
     renew: () => renewLive(),
-    /** Renews, then the upkeep: the startup call, the intake sweep, give-backs, ended sessions' stops, and the App token and agent login refreshes. */
     async tick() {
       if (ticking) return;
       ticking = true;
@@ -787,7 +751,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         ticking = false;
       }
     },
-    /** Clears every stop timer, before the caller closes the store they read. */
+    /** Before the caller closes the store the timers read. */
     close: () => {
       for (const t of stops.values()) clearTimeout(t);
       stops.clear();

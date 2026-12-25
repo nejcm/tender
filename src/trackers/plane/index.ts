@@ -54,7 +54,6 @@ const gone = (e: Error) => /^plane 404: .*does not exist/.test(e.message);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const paragraphs = (text: string) => text.split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => `<p>${esc(p.trim()).replace(/\n/g, "<br>")}</p>`).join("");
-/** Markdown as the minimal HTML Plane stores: paragraphs, line breaks and fenced code; everything else is literal text. */
 export function toHtml(md: string) {
   const parts: string[] = [];
   let at = 0;
@@ -68,7 +67,6 @@ export function toHtml(md: string) {
 }
 const point = (n: number) => (n <= 0x10ffff ? String.fromCodePoint(n) : "\ufffd");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-/** Plane's HTML as plain text, one line per paragraph or break. */
 export const toText = (html: unknown) =>
   String(html ?? "")
     .replace(/<br\s*\/?>|<\/(?:li|div|tr)>/gi, "\n")

@@ -11,11 +11,10 @@ type Node = NonNullable<Config["node"]>;
 export const LOCAL_HUB = "http://tender.local";
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
 
-/** The last event this node delivered, or undefined before its first page. */
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
 const save = (db: Database, eventId: number) => db.run("INSERT INTO feed_cursor VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [eventId]);
 
-/** Hands each feed event to `deliver` in order, from the cursor in `db`, until `stop` aborts; the cursor is saved and acked only after delivery, and a refused, silent or failed step is retried with backoff, and a cursor the hub no longer knows is dropped for the hub's read position. */
+/** The cursor is saved and acked only after delivery. */
 export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Database, deliver: (e: FeedEvent) => unknown, stop = new AbortController().signal, wait: Sleep = sleep) {
   const bearer = token(node);
   const request = async (method: "GET" | "POST", path: string, body?: object) => {
@@ -74,7 +73,6 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
   }
 }
 
-/** The `Io.event` of a host with a hub: each event goes to the hub, with the task this node holds for its ticket; a failed send is logged, never thrown. */
 export function forward(io: Pick<Io, "fetch">, node: Node, file: string | Database, log: (m: string) => void) {
   let db: Database | undefined;
   // A reader may hit the same bad file every pass; the hub would ignore the repeats, so they are not posted.

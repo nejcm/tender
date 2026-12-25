@@ -25,13 +25,11 @@ type Attempt = {
 type Ev = { kind: string; at: number; op: string | null; by: string | null; attempt: number | null };
 
 const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "task.parked", "task.feedback", "handoff", "park"];
-/** A task's run-log events, its own and its attempts', each found by subject. */
 export const RUN_EVENTS =
   "SELECT kind, at, json_extract(data, '$.op') AS op, json_extract(data, '$.by') AS by, json_extract(data, '$.attempt_id') AS attempt FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ?1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = ?1) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id";
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
-/** Stores a runner event in the `events` columns `tender stats` reads; with `taskId` it also counts in that task's run log, and a `start` names the attempt's CLI and model. */
 export function record(db: Database, at: number, host: string, actor: number | null, e: RunEvent) {
   db.transaction(() => insert(db, at, host, actor, e))();
 }
@@ -54,7 +52,6 @@ function insert(db: Database, at: number, host: string, actor: number | null, e:
   if (e.kind === "start" && e.taskId !== undefined) db.run("UPDATE attempts SET cli = ?, model = ? WHERE id = (SELECT attempt_id FROM tasks WHERE id = ?) AND agent_id = ?", [text(d?.agent), text(d?.model), e.taskId, actor]);
 }
 
-/** The hub process's own `Io.event`, into its store. */
 export const hubEvents = (db: Database, host: string, log: (m: string) => void) => {
   const event: NonNullable<Io["event"]> = (kind, repo, ticket, data, once) => {
     try {
@@ -67,7 +64,6 @@ export const hubEvents = (db: Database, host: string, log: (m: string) => void) 
   return event;
 };
 
-/** One line per attempt finished at or after `since` in `repos`, intake runs aside: ended, and for one that reached review, its task `done` or `canceled` since, or the feedback that opened the next round. */
 export function runs(db: Database, since: number, repos: string[]) {
   const rows = db
     .query<Attempt, [number, number, string, string]>(

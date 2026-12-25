@@ -17,7 +17,6 @@ export const OWNER_TOKEN_REFUSAL =
   "this machine's hub token is <owner>'s own; a coding agent must not write as you. Run `tender agent new <you>-laptop --owner <you> --interactive` on the hub host and `tender join` with its code.";
 const isOwnerToken = (t: string) => t.startsWith("tdo_");
 
-/** Whether `node` holds a human owner token (`tdo_…`); false when its token file cannot be read. */
 export function hasOwnerToken(node: Node): boolean {
   if (node.token !== undefined) return isOwnerToken(node.token);
   try {
@@ -27,7 +26,6 @@ export function hasOwnerToken(node: Node): boolean {
   }
 }
 
-/** Refuses a remote-hub write from inside a live agent session when the token is a human's (`tdo_…`). */
 export function refuseOwnerWrite(node: Node, bearer?: string) {
   if (!node.session || node.local) return;
   const t = bearer ?? node.token;
@@ -70,7 +68,6 @@ export function token(node: Node) {
   }
 }
 
-/** One hub call; a refusal throws an error carrying the HTTP `status`, hub `code` and optional `retryAfter` seconds. */
 export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", path: string, body?: object, { bearer = token(node), signal, key = crypto.randomUUID(), retry, wait = sleep, strict }: CallOpts = {}): Promise<Wire> {
   if (method === "POST") refuseOwnerWrite(node, bearer);
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -110,7 +107,6 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   }
 }
 
-/** A hold's entry in a `POST /v1/renew` answer; one the hub refused, or left out, throws as `call` throws a refused write. */
 export const renewed = (x: Wire | undefined): Wire => {
   if (!x || x.error) throw Object.assign(new Error(`hub: ${x?.error ?? "no_lease"}: ${x?.message ?? "the renew answered nothing for this claim"}`), { code: x?.error });
   return x;
@@ -123,7 +119,6 @@ const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 export const show = (r: Wire) => json(r, 2);
 
-/** Trades a join code, or a pool secret (`tdp_…`) for instance `name`, for a token and saves it to `node.tokenFile`, holding its `tokenLock`; with `config`, a first join that also writes that new config. Returns the agent id. */
 export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, config?: { path: string; text: string }, name = "") {
   mkdirSync(dirname(node.tokenFile), { recursive: true, mode: 0o700 });
   // One real path per token, so every alias of it takes the same lock.
@@ -181,7 +176,6 @@ const bodyOf = (opts: Opts) => {
   }
 };
 
-/** Runs `tender task <sub> <args>` against the hub and returns what to print; a granted claim's task id and hold go to `claimed`. */
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown, wait: Sleep = sleep) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
@@ -219,7 +213,6 @@ const authLine = (auth: Record<string, AuthState> | undefined) =>
     .map(([a, s]) => `${clean(a, 32)} ${authWord(s)}`)
     .join(", ");
 
-/** Runs `tender why <ref>`: the hub's reasons for the task or ticket, one `code: text` line each, then each live runner that may claim it with what it would be refused; `host` adds what this runner host alone knows about the repo and the task. */
 export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: boolean, host?: (repo: string, task?: string) => Reason[], now = Date.now()) {
   const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref })}`);
   const here = host && r.repo ? host(r.repo, r.task ?? undefined) : undefined;
@@ -233,11 +226,9 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
   ].join("\n");
 }
 
-/** Posts a `kind` message with `body` on task `id` (`tender msg`, and `tender task status` for a status). */
 export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep) =>
   show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, { retry: true, wait }));
 
-/** Prints task `id`'s messages, oldest first, one `[<message id>] <kind> from <who> (<trust>)[ re <reply id>]: <body as a JSON string>` each (`tender msg ls`). */
 export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log, wait: Sleep = sleep) =>
   feed(io, node, 0, false, (line) => {
     const e = JSON.parse(line);
@@ -245,14 +236,12 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
     if (e.kind === "task.message") print(`[${m.message_id}] ${m.kind} from ${m.from} (${m.trust})${m.reply_to === null ? "" : ` re ${m.reply_to}`}: ${json(m.body)}`);
   }, id, wait);
 
-/** Runs `tender asks`: the open asks for (or from) the token's identity, or with `answer` or `release` the owner's answer to one. */
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[], wait: Sleep = sleep) {
   const retry: CallOpts = { retry: true, wait };
   if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
   return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, retry));
 }
 
-/** Prints the caller's feed (only task `of`'s events, when given) as JSON lines from `after` (default: its read position); with `follow` it long-polls forever, else stops when caught up. Following without `of`, a failed poll other than a `fatal` refusal is retried from the same cursor with `node`'s backoff. */
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {
   const bearer = token(node);
   const callOpts: CallOpts = { retry: true, wait };

@@ -18,7 +18,7 @@ const GLOB_LIMITS = `at most ${MAX_AREA_PATHS} globs of ${MAX_AREA_CHARS} charac
 const MAX_HATCHES = 20;
 const MAX_HATCH_CHARS = 200;
 
-/** A file under `.tender/`, `name` relative to it (`.` for `.tender` itself); `text` only for a regular file within the size cap. */
+/** `text` only for a regular file within the size cap. */
 export interface Entry {
   name: string;
   regular: boolean;
@@ -28,7 +28,6 @@ export interface Entry {
 
 const wanted = (name: string) => name === "config.yaml";
 
-/** Validates a repo's `.tender/config.yaml`, its `types` against `profile`; throws listing every problem. */
 export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProfile()): RepoConfig {
   const errs: string[] = [];
   const check = (ok: unknown, msg: string) => ok || errs.push(msg);
@@ -172,7 +171,6 @@ export function parseIntake(
 
 const NO_ATTRIBUTION = '- Add no AI or tool attribution: no `Co-Authored-By` trailer for the agent or model, no "Generated with ..." line, no emoji signature, in commits, the PR title or the PR body.';
 
-/** The prompt template for a ticket of type `t`: tender's header, the type's instruction file, then tender's protocol with `protocol`'s placeholders filled. */
 export function promptFor(t: TaskType, protocol: Record<string, string> = {}, { attribution = false }: { attribution?: boolean } = {}) {
   // Stored as a realpath inside the profile, so an unchanged realpath means no symlink was swapped in since.
   if (realpathSync(t.instructions) !== t.instructions || !statSync(t.instructions).isFile()) throw new Error(`${t.instructions}: changed since the profile was read; restore it or restart tender`);
@@ -241,13 +239,11 @@ export async function repoConfig(io: Io, r: Repo, base: string) {
 
 const rank = (m: AutoMerge) => AUTO_MERGE.indexOf(m);
 
-/** Host settings plus the repo's config: autoMerge is the lower of the repo's request and the host's ceiling, which also caps trust rules; critical paths add up. */
 export function combine(r: Repo, base: string, c: RepoConfig): Session {
   const { baseBranch: _, ...host } = r;
   return { ...host, ...c, feedbackRounds: c.feedbackRounds ?? r.feedbackRounds, baseBranch: base, ceiling: r.autoMerge, criticalPaths: [...r.criticalPaths, ...c.criticalPaths], autoMerge: c.autoMerge !== undefined && rank(c.autoMerge) < rank(r.autoMerge) ? c.autoMerge : r.autoMerge };
 }
 
-/** Fetches `origin/<base>` into the clone, then the settings there; undefined if the repo's config is invalid, logged once per commit. */
 export async function loadSession(io: Io, r: Repo, secs?: number): Promise<Session | undefined> {
   const base = await baseBranch(io, r);
   await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`], undefined, secs);

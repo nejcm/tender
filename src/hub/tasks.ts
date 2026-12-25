@@ -15,11 +15,11 @@ export const RETRIES = { infra: 3, agent: 1, provider: 5 } as const;
 export const MAX_GIVEN_BACK = 10;
 /** Such a run blocks only once it falls in as many clock-aligned 10-minute spans as this holds (6, so just over 40 minutes from first to last at the least), so a runner's passing fault (a forge outage, a failed clone) blocks nothing healthy. */
 export const GIVEN_BACK_SPAN = 60 * 60_000;
-/** The end reasons that requeue a task, by who is at fault; the hub counts an unknown cause as infrastructure. */
+/** The hub counts an unknown cause as infrastructure. */
 const FAULTS = { never_started: "infra", session_dead: "infra", lease_lost: "infra", agent_auth: "infra", failed: "agent", stalled: "agent", timed_out: "agent", agent_context: "agent", agent_refused: "agent", agent_quota: "provider", agent_rate_limit: "provider", agent_network: "provider" } as const;
 type Fault = keyof typeof FAULTS;
 type CauseEnd = `agent_${Exclude<FailureCause, "model">}`;
-/** A runner's reading of why its session stopped: `until` (ms) when its pause of that agent ends; `agent` and `model` only name them in the owner's comment. */
+/** `agent` and `model` only name them in the owner's comment. */
 export type Exit = { cause: FailureCause; until?: number; agent?: string; model?: string };
 type Uncounted = false | "login_outage" | "agent_paused" | "parked";
 export type Task = {
@@ -52,11 +52,9 @@ export type Task = {
   priority: number | null;
   /** Why its ticket holds it from runners (`blocked by …`, `blockers unknown: …`, `UNREAD`); null = clear. */
   blocked: string | null;
-  /** When the hub last tried to read its ticket's blockers. */
   blocked_at: number | null;
   /** The PR feedback of the round its next claim works on; cleared by the round's PR report. */
   feedback: string | null;
-  /** JSON: how far the gate has read the PR's feedback, and how many rounds it opened. */
   feedback_cursor: string | null;
   /** Its own ticket's creator: the tracker system and user id as `hub link` stores them; null until intake or the blocker pass reads one. */
   author_tracker: string | null;
@@ -79,24 +77,19 @@ const WORKABLE: State[] = ["open", ...HOLDING, "orphaned"];
 export const OUTCOMES = { working: null, in_review: "completed", failed: "failed" } as const;
 
 export const inSet = (states: readonly State[]) => `(${states.map((s) => `'${s}'`).join(", ")})`;
-/** SQL: the task is open or requeued, the TS `claimable`. */
 export const CLAIMABLE = "(state = 'open' OR (state = 'orphaned' AND requeue_ok))";
-/** SQL: every task the task `id` (a column or parameter) needs is closed. */
 export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)})`;
 export const claimable = (t: Task) => t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
-/** The task with a `pr` ref to `url` in any spelling, since refs are stored as `prKey`s. */
+/** In any spelling, since refs are stored as `prKey`s. */
 export const prOwner = (db: Database, url: string) => exactRef(db, "pr", forgeOf().prKey(url));
 const refTask = (db: Database, system: string, externalId: string) => (system === "pr" ? prOwner(db, externalId) : exactRef(db, system, externalId));
 const event = (db: Database, at: number, actor: number | null, kind: string, task: number, payload?: object, once?: string) => append(db, { at, actorId: actor, kind, subjectType: "task", subjectId: task, payload, once });
-/** SQL: revokes at `?1` the live session tokens of attempt `?2`. */
 export const REVOKE_SESSION_TOKENS = "UPDATE tokens SET revoked_at = ?1 WHERE attempt_id = ?2 AND revoked_at IS NULL";
 /** How long `sweep` keeps a revoked session token, which answers `token_revoked` meanwhile and `token_invalid` once gone. */
 export const REVOKED_SESSION_KEEP = 86_400_000;
-/** SQL: deletes the session tokens revoked before `?1`. */
 export const DROP_SESSION_TOKENS = "DELETE FROM tokens WHERE attempt_id IS NOT NULL AND revoked_at < ?1";
-/** SQL: dismisses attempt `?1`'s open question. */
 export const DISMISS_QUESTIONS = "UPDATE asks SET state = 'dismissed' WHERE task_id = (SELECT task_id FROM attempts WHERE id = ?1) AND attempt_id = ?1 AND kind = 'question' AND state = 'open'";
 export const sessionAttempt = (db: Database, id: number | null) => db.query("SELECT 1 FROM attempts WHERE id = ? AND session = 1").get(id) !== null;
 export function endAttempt(db: Database, at: number, attemptId: number | null, reason: string) {
@@ -106,7 +99,6 @@ export function endAttempt(db: Database, at: number, attemptId: number | null, r
 }
 // Blocked on its holder's open question to the owner: the claim and its lease still hold.
 export const AWAITING = "state = 'blocked' AND EXISTS (SELECT 1 FROM asks a WHERE a.task_id = tasks.id AND a.attempt_id = tasks.attempt_id AND a.kind = 'question' AND a.state = 'open')";
-/** Whether the task is `blocked: awaiting_human`. */
 export const awaiting = (db: Database, t: Task) => t.state === "blocked" && db.query(`SELECT 1 FROM tasks WHERE id = ? AND ${AWAITING}`).get(t.id) !== null;
 
 /** The share of their words (Jaccard) at or above which two titles in overlapping areas make a new task a possible duplicate. */
@@ -120,7 +112,7 @@ function similar(x: Set<string>, y: Set<string>) {
   return common / (x.size + y.size - common || 1);
 }
 
-/** Each open task's proposed paths and held declared area in the repo, read once for all the children of a plan; a planner's own children are not each other's or its. */
+/** Read once for all the children of a plan; a planner's own children are not each other's or its. */
 export const openAreas = (db: Database, repoId: number, parentId = -1) =>
   db
     .query<{ id: number; title: string; paths: string }, [number, number]>(
@@ -132,7 +124,6 @@ export const openAreas = (db: Database, repoId: number, parentId = -1) =>
       return { id: r.id, words: words(r.title), starts: () => (starts ??= (JSON.parse(r.paths) as string[]).map(fixed)) };
     });
 
-// The tasks of `open` with a similar title and an area overlapping `paths`.
 function lookalikes(open: ReturnType<typeof openAreas>, title: string, paths: string[]) {
   const [own, meets] = [words(title), overlapping(paths)];
   const hits = new Set<number>();
@@ -149,16 +140,14 @@ function must(db: Database, id: number) {
 /** Whether a foreign id reads as a hub task's own `T-<n>` (a ticket's branch would be `agent/T-<n>`), so no ref may hold it and intake skips it. */
 export const reservedId = (system: string, externalId: string) => system === "tender" || /^T-\d+$/.test(externalId);
 
-/** Refuses a ref whose id is reserved for hub tasks. */
 export const checkRef = (r: Ref) => {
   if (reservedId(r.system, r.externalId)) throw new HubError("bad_request", 400, `a ref cannot be ${r.system}:${r.externalId}: T-<n> names a hub task`);
   return r;
 };
 
-/** The one refusal of a ticket or PR not known to be `repo`'s, the same whether or not another repo's task has it. */
+/** Reads the same whether or not another repo's task has it, so it reveals nothing. */
 export const foreignRef = (r: Ref, repo: string) => new HubError("scope_denied", 403, `${r.system}:${r.externalId} is not known to be in ${repo}`);
 
-/** Whether `r` is a PR of another repo than `repo`. */
 export const otherRepoPr = (r: Ref, repo: string) => {
   const pr = r.system === "pr" ? forgeOf().parsePr(forgeOf().prKey(r.externalId)) : undefined;
   return !!pr && !forgeOf().sameRepo(pr.repo, repo);
@@ -182,7 +171,6 @@ function addRef(db: Database, at: number, task: number, r: Ref, role: "origin" |
   return true;
 }
 
-/** What attempt `h` is to its task at `at`; `mine` is whether `actor` holds the claim. */
 export type Standing = { task: Task; mine: boolean } & (
   | { as: "holder"; live: boolean }
   | { as: "orphan"; ended: boolean }
@@ -203,21 +191,17 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
   return { ...base, as: "review", of: "work", pr: () => reportedPr(db, h) };
 }
 
-/** SQL: task `?1`'s latest `task.in_review` report, of attempt `?2` unless it is NULL. */
 export const LAST_REVIEW = "SELECT json_extract(data, '$.pr') AS pr, json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.in_review' AND (?2 IS NULL OR json_extract(data, '$.attempt_id') = ?2) ORDER BY id DESC LIMIT 1";
 const lastReview = (db: Database, taskId: number, attemptId: number | null = null) => db.query<{ pr: string | null; branch: string | null }, [number, number | null]>(LAST_REVIEW).get(taskId, attemptId);
 
-/** The PR attempt `h` last reported `in_review` with, if any. */
 export const reportedPr = (db: Database, h: Hold) => lastReview(db, h.taskId, h.attemptId)?.pr ?? null;
 
-/** The task when `ok`; else the refusal for a stale attempt (409) or another holder (403). */
 export function accepted(s: Standing, actor: number, h: Hold, ok: boolean) {
   if (!ok) throw new HubError("fence_stale", 409, `attempt ${h.attemptId} with fence ${h.fence} no longer holds T-${h.taskId}`);
   if (!s.mine) throw new HubError("forbidden", 403, `identity ${actor} does not hold T-${h.taskId}`);
   return s.task;
 }
 
-/** The task while attempt `h` of `actor` holds it under a live lease. */
 export function held(db: Database, at: number, actor: number, h: Hold) {
   const s = standing(db, at, actor, h);
   return accepted(s, actor, h, s.as === "holder" && s.live);
@@ -237,7 +221,6 @@ const thread = (db: Database, taskId: number) =>
     )
     .get(taskId);
 
-/** Appends `alert.<cause>` about the task (none: about `who` itself) for the owner of `who` (or `who` itself, with no owner), once per `once` key; a task with no ticket binds `thread`, its current attempt's reported PR, if any. */
 export function alert(db: Database, at: number, who: number | null, taskId: number | null, cause: string, payload: object, once: string) {
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
@@ -249,7 +232,6 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
 const EXPIRY_ALERT_DAYS = [3, 14];
 export const MAX_AUTH_AGENTS = 8;
 
-/** Updates runner `actor`'s agent credential states, keeping those a report leaves out; its owner is alerted once when an agent turns broken, and once per known expiry from each of `EXPIRY_ALERT_DAYS` before it. */
 export function reportAuth(db: Database, at: number, actor: number, auth: Record<string, AuthState>) {
   const was = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(actor)?.auth ?? "{}") as Record<string, AuthState>;
   // A restarted runner reports only agents of repo configs it has read again, so a partial report must not reset the others.
@@ -286,7 +268,6 @@ function exhausted(db: Database, at: number, actor: number | null, t: Task, reas
   alert(db, at, t.claimed_by, t.id, "retries_exhausted", { ...last, ...block(db, at, actor, t, "retries_exhausted", reason) }, `T-${t.id}@${t.attempt_id}`);
 }
 
-/** Ends the held attempt for `reason` and requeues the task; false when `reason`'s fault class has no retry left: the task is blocked (an intake task fails) and the holder's owner alerted, with `last`, what the ending exit said, in the alert. */
 export function requeue(db: Database, at: number, actor: number | null, t: Task, reason: Fault, last: object = {}) {
   endAttempt(db, at, t.attempt_id, reason);
   const fault = FAULTS[reason];
@@ -297,7 +278,6 @@ export function requeue(db: Database, at: number, actor: number | null, t: Task,
   return true;
 }
 
-// A runner's claim that never started goes back open as no attempt, blocking at MAX_GIVEN_BACK in a row spread over GIVEN_BACK_SPAN's 10-minute spans.
 function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, uncounted: Uncounted = false) {
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "given_back");
@@ -309,7 +289,6 @@ function givenBack(db: Database, at: number, actor: number, t: Task, reason: str
   if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back");
 }
 
-/** The task behind `T-<n>` (also `tender:T-<n>`) or `<system>:<external id>`, e.g. `github:acme/web#12`. */
 export function findTask(db: Database, ref: string) {
   const n = /^(?:tender:)?T-(\d+)$/.exec(ref)?.[1];
   const colon = ref.indexOf(":");
@@ -317,7 +296,6 @@ export function findTask(db: Database, ref: string) {
   return id === undefined ? undefined : get(db, id);
 }
 
-/** Refuses a proposal with a blank repo or title. */
 export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
   if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
 };
@@ -325,7 +303,7 @@ export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
 /** SQL for the newest task id this store, or a readable store `hub restore` replaced, handed out; `propose` numbers past it. */
 export const TASK_HEAD = "max(ifnull((SELECT max(id) FROM tasks), 0), ifnull((SELECT max(json_extract(data, '$.tasks')) FROM events WHERE kind = 'hub.restored'), 0))";
 
-/** The only way to create a task: an exact external ref, then the repo's dedupe key, returns the existing task instead; a ref hit in the same repo gains the dedupe key if it has none. A new task with `paths` that look like an open task's (see `DUPLICATE_TITLE`) starts `blocked` as a `possible_duplicate` of each; `open` spares the read of `openAreas`. */
+/** The only way to create a task. */
 export function propose(db: Database, at: number, actor: number, p: Proposal, open?: ReturnType<typeof openAreas>) {
   checkProposal(p);
   p.refs?.forEach(checkRef);
@@ -354,7 +332,6 @@ export function propose(db: Database, at: number, actor: number, p: Proposal, op
   });
 }
 
-/** Links a foreign id to a task; one foreign id links at most one task. */
 export function linkRef(db: Database, at: number, actor: number, taskId: number, r: Ref) {
   tx(db, () => {
     must(db, taskId);
@@ -362,7 +339,7 @@ export function linkRef(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Claims an open or requeued task with a new attempt and the next fence, refused while it is paused, another claim holds it or a needed task is still open (one failed or canceled alerts the owner instead); a reserved task only its human or that human's `reservedOnly` (interactive) agents may claim, and those claim nothing else. An exclusive `area` that overlaps another task's is refused with `scope_conflict`, which leaves the task `blocked` until that area is released; one that overlaps a session's observed changes is refused and stays open, unless the task is reserved. An unreserved task is also refused by its repo's `pace`, `backpressure` (only for a kind that goes to review) or `staggered`, and stays open. An intake run needs `intake`, the opt-in only `claimNext` passes. With `fromOwner` (`runner.accept.from: "owner"`), a worker is refused a task not by its owner (`authorOf`) with `not_owner`. A `session` claim is a developer's session's, not a worker's (see `sweep`). With `reserve`, or for a `reservedOnly` session claim, an unreserved task is also reserved for the caller's owner, only if the claim is granted. */
+/** A refusal leaves the task open, except `scope_conflict`, which leaves it `blocked` until that area is released. */
 export function claim(db: Database, at: number, actor: number, taskId: number, o: { reservedOnly?: boolean; area?: Area; pace?: Pace; session?: boolean; reserve?: boolean; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number | null; intake?: boolean; fromOwner?: boolean } = {}) {
   const { reservedOnly = false, area, pace = {}, session = false, reserve = false, ticketHold, tokenId = null, intake = false, fromOwner = false } = o;
   // For a direct call with no outer transaction (HTTP claims already hold BEGIN IMMEDIATE): 50 racing processes would queue for seconds
@@ -431,7 +408,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, o
   return out;
 }
 
-/** What refuses `t` to any claimer before `claim`'s CAS, in `claim`'s order: its state, a pause and, for a `runner`, its ticket's blockers and `ticketHold`. */
+/** In the order `claim` refuses them. */
 export function refusals(t: Task, runner = false, ticketHold?: (t: Task) => HubError | undefined) {
   const held = runner ? ticketHold?.(t) : undefined;
   return [
@@ -442,7 +419,6 @@ export function refusals(t: Task, runner = false, ticketHold?: (t: Task) => HubE
   ].filter((e): e is HubError => !!e);
 }
 
-/** SQL: the latest start of a sibling of task `?2` under parent `?1`, a give-back aside. */
 export const LAST_SIBLING = "SELECT a.task_id AS id, a.started_at AS at FROM attempts a JOIN tasks s ON s.id = a.task_id WHERE s.parent_id = ? AND s.id <> ? AND a.end_reason IS NOT 'given_back' ORDER BY a.started_at DESC LIMIT 1";
 // Under the claim's write lock, so two racing siblings never both start inside the stagger.
 export function paced(db: Database, at: number, t: Task, pace: Pace) {
@@ -455,7 +431,6 @@ export function paced(db: Database, at: number, t: Task, pace: Pace) {
 
 const json = (xs?: string[]) => (xs ? JSON.stringify(xs) : null);
 
-/** Claims the first task `claim` grants the caller, most urgent priority first, then oldest, in `only` (else any of `repos`) and not in `skip`, of one of `kinds` and carrying one of `labels`, a planner only with `planners`, an intake run only with `intake` and, for a worker with `routedOnly`, only a task routed to it (`ROUTED_HERE`) and, with `fromOwner`, only one by its owner (`AUTHOR`); undefined when none. */
 export function claimNext(db: Database, at: number, actor: number, o: { repos: string[]; only?: string[]; full?: string[]; reviewFull?: string[]; skip?: number[]; kinds?: string[]; labels?: string[]; reservedOnly?: boolean; planners?: boolean; intake?: boolean; routedOnly?: boolean; fromOwner?: boolean; pace?: (repo: string) => Pace; ticketHold?: (t: Task) => HubError | undefined; tokenId?: number }) {
   const who = whoIs(db, actor);
   const runner = who?.kind !== "human" && !o.reservedOnly;
@@ -477,7 +452,6 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
   }
 }
 
-/** Reserves an `open`, unclaimed task for the caller's human, so workers leave it alone (see `claim`); only that human or their `reservedOnly` (interactive) agent may, and a task already reserved for them is a no-op. */
 export function reserve(db: Database, at: number, actor: number, taskId: number, reservedOnly = false) {
   return tx(db, () => {
     const t = must(db, taskId);
@@ -493,7 +467,7 @@ export function reserve(db: Database, at: number, actor: number, taskId: number,
   });
 }
 
-/** Extends the holder's lease to `at + LEASE`, or `at + START_LEASE` while a runner's claim has not reported `working`; a lapsed lease is renewable until the sweep requeues the task, and an orphan goes back to the state it held. */
+/** A lapsed lease is renewable until the sweep requeues the task, and an orphan goes back to the state it held. */
 export function renew(db: Database, at: number, actor: number, h: Hold, tokenId: number | null = null) {
   return tx(db, () => {
     const s = standing(db, at, actor, h);
@@ -516,19 +490,18 @@ function revive(db: Database, at: number, actor: number, t: Task) {
   event(db, at, actor, "task.revived", t.id, { attempt_id: t.attempt_id, fence: t.fence, state: t.state });
 }
 
-/** A held task's lease as its holder reads it: its state, when the lease lapses, and how long after `at` the sweep may requeue it at the earliest (see `grace`). */
 export function lease(db: Database, at: number, taskId: number) {
   const t = must(db, taskId);
   return { lease_expires_at: t.lease_expires_at!, requeue_ms: t.lease_expires_at! - at + grace(db, t), state: t.state };
 }
 
-/** How long past a held task's lapsed lease the sweep waits before it takes the task back: none for a session's claim or a runner's still `claimed`, else `ORPHAN_GRACE` while it is orphaned. No state change shortens it: an answer puts a question asked while `claimed` back `working`. */
+/** No state change shortens it: an answer puts a question asked while `claimed` back `working`. */
 function grace(db: Database, t: Task) {
   const a = db.query<{ session: number; free: number }, [number | null]>(`SELECT session, ${FREE("?1")} AS free FROM attempts WHERE id = ?1`).get(t.attempt_id);
   return a?.session || (!a?.free && t.state === "claimed") ? 0 : ORPHAN_GRACE;
 }
 
-/** The holder's progress: `working` keeps the claim, ending a runner's start lease; `in_review` (optionally linking `pr`, with the agent's `merge` file for the gate; a planner reports `plan` instead) and `failed` end the attempt; a runner's `failed` is an agent fault that requeues the task (see `RETRIES`). While the gate holds the task, `in_review` again from the same attempt only replaces `merge`. `branch` is the PR's head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. `comments` is the hub event id of the newest ticket comment its session was given; a later one is PR feedback. */
+/** `branch` is the PR head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. `comments` is the hub event id of the newest ticket comment its session was given; a later one is PR feedback. */
 export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string; comments?: number }) {
   if (h.pr) h = { ...h, pr: forgeOf().prKey(h.pr) };
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
@@ -558,14 +531,11 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
   });
 }
 
-/** Whether `pinned` blocked the task on `attemptId`, still its attempt. */
 export const pinBlocked = (db: Database, taskId: number, attemptId: number) =>
   db.query("SELECT 1 FROM tasks WHERE id = ?1 AND state = 'blocked' AND attempt_id = ?2 AND (SELECT json_extract(data, '$.cause') = 'pr_unmergeable' AND json_extract(data, '$.attempt_id') = ?2 FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.blocked' ORDER BY id DESC LIMIT 1)").get(taskId, attemptId) !== null;
 
-/** Why a session's reported PR cannot merge, if it cannot. */
 export const unmergeable = (state: string, draft: boolean, onBase: boolean) => (state === "closed" ? "closed unmerged" : !onBase ? "retargeted off the merge base" : state === "open" && draft ? "converted to draft" : undefined);
 
-/** Holds a session attempt's review to the PR it reported: `why` (closed, draft, off the merge base) blocks the task and alerts its holder's owner once per attempt; none puts a task it blocked back in review; with `attemptId`, only while that attempt is the task's. True when it moved. */
 export function pinned(db: Database, at: number, taskId: number, pr: string, why?: string, attemptId?: number) {
   return tx(db, () => {
     const t = must(db, taskId);
@@ -584,7 +554,7 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
   });
 }
 
-/** The holder gives the task back: it is open again for the next claim. A worker gives back only a claim it never started (still `claimed`), which then counts as no attempt (see `givenBack`); a developer session's or a human's claim goes back from any held state. */
+/** A worker gives back only a claim it never started, which then counts as no attempt; a developer session's or a human's goes back from any held state. */
 export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }, uncounted: Uncounted = false) {
   tx(db, () => {
     const t = held(db, at, actor, h);
@@ -599,7 +569,7 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
   });
 }
 
-/** Proof that the holder's session is dead: the task is requeued at once, even after its lease expired, and its owner alerted; the attempt ends `agent_<cause>` with the runner's `exit` (a `model` one blocks the task at once), else `stalled` after the holder's `stall` event, else `session_dead`. Without `exit`, a runner's claim never reported `working` is given back instead, with no alert. On a task canceled under that attempt it acks the stop (`task.stopped`). */
+/** On a task canceled under that attempt it acks the stop (`task.stopped`). */
 export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false, exit?: Exit) {
   tx(db, () => {
     const s = standing(db, at, actor, h);
@@ -624,7 +594,6 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
   });
 }
 
-/** Cancels a task that is not closed yet; only a human may, or the hub itself (`byHub`). */
 export function cancel(db: Database, at: number, actor: number, taskId: number, byHub = false) {
   tx(db, () => {
     if (!byHub) mustHuman(db, actor, "cancel");
@@ -637,7 +606,6 @@ export function cancel(db: Database, at: number, actor: number, taskId: number, 
   });
 }
 
-/** Opens a blocked task again, e.g. one out of retries, which resets its retry and give-back counts; only a human may. */
 export function reopen(db: Database, at: number, actor: number, taskId: number) {
   tx(db, () => {
     mustHuman(db, actor, "reopen");
@@ -650,22 +618,21 @@ export function reopen(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** Refuses a park once the gate sent a merge for the task's PR, since it may still land. */
+/** The merge may still land. */
 export function notMerging(db: Database, taskId: number) {
   if (db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL").get(taskId)) throw new HubError("merging", 409, `T-${taskId} has a merge sent for its open PR; close the PR to stop it`);
 }
 
-/** Whether the task is paused now, read fresh for the gate's last check before a merge. */
+/** Read fresh for the gate's last check before a merge. */
 export const paused = (db: Database, taskId: number) => db.query("SELECT 1 FROM tasks WHERE id = ? AND paused").get(taskId) !== null;
 
-/** Sets (`on`) or clears the task's pause flag inside the caller's transaction, with `task.parked` or `task.unparked`; false when it already was so. */
 export function pause(db: Database, at: number, actor: number | null, taskId: number, on: boolean, payload?: object) {
   if (db.run("UPDATE tasks SET paused = ?1, updated_at = ?2 WHERE id = ?3 AND paused <> ?1", [+on, at, taskId]).changes === 0) return false;
   event(db, at, actor, on ? "task.parked" : "task.unparked", taskId, payload);
   return true;
 }
 
-/** Pauses a task that is not closed and has no ticket (one with a ticket is parked on it); only a human may. */
+/** A task with a ticket is parked on that ticket instead. */
 export function park(db: Database, at: number, actor: number, taskId: number) {
   tx(db, () => {
     mustHuman(db, actor, "park");
@@ -677,7 +644,6 @@ export function park(db: Database, at: number, actor: number, taskId: number) {
   });
 }
 
-/** Clears a task's pause flag; only a human may. */
 export function unpark(db: Database, at: number, actor: number, taskId: number) {
   tx(db, () => {
     mustHuman(db, actor, "unpark");
@@ -686,10 +652,9 @@ export function unpark(db: Database, at: number, actor: number, taskId: number) 
   });
 }
 
-/** SQL: who last canceled or blocked task `?1`. */
 export const LAST_STOP = "SELECT actor_id, json_extract(data, '$.by') AS by FROM events WHERE subject_type = 'task' AND subject_id = ? AND kind IN ('task.canceled', 'task.blocked') ORDER BY id DESC LIMIT 1";
 
-/** Follows the tracker: `closed` cancels a task not in review (the gate resolves one in review or blocked on its PR) or a planner in review, `taken` (assigned to someone else) drops its claim and blocks it, `open` (no longer ready) blocks a task `actor` created that was never claimed, and `ready` reopens a task that only the tracker closed or blocked. Returns whether it changed. */
+/** The gate resolves a closed ticket's task that is in review or blocked on its PR, so `closed` leaves those alone. */
 export function follow(db: Database, at: number, actor: number, taskId: number, seen: "closed" | "taken" | "open" | "ready") {
   return tx(db, () => {
     const t = must(db, taskId);
@@ -712,14 +677,13 @@ export function follow(db: Database, at: number, actor: number, taskId: number, 
   });
 }
 
-/** A node heartbeat: when its identity was last heard, for a pool's eviction and the hub's listings. */
 export const heartbeat = (db: Database, at: number, actor: number) => void db.run("UPDATE identities SET last_seen_at = ?1 WHERE id = ?2 AND ifnull(last_seen_at, 0) < ?1", [at, actor]);
 
-// The holder recorded a `stall` run event for the task after this attempt's claim, by event order, not clock.
+// By event order, not clock.
 export const stalled = (db: Database, t: Task) =>
   db.query("SELECT 1 FROM events e JOIN attempts a ON a.id = ?1 WHERE e.kind = 'stall' AND e.subject_type = 'run' AND e.subject_id = a.task_id AND e.actor_id = a.agent_id AND e.id > (SELECT max(c.id) FROM events c WHERE c.kind = 'task.claimed' AND c.subject_type = 'task' AND c.subject_id = a.task_id AND json_extract(c.data, '$.attempt_id') = a.id)").get(t.attempt_id) !== null;
 
-/** A runner's startup: each claim of `actor` last taken or renewed under its token `tokenId` that it does not list in `holds` is requeued at once, one never reported `working` as a give-back, else as `session_dead`; one under another token (a replaced pod's), and an intake run, whose command may outlive its runner, keep their deadline. Answers the tasks moved. */
+/** A claim under another token (a replaced pod's), and an intake run, whose command may outlive its runner, keep their deadline. */
 export function startup(db: Database, at: number, actor: number, holds: Hold[], tokenId: number | null = null, outage = false) {
   return tx(db, () => {
     const listed = new Set(holds.map((h) => `${h.taskId}:${h.attemptId}:${h.fence}`));
@@ -745,12 +709,11 @@ const due = (db: Database, at: number) =>
     )
     .all(at, ORPHAN_GRACE, INTAKE_KIND);
 
-/** Orphans now, as `sweep` would at their expiry, the claims of `holder` that have a `grace`, for a holder whose credentials were revoked; their requeue deadline stays. */
+/** Their requeue deadline stays. */
 export function fence(db: Database, at: number, holder: number) {
   return tx(db, () => db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND (state IN ${inSet(HOLDING)} OR ${AWAITING})`).all(holder).filter((t) => grace(db, t)).map((t) => orphan(db, at, t)));
 }
 
-/** Takes back each claim whose lease expired by `at` once its `grace` passed: an expired `session` claim (a developer's session's, not a worker run's) reopens, reserved for the holder's owner and listed as requeued, so their node claims it again; a runner's claim still starting is requeued (or, its retries spent, blocked); any other is orphaned, then requeued or blocked once `ORPHAN_GRACE` passed since its expiry and the last use of the token that last renewed it. Drops session tokens revoked `REVOKED_SESSION_KEEP` ago. */
 export function sweep(db: Database, at: number) {
   return tx(db, () => {
     const reopened: number[] = [];

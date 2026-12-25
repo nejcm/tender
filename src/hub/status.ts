@@ -21,7 +21,6 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-/** What `tender status` adds from the hub: the nodes of the caller, its owned agents and, with a live token meeting the caller's repos, everyone else (`following`: a feed long poll open now; `auth`: each agent's credential state the runner last reported; `accept`: what it last said it takes; a pool instance only while its token lives and it was heard from within `GONE`, with its `pool`), active areas, open asks, the unsent outbox and, when any, the caller's nodes' sessions' current overlaps with other tasks (by changes or interactive claim), in the caller's repos; `token_expires_at`, on the caller's and its owned agents' nodes outside a pool, is when their token ends if left unused. */
 export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
@@ -43,14 +42,13 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
   return { nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
 }
 
-/** When the caller's own token ends if left unused (ms); undefined for a pool instance's or a claim's session token, which are replaced without a human. */
+/** Undefined for a pool instance's or a claim's session token, which are replaced without a human. */
 export const tokenEnd = (db: Database, c: Pick<Caller, "tokenId">) =>
   db.query<{ at: number }, [number]>("SELECT min(t.idle_expires_at, t.expires_at) AS at FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.id = ? AND t.attempt_id IS NULL AND i.pool_id IS NULL").get(c.tokenId)?.at;
 
 export const INBOX_PAGE = 50;
 export const MENTION_DAYS = 7;
 
-/** One page, from offset `after`, of what waits on human `me` in `repos`: open asks and holds for them, blocked tasks reserved for them, `in_review` tasks with a PR they reserved or hold, their nodes' sessions' current overlaps, and the last `MENTION_DAYS` days' mentions of them or their agents, by task. */
 export function inbox(db: Database, at: number, me: number, repos: string[], after: number) {
   const scope = scoped(repos);
   const mine = JSON.stringify(db.query<{ id: number }, [number]>("SELECT id FROM identities WHERE ?1 IN (id, owner_id)").all(me).map((r) => r.id));

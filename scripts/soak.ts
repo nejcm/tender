@@ -25,7 +25,6 @@ function memMb(pid: number, field: "VmRSS" | "RssAnon") {
   return Math.round((kb / 1024) * 10) / 10;
 }
 
-// Least-squares growth over the fitted span; flat when it stays within twice the residual spread or MAX_MB_PER_HOUR.
 function trend(points: [number, number][]) {
   const n = points.length;
   const mx = points.reduce((s, [x]) => s + x, 0) / n;

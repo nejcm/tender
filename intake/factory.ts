@@ -6,14 +6,12 @@ import { basename } from "node:path";
 
 const DAY = 864e5;
 
-/** The first day, UTC, of the `period` holding `now`: today, or this week's Monday. */
 export const periodStart = (period: string, now: Date) => {
   const back = { day: 0, week: (now.getUTCDay() + 6) % 7 }[period];
   if (back === undefined) throw new Error(`Period ${period} is not day or week`);
   return new Date(now.getTime() - back * DAY).toISOString().slice(0, 10);
 };
 
-/** The spec at `path` as tender intake: `{ key, title, body, facts }`. */
 export function ticket(path: string, now = new Date()) {
   const entry = basename(path, ".md");
   if (!/^[A-Za-z0-9.-]{1,100}$/.test(entry)) throw new Error(`${path}: the entry name must be [A-Za-z0-9.-], at most 100`);
@@ -26,7 +24,7 @@ export function ticket(path: string, now = new Date()) {
   return { key: `${entry}:${start}`, title: `${title} (${period} of ${start})`, body: blank < 0 ? "" : rest.slice(blank + 1).join("\n").trim(), facts: { kind: "recurring", period } };
 }
 
-/** stdout for `argv`: `<spec>`, or `<spec> --recheck <key>`, which is always gone: a finished period stays finished. */
+/** A finished period stays finished, so a recheck is always gone. */
 export function main(argv: string[], now = new Date()) {
   const [path, flag, key] = argv;
   if (!path || !(flag === undefined || (flag === "--recheck" && key && argv.length === 3))) throw new Error("usage: factory.ts <.factory/tickets/<entry>.md> [--recheck <key>]");

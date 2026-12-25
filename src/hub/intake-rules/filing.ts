@@ -26,7 +26,6 @@ interface Seen {
 export type Save = (sql: string, ...params: (string | number | null)[]) => void;
 export type RuleRun = { cfg: Config; io: Io; db: Database; save: Save; id: string; r: Session; rule: IntakeRule; now: number; tracker: (s: Source) => Tracker };
 
-// What both scheduling and filing check: tender's own labels, a source that can file, and `private` on a private repo. A string says why the rule files nothing, undefined that its source cannot file (`canFile` logged it); a throw is a failure to retry.
 export async function preflight(cfg: Config, io: Io, r: Session, rule: IntakeRule, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
   let s: Source;
   try {
@@ -49,7 +48,6 @@ export async function preflight(cfg: Config, io: Io, r: Session, rule: IntakeRul
 
 export type Pending = { result: IntakeResult; private?: true };
 
-// Files a done run's result: its filing errors once filed, false when set aside for good; throws to be retried. `resolved`: why this pass's unresolved-filing lookups failed, when they already ran.
 export async function settle({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, run: Partial<Pending> & { label: string }, vis: Map<string, string>, resolved?: string[]) {
   const note = (...errors: string[]) => {
     const all = errors.join("; ");
@@ -78,7 +76,7 @@ const rows = (db: Database, id: string) => db.query<Seen, [string]>("SELECT * FR
 const recorded = (io: Io, repo: string, t: Ticket, id: string, key: string, state: "gone" | "still", returned?: { doneAt: string; happened?: string }) =>
   io.event?.("recheck", repo, t.id, { rule: id, key, state, ...(returned?.happened && { happened: returned.happened }) }, `${id}:${key}${returned ? `@${returned.doneAt}` : ""}`);
 
-// Done tickets wait `recheckAfter` from their merge; a `still` reopens one once, ever: the recheck comment's marker is the tracker-side record. Returns the keys due a script recheck.
+// A `still` reopens a ticket once, ever: the recheck comment's marker is the tracker-side record.
 export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, rule: Pick<IntakeRule, "recheck" | "recheckAfter" | "onReturn">, now: number) {
   const iso = new Date(now).toISOString();
   const set = (key: string, state: string, doneAt?: string) => save(`UPDATE intake_seen SET state = ?${doneAt ? ", done_at = ?" : ""} WHERE rule = ? AND key = ?`, state, ...(doneAt ? [doneAt] : []), id, key);
@@ -173,14 +171,13 @@ async function reopenOnce(tr: With<"reopen">, t: Ticket, repo: string, m: string
   });
 }
 
-// Finishes the return a `reopening` row records: one comment and one reopen for the Done at `doneAt`.
 async function reopenReturned(io: Io, save: Save, tr: With<"reopen">, t: Ticket, repo: string, id: string, key: string, doneAt: string, happened?: string) {
   await reopenOnce(tr, t, repo, returnMarker(id, key, doneAt), `intake ${id} saw this again after it was done, so it is reopened without the ready label.${happened ? ` It last happened ${happened}.` : ""}`);
   save("UPDATE intake_seen SET state = 'reopened' WHERE rule = ? AND key = ?", id, key);
   recorded(io, repo, t, id, key, "still", { doneAt, happened });
 }
 
-// Whether a Done ticket's problem came back; a row with no `done_at` predates it being kept, so its ticket is read before anything is decided.
+// A row with no `done_at` predates it being kept, so its ticket is read before anything is decided.
 function returned(io: Io, id: string, rule: IntakeRule, f: Finding, row: Seen, now: number) {
   if (!rule.onReturn || row.state !== "closed" || !f.happened) return false;
   const at = Date.parse(f.happened);
@@ -188,7 +185,7 @@ function returned(io: Io, id: string, rule: IntakeRule, f: Finding, row: Seen, n
   return at <= now && (!row.done_at || at > Date.parse(row.done_at) + ms(rule.recheckAfter));
 }
 
-// The latest merge of the ticket's agent branch; undefined when tender did not open one, so observed-Done time stands in.
+// Undefined when tender did not open one, so observed-Done time stands in.
 async function mergedAt(io: Io, repo: string, id: string) {
   try {
     const prs = await forgeOf(repo).mergedPrs(io, repo, agentBranch(id));

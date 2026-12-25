@@ -18,7 +18,6 @@ import { save } from "./util";
 
 const OWNER = "owner";
 
-/** Doctor's tracker check: each source's tracker read as the hub's first poll reads it. */
 export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) {
   for (const s of cfg.sources) {
     try {
@@ -40,13 +39,11 @@ export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void
 
 export const runsLocal = (cfg: Config) => !cfg.node;
 
-/** What `runner run` and `runner doctor` say of a runner whose local hub polls trackers: no other hub may. */
 export const localHubWarnings = (cfg: Config) =>
   cfg.runner && runsLocal(cfg) && cfg.sources.length
     ? [`local hub: this machine is the only hub for ${cfg.sources.map((s) => `${s.name} (${s.tracker})`).join(", ")}; a second machine on the same tracker must join it (runner.hub), or both will work the same tickets`]
     : [];
 
-/** Each repo's `tracker.<system>` block from its `.tender/` at its freshly fetched base commit; any repo unread fails it all. */
 export function projectTargets(cfg: Config, io: Io, system: string, sessions = new Map<string, Promise<Session | undefined>>()) {
   // Settled before failing, so no clone outlives the map and races a start.
   return Promise.allSettled(
@@ -68,7 +65,7 @@ export function projectTargets(cfg: Config, io: Io, system: string, sessions = n
   });
 }
 
-/** Each system's `projectTargets`, one read shared by the callers that ask while it runs: a listing's tickets ask at once, and parallel reads would race to clone the same repo. */
+/** One read shared: a listing's tickets ask at once, and parallel reads would race to clone the same repo. */
 export function projectMap(cfg: Config, io: Io) {
   const reading = new Map<string, ReturnType<typeof projectTargets>>();
   return (system: string) => () => reading.get(system) ?? reading.set(system, projectTargets(cfg, io, system).finally(() => reading.delete(system))).get(system)!;
@@ -78,7 +75,6 @@ type Policy = Pick<HubOptions, "areasOf" | "pace" | "app"> & { attribution?: (re
 
 const webhookOnly = (system: string, runner = true) => `tracker ${system} takes only webhooks, and a local hub has no listener; run hub serve for it and ${runner ? "set runner.hub" : "reach it through a tender.json whose dev.hub and dev.token name it"}`;
 
-/** The local hub over `hubFile(cfg)`, fed by `cfg`'s sources through `io` as `hub serve` is, with its owner token and, with `node` (`run`, `open`, `resume`), its node token, each in `workspaceRoot`, minted when missing or dead. On a hub-only host with several owners it mints no owner token and throws. */
 export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node = false, now = Date.now, areasOf, pace, app, attribution }: Policy & { node?: boolean; now?: () => number } = {}) {
   let event: NonNullable<Io["event"]> = () => {};
   const tio: Io = { ...io, event: (...a) => event(...a) };

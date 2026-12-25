@@ -93,7 +93,7 @@ const median = (xs: number[]) => {
 };
 const round1 = (x: number | null) => (x === null ? null : Math.round(x * 10) / 10);
 
-/** One mode up when the path's record clears the thresholds; never from `off` or past `all`. */
+/** Never from `off` or past `all`. */
 export function recommend(p: Pick<PathStats, "mode" | "merged" | "reverted" | "shadow">): AutoMerge | undefined {
   if (p.reverted || p.merged < MIN_MERGED) return;
   if (p.mode === "shadow" && p.shadow.total >= MIN_SHADOW && p.shadow.agreed / p.shadow.total >= MIN_AGREE) return "intelligent";
@@ -276,7 +276,7 @@ export const SHADOW_ASSUMES = "shadow agreement assumes one host makes merge dec
 export const advice = (repo: string, p: PathStats) =>
   p.recommend && `${repo} ${p.path}: ${p.merged} merged, ${p.reverted} reverts${p.shadow.total ? `, shadow agreed ${p.shadow.agreed}/${p.shadow.total}` : ""} → consider \`${p.recommend}\` (now \`${p.mode}\`): thresholds met, but ${UNSEEN[p.recommend as keyof typeof UNSEEN]}`;
 
-// Read-only: never creates or writes (SQLite may still create the WAL's -wal and -shm sidecars); a missing or still-empty file is no history.
+// Never creates or writes, though SQLite may still create the WAL's -wal and -shm sidecars.
 function history(file: string, since: string, repos: string[]): { evs: Ev[]; seen: Seen; warnings: Map<string, Warnings> } {
   const none = { evs: [], seen: new Map(), warnings: new Map() };
   if (!existsSync(file)) return none;
@@ -299,7 +299,6 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
   }
 }
 
-/** Read-only trust signals per repo and trust path over the last `days`: GitHub for PRs, the hub's store (`hub.db`, else `tender.db`) for decisions. */
 export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), by }: { days?: number; now?: number; by?: "type" | "agent" } = {}) {
   const since = now - days * DAY;
   const { evs, seen, warnings } = history(hubFile(cfg), new Date(since).toISOString(), Object.keys(cfg.repos));
@@ -314,7 +313,6 @@ const grid = (rows: string[][]) => {
   return rows.map((x) => `  ${x.map((c, i) => c.padEnd(w[i]!)).join("  ").trimEnd()}`);
 };
 
-/** The `stats` result as one table per repo, the repo × type or repo × agent table when asked for, then the recommendations. */
 export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   const head = ["path", "mode", "merged", "reverted", "rounds", "hours", "shadow"];
   const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), listed ${r.limit} at a time`];

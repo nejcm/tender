@@ -1,11 +1,11 @@
 ---- MODULE HubTask ----
-\* One hub task (src/hub/tasks.ts, gate.ts, outbox.ts) and two worker nodes (src/node/worker.ts), at main after #142.
-\* v6 plus the label-only hand-off: `open` labels the ticket itself, `resume` keeps the label, only a human removes it;
+\* One hub task (src/hub/tasks.ts, gate.ts, outbox.ts) and two worker nodes (src/node/worker.ts).
+\* The hand-off is label-only: `open` labels the ticket itself, `resume` keeps the label, only a human removes it;
 \* the outbox keeps only a holder's park; a start needs a live lease (standing() holder and live).
 \* reserve(): a human reserves only an open, unclaimed task. A developer's session ("dev") claims with `session`, and the sweep
 \* reopens its lapsed claim, reserved for its owner, instead of orphaning it; a worker's (any node) lapses as before.
 \* A worker's renew takes its lapsed lease, and revives its orphan, until the sweep requeues the task.
-\* Phase 7a: a PR report releases the claim and stops the session; feedback reopens a worker's reviewed task as a round any node may claim.
+\* A PR report releases the claim and stops the session; feedback reopens a worker's reviewed task as a round any node may claim.
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANT Nodes

@@ -14,7 +14,7 @@ const KEY = /^contract:(config:check|(criticalPaths|trust):[A-Za-z0-9./-]{0,60}-
 // tender's collect cap (LIMITS.lines in src/intake-protocol.ts); more lines and the whole run files nothing.
 const MAX_LINES = 100;
 
-// Same as globRe in tender's src/review/merge.ts (a test keeps them equal): gitignore-style, a pattern without "/" matches at any depth, a literal last segment also covers everything under it.
+// Same as globRe in tender's src/review/merge.ts; a test keeps them equal.
 export const globRe = (glob: string) => {
   const g = glob.replace(/\/+$/, "");
   return new RegExp(`^${g.includes("/") ? "" : "(?:.*/)?"}${g.replace(/^\//, "").replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (m) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[m] ?? `\\${m}`)}${/[*?][^/]*$/.test(g) ? "" : "(?:/.*)?"}$`, "is");
@@ -22,8 +22,7 @@ export const globRe = (glob: string) => {
 
 export const globKey = (field: string, glob: string) => `contract:${field}:${glob.replace(/[^A-Za-z0-9./-]/g, "-").slice(0, 60)}-${createHash("sha256").update(glob).digest("hex").slice(0, 8)}`;
 
-// undefined when tender's parser is not beside this script: under tender, the rule ran only because the config parsed.
-// --config or TENDER_CONFIG (a tender.json) selects the repo's profile, as `tender check --config` does; only --config loads its plugins, as a checkout's .env can set the variable.
+// Undefined when tender's parser is not beside this script. Only --config loads plugins: a checkout's .env can set TENDER_CONFIG.
 async function configError(dir: string, parser: string, host: string | undefined, plugins: boolean) {
   if (!existsSync(parser)) return undefined;
   const { dirEntries, parseRepoConfig } = await import(parser);
@@ -71,7 +70,6 @@ function unmatched(dir: string, globs: Map<string, [string, string]>): Item[] {
   });
 }
 
-/** stdout for `args` (`--config <tender.json>`, then none or `--recheck <key>`), checking the repo at `dir`. */
 export async function main(args: string[], dir = process.cwd(), parser = PARSER) {
   const usage = "usage: contract.ts [--config <tender.json>] [--recheck contract:<check>:<subject>]";
   const configured = args[0] === "--config" ? args[1] : undefined;

@@ -42,7 +42,7 @@ afterEach(() => {
   else process.env.GITHUB_WEBHOOK_SECRET = saved;
 });
 
-// A hub with human nejc, its interactive laptop agent and a worker, and a gh serving `prs` by number (`broken` ones fail) and `listed` rows since `since`.
+// `broken` PRs fail to read; `listed` holds the rows since `since`.
 function world(o: { prsOnly?: boolean; bases?: Record<string, string>; twice?: boolean; watched?: string } = {}) {
   const prs = new Map<number, Pr>();
   const broken = new Set<number>();

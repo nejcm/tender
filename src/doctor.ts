@@ -80,7 +80,6 @@ function netChecks(network: Repo["network"], added: string[] = []): Check[] {
 const HOSTS_PER_SOURCE = 5;
 const unprobed = (h: string) => (h.includes("*") ? "a wildcard" : /^[\d.]+$/.test(h) ? "an IP literal" : undefined);
 
-/** A reach probe per source of the hosts a session gets beyond its network mode, the first `HOSTS_PER_SOURCE` plain hostnames each. */
 export function hostChecks(sources: [source: string, hosts: string[]][]): Check[] {
   return sources.flatMap(([source, hosts]) => {
     const probe = `${source} hosts reach`;
@@ -103,7 +102,6 @@ const names = (dir: string) => {
   }
 };
 
-/** The probes run in one sandbox; `setVars` are the profile's own env vars, which are not secrets. */
 export function checks(home: string, tmp: string, repos: string[], agent: AgentName, setVars: string[], sources: Partial<Record<AgentName, string>> = {}, network?: Repo["network"], added: string[] = []): Check[] {
   const h = (p: string) => join(home, p);
   const slots = Object.entries(AGENTS).map(([name, a]) => a.doctor(home, name === agent, authName({ agentAuth: sources }, name as AgentName)));
@@ -135,12 +133,12 @@ const ptyChecks = (pty: boolean): Check[] =>
         { probe: PROBE.pty, what: "/dev/pts on a device other than the host's", cmd: "stat -c %d /dev/pts", pass: (code, out) => code === 0 && out.trim() !== String(statSync("/dev/pts", { throwIfNoEntry: false })?.dev) },
       ];
 
-/** A bash script printing `<index>\t<exit code>\t<output on one line>` per check not skipped; C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into it. */
+/** C locale, so errors read `Permission denied`; `set +x`, so an inherited SHELLOPTS=xtrace can't trace env values into the output. */
 export const script = (cs: Check[]) =>
   `set +x\nexport LC_ALL=C\nt() { o=$(bash -c "set +x; $2" 2>&1 </dev/null); r=$?; printf '%s\\t%s\\t%s\\n' "$1" "$r" "$(printf %s "$o" | tr '\\t\\n' '  ' | tail -c 300)"; }\n${cs.flatMap((c, i) => (c.skip ? [] : [`t ${i} ${quote(c.cmd)}`])).join("\n")}\n`;
 
 const STARTS_FAILED = "--version failed in the sandbox:";
-/** Runs the agent CLI as a session would, with its launch env and argv up to the CLI (such as `env HOME=<sidecar>`), last, so its failure is the sandbox's exit code and its reason line. */
+/** Run last, so its failure is the sandbox's exit code and its reason line. */
 export function startsCheck(agent: AgentName, wt: string) {
   const { binary } = AGENTS[agent];
   const [env, argv] = AGENTS[agent].launch(quote(wt), "", true);
@@ -149,7 +147,6 @@ export function startsCheck(agent: AgentName, wt: string) {
   return `${env}\no=$(${argv.slice(0, at + 1).join(" ")} --version 2>&1 </dev/null) || { echo "${binary} ${STARTS_FAILED} $(printf %s "$o" | tail -n1)" >&2; exit 1; }\n`;
 }
 
-/** One verdict per probe from the script's output: FAIL if a run check failed or has no line, SKIP if none ran. */
 export function verdicts(cs: Check[], out: string) {
   const got = new Map(out.split("\n").map((l) => l.split("\t")).filter((f) => f.length >= 3).map(([i, code, ...o]) => [i, { code: Number(code), out: o.join("\t") }]));
   return [...new Set(cs.map((c) => c.probe))].map((probe) => {
@@ -160,7 +157,6 @@ export function verdicts(cs: Check[], out: string) {
   });
 }
 
-/** `keyWarnings` for the agents each `none` repo's config runs; a repo whose config is unknown counts as the default agent. */
 export async function bareKeyWarnings(cfg: Config, io: Io, hubJudge?: HubJudge) {
   const uses = new Map<string, Set<AgentName>>();
   for (const r of Object.values(cfg.repos)) if (r.sandbox === "none") uses.set(r.key, await agentsOf(io, [r], () => {}));
@@ -204,7 +200,7 @@ const realOf = (p: string) => {
 // It deletes itself when it finds no other copy on its PATH.
 const OMARCHY_DISPATCHER = /\/omarchy\/agent-accounts\/bin\/[^/]+$/;
 
-/** The copies of `bin` on `path` in PATH order, each with why doctor must not run it, and the PATH to run the rest with: absolute dirs that exist, minus those sessions can write or that hold a copy they can write, so no dispatcher reaches one. */
+/** Drops dirs that sessions can write or that hold a copy they can write, so no dispatcher reaches one. */
 export function cliCopies(cfg: Config, home: string, path: string, bin: string) {
   const isPlanted = plantedExe(cfg, home);
   const planted = (dir: string, exe: string, real: string) => {
@@ -239,7 +235,6 @@ const newestOf = (cs: Copy[]) => cs.reduce<Copy | undefined>((n, c) => (!n || ol
 const named = (c: Copy) => `${c.path} (${c.shown})`;
 const lastLine = (s: string) => clean(s.trim().split("\n").at(-1) ?? "");
 
-/** Each agent CLI the config uses (repo, type and judge agents, a remote hub's judge, `runner.auth`, `agentClis`): every copy on `path` in PATH order, one per real file, with its `--version` run with `cliCopies`' PATH; a copy it must not run is listed without a version. Warns when the first's `--version` fails, when their versions differ, or when the first, the one nono sessions run, is older than its `MIN_VERSIONS`. */
 export async function cliVersions(cfg: Config, io: Io, path: string, say: (m: string) => void, hubJudge?: HubJudge) {
   const agents = await usedAgents(cfg, io);
   const keys = Object.keys(cfg.repos).map((k) => k.toLowerCase());
@@ -297,7 +292,6 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
-/** What `run` needs before it starts, read only: the hub answers this node's token, each source's tracker reads its open tickets as the hub's first poll does (`probe`), the forge login, each repo's clone or GitHub lookup, and each agent's auth source health; true if none fail. `heard.judge`: a remote hub's judge, from its status; `heard.badClones`: the repos whose clone check failed. */
 export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge; badClones?: string[] } = {}) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
@@ -343,7 +337,6 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
   return ok;
 }
 
-/** Checks that each existing base clone but `badClones` (from preflight) reaches its remote with tender's own git credential and that each login source's CLI first on the service PATH reads its login, runs the automatable sandbox checks in a throwaway sandbox per nono profile, network mode and isolation setting in use, and per set of hosts restricted repos add (`hostChecks`), notes that the private-repo warning for an open repo with intake rules or feedback authors other than its owner is skipped, notes MCP servers an agent's session template loads for every repo, warns once what `sandbox: "none"` sessions can reach, fails a macOS host with nono repos and a nono older than 0.83.0, lists each used agent CLI's copies on the service PATH with their versions (`cliVersions`; `hubJudge`, a remote hub's judge from preflight), checks the host's stores, free disk, kept clones and lingering (`hostHealth`), then prints the manual checks; true if none fail. */
 export async function doctor(cfg: Config, io: Io, tenderDir: string, say: (m: string) => void = console.log, platform = process.platform, hubJudge?: HubJudge, badClones: string[] = []) {
   const nono = Object.values(cfg.repos).filter((r) => r.sandbox === "nono");
   const boxed = nono.length > 0 && platform !== "darwin";

@@ -65,7 +65,6 @@ const refusal = (f: () => unknown) => {
     throw e;
   }
 };
-// Claims T-<id> over the API as a runner agent, or as the owner, answering "granted" or the refusal's code; `call` posts anything else.
 const claimer = (db: Database, route: Route) => {
   const api = hubApi(db, () => T0, [], () => {}, { route });
   const tokens = { agent: redeem(db, T0, newAgent(db, T0, "runner")).token, human: ownerToken(db, T0, "nejc") };

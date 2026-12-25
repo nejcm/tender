@@ -53,7 +53,6 @@ async function resetLinear(io: Io, s: LinearSeed) {
   if (!d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${s.linear}`);
 }
 
-/** Closes tender's PRs, deletes its `agent/*` branches and resets each seed's state and labels, after checking every target is in `allow`. */
 export async function reset(cfg: E2e, allow: string[], io: Io) {
   const targets = [...new Set([...cfg.repos, ...cfg.seeds.map(target)])];
   const refused = targets.filter((t) => !allow.includes(t));

@@ -8,11 +8,9 @@ import { MAX_ARTIFACT, PLANNER } from "../protocol";
 
 export const MAX_CHILDREN = 50;
 
-/** A child task of a plan; `needs` lists earlier children by their index in the plan. */
 export type Child = { title: string; body?: string; paths?: string[]; needs?: number[] };
 export type Plan = { summary?: string; children: Child[] };
 
-/** A planner attempt's report: each child becomes a task through `propose`, with the parent and its `needs`, the plan one `plan` artifact listing them, and the parent goes `in_review` (handoff `plan_ready`) with its areas released, for the gate to close once every child is done. */
 export function plan(db: Database, at: number, actor: number, h: Hold & { plan: Plan; raw?: Plan }) {
   const { children } = h.plan;
   if (!children.length || children.length > MAX_CHILDREN) throw new HubError("bad_plan", 400, `a plan has 1-${MAX_CHILDREN} children`);
@@ -43,7 +41,5 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
   });
 }
 
-/** SQL: tasks of kind `?1` in review whose children are all `done`. */
 export const ROLLED_UP = `SELECT p.id, p.attempt_id, r.slug FROM tasks p JOIN repos r ON r.id = p.repo_id WHERE p.kind = ? AND p.state IN ${inSet(REVIEWING)} AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id) AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = p.id AND c.state <> 'done') ORDER BY p.id`;
-/** Planner tasks in review whose children are all `done`, for the gate to close. */
 export const rolledUp = (db: Database) => db.query<{ id: number; attempt_id: number; slug: string }, [string]>(ROLLED_UP).all(PLANNER);

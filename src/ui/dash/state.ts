@@ -23,12 +23,10 @@ export interface View {
   help: boolean;
   /** Transcript rows scrolled up from the end; 0 follows new events. */
   back: number;
-  /** Transcript events appended while scrolled back (`back > 0`). */
   unseen?: number;
   filter?: Filter;
   /** The selected rule while the intake view is open; `detail` scrolls the full error of rule `of`. */
   intake?: { sel: number; detail?: number; of?: string };
-  /** The selected row while the team view is open. */
   team?: { sel: number };
 }
 
@@ -68,7 +66,6 @@ export function action(k: { name: string; shift?: boolean; ctrl?: boolean; meta?
   return KEYS.get(k.name);
 }
 
-/** `v` without an intake detail that no longer matches `errored`, the selected rule's id while it has an error. */
 export const settled = (v: View, errored?: string): View => (v.intake?.detail !== undefined && v.intake.of !== errored ? { ...v, intake: { sel: v.intake.sel } } : v);
 
 export interface TreeScrollRange {
@@ -83,14 +80,12 @@ function scrollTree(v: View, range: { offset: number; max: number } | undefined,
   return next === v.treeScroll ? v : { ...v, treeScroll: next };
 }
 
-/** Focuses a list, resetting the transcript scroll when that changes the selected ticket. */
 function focusList(v: View, pane: ListPane): View {
   if (v.pane === pane && !v.max) return v;
   const from = pane === "history" ? pane : undefined;
   return { ...v, pane, from, max: false, treeScroll: undefined, ...(from !== v.from && { back: 0, unseen: undefined }) };
 }
 
-/** Moves the focused list of `n` rows to row `i`. */
 function select(v: View, n: number, i: number): View {
   const at = Math.max(0, Math.min(n - 1, i));
   const past = v.pane === "history";
@@ -98,14 +93,12 @@ function select(v: View, n: number, i: number): View {
   return { ...v, ...(past ? { hist: at } : { sel: at }), back: 0, unseen: undefined, treeScroll: undefined };
 }
 
-/** `v` on a screen without the history list, whose ticket list has `n` rows. */
 export function unsplit(v: View, n: number): View {
   const sel = Math.max(0, Math.min(n - 1, v.sel));
   if (!v.from && sel === v.sel) return v;
   return { ...v, sel, from: undefined, pane: v.pane === "history" ? "list" : v.pane, back: 0, unseen: undefined, treeScroll: undefined };
 }
 
-/** Applies `a` on `n` tickets, `rules` intake or team rows (`errored`: see settled), transcript scroll bounded by `maxBack`, or maximised tree scroll bounded by `tree`; `past` is the history list's length, unset while it is not shown. */
 export function reduce(v: View, a: Action, n: number, maxBack = Infinity, rules = 0, errored?: string, tree?: TreeScrollRange, past?: number): View {
   v = settled(v, errored);
   if (a === "intake") return { ...v, intake: v.intake ? undefined : { sel: 0 }, team: undefined };
@@ -219,28 +212,23 @@ export function wheelScroll(
 
 const TICKET_ACTIONS = new Set<Action>(["attach", "open", "copyId", "copyPr", "copyBranch", "copyWorktree", "filter"]);
 
-/** Keys that act on the selected ticket, which the team and intake views hide. */
 export const inert = (v: View, a: Action) => !!(v.team || v.intake) && TICKET_ACTIONS.has(a);
 
 const CLONE_ACTIONS = new Set<Action>(["focus", "attach", "copyBranch", "copyWorktree"]);
 
-/** Why `a` does nothing on `i`, a hub task with no clone here; undefined when it can act. */
 export const refused = (a: Action, i: Item | undefined) => (i && !isRow(i) && CLONE_ACTIONS.has(a) ? `${clean(i.id, 40)} has no clone on this machine` : undefined);
 
-/** Whether the tree's frame clock runs: maximised with tree shown, help closed, terminal focused, motion on, live ticket with phases. */
 export const animates = (v: View, r: Item | undefined, focused: boolean, env: Record<string, string | undefined> = process.env) =>
   v.max && v.tree && !v.help && !v.team && !v.intake && focused && env.TENDER_MOTION !== "off" && isRow(r) && treeLive(r) && hasPhases(r);
 
 // The hub and tender.json may spell a repo in different case.
 const key = (r: Item | undefined) => (r ? `${r.repo.toLowerCase()}/${r.id}` : undefined);
 
-/** The index of the previously selected ticket in `next`, else the old index clamped. */
 export function reselect(prev: string | undefined, next: Item[], sel: number) {
   const i = next.findIndex((r) => key(r) === prev);
   return i >= 0 ? i : Math.max(0, Math.min(next.length - 1, sel));
 }
 
-/** Tickets whose ID, repo, agent or (for a hub task) title contain `text` (case-insensitive substring); empty text returns `rs`. */
 export function filtered<T extends Item>(rs: T[], text?: string): T[] {
   const q = text?.toLowerCase() ?? "";
   if (!q) return rs;
@@ -252,17 +240,15 @@ export interface Lists {
   history: BoardTask[];
 }
 
-/** The ticket and history lists under the filter `text`: the local tickets, then the hub's tasks with no clone here. */
 export function lists(rs: Row[], b: Board | undefined, text?: string): Lists {
   const here = new Set(rs.map(key));
   const away = (ts: BoardTask[] = []) => ts.filter((t) => !here.has(key(t)));
   return { active: filtered([...rs, ...away(b?.queued)], text), history: filtered(away(b?.finished), text) };
 }
 
-/** The ticket the detail, transcript and ticket keys act on. */
 export const picked = (v: View, l: Lists): Item | undefined => (v.from ? l.history[v.hist ?? 0] : l.active[v.sel]);
 
-/** `next` with each list's selection kept on the ticket it had in `v`, but history at its top while unfocused stays on the newest; the scroll resets when the selected ticket changes. */
+/** History at its top while unfocused stays on the newest. */
 function follow(v: View, was: Lists, next: View, now: Lists): View {
   const to = { ...next, sel: reselect(key(was.active[v.sel]), now.active, v.sel), ...((v.from || v.hist) && now.history.length && { hist: reselect(key(was.history[v.hist ?? 0]), now.history, v.hist ?? 0) }) };
   const same = key(picked(v, was)) === key(picked(to, now));
@@ -274,7 +260,6 @@ export interface Tasks {
   error?: string;
 }
 
-/** The hub's lists after a read: a failed one keeps the last good lists. */
 export const keepLists = (was: Tasks, got: Board | { error: string }): Tasks => ("error" in got ? { ...was, error: got.error } : { board: got });
 
 export interface KeyLike {
@@ -293,10 +278,9 @@ const printable = (k: KeyLike): string | undefined => {
   return undefined;
 };
 
-/** Keeps each list's selected ticket after a filter change, resetting scroll if it changes. */
 export const reselectFilter = (v: View, next: View, rs: Row[], b?: Board): View => follow(v, lists(rs, b, v.filter?.text), next, lists(rs, b, next.filter?.text));
 
-/** Handles a keypress while the filter input is open; swallows all keys so none trigger actions. */
+/** Swallows all keys so none trigger actions. */
 export function filterKey(v: View, k: KeyLike, rs: Row[], b?: Board): View {
   if (!v.filter?.editing) return v;
   if (k.name === "escape") return reselectFilter(v, { ...v, filter: undefined }, rs, b);
@@ -310,7 +294,6 @@ export function filterKey(v: View, k: KeyLike, rs: Row[], b?: Board): View {
   return reselectFilter(v, { ...v, filter: { text: v.filter.text + ch, editing: true } }, rs, b);
 }
 
-/** `next` sorted, with the hub's lists going from `was` to `b`, and reselected; a changed ticket resets scroll like a manual selection change. */
 export function refreshed(v: View, rs: Row[], next: Row[], was?: Board, b = was): { rs: Row[]; view: View } {
   const sorted = sortRows(next);
   return { rs: sorted, view: follow(v, lists(rs, was, v.filter?.text), v, lists(sorted, b, v.filter?.text)) };

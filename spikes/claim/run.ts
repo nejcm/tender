@@ -217,7 +217,6 @@ else {
     console.log(`bun ${Bun.version}, SQLite ${sqlite}, ${N} claimers, ${ROUNDS} rounds, each raced twice (open, then orphaned), db in ${dir}`);
     const results = { processes: await processes(dir, ROUNDS, BUSY_MS), http: await http(dir, ROUNDS) };
     console.log(results);
-    // Not part of the verdict: how the same race behaves with no busy timeout and with the then-default 250 ms.
     for (const ms of [0, 250]) console.log(`busy_timeout ${ms} ms, ${ROUNDS / 10} rounds`, await processes(dir, ROUNDS / 10, ms));
     const clean = (r: (typeof results)["http"]) =>
       r.oneWinner === 2 * ROUNDS && r.twoPlus + r.none + r.busy + r.otherErrors === 0 && r.notClaimed === 2 * ROUNDS * (N - 1) && r.staleTries === ROUNDS && r.staleRefused === ROUNDS && r.freshAccepted === ROUNDS && r.settledInDb === ROUNDS;

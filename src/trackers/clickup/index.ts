@@ -59,7 +59,6 @@ const deletedTask = (e: Error) => /^clickup 404: .*Task not found, deleted/.test
 const isKey = (id: string) => KEY.test(id) && SAFE_ID.test(id);
 const query = (ps: [string, unknown][]) => ps.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
 
-// A task's custom id when `s` has a prefix, else its task id; undefined for a task tender cannot name.
 const keyOf = (s: ClickUpSource, i: any) => {
   const id = String((s.prefix ? i?.custom_id : i?.id) ?? "");
   return (s.prefix ? isKey(id) && id.startsWith(`${s.prefix}-`) : TASK_ID.test(id)) ? id : undefined;

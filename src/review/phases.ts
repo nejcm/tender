@@ -39,7 +39,7 @@ function parseSteps(v: unknown): Step[] | undefined {
   return v.map((x) => ({ title: x.title.trim(), status: x.status }));
 }
 
-/** Validates the agent-written phases file; it is untrusted, so anything off throws. */
+/** Agent-written, so untrusted: anything off throws. */
 export function parsePhases(raw: string): Phase[] {
   const a = JSON.parse(raw);
   if (!Array.isArray(a) || a.length > MAX_PHASES) throw new Error(`phases: must be an array of at most ${MAX_PHASES}`);
@@ -149,7 +149,6 @@ export function recordPhaseTimes(t: { id: string; repo: string }, io: Io, dir: s
   }
 }
 
-/** Phase progress for `<dir>/<id>`: the agent's file, else the sidecar titled by key, with observed timestamps; null if none or invalid. */
 export function phaseProgress(dir: string, id: string) {
   try {
     const live = readPhases(join(dir, id));
@@ -169,7 +168,6 @@ export function phaseProgress(dir: string, id: string) {
 
 const MAX_TYPE_BYTES = 128 * 1024;
 
-/** Records `type` in `file` with the label of each of `types` a finding may be filed as; labels that would not fit are logged and left out. */
 export function saveType(io: Io, file: string, type: TaskType, types: TaskType[]) {
   const base = { name: type.name, instructions: type.instructions, ...(type.mirrorPhases && { mirrorPhases: true }) };
   const full = JSON.stringify({ ...base, labels: findingLabels(types) });
@@ -178,7 +176,6 @@ export function saveType(io: Io, file: string, type: TaskType, types: TaskType[]
   put(io, file, JSON.stringify(base));
 }
 
-/** The task type recorded at start in `<dir>/<id>.type`, with the label of each type a finding may be filed as; null if none or invalid, and `invalid` is called for an invalid file or `labels`. */
 export function savedType(dir: string, id: string, invalid?: () => void) {
   return (
     withFile(join(dir, `${id}.type`), (fd, st) => {
@@ -196,7 +193,6 @@ export function savedType(dir: string, id: string, invalid?: () => void) {
 }
 
 // `done` is held at in-progress until `final` (PR exists) so a tracker's parent auto-close can't end the session mid-work.
-/** Records phase timestamps for every session and, for a ticket whose tracker and type mirror phases, sends the agent's phases to the hub whenever a phase is new or moved forward. */
 export async function syncPhases(t: Ticket & { repo: string }, io: Io, dir: string, final: boolean, worker: Pick<Worker, "attach">, now = Date.now()) {
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;

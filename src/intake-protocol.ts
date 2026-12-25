@@ -3,13 +3,10 @@ import { clean } from "./util";
 
 /** A rule script's bounds: seconds per call, stdout bytes, collect lines. */
 export const LIMITS = { secs: 300, bytes: 1024 * 1024, lines: 100 };
-/** The most rechecks one intake run asks; the rest wait for the next run. */
 export const MAX_RECHECKS = 50;
-/** The most bytes of a rule's state the hub keeps between runs. */
 export const MAX_STATE = 256 * 1024;
 /** The most UTF-8 bytes of JSON a `result` artifact may hold: the hub's request cap less room for the report's other fields. */
 export const MAX_RESULT = MAX_REQUEST - 1024;
-/** The most UTF-8 bytes of JSON a `verdict` artifact may hold. */
 export const MAX_VERDICT = 16_000;
 export const DURATION = /^([1-9]\d{0,3})([mhd])$/;
 export const DAY = 86_400_000;
@@ -19,7 +16,6 @@ export const KEY = /^[A-Za-z0-9.:\/-]{1,128}$/;
 export const OPERATOR_PREFIX = "host:";
 export const operatorRuleId = (repo: string, name: string) => `${OPERATOR_PREFIX}${repo}:${name}`;
 export const isOperatorRule = (id: string) => id.startsWith(OPERATOR_PREFIX);
-/** The `owner/name` a rule id targets, operator or repo rule. */
 export const ruleRepo = (id: string) => id.slice(isOperatorRule(id) ? OPERATOR_PREFIX.length : 0, id.lastIndexOf(":"));
 const FACT = /^[A-Za-z][A-Za-z0-9_]{0,39}$/;
 const SHORT_ID = /^[A-Z0-9][A-Z0-9_-]{0,63}-[A-Z0-9]{1,32}$/;
@@ -31,7 +27,7 @@ export const ms = (d: string) => {
   return Number(n) * { m: 60_000, h: 3_600_000, d: DAY }[unit as "m" | "h" | "d"];
 };
 
-/** The start of the `every`-long slot `at` falls in, counted from the epoch, so a 1d rule's slot starts at midnight UTC. */
+/** Counted from the epoch, so a 1d rule's slot starts at midnight UTC. */
 export const slotOf = (at: number, every: string) => Math.floor(at / ms(every)) * ms(every);
 
 export const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
@@ -62,7 +58,6 @@ function parseFinding(o: unknown, at: string, keys: Set<string>): Finding {
   return { key: o.key, title: o.title, body: o.body, facts: parseFacts(o.facts, at), ...(o.fixes !== undefined && { fixes: o.fixes }), ...(o.happened !== undefined && { happened: parseTime(o.happened, `${at}.happened`) }) };
 }
 
-/** A script's collect output: at most 100 JSON lines of `{ key, title, body, facts?, fixes?, happened? }`; anything else throws. */
 export function parseCollect(out: string): Finding[] {
   const lines = out.split("\n").filter((l) => l.trim());
   if (lines.length > LIMITS.lines) throw new Error(`${lines.length} lines, at most ${LIMITS.lines}`);
@@ -78,7 +73,6 @@ export function parseCollect(out: string): Finding[] {
   });
 }
 
-/** A script's `--recheck <key>` output: one JSON line `{ state: "gone" | "still", detail? }`. */
 export function parseRecheck(out: string) {
   let o: unknown;
   try {
@@ -91,7 +85,6 @@ export function parseRecheck(out: string) {
   return { state: o.state as "gone" | "still", detail: clean(o.detail ?? "", 500) };
 }
 
-/** A `result` artifact as a runner reported it, checked as strictly as the script's own output; anything else throws. */
 export function parseResult(v: unknown): IntakeResult {
   const keys = ["rechecks", ...(obj(v) && v.error !== undefined ? ["error", "timeout"] : ["findings", "state"])];
   if (!obj(v) || !Object.keys(v).every((k) => keys.includes(k)) || (v.findings === undefined) === (v.error === undefined)) throw new Error("result: must be { findings, state?, rechecks } or { error, timeout?, rechecks }");
@@ -120,7 +113,7 @@ export function parseResult(v: unknown): IntakeResult {
   return { findings: v.findings.map((f: unknown, i: number) => parseFinding(f, `result.findings[${i}]`, found)), ...(v.state !== undefined && { state: v.state }), rechecks };
 }
 
-/** A judge task's `verdict` as a runner reported it: `{ reply }` or `{ error, timeout? }`, at most `MAX_VERDICT` bytes; anything else throws. The reply itself is checked by the hub when it files it. */
+/** The hub checks the reply itself when it files it. */
 export function parseJudgeResult(v: unknown): JudgeResult {
   if (!obj(v) || !(("reply" in v && v.reply !== undefined && Object.keys(v).length === 1) || (typeof v.error === "string" && v.error.trim() && Object.keys(v).every((k) => k === "error" || k === "timeout") && (v.timeout === undefined || v.timeout === true))))
     throw new Error("verdict: must be { reply } or { error, timeout? }");
@@ -133,7 +126,7 @@ export const GUARDRAIL_KINDS = ["lint", "type", "test", "api"] as const;
 export const MAX_TITLE = 120;
 export const MAX_PROPOSAL_BODY = 2000;
 
-/** What a judge task asks the agent for: the verdict on a filed ticket, a guardrail proposal from a PR's feedback, or a session's findings matched to existing issues. Both CLIs' strict structured output wants every key required, so an absent value is null. */
+/** Both CLIs' strict structured output wants every key required, so an absent value is null. */
 export const SPECS: Record<"verdict" | "proposal" | "triage", Spec> = {
   verdict: {
     system: "You score tickets. Reply only with the JSON object asked for.",

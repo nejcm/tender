@@ -63,7 +63,6 @@ const cliIo = (fetch = globalThis.fetch): Io => ({ run: spawnRun, fetch, dry: fa
 
 const nodeWorker = (cfg: Config, io: Io) => worker({ ...cfg, node: cfg.node! }, io, openNodeDb(join(cfg.workspaceRoot, NODE_DB)));
 
-/** `tender status`'s sources: the hub's tasks first, as the pass lists them; with `unbuilt`, each named by its tracker alone, its setup having failed. */
 export const sourceLines = (cfg: Config, io: Io, unbuilt = false) => [
   ...(runsNative(cfg) ? [`source ${NATIVE.name}  ${NATIVE_DESCRIBE}`] : []),
   ...cfg.sources.map((s) => `source ${s.name}  ${unbuilt ? s.tracker : makeTracker(s, io, Object.keys(cfg.repos)).describe()}`),
@@ -84,7 +83,6 @@ const refusedStore = (path: string) => (e: unknown): never => {
   process.exit(1);
 };
 
-// A runner's agent and forge logins, read here; a `hub` source shows only as the hub's answer says.
 const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>, forge?: Promise<ForgeLogin>) => {
   if (!cfg.runner) return undefined;
   const [f, h] = await Promise.all([forge ?? forgeLogin(cfg, io), hub]);
@@ -154,13 +152,13 @@ async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbu
   ].join("\n");
 }
 
-/** Runs a hand-off's `argv` in the clone without tracker secrets, the repos' `secrets` or the pool secret; agent keys stay for the person's own CLI. */
+/** Agent keys stay for the person's own CLI. */
 export const execHandoff = (cfg: Config, tool: string, wt: string, argv: string[], env: Record<string, string | undefined> = process.env) => {
   const drop = new Set([...secretNames(cfg), "TENDER_POOL_SECRET"]);
   return launchTool(tool, wt, argv, { exec: true, env: Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !drop.has(k))) });
 };
 
-/** The open descriptor holding `file`'s lock, closed to release it; undefined, with nothing left open, when another holds it. */
+/** Closing the returned descriptor releases the lock. */
 export function lockFd(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
   // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
@@ -182,7 +180,7 @@ export const hubStore = (file: string) => ({
   },
 });
 
-/** Takes a kernel flock on `file` for the process lifetime; false if another process holds it. Released on any exit, SIGKILL included. */
+/** Held for the process lifetime; released on any exit, SIGKILL included. */
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
 function lockOrExit(file: string, why: string, shared = false) {
@@ -269,7 +267,6 @@ const hasCompose = () => {
   }
 };
 
-/** Validates `<dir>/.tender/` from the working tree against `profile` and prints the repo's settings with defaults filled in; false if invalid or its `needs` cannot run on this host. */
 export function check(dir: string, print = console.log, fail = console.error, { profile, repo }: { profile: Profile; repo?: Repo } = { profile: defaultProfile() }, host = { abi: landlockAbi, compose: hasCompose }) {
   let c: RepoConfig;
   try {

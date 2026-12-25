@@ -45,7 +45,6 @@ const remoteRepo = (remote: string, cfg?: { sshAliases?: string[] }) => {
 // `https://github.com/<owner>/<repo>/pull/<n>`: GitHub ignores owner and repo case, and a page suffix, query or fragment names the same PR.
 const prKey = (url: string) => url.replace(/^https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/s, (_, o: string, r: string, n: string) => `https://github.com/${o.toLowerCase()}/${r.toLowerCase()}/pull/${n}`);
 
-/** The ticket's open or merged PR, recorded in `<dir>/<ID>.pr` for status. */
 export async function findPr(repo: string, id: string, io: Io, dir: string): Promise<string | undefined> {
   // REST, not `gh pr list --head`, which also lists every fork's branch of that name. An owner can fork its own repo, so the head's repo is checked too.
   const prs: any[] = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls?head=${repo.split("/")[0]}:${encodeURIComponent(agentBranch(id))}&state=all&per_page=100`]));
@@ -107,7 +106,6 @@ async function label(io: Io, repo: string, n: string) {
 
 const PR_FIELDS = "number,url,state,isDraft,isCrossRepository,baseRefName,baseRefOid,mergeable,additions,deletions,changedFiles,statusCheckRollup,labels,headRefOid,reviewDecision,mergeStateStatus,updatedAt";
 
-// Typed by the caller, which names the fields read.
 const view = async <T>(io: Io, repo: string, n: string, fields: string) => toPr(JSON.parse(await read(io, ["gh", "pr", "view", n, "--repo", repo, "--json", fields]))) as T;
 const viewPr = (io: Io, repo: string, n: string, extra: ("talk" | "branch")[] = []) => view<Pr>(io, repo, n, PR_FIELDS + (extra.includes("branch") ? ",headRefName,mergedAt" : "") + (extra.includes("talk") ? ",reviews,comments" : ""));
 
@@ -181,7 +179,7 @@ const visibility = async (io: Io, repo: string) => (await read(io, ["gh", "repo"
 
 const prNumber = (repo: string, url: string) => new RegExp(`^https://github\\.com/${repo.replace(/\./g, "\\.")}/pull/([1-9]\\d*)$`, "i").exec(url)?.[1];
 
-/** A PR's line comments; past 10 pages it throws rather than return part of them. */
+/** Past 10 pages it throws rather than return part of them. */
 export async function lineComments(io: Io, repo: string, n: string) {
   const all: any[] = [];
   for (let page = 1; page <= 11; page++) {
@@ -193,7 +191,7 @@ export async function lineComments(io: Io, repo: string, n: string) {
   throw new Error(`${repo}#${n}: over 1000 line comments`);
 }
 
-/** Those of `ids` (GraphQL node ids) last edited by someone other than their author; gh fails when GitHub does not know one. */
+/** gh fails when GitHub does not know one of `ids`. */
 export async function editedByOther(io: Io, ids: string[]) {
   const out = new Set(ids);
   // GitHub takes at most 100 ids a query.
@@ -242,7 +240,6 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 // A feed polls every POLL_MS, so a repo's failed lookup or issues page is logged once, then not again until one succeeds.
 export const lookupFailed = new Set<string>();
 
-/** Lists each of `repos`' issues (PRs included) since its place in `cursor`, open ones on the first poll, and hands them to `each` with `from` and `page` for its own listings; `each` returns the stamp the repo's place moves to. Returns the next cursor. */
 export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
   const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
   const start = iso(at);
@@ -272,12 +269,11 @@ export async function pollIssues(io: Io, repos: string[], cursor: string | undef
   return !cursor && repos.length && !Object.keys(since).length ? "" : JSON.stringify(since);
 }
 
-/** The PR feed; `rows` and `delivered` also serve a GitHub tracker that lists the same issues for its tickets. */
 export function prFeed(io: Io, repos: string[], bases: Record<string, string> = {}) {
   const prUrl = (repo: string, n: number, url: unknown) => (String(url ?? "").toLowerCase().endsWith(`/${repo}/pull/${n}`.toLowerCase()) ? String(url) : undefined);
   // The stamp each open PR was last read at, so the cursor's overlap does not read an unchanged PR again.
   const readAt = new Map<string, unknown>();
-  // Read fresh. An open PR counts only from a branch of its own repo (not a fork's, nor a deleted one) other than the default branch.
+  // An open PR counts only from a branch of its own repo other than the default branch, never a fork's or a deleted one.
   const pull = async (repo: string, n: number): Promise<SeenPr | undefined> => {
     const p = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${n}`, "--jq", PULL]));
     const url = p.number === n && sameRepo(String(p.base ?? ""), repo) ? prUrl(repo, n, p.html_url) : undefined;
@@ -287,7 +283,6 @@ export function prFeed(io: Io, repos: string[], bases: Record<string, string> = 
     const own = typeof p.branch === "string" && p.branch !== p.main && sameRepo(String(p.head ?? ""), repo);
     return own ? { repo, url, state: "open", branch: p.branch, draft: p.draft === true, onBase } : undefined;
   };
-  // Adds the PRs among `repo`'s listed issue rows to `prs` as it reads them, handing each other row to `ticket`; returns the stamp the repo's place stays at.
   const rows = async (repo: string, issues: any[], prs: SeenPr[], ticket?: (i: any) => Promise<void>) => {
     // A PR whose read failed holds the cursor at its stamp, so the next poll reads it again; a deleted one does not.
     let hold: string | undefined;

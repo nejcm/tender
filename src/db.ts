@@ -12,6 +12,7 @@ const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, reque
 const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
 // Agents outside pools and live pools share one namespace, `RUNNER_NAMED` in src/hub/auth.ts; no index spans both tables.
+// A person renames them, not a migration: which one keeps the name decides where `runner:<name>` tickets go.
 function refuseNameClashes(db: Database) {
   const clashes = db
     .query<{ who: string }, []>("SELECT group_concat(who, ' and ') AS who FROM (SELECT name, 'agent ' || name || ' (id ' || id || ')' AS who FROM identities WHERE kind = 'agent' AND pool_id IS NULL UNION ALL SELECT name, 'pool ' || name || ' (id ' || id || ')' FROM pools WHERE revoked_at IS NULL) GROUP BY lower(name) HAVING count(*) > 1 ORDER BY lower(name)")
@@ -67,7 +68,7 @@ export const SCHEMA: Schema = {
     "CREATE TABLE prs (url TEXT PRIMARY KEY, repo TEXT NOT NULL, branch TEXT, state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')), draft INTEGER NOT NULL DEFAULT 0, on_base INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL); CREATE INDEX prs_branch ON prs (branch)",
   ],
 };
-/** A kind of tender database: `id` is its SQLite `application_id`, `version` its `user_version`; `migrations[i]` takes a store from version `floor + i` to the next. */
+/** `migrations[i]` takes a store from version `floor + i` to the next. */
 export type Schema = { name: string; id: number; version: number; sql: string[]; floor?: number; migrations?: ((db: Database) => void)[] };
 
 // Short: under contention an event is dropped and logged rather than holding up ticket handling.
@@ -82,20 +83,18 @@ const MIGRATE_HINT = "; start tender hub serve or tender runner run of this vers
 const header = (db: Database) =>
   db.query<{ id: number; version: number; tables: number }, []>("SELECT (SELECT application_id FROM temp.pragma_application_id()) AS id, (SELECT user_version FROM temp.pragma_user_version()) AS version, EXISTS (SELECT 1 FROM sqlite_master) AS tables").get()!;
 
-/** A database file this tender does not open. */
 export class StoreRefused extends Error {}
 const notOurs = (file: string, schema: Schema, id: number, version: number, hint: string) => new StoreRefused(`${file} is not a ${schema.name} of this tender version (application_id ${id}, schema ${version})${hint}`);
 const newerThan = (schema: Schema, version: number) => `newer than this tender's schema ${schema.version}; use a tender version that reads schema ${version}`;
 
 const behind = (schema: Schema, id: number, version: number) => id === schema.id && version >= (schema.floor ?? schema.version) && version < schema.version;
 
-/** The schema `upgrade` would bring a tender store up from; undefined when it is current, empty or a file `upgrade` refuses. */
 export function upgradesFrom(db: Database) {
   const { id, version } = header(db);
   return behind(SCHEMA, id, version) ? version : undefined;
 }
 
-/** Whether `db` is a `schema` store at its version; false for a still-empty file, and throws for any other. */
+/** False for a still-empty file; throws for any other that is not a `schema` store at its version. */
 export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file", hint = "") {
   const { id, version, tables } = header(db);
   if (id === schema.id && version === schema.version) return true;
@@ -105,7 +104,7 @@ export function isStore(db: Database, schema: Schema = SCHEMA, file = "the file"
   throw notOurs(file, schema, id, version, hint);
 }
 
-/** Inside the caller's transaction, brings a `schema` store at `floor` or later to its version and returns the version it was at; throws for any other file. */
+/** Runs inside the caller's transaction. */
 export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file", hint = DELETE_HINT) {
   if (!db.inTransaction) throw new Error(`${file} upgraded outside a transaction`);
   const { id, version } = header(db);
@@ -125,7 +124,7 @@ export function upgrade(db: Database, schema: Schema = SCHEMA, file = "the file"
 
 const MIN_SQLITE = "3.51.3";
 
-/** A check to run before opening a store: it throws on a SQLite with the WAL-reset bug, and on macOS, where bun has no other to use, only warns, once. */
+/** On macOS bun has no other SQLite to use, so there it only warns. */
 export function sqliteCheck(version: string, platform: string, warn: (line: string) => void = console.error) {
   const old = Bun.semver.order(version, MIN_SQLITE) < 0;
   const bug = `SQLite ${version} has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug)`;
@@ -166,7 +165,6 @@ function walMode(db: Database) {
   if (mode !== "wal") throw new Error(`journal_mode is ${mode}, not wal`);
 }
 
-/** Opens `file` in WAL mode, creating `schema` in a new file. */
 export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) {
   checkSqlite();
   // Private to its owner: SQLite gives -wal and -shm the main file's mode.
@@ -202,7 +200,6 @@ function create(db: Database, schema: Schema = SCHEMA, file = ":memory:", hint =
   db.run(`PRAGMA user_version = ${schema.version}`);
 }
 
-/** Opens the hub store `file` as it is, at any schema; throws when it is missing. */
 export function openExisting(file: string) {
   checkSqlite();
   const db = new Database(file, { readwrite: true, create: false });
@@ -210,7 +207,6 @@ export function openExisting(file: string) {
   return db;
 }
 
-/** `openDb` for the hub: a write waits for another process's lock instead of failing after `BUSY_MS`. */
 export const openHubDb = (file: string) => openDb(file, HUB_BUSY_MS);
 
 export const NODE_DB = "node.db";
@@ -235,14 +231,13 @@ export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immedi
 
 type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
 
-/** Appends a hub event inside a `tx` and returns its id, the feed cursor; unlike `recorder` it throws on any failure, including a second event with the same `kind` and `once`. */
+/** Unlike `recorder`, throws on any failure, a repeated `kind` and `once` included. */
 export function append(db: Database, e: HubEvent) {
   if (!db.inTransaction) throw new Error(`event ${e.kind} appended outside a transaction`);
   const row = db.run("INSERT INTO events (at, host, repo, ticket, kind, data, actor_id, subject_type, subject_id, once) VALUES (?, '', ?, '', ?, ?, ?, ?, ?, ?)", [new Date(e.at).toISOString(), e.repo ?? '', e.kind, e.payload ? JSON.stringify(e.payload) : null, e.actorId, e.subjectType, e.subjectId, e.once ?? null]);
   return Number(row.lastInsertRowid);
 }
 
-/** An empty in-memory db at the current schema, for a dry run that must not touch `tender.db` or its sidecars. */
 export function memoryDb() {
   const db = new Database(":memory:");
   create(db);
@@ -253,7 +248,6 @@ export function memoryDb() {
 export const releaseOnce = (db: Database, kind: string, repo: string, ticket: string, once: string) =>
   void db.run("UPDATE events SET once = NULL WHERE kind = ? AND repo = ? AND ticket = ? AND once = ? AND actor_id IS NOT NULL", [kind, repo, ticket, once]);
 
-/** An `Io.event` that appends to `file`, opened on first use; a failed write is logged, never thrown. An event with `once` is kept only the first time. */
 export function recorder(file: string, host: string, log: (m: string) => void): NonNullable<Io["event"]> {
   let db: Database | undefined;
   let ino: number | undefined;
@@ -277,7 +271,6 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
   };
 }
 
-/** Where the hub keeps its store, and with it the event log and intake's state: `hub.db`, else `tender.db` in the workspace. */
 export const hubFile = (cfg: Config) => cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE);
 
 export const events = (cfg: Config, dry: boolean, log: (m: string) => void) => (dry ? undefined : recorder(hubFile(cfg), cfg.host, log));

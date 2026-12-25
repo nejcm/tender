@@ -19,7 +19,6 @@ import { lastFailure, stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, dur, mtime } from "../util";
 
-/** What a session stopped while its question waits says of itself. */
 export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "answered, waiting for a slot" };
 const isWaits = (s: string): s is keyof typeof WAITS => s in WAITS;
 const waitsOf = (dir: string, id: string) => (existsSync(waitingFile(dir, id)) ? (openQuestion(dir, id) ? "awaiting" : "answered") : undefined);
@@ -102,7 +101,6 @@ function parkedOf(dir: string, id: string) {
   return p && { reason: clean(p.reason, 40), since: p.since };
 }
 
-/** `feeds`: each agent's state lookup (missing: that agent's running rows are unknown). */
 export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), now = Date.now(), feeds: Partial<Record<AgentName, Lookup>> = {}): Row[] {
   return Object.values(cfg.repos).flatMap((r) => {
     const dir = repoDir(cfg, r.key);
@@ -153,7 +151,6 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
   });
 }
 
-/** Rows with live state; prepares an agent's feed (once) for the worktrees of its repos that have a tmux window. */
 export async function snapshot(cfg: Config, io: Io, home = homedir(), now = Date.now(), prepare = (a: AgentName, wts: string[]) => AGENTS[a].live(home, wts)) {
   const wins = await windows(cfg, io);
   const up = new Map<AgentName, string[]>();
@@ -166,10 +163,8 @@ export async function snapshot(cfg: Config, io: Io, home = homedir(), now = Date
   return rows(cfg, wins, home, now, Object.fromEntries(await Promise.all([...up].map(async ([a, wts]) => [a, await prepare(a, wts)]))));
 }
 
-/** The session's own look: `state`, or its `session` value when it has neither tmux window nor `.ended` marker. */
 export const sessionLook = (r: Pick<Row, "session" | "state">) => (r.session === "running" || r.session === "ended" ? r.state : r.session);
 
-/** `sessionLook`, except a parked ticket shows as `parked` unless waiting, asking or stopped until its answer. */
 export const label = (r: Pick<Row, "session" | "state" | "parked">) => (r.parked && !isWaits(r.session) && r.state !== "waiting" && r.state !== "question" ? "parked" : sessionLook(r));
 
 const prNum = (pr: string) => {
@@ -201,7 +196,6 @@ const inReviewCounts = (cfg: Config): Record<string, unknown> => {
   }
 };
 
-/** Each `maxInReview` the last pass found reached, as one line; undefined when none is. */
 export function reviewLimit(cfg: Config) {
   const counts = inReviewCounts(cfg);
   const n = (k?: string) => (k === undefined ? Object.values(counts) : [counts[k]]).reduce((a: number, b) => a + (Number(b) || 0), 0);
@@ -212,7 +206,6 @@ export function reviewLimit(cfg: Config) {
   return full.length ? `maxInReview reached, no new starts: ${full.join(", ")}` : undefined;
 }
 
-/** Why this host starts no new session now, one line each: its closed start window, then `reviewLimit`. */
 export const startLimits = (cfg: Config) => [closedNote(cfg.startWindow, Date.now()), reviewLimit(cfg)].filter((l) => l !== undefined);
 
 function taskWaits(cfg: Config, wins: Map<string, string>, task: string) {
@@ -223,7 +216,6 @@ function taskWaits(cfg: Config, wins: Map<string, string>, task: string) {
   });
 }
 
-/** What this runner host alone knows about starting a task in `repo`: whether it serves the repo, its running sessions against `maxConcurrent`, its last pass's in-review count against `maxInReview`, and when its closed start window opens; and whether its session on `task` is stopped until its answer. */
 export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, repo: string, task?: string) {
   const key = allowedRepo(cfg, repo);
   if (!key) return [{ code: "not_served", text: `${repo} is not in this host's repos` }];
@@ -288,21 +280,19 @@ export function table(rs: Row[], { all = false } = {}) {
 export type ForgeLogin = { name: string; ok: boolean; error?: string; app?: number };
 export type LocalAuth = { agents: Partial<Record<AgentName, AuthState>>; forge: ForgeLogin };
 
-/** The forge CLI's login on this host, as `runner doctor` checks it, and the hub's GitHub App id if this host is one. */
 export async function forgeLogin(cfg: Config, io: Io): Promise<ForgeLogin> {
   const f = forgeOf();
   const error = await f.loggedIn(io).then(() => undefined, (e: Error) => e.message);
   return { name: f.name, ok: !error, ...(error && { error }), ...(cfg.hub?.githubApp && { app: cfg.hub.githubApp.id }) };
 }
 
-/** The auth state of each agent `runner.auth` selects or that is opted in and whose CLI is installed; a `hub` source only once the hub has answered. */
+/** A `hub` source counts only once the hub has answered. */
 export const agentLogins = (cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary), heard = true) =>
   Object.fromEntries(AGENT_NAMES.filter((a) => cfg.agentAuth?.[a] || (optedIn(cfg, a) && installed(a))).map((a) => [a, authState(cfg, { home }, a)] as const).filter(([, x]) => heard || x.source !== "hub")) as LocalAuth["agents"];
 
 // A hub drops a pause's `until` once it is past, so a stored `paused` may have none.
 export const iso = (ms: unknown) => (typeof ms === "number" && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : undefined);
 const pausedUntil = (until: unknown) => (iso(until) ? ` until ${iso(until)!.slice(0, 16).replace("T", " ")} UTC` : "");
-/** One agent's credential state as `tender status` prints it. */
 export const authWord = (x: AuthState) => `${x.status === "expiry" ? `expires ${iso(x.expires_at)?.split("T")[0] ?? "?"}` : x.status === "paused" ? `paused${pausedUntil(x.until)}` : x.status}${x.reason ? ` (${clean(x.reason, 160)})` : ""}`;
 export const authLines = ({ agents, forge }: LocalAuth) => [
   ...Object.entries(agents).map(([a, x]) => `auth ${a} ${x.source}  ${authWord(x)}`),

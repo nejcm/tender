@@ -12,7 +12,6 @@ const API_HOST = "generativelanguage.googleapis.com";
 // A no-op, so nono's phantom check still runs before agy starts.
 const API_KEY_SETUP = ":";
 
-// Unverified: what agy does once a copy's refresh token is revoked.
 const LOGIN_HOME = ".antigravity-tender/login";
 const LOGIN_FIX = "run `tender auth antigravity`";
 const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
@@ -28,7 +27,6 @@ const agyDirs = (home: string) => ({ HOME: home, XDG_CONFIG_HOME: `${home}/.conf
 const envArgs = (env: Record<string, string>) => Object.entries(env).map(([k, v]) => `${k}=${v}`);
 const filled = (v: unknown) => typeof v === "string" && v.trim() !== "";
 
-/** Where `tender auth antigravity` keeps its login, which no sandbox may read. */
 export const antigravityStore = (home: string) => join(home, LOGIN_HOME);
 
 function privateStore(home: string) {
@@ -281,13 +279,13 @@ export const antigravity: Agent = {
     pull: (event, input) => !(event === "Stop" && ((typeof input?.executionNum === "number" && input.executionNum >= 10) || input?.terminationReason === "ERROR")),
   },
   judge: {
-    // HOME in argv, not env, for the same reason as launch; agy's --json-schema, system-prompt and tool switches are unverified, so none is used.
+    // HOME in argv, not env, for the same reason as launch.
     argv: (exe, model, prompt, dir, spec, _off, source) => ["env", `HOME=${join(dir, "home")}`, ...(source === "login" ? [...envArgs(FILE_TOKENS), exe] : [exe, "--settings", GEMINI_MODE]), "--mode", "plan", "--output-format", "json", "--model", model, "-p", `${spec.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(spec.schema)}\n\n${prompt}`],
     env: () => ({}),
     reply: (out) => {
       const o = JSON.parse(out);
       if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.response === "string" ? `: ${clean(o.response)}` : ""}`);
-      // A denied tool call still ends in SUCCESS, and where agy reports it is unverified; usage counts tokens, so only `denied_actions` counts there.
+      // A denied tool call still ends in SUCCESS; usage counts tokens, so only `denied_actions` counts there.
       const { response, usage, ...envelope } = o;
       const denied = [...denials(envelope), ...denials(usage, false)];
       if (denied.length) throw new Error(`antigravity: the judge tried a tool (${denied.join(", ")})`);

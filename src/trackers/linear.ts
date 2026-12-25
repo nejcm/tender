@@ -37,7 +37,7 @@ function parseLinearRepo(raw: unknown, at: string, check: Check) {
 
 const logged = new Set<string>();
 
-/** The repo whose config claims project `p` by name (case-insensitive); none if two repos claim it. */
+/** None if two repos claim it. */
 export function projectRepo(claims: ProjectClaim[], team: string, p: { id: string; name?: string }, log: (m: string) => void) {
   const once = (key: string, msg: string) => {
     if (!logged.has(key)) log(msg);
@@ -86,7 +86,6 @@ async function graphql(io: Io, query: string, variables: object, mutate = false)
   return j.data;
 }
 
-/** The immutable id of the Linear user with `email`, which trust is keyed on. */
 export async function linearUserId(io: Io, email: string) {
   const nodes: any[] = (await graphql(io, `query($e: String!) { users(filter: { email: { eqIgnoreCase: $e } }) { nodes { id } } }`, { e: email })).users?.nodes ?? [];
   if (nodes.length !== 1 || typeof nodes[0].id !== "string" || !nodes[0].id) throw new Error(`linear user ${email}: ${nodes.length} found, need exactly one`);

@@ -32,7 +32,6 @@ const runner = (db: ReturnType<typeof memoryDb>, route: Route, go: () => Promise
   await drain(db, () => T0, route, () => {});
 };
 
-// One hub, one worker node and the gate, over one fake tracker whose lists the test moves the ticket between.
 const world = () => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
   const db = memoryDb();
@@ -111,7 +110,6 @@ test("a gate bounce on a red check opens a feedback round the same worker takes 
   expect(readFileSync(join(h.ws, "acme/web/gh-1/.tender/run/feedback.md"), "utf8")).toContain(`<feedback task="T-1" pr="${PR}">\n<failed-check name=`);
 });
 
-// A hub task with no ticket, next to a ticketed hub task or alone, on either tracker-write setting.
 const nativeWorld = (o: { sources: boolean }) => {
   const repos = [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }];
   const db = memoryDb();

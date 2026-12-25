@@ -22,10 +22,10 @@ import { cloneSession, ensureClone, fetchBranch } from "./clone";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
 
-/** What a claim's PR must keep to, as the claim answered it: its declared area's globs, and the other tasks' active exclusive ones; `coAuthor`, the trailer its commits carry with `commitAuthor: agent`. */
+/** As the claim answered it: `taken` is the other tasks' active exclusive areas. */
 export type Bounds = { area?: string[]; taken: { task: string; paths: string[] }[]; coAuthor?: string };
 
-/** A session clone's pre-push hook that gives the gate's `trespass` answer before the push, from the areas known at claim time; advice only, since the session controls its `.git`. */
+/** Advice only: the session controls its `.git`. */
 export function prePush(base: string, { area, taken: others }: Bounds) {
   const grep = (flags: string, globs: string[]) => `grep -${flags} ${globs.map((g) => `-e ${quote(globRe(g).source.replaceAll("(?:", "(").replaceAll("\\/", "/"))}`).join(" ")}`;
   const say = (cmd: string, what: string) => `  hit=$(printf '%s\\n' "$files" | ${cmd}) && { echo ${quote(`tender: ${what}:`)} "$hit" >&2; bad=1; }`;
@@ -44,7 +44,7 @@ export function prePush(base: string, { area, taken: others }: Bounds) {
   ].join("\n");
 }
 
-/** A session clone's prepare-commit-msg hook adding the `Co-authored-by` trailer once; advice only, like the pre-push hook. */
+/** Advice only, like the pre-push hook. */
 export const coAuthorHook = (trailer: string) => `#!/bin/sh\nexec git interpret-trailers --in-place --if-exists addIfDifferent --trailer ${quote(trailer)} "$1"\n`;
 
 const [HOOK_HEAD, HOOK_TAIL] = coAuthorHook("").split(quote("")) as [string, string];
@@ -74,10 +74,9 @@ export const socketWarning = (tmp: string) => {
   if (n + SOCKET_SUFFIX > 107) return `${tmp} is ${n} bytes, so a Unix socket a tool makes there (tsx adds ~${SOCKET_SUFFIX}) can exceed the 108-byte sun_path limit: shorten workspaceRoot`;
 };
 
-/** A claim's hub session token for its session's `tender` command, written by the runner: `{hub, task, token}`, empty once refused. */
+/** Written by the runner; empty once refused. */
 export const hubTokenFile = (dir: string, id: string) => join(dir, `${id}.hubtoken`);
 
-/** The `tender` the session runs instead of the host's: the hub commands of `src/node/session.ts` with the claim's session token. */
 export const sessionShim = (bun: string, tenderDir: string) => `#!/bin/sh\nexec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/node/session.ts"))} "$@"\n`;
 
 /** The nono grants `sessionShim` needs: its bun, and only tender's sources, as its directory may hold the runner's token, config and .env. */
@@ -93,7 +92,7 @@ const hubRule = (url: string) => {
 // From `/`, so a relative PATH entry cannot run a `tmux` the session wrote in its clone.
 const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
-/** `services`: the `<ID>.compose` dir whose project the script starts, on the host, before the agent; `hub`: the claim's session token file and the hub URL it reaches. */
+/** `services` is the `<ID>.compose` dir whose project the script starts, on the host, before the agent. */
 export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, { ports = [], services, systemd = SYSTEMD, hub, auth, exeGrant = [] }: { ports?: number[]; services?: string; systemd?: boolean; hub?: { file: string; url: string }; auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }; exeGrant?: [string, string][] } = {}) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
@@ -131,7 +130,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
 const withAgent = (r: Session, a?: AgentConfig): Session => (a ? { ...r, agent: a.name, model: a.model, effort: a.effort } : r);
 
-/** Starts a session for `t`; false, with one comment per commit, when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken or paused here. */
+/** False when the repo's config on its base branch is invalid; throws `BrokenAuth` when its agent's credential is broken or paused here. */
 export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: RunnerTracker, io: Io, tenderDir: string, bounds: Bounds | undefined, held: Held, feedback?: string, notes?: string, after?: number) {
   const dir = repoDir(cfg, host.key);
   await ensureClone(cfg, io, host);
@@ -168,7 +167,6 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes });
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
-  // A feedback round's ticket stays In Review.
   if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
   if (picked.error) await tr.comment(t, ignored).catch((e) => io.log(`${t.id}: label comment failed: ${e.message}`));
   if (ignoredSkills.length) {
@@ -202,7 +200,7 @@ const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing an
 
 const ANSWERED = "You are continuing ticket {{id}}. An earlier session asked a question and was stopped while it waited. Its question is now answered: before changing anything, read `.tender/run/answer.md` (the question, then the operator's answer), the rest of `.tender/run/`, `git status` and `git log origin/{{base}}..HEAD`. The clone is as that session left it, with its uncommitted work. The answer is to the question asked before the stop, so do not ask it again: where the task below says to ask or to wait for an answer or an approval, this is that answer. If it answers a plan you asked to have approved, the plan is in `.tender/run/plan.md`; go on with the step that acts on the answer. Then finish the task from where it stands.\n\n";
 
-/** Starts a new session in `<ID>`'s existing clone after a hand-off, with the original prompt behind a continue note; `mint` runs once the checks pass, `held` opens its window, as at a start. With `reviewing` true (its PR is in review) it only ends the hand-off. */
+/** With `reviewing` true (its PR is in review) it only ends the hand-off. */
 export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint, reviewing));
 
 async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id: string }, tenderDir: string, held: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) {
@@ -220,7 +218,7 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   remove(io, join(dir, `${id}.handoff`));
 }
 
-/** Starts a new session in the clone of one stopped while its question waited, its answer already in answer.md; the caller holds the pass lock and has a free slot. */
+/** The caller holds the pass lock and has a free slot. */
 export const restart = (cfg: Config, io: Io, host: Repo, id: string, tenderDir: string, held: Held, mint: () => Promise<unknown>) => again(cfg, io, host, id, ANSWERED, tenderDir, held, mint);
 
 async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, tenderDir: string, held: Held, mint?: () => Promise<unknown>) {
@@ -238,7 +236,7 @@ async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, 
   }, tenderDir, held);
 }
 
-/** Opens the session's window through `open` only while its hub claim still holds; false when it no longer does. */
+/** Opens the window only while the hub claim still holds. */
 export type Held = (open: () => Promise<unknown>) => Promise<boolean>;
 
 // A start that fails at any step leaves no login copy in the sidecar.
@@ -252,7 +250,6 @@ async function launch(...a: Parameters<typeof seedAndOpen>) {
   }
 }
 
-// `fresh` marks a fresh start (owner, end markers, message cursor, `history`, `notes`, `<ID>.claim`); its `bounds` become the pre-push hook; `held` opens the window.
 async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string }) {
   const { type, history, feedback, bounds, notes } = fresh ?? {};
   const dir = repoDir(cfg, r.key);
@@ -437,7 +434,6 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   throw new Error(`${id}: its hub claim no longer holds or is unconfirmed, so no session started`);
 }
 
-/** Claims a started session's ticket; `<ID>.claim` marks it unclaimed until the claim succeeds. */
 export async function claim(io: Io, tr: RunnerTracker, file: string, t: Ticket) {
   await tr.claim(t);
   io.event?.("claim", t.repo!, t.id);

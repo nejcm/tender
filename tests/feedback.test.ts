@@ -17,7 +17,6 @@ const cursor = (d: ReturnType<typeof gateRig>) => {
   const { ticketSeq: _, ...c } = JSON.parse(d.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks WHERE id = 1").get()!.c);
   return c;
 };
-// The round's PR report, as the runner sends it once its agent wrote pr.md again.
 const reported = (d: ReturnType<typeof gateRig>, comments?: number) => {
   const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
   report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url, comments });

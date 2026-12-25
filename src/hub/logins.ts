@@ -7,10 +7,9 @@ export const LOGIN_RETRY_MS = 3_600_000;
 // Past the broker's 45 s refresh timeout, which the hub holds the lock across.
 const STORE_WAIT_MS = 60_000;
 
-/** The 0600 file beside the hub store `db` that holds `agent`'s login; outside the store, so `hub backup` never copies it. */
+/** Outside the store, so `hub backup` never copies it. */
 export const loginFile = (db: string, agent: string) => `${db}.${agent}-login.json`;
 
-/** Takes a kernel lock on a file without waiting: its fd, undefined when another process holds it. */
 type Lock = (file: string) => number | undefined;
 
 const readLogin = (file: string) => {
@@ -49,7 +48,6 @@ const writeLogin = (file: string, login: string, log: (m: string) => void = cons
   }
 };
 
-/** Replaces the login `file` for `tender auth`, waiting out a refresh the hub holds its lock across; false when the lock stayed held. */
 export function commitLogin(file: string, login: string, lock: Lock) {
   let fd = lock(`${file}.lock`);
   for (let i = 0; fd === undefined && i < STORE_WAIT_MS / 100; i++) Bun.sleepSync(100), (fd = lock(`${file}.lock`));
@@ -62,7 +60,7 @@ export function commitLogin(file: string, login: string, lock: Lock) {
   }
 }
 
-/** The agent logins this hub holds beside its store `db`, refreshed by `brokers` through `io`, one refresh per agent at a time; each refresh reads, exchanges and writes under `lock`, so a rotated login is on disk before it is served and `tender auth` waits for it. */
+/** Each refresh reads, exchanges and writes under `lock`, so a rotated login is on disk before it is served and `tender auth` waits for it. */
 export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: Pick<Io, "fetch" | "log">, lock: Lock, sync: (fd: number) => void = fsyncSync) {
   const log = io.log;
   const busy = new Map<string, Promise<string | undefined>>();
@@ -105,12 +103,10 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
   };
   return {
     has: (agent: string) => Object.hasOwn(brokers, agent),
-    /** `agent`'s login as a claim is served it, refreshed first when due; undefined when the hub holds none. */
     async serve(agent: string, now: number) {
       const login = await current(agent, now);
       return login === undefined ? undefined : brokers[agent]!.serve(login, now);
     },
-    /** Each held login's state, as every renew answers it: `broken` with why when a claim would be served none. */
     states(now: number) {
       return Object.fromEntries(
         Object.keys(brokers).map((a) => {

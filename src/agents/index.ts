@@ -13,7 +13,7 @@ export const AGENT_NAMES = ["claude", "codex", "antigravity"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 export const AGENTS: Record<AgentName, Agent> = { claude, codex, antigravity };
 export const DEFAULT_AGENT: AgentName = "claude";
-/** Agent CLIs a repo's `agentClis` may grant: each exe's name, the home-relative dirs it writes, the hosts it calls with any method, and `isolate` when it listens on loopback (see `Agent.isolate`). Not `agent`, which can be another vendor's CLI. */
+/** Not `agent`, which can be another vendor's CLI. */
 export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[]; isolate?: true }> = {
   // Both already use the session's config dirs and any available credentials.
   claude: { dirs: [], hosts: [] },
@@ -21,12 +21,11 @@ export const AGENT_CLIS: Record<string, { dirs: string[]; hosts: string[]; isola
   "cursor-agent": { dirs: [".cursor", ".config/cursor", ".local/share/cursor-agent"], hosts: ["cursor.com", "*.cursor.com", "*.cursor.sh"] },
   opencode: {
     dirs: [".config/opencode", ".local/share/opencode", ".local/state/opencode", ".cache/opencode"],
-    // nono 0.81.0's llm_apis group, which the session profiles' network_profile gave before tender listed hosts itself.
+    // nono's llm_apis group.
     hosts: ["opencode.ai", "*.opencode.ai", "models.dev", "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "aiplatform.googleapis.com", "api.groq.com", "api.mistral.ai", "api.cohere.com", "api.together.xyz", "api.fireworks.ai", "api.deepseek.com", "api.perplexity.ai", "inference.cerebras.ai", "openrouter.ai", "api.x.ai"],
   },
   agy: { dirs: [".gemini"], hosts: ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "generativelanguage.googleapis.com"], isolate: true },
 };
-/** The oldest release of an agent CLI that tender relies on, and what for; `tender runner doctor` warns when sessions run an older one. */
 export const MIN_VERSIONS: Record<string, { version: string; for: string }> = {
   claude: { version: "2.1.319", for: "permissions.denyInsteadOfPrompting" },
 };
@@ -43,7 +42,6 @@ export const nestedSandboxNote = (onPath: Map<string, string>) =>
 export const DEVICE_AUTH = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.deviceAuth));
 export const EXPIRES = AGENT_NAMES.filter((a) => Object.values(AGENTS[a].auth).some((s) => s.expires));
 
-/** Host env every nono box unsets. */
 export const agentSecrets = () => [...new Set(Object.values(AGENTS).flatMap((a) => Object.values(a.auth).flatMap((s) => s.secretEnv)))];
 export const authName = (cfg: Pick<Config, "agentAuth">, agent: AgentName) => cfg.agentAuth?.[agent] ?? Object.keys(AGENTS[agent].auth)[0]!;
 export const authSource = (cfg: Config, agent: AgentName) => AGENTS[agent].auth[authName(cfg, agent)]!;
@@ -64,7 +62,6 @@ type Pause = { source: string; cause: FailureCause; until: number; since: number
 const pausesOf = (db: Database, cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
   db.query<Pause, [string, string, string]>("SELECT source, cause, until, since, stamp FROM pauses WHERE home = ? AND agent = ? AND source || ':' LIKE ? || ':%' ORDER BY cause = 'auth' DESC, until DESC").all(io.home, agent, authName(cfg, agent));
 const live = (cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause) => Date.now() < p.until && (p.stamp === null || p.stamp === stamp(fileOf(cfg, io, agent)!));
-/** Runs `fn` on this workspace's `node.db`, created when missing, and closes it. */
 export function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
   const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
   try {
@@ -105,13 +102,12 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
   if (started && pausedUntil) onNew?.(pausedUntil);
   return pausedUntil;
 }
-/** Ends the pause of session `waiting` (`<repo>/<id>`), which went on, keeping a row `clearPauses` ended; creates no `node.db`. */
+/** Keeps a row `clearPauses` ended, and creates no `node.db`. */
 export const endWait = (cfg: Config, io: Pick<Io, "home">, waiting: string) =>
   existsSync(join(cfg.workspaceRoot, NODE_DB)) && withNodeDb(cfg, (db) => db.run("DELETE FROM pauses WHERE home = ? AND until > 0 AND substr(source, instr(source, ':') + 1) = ?", [io.home, waiting]));
-/** Ends `agent`'s pauses on this workspace, under any source, once `tender auth` stored its credential, keeping each row so a retried stop of a session of the same cause started before it pauses nothing; creates no `node.db`. */
+/** Keeps each row, so a retried stop of a session started before it pauses nothing; creates no `node.db`. */
 export const clearPauses = (cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
   existsSync(join(cfg.workspaceRoot, NODE_DB)) && withNodeDb(cfg, (db) => db.run("UPDATE pauses SET until = 0, since = MAX(since, ?) WHERE home = ? AND agent = ?", [Date.now(), io.home, agent]));
-/** `agent`'s credential as this host reports it to the hub: broken in any of the sandbox modes its repos use (or `nono` alone), else paused while a provider error's pause lasts (a rejected login reads broken), and an expiry the host renews itself reads ok. */
 export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, nono?: boolean): AuthState {
   const modes = nono === undefined ? [...new Set(Object.values(cfg.repos).map((r) => r.sandbox === "nono"))] : [nono];
   const all = (modes.length ? modes : [true]).map((m) => authSource(cfg, agent).health(io, m));
@@ -123,19 +119,15 @@ export function authState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, n
   if (p) return { source, status: "paused", reason: PAUSE[p.cause]!.reason, until: p.until };
   return h.status === "expiry" && !h.renews ? { source, status: "expiry", expires_at: h.expiresAt } : { source, status: "ok" };
 }
-/** Not opt-in, or opted in by `runner.auth` naming it, or by `hub.judge.agent` on a host with a runner, which runs the judge. */
 export const optedIn = (cfg: Pick<Config, "agentAuth" | "judge" | "runner">, agent: AgentName) => !AGENTS[agent].optIn || !!cfg.agentAuth?.[agent] || (!!cfg.runner && cfg.judge?.agent === agent);
-/** `scripts/setup.sh`'s login TODOs: one per installed, opted-in agent whose source is broken, none on a hub-only host, which runs no sessions. */
 export function authTodos(cfg: Config, home: string, installed = (a: AgentName) => !!Bun.which(AGENTS[a].binary)) {
   if (cfg.hub && !cfg.runner) return [];
   return AGENT_NAMES.filter((a) => optedIn(cfg, a) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
 const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
-/** Sets each `hub` source's health from the hub's `logins` answer. */
 export const hearHub = (logins: any) => {
   for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(logins?.[n]));
 };
-/** An agent this host starts no session of: its credential is broken, or, with `until`, a provider error paused it. */
 export class BrokenAuth extends Error {
   constructor(readonly agent: AgentName, reason: string, readonly until?: number) {
     super(until === undefined ? `${agent} auth is broken: ${reason}` : `${agent} is paused until ${new Date(until).toISOString()}: ${reason}`);
@@ -145,7 +137,6 @@ export const agentPrefixes = () => Object.values(AGENTS).flatMap((a) => a.envPre
 
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]\/-]{0,99}$/;
 
-/** The agent config a session was started with, from `<ID>.agent` (a plain name or JSON); undefined if missing or invalid. */
 export function recordedAgentConfig(dir: string, id: string): AgentConfig | undefined {
   try {
     const raw = readFileSync(join(dir, `${id}.agent`), "utf8").trim();

@@ -92,11 +92,10 @@ function compile(globs: readonly string[]): (path: string) => boolean {
 
 const compiled = new WeakMap<readonly string[], ReturnType<typeof compile>[]>();
 
-/** Whether any of the globs matches the path, as `globRe` reads them but in one pass over the path, without backtracking. Compiled once per list, so never change a list after its first use. */
+/** Compiled once per list, so never change a list after its first use. */
 export function matchesAny(globs: readonly string[], path: string) {
   let tests = compiled.get(globs);
   if (!tests) {
-    // One longer than validGlob takes, stored before it did, gets its own table, built only for a path that long.
     const long = globs.filter((g) => g.length > MAX_GLOB_CHARS);
     tests = [long.length ? globs.filter((g) => g.length <= MAX_GLOB_CHARS) : globs, ...long.map((g) => [g])].map(compile);
     compiled.set(globs, tests);

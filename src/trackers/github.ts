@@ -255,7 +255,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   };
 }
 
-/** The immutable numeric id of GitHub user `login`, which trust is keyed on since a login can be renamed and taken. */
+/** Trust is keyed on the immutable id, since a login can be renamed and taken. */
 export async function githubUserId(io: Io, login: string) {
   const id = (await read(io, ["gh", "api", `users/${encodeURIComponent(login)}`, "--jq", ".id"])).trim();
   if (!/^\d+$/.test(id)) throw new Error(`gh api users/${login}: no user id`);

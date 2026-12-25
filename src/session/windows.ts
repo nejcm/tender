@@ -6,7 +6,6 @@ import { repoDir, validRepo } from "../config/config";
 import { type Config, type Io } from "../types";
 import { read, SAFE_ID, subdirs, SYSTEMD, write } from "../util";
 
-/** Removes the agents' login copies from `wt`'s sidecars, once its session no longer runs. */
 export function dropLogins(io: Io, wt: string) {
   if (io.dry) return;
   for (const a of Object.values(AGENTS))
@@ -38,7 +37,7 @@ const cgroupOf = (pid: string) => {
   }
 };
 
-/** Stops this workspace's scopes that hold no pane of its tmux session; must run before any start this pass. */
+/** Must run before any start this pass. */
 export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
   if (!SYSTEMD) return;
   // Units first: a scope listed already holds its pane's pid, so a session starting meanwhile is never taken for an orphan.
@@ -48,7 +47,6 @@ export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
   for (const unit of out.split("\n").map((l) => l.trim().split(/\s+/)[0])) if (unit && !live.has(unit)) await killScope(io, unit);
 }
 
-/** Kills the session's scope, then its window, as for a canceled ticket; drops it from `wins`. */
 export async function stopSession(cfg: Config, io: Io, key: string, id: string, wins: Map<string, string>) {
   await stopScope(cfg, io, key, id);
   const w = wins.get(winName(key, id));
@@ -64,9 +62,8 @@ export async function stopSession(cfg: Config, io: Io, key: string, id: string, 
 // Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
 export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
 
-// Live session windows in one repo, or in any repo, configured or not (one dropped from repos still runs): read from `wins` each time, so a start or stop counts at once.
+// A repo dropped from `repos` may still run one; read from `wins` each time, so a start or stop counts at once.
 export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
-/** Where a runner keeps one dir per intake attempt in flight, `T-<n>.<attempt>`, with its sandboxes; a `resume` beside it counts them too. */
 export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
 export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
 /** The record a runner writes into each attempt dir it makes; its sweep removes only dirs that hold one. */
@@ -75,7 +72,6 @@ export const INTAKE_OWNER = ".tender-attempt";
 export const intakeRootOk = (cfg: Config) => lstatSync(intakeRoot(cfg), { throwIfNoEntry: false })?.isDirectory() ?? true;
 /** Whether this runner takes intake work: not with `runner.accept`, as intake runs and judge tasks are unrouted and have no human author, nor with an agent source whose login the hub holds, which serves no judge (judge and intake tasks are claimed alike). */
 export const takesIntake = (cfg: Config) => !cfg.accept && !AGENT_NAMES.some((n) => authSource(cfg, n).broker);
-/** Intake runs in flight on this host, each holding one of its `maxConcurrent` slots. */
 export const intakeRuns = (cfg: Config) => {
   if (!takesIntake(cfg)) return 0;
   if (!intakeRootOk(cfg)) return 0;
@@ -88,7 +84,7 @@ export const intakeRuns = (cfg: Config) => {
 };
 export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(wins) + inFlight < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
 
-/** Window ids by name; `activity` is each window's last pane output in epoch seconds, as the tmux server saw it; `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
+/** `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
 export async function windows(cfg: Config, io: Io, secs?: number) {
   const r = await io.run(["tmux", "list-windows", "-t", `=${cfg.tmuxSession}`, "-F", "#{window_id} #{window_activity} #{window_name}"], undefined, secs);
   const m = new Map<string, string>();
@@ -110,7 +106,6 @@ export const winName = (key: string, id: string) => `${key}/${id}`;
 
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
 export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
-/** No window, but the claim is still this node's: handed off, or stopped while its question waits. */
 export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
 
 export const sourceOf = (dir: string, id: string) => {

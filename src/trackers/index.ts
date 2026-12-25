@@ -13,7 +13,6 @@ export type { LinearSource } from "./linear";
 export type { PlaneSource } from "./plane";
 export { adapter, adapters, branchTicket, register, secretEnv, sourceSystems, ticketArg, ticketRefs, withoutTrackerSecrets } from "./registry";
 
-/** Builds `s`'s tracker; `repoTargets` lists each repo's `tracker.<system>` block for adapters that route by it. */
 export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
   const a = adapter(s.tracker);
   if (!a?.make) throw new Error(`source ${s.name}: tracker ${s.tracker} is not registered`);
@@ -45,7 +44,6 @@ const redacting = (t: Tracker): Tracker => {
 
 const CORE = ["describe", "closed", "claim", "toReview", "done", "park", "parked", "comment", "comments", "view"] as const;
 
-/** Why a made tracker would break the core's calls, if it would. */
 export function invalidTracker(t: any) {
   if (!t || typeof t !== "object") return "make must return a tracker object";
   const missing = CORE.find((f) => typeof t[f] !== "function");
@@ -55,7 +53,7 @@ export function invalidTracker(t: any) {
   if (!t.webhook !== !t.verifyWebhook) return "the tracker's webhook and verifyWebhook must both be set or both be absent";
 }
 
-/** The sources `hub serve` feeds from, by polling `changes` or taking webhooks, and, with no GitHub source (whose watch carries the forge's PRs), the forge's PR feed `<forge>.prs`. Throws for a source with neither, as the hub would never make a task for its tickets. */
+/** Throws for a source with neither feed, as the hub would never make a task for its tickets. */
 export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => Context["repoTargets"]): Watch[] {
   const repos = Object.keys(cfg.repos);
   const bases = Object.fromEntries(Object.entries(cfg.repos).flatMap(([k, r]) => (r.baseBranch ? [[k, r.baseBranch]] : [])));
@@ -73,7 +71,6 @@ export function watches(cfg: Config, io: Io, repoTargets?: (system: string) => C
   return [...ws, { adapter: `${f.name}.prs`, system: f.name, tracker: f.prFeed(io, repos, bases), forge: true }];
 }
 
-/** Maps a hub ref `system:externalId` to a tracker of `cfg` and its ticket: the first source of that system whose adapter takes the id, on `site` when given, for an allowlisted repo when the id names one. */
 export function refRouter(cfg: Config, io: Io) {
   const repos = Object.keys(cfg.repos);
   const made = new Map<Source, Tracker>();
@@ -89,12 +86,10 @@ export function refRouter(cfg: Config, io: Io) {
   return Object.assign(route, { sources: cfg.sources });
 }
 
-/** `user` as `system` stores it for trust: looked up (a login to its immutable id) and normalized. */
 export async function linkUser(io: Io, system: string, user: string) {
   const a = adapter(system);
   if (!a?.user) throw new Error(`tracker must be one of ${adapters().filter((x) => x.user).map((x) => x.system).join(", ")}`);
   return a.user.normalize(a.user.lookup ? await a.user.lookup(io, user) : user);
 }
 
-/** An external user id as `system` compares it. */
 export const userKey = (system: string, id: string) => adapter(system)?.user?.normalize(id) ?? id;

@@ -9,7 +9,6 @@ import { asks, call, say, show, sleep, task, thread, TOKEN_EXIT, type Sleep } fr
 const FLAGS = new Set(["--body", "--body-file", "--areas", "--paths", "--reply-to", "--mention"]);
 const USAGE = "in this session tender runs only: task show [<task>], task status [<task>] <text>, task new <repo> <title> [--body <text>|--body-file <file>] [--areas a,b] [--paths p,q], msg [<task>] <kind> <body> [--reply-to <id>] [--mention a,b], msg ls [<task>], asks, ask <question>, artifact <kind> <json>|--body-file <file>; -- ends the options";
 
-/** The session's hub: the claim's session token file `{hub, task, token}` the runner wrote. */
 export function sessionHub(file: string) {
   let text: string;
   try {
@@ -22,7 +21,6 @@ export function sessionHub(file: string) {
   return { node: { hub: s.hub, tokenFile: file, token: s.token, session: true }, task: s.task };
 }
 
-/** Runs one `tender` hub command of a session with its claim's token; returns what to print. */
 export async function sessionCommand(io: Pick<Io, "fetch">, file: string, argv: string[], print: (line: string) => void = console.log, wait: Sleep = sleep) {
   const args: string[] = [];
   const opts: Record<string, string> = {};

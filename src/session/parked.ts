@@ -7,7 +7,6 @@ import { invalidRunFile } from "../warnings";
 
 const marker = (dir: string, id: string) => join(dir, `${id}.parked`);
 
-/** `<ID>.parked`: why the ticket carries needs-human and since when (ms); a missing, unsafe or invalid file is not parked, and an invalid one calls `invalid`. */
 export const readParked = (dir: string, id: string, invalid?: () => void) =>
   withFile(marker(dir, id), (fd, st) => {
     try {
@@ -30,7 +29,6 @@ function markParked(io: Io, key: string, dir: string, id: string, labeled: boole
   put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 }
 
-/** One poll's marker guards; reread the unlisted tickets after all listings. */
 export function parkPoll() {
   // Tickets whose marker cleanup removed this poll: a listing that lags it must not write the marker back.
   const unparked = new Set<string>();

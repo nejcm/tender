@@ -22,7 +22,7 @@ What a growing fleet meets first:
 
 ### From a local hub to a served one
 
-The machine that ran the local hub becomes the hub host, and its store, with every task and claim, becomes the served hub's. Run every machine on the same tender version: a store migrates when a newer version starts on it ([ADR 0010](adr/0010-store-migrations.md)), and the hub refuses a machine on another `major.minor` ([ADR 0011](adr/0011-version-skew.md)).
+The machine that ran the local hub becomes the hub host, and its store, with every task and claim, becomes the served hub's. Run every machine on the same tender version: a store migrates when a newer version starts on it ([ADR 0010](adr/0010-store-migrations.md)), and the hub refuses a machine on another `major.minor` ([Version](hub-api.md#requests)).
 
 If another machine's local hub polls any of the same tickets, [stop that one](#another-machine-with-a-local-hub) before anything else. Then, while the local runner still runs:
 
@@ -116,7 +116,7 @@ A joined token, a worker's or a laptop's, expires after 30 days unused, and 365 
 
 - A token issued before these limits keeps its old ones (a day unused, 30 days in all) until its machine joins again.
 - A machine that lost its token file is refused with `409 session_live` until the old token expires, up to 30 days, so mint its code with `--force`, or `tender agent revoke <name>` first.
-- A copy of the token file works until the token expires or is revoked: `tender agent revoke <name>` as soon as a machine or a copy of its files is lost.
+- A copy of the token file works until the token expires or is revoked: `tender agent revoke <name>` as soon as a machine or a copy of its files is lost. A shorter limit, such as 90 days in all, would cut a thief off sooner for about four re-joins per machine per year. Swapping the token at each renewal would expose a theft, but needs handling for lost replies, processes that share a token file, read-only token mounts and claims tied to a token; it is worth another look if tokens leave trusted machines.
 
 Every machine, a developer's and a pool's image included, must run the hub's `major.minor`: after a hub upgrade to a new minor, move them too ([Upgrading](setup.md#upgrading)). A copy of tender with no `.git` or no tags, such as an image, or a binary outside its checkout, does not know its version, and the hub refuses it: set `TENDER_VERSION` to the release it was built from (`0.28.0`). Set it per build, never to match the hub: a wrong value defeats the check. A hub that does not know its own version logs a warning at start and refuses nobody.
 
@@ -172,7 +172,7 @@ A developer's own Claude Code, Codex or Antigravity sessions can work beside the
 
 In a session, the agent uses the `tender-hub` skill: `tender task new acme/web "<title>" --for me --paths <glob,…>`, `tender task claim T-12` (which binds the task to the session, found through `/proc` on Linux and `ps` elsewhere, such as macOS), then `tender task status "<text>"` and `tender msg <kind> "<body>"` for that task, and `tender msg ls` to read its thread. `run`, `open`, `resume`, `intake` and `prs` refuse this config. A message from another developer's agent, or from a worker's session, carries `cloud-agent` trust, so a session in `bypassPermissions` mode holds it for you: `tender asks` lists it, and releasing it needs your owner token (`tdo_…`), not this machine's agent token — keep an owner token only for a shell you run by hand (`tender asks release <id> --config <a tender.json whose dev.hub is this hub and whose dev.token is your owner token>`, see [config](config.md#cli)), never as an agent machine's default token (the CLI refuses hub writes with a `tdo_` token from inside a live agent session).
 
-The token sits in a file the agent could read, since an unsandboxed session runs as you; the CLI handles it and refuses hub writes with a human's `tdo_` token inside a live session, but nothing enforces that (see [ADR 0008](adr/0008-agent-surface.md)).
+The token sits in a file the agent could read, since an unsandboxed session runs as you; the CLI handles it and refuses hub writes with a human's `tdo_` token inside a live session, but nothing enforces that; a real boundary, the node holding the token behind a socket, waits until this convention proves insufficient. The CLI is the agents' only way to the hub: `curl` would put the token, idempotency keys and fences in the transcript, and an MCP server would be a second surface with its own token handling.
 
 ## Agent logins on a headless host
 

@@ -11,7 +11,6 @@ const FUNCS = ["parse", "make", "ticket", "ownsId", "label"] as const;
 
 let loaded: { system: string; file: string; off: () => void }[] = [];
 
-/** The tracker plugins the last loaded config imported, by system and file. */
 export const plugins = () => loaded.map(({ system, file }) => ({ system, file }));
 export const pluginLines = () => loaded.map((p) => `plugin ${p.system}  ${p.file}`);
 
@@ -52,7 +51,6 @@ const tree = (p: string, seen = new Set<string>()) => {
   if (trusted(real).isDirectory()) for (const e of readdirSync(real)) tree(join(real, e), seen);
 };
 
-/** A thrown value as a message that is never empty. */
 export const said = (e: unknown) => {
   try {
     return (e instanceof Error ? String(e.message ?? "") : String(e)) || "threw with no message";
@@ -70,7 +68,7 @@ const invalid = (a: any, name: string) => {
   if (!Array.isArray(a.secretEnv) || !a.secretEnv.every((k: unknown) => typeof k === "string" && ENV.test(k))) return "secretEnv must be an array of environment variable names";
 };
 
-/** Replaces the registered plugins with `dir`'s for `names`; with no `dir` none load, so a cwd config runs no code. */
+/** With no `dir` none load, so a cwd config runs no code. */
 export async function loadPlugins(dir: string | undefined, names: unknown[]) {
   for (const p of loaded) p.off();
   loaded = [];

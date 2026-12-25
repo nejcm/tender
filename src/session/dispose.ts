@@ -9,7 +9,7 @@ const SCAN_CAP = 100_000;
 const REFLOG_CAP = 500;
 const SHA = /^[0-9a-f]{40,64}$/;
 
-/** Deletes `dir` without following symlinks or leaving its filesystem; macOS's own rm, as a GNU one earlier on PATH refuses `-x`. */
+/** Never follows symlinks or leaves the filesystem; macOS's own rm, as a GNU one earlier on PATH refuses `-x`. */
 export const rmTree = (dir: string, platform = process.platform) => (platform === "darwin" ? ["/bin/rm", "-rf", "-x", "--", dir] : ["rm", "-rf", "--one-file-system", "--", dir]);
 
 export class KeptClone extends Kept {
@@ -27,7 +27,7 @@ const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderD
   return (...c: string[]) => ours("git", write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) }));
 };
 
-/** Throws `KeptClone` when a kept clone holds commits that were never pushed, so a feedback round parks instead of deleting it. */
+/** So a feedback round parks instead of deleting commits that were never pushed. */
 export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, branch: string, tenderDir: string, secrets: string[], known: (string | undefined)[]) {
   if (!lstatSync(wt, { throwIfNoEntry: false })?.isDirectory() || !lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
   if (["info/grafts", "commondir", "worktrees"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir or linked worktree");
@@ -65,7 +65,6 @@ function nestedGit(wt: string) {
       kinds.set(e.name, e.isDirectory());
       if (e.isDirectory() && e.name !== ".git") dirs.push(join(d, e.name));
     }
-    // A bare repo has no .git.
     if (d !== wt && kinds.get("HEAD") === false && kinds.get("objects") && kinds.get("refs")) return relative(wt, d);
   }
 }

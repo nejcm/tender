@@ -43,7 +43,6 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
 
 const mac = process.platform === "darwin";
 
-/** The PATH a service job runs with: each tool's directory on this process's PATH, in that PATH's order, then the system defaults. */
 export function runnerPath() {
   const dirs = (process.env.PATH ?? "").split(":");
   // capturePath lists dirs in tool order; in PATH order no earlier dir can shadow a later tool's own copy.
@@ -52,7 +51,6 @@ export function runnerPath() {
   return capturePath(tools.toSorted((a, b) => rank(a) - rank(b)));
 }
 
-/** The service job `name` running `tender` (its argv, before the subcommand) with `config` from `cwd`; without `plugins` the job loads none. */
 export function serviceJob(name: string, tender: [string, ...string[]], config: string, cwd: string, plugins: boolean): Job {
   const spec = JOBS[name]!;
   return {
@@ -68,7 +66,6 @@ export function serviceJob(name: string, tender: [string, ...string[]], config: 
   };
 }
 
-/** Installs `job` as a systemd or launchd service, or with `print` returns its unit files instead; returns the lines to print. */
 export function installService(job: Job, print: boolean, warn: (line: string) => void = console.warn) {
   if (print) {
     const { files, warnings } = render(job);

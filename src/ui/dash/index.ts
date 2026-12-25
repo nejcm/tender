@@ -31,7 +31,7 @@ export function bindWheel(
 
 type TeamView = Team | { error: string };
 
-/** The team view's reads: one on opening, then one per `tick` while open and none is in flight; only the current opening's result reaches `show`. */
+/** At most one read in flight; only the current opening's result reaches `show`. */
 export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show: (t: TeamView | undefined) => void) {
   let epoch = 0;
   let ctl: AbortController | undefined;
@@ -55,7 +55,6 @@ export function teamPane(read: (cancel: AbortSignal) => Promise<TeamView>, show:
   return { open: () => (reset(true), load()), close: () => reset(false), tick: load };
 }
 
-/** tmux argv to show window `win` of `session`: a client switch inside tmux, else an attach the dashboard suspends for. */
 export function attachCmd(session: string, win: string | null, inTmux: boolean) {
   if (!win || !/^@\d+$/.test(win)) return undefined;
   const pick = ["tmux", "select-window", "-t", win, ";"];
@@ -64,7 +63,6 @@ export function attachCmd(session: string, win: string | null, inTmux: boolean) 
 
 export const openable = (url: string | null): url is string => !!url && forgeOf().isPrUrl(url);
 
-/** Copies `text` via OSC 52 and flashes the outcome; an empty string is a no-op. */
 export function copy(r: { copyToClipboardOSC52(text: string): boolean }, text: string, say: (m: string) => void): boolean {
   if (!text) return false;
   try {
@@ -77,7 +75,6 @@ export function copy(r: { copyToClipboardOSC52(text: string): boolean }, text: s
   }
 }
 
-/** Copies a field of the selected ticket (`id`, PR URL, branch, or worktree path) via `copy`. */
 export function copyTicket(
   r: { copyToClipboardOSC52(text: string): boolean },
   a: CopyAction,
@@ -100,7 +97,6 @@ const edgesOf = (sel: { anchor?: { x: number; y: number }; focus?: { x: number; 
   return { left0: a.x <= page.x, rightLast: b.x >= end, skip: Math.max(0, page.x - a.x), pad: Math.max(0, b.x - end) };
 };
 
-/** Strips the page margin, box side borders at box edges and trailing padding from a maximised-view mouse selection. */
 export function cleanSelection(text: string, edges: { left0: boolean; rightLast: boolean; skip?: number; pad?: number } = { left0: true, rightLast: true }, margin = 0, right = 0, framed = true) {
   const lines = text.split("\n");
   return lines
@@ -114,7 +110,7 @@ export function cleanSelection(text: string, edges: { left0: boolean; rightLast:
     .replace(/^\n+|\n+$/g, "");
 }
 
-/** Copies a finished mouse selection in the maximised view; ignores drags elsewhere so mixed panes are never copied. */
+/** Ignores drags elsewhere, so mixed panes are never copied. */
 export function copySelection(
   r: { copyToClipboardOSC52(text: string): boolean; width?: number },
   v: View,
@@ -127,7 +123,7 @@ export function copySelection(
   return copy(r, cleanSelection(sel.getSelectedText(), edgesOf(sel, r.width), page.x, (r.width ?? 0) - page.x - page.w, framed), say);
 }
 
-/** Applies `lines` to `pool`, returning false without mutating rows while a mouse drag is active. */
+/** False, without mutating rows, while a mouse drag is active. */
 export function syncLines<T extends { visible: boolean; content: unknown }>(
   r: { getSelection(): { isDragging: boolean } | null },
   pool: T[],
@@ -151,7 +147,6 @@ export function syncLines<T extends { visible: boolean; content: unknown }>(
   return true;
 }
 
-/** Wraps `fn` so a call while one is in flight is skipped (resolves false). */
 export function exclusive(fn: () => Promise<void>) {
   let busy = false;
   return async () => {
@@ -166,7 +161,6 @@ export function exclusive(fn: () => Promise<void>) {
   };
 }
 
-/** The dashboard on a TTY unless `plain`; falls back to `fallback` with one stderr line if it cannot start. */
 export async function watch(o: { plain: boolean; tty: boolean; dash: () => Promise<void>; fallback: () => Promise<void>; warn?: (m: string) => void }) {
   if (!o.plain && o.tty)
     try {
@@ -184,7 +178,6 @@ export interface TailState {
   lines: string[];
 }
 
-/** Appends new transcript events to `tail`, anchoring `view.back` and counting `view.unseen` while scrolled back. */
 export function appendTail(
   tail: TailState,
   view: View,
@@ -226,7 +219,6 @@ export function installed(from = import.meta.dir) {
   }
 }
 
-/** Full and narrow-header chip sets for the dashboard's hub, intake and local auth state. */
 export function headerChips(hub: HubView | undefined, info: IntakeInfo | undefined, auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette) {
   return {
     chip: [...hubChip(hub, P), ...intakeChip(info, P), ...authChip(auth, now, P)],
@@ -234,7 +226,6 @@ export function headerChips(hub: HubView | undefined, info: IntakeInfo | undefin
   };
 }
 
-/** Runs the OpenTUI dashboard until quit; resolves once it is on screen, rejects if OpenTUI cannot start. */
 export async function dashboard(cfg: Config, io: Io, interval: number, node = cfg.node, inProc = false) {
   let exiting = false;
   let timer: ReturnType<typeof setInterval> | undefined;

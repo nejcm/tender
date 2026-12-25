@@ -15,22 +15,19 @@ export interface Finding {
   type?: unknown;
 }
 export const MAX_FINDINGS = 5;
-/** The labels the hub files a finding with: 1-100 characters of well-formed UTF-16, trimmed, with no control or line-break characters. */
 export const fileableLabel = (l: string) => l.isWellFormed() && l.length >= 1 && l.length <= 100 && l === l.trim() && !/[\p{Cc}\u2028\u2029]/u.test(l);
 const MAX_FINDINGS_BYTES = 64 * 1024;
 
 const MAX_SENT_BYTES = 16 * 1024;
 
-// The destination tracker's mention and link escaping, then a zero-width space after `@`, so posting pings no one.
 export const unmention = (s: string, to?: string) => (adapter(to ?? "")?.escape?.(s) ?? s).replace(/(?<!\w)@(?=\w)/g, "@\u200b");
 
-/** Untrusted ticket text: one-line title of at most 120 chars, body of at most 4000, controls stripped, mentions and the links tracker `to` would turn into mentions neutralized. */
 export const sanitized = (title: string, body: string, to?: string) => ({
   title: unmention(clean(title, 120), to).slice(0, 120),
   body: unmention(body.split("\n").map((l) => strip(l).trimEnd()).join("\n").trim().slice(0, 4000), to).slice(0, 4000),
 });
 
-/** Validates the agent-written findings file and sanitizes each entry; it is untrusted, so a wrong shape throws. */
+/** Agent-written, so untrusted: a wrong shape throws. */
 export function parseFindings(raw: string, to?: string): Finding[] {
   const a = JSON.parse(raw);
   if (!Array.isArray(a) || a.length > MAX_FINDINGS) throw new Error(`findings: must be an array of at most ${MAX_FINDINGS}`);
@@ -44,7 +41,7 @@ export function parseFindings(raw: string, to?: string): Finding[] {
 
 const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex");
 
-// The hashes sent, so a finding goes to the hub once; the hub files each content once whatever is sent.
+// Only saves a call: the hub files each content once whatever is sent.
 function readSent(dir: string, id: string): string[] {
   const raw = readIn(dir, `${id}.findings`, MAX_SENT_BYTES);
   if (raw === undefined) return [];
@@ -53,7 +50,6 @@ function readSent(dir: string, id: string): string[] {
   return a;
 }
 
-/** Sends the agent's out-of-scope findings to the hub, which files each once on its ticket's tracker and links it from the ticket. */
 export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach">) {
   if (!t.hub?.filing) return;
   const raw = readRun(join(dir, t.id), "findings.json", MAX_FINDINGS_BYTES);

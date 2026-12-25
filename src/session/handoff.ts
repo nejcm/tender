@@ -12,7 +12,6 @@ import { ticketTarget, transcript } from "../ui/tail";
 import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, fdPath, passLocked, put, remove, SAFE_ID } from "../util";
 
-/** The repo and clone of `<ID>` or `<owner/repo>/<ID>`; throws unless exactly one clone exists. */
 export function ticketClone(cfg: Config, target: string) {
   const { repo, id } = ticketTarget(target);
   if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(id.slice(0, 70))}`);
@@ -22,7 +21,7 @@ export function ticketClone(cfg: Config, target: string) {
   return { key: keys[0], dir: repoDir(cfg, keys[0]), id, wt: join(repoDir(cfg, keys[0]), id) };
 }
 
-/** Copies `wt`'s newest `agent` transcript into the person's own store and returns its session id; an existing copy is kept, as they may have continued it. */
+/** An existing copy is kept, as they may have continued it. */
 export function adopt(agent: AgentName, wt: string, store: string) {
   const p = transcript(wt, agent, "");
   if (!p) return;
@@ -46,13 +45,10 @@ export function adopt(agent: AgentName, wt: string, store: string) {
   return found.id;
 }
 
-/** Whether `<ID>` names a hub task with no ticket. */
 export const isNative = (id: string) => NATIVE_ID.test(id);
 
-/** How a hand-off parks: through the hub, which pauses a task with no ticket and labels a ticket, holding its PR from the gate meanwhile. */
 export const nodePark = (w: Pick<Worker, "track">) => (key: string, id: string) => w.track(key, id, { op: "park" });
 
-/** Parks `<ID>` with `<ID>.handoff` (after `park` labels the ticket), stops its session and returns what to run to continue it in `tool` (default: the agent it ran). */
 export const handoff = (cfg: Config, io: Io, target: string, tool: HandoffTool | undefined, stores: Record<AgentName, string>, editor: string | undefined, park: (key: string, id: string) => Promise<void>, path = process.env.PATH) =>
   passLocked(cfg, io.log, () => handoffLocked(cfg, io, target, tool, stores, editor, park, path));
 

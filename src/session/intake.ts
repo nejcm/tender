@@ -79,7 +79,7 @@ const secretsOf = (rule: IntakeRule, whose: string) => {
   return Object.fromEntries(rule.secrets.map((k) => [k, process.env[k]!]));
 };
 
-/** Runs an intake task's rule in its sandbox on the rule's `state` (base64) from its claim: each asked recheck, then collect. Never throws; a failure, or a result over `MAX_RESULT`, is the result's `error`. */
+/** Never throws: a failure is the result's `error`. */
 export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: IntakeRun, state = "", root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
   const rechecks: IntakeResult["rechecks"] = [];
   // A dry run gets its own clones, so it cannot disturb a live run.
@@ -113,7 +113,7 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
   }
 }
 
-/** Runs an operator intake rule on the hub host in a scratch working directory (no repo clone) with the script copied read-only, under the target repo's sandbox setting; `warnings`, the snapshot's JSON, becomes the file `TENDER_WARNINGS` names. Never throws. */
+/** Never throws: a failure is the result's `error`. */
 export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, rule: OperatorIntakeRule, id: string, rechecksAsked: IntakeRun["rechecks"], state = "", warnings?: string, root = join(cfg.workspaceRoot, ".intake")): Promise<IntakeResult> {
   const rechecks: IntakeResult["rechecks"] = [];
   try {
@@ -159,7 +159,6 @@ const scrap = async (io: Io, dir: string) => {
   }
 };
 
-/** The judge agent's stdout as the reply object. */
 export const agentReply = (agent: AgentName, out: string): unknown => AGENTS[agent].judge.reply(out);
 
 // No MCP, settings, hooks, skills or session files; tools off, or limited with a denied call failing the reply; the reply is schema-checked by the CLI where it can, and again by the hub.
@@ -200,7 +199,6 @@ function decoded(agent: AgentName, out: string): string[] {
 // Escapes and invisible characters inside a token would evade a plain search, then `clean` would rebuild it downstream.
 const squashed = (s: string) => strip(s).replace(/[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, "");
 
-/** Runs the judge agent in a fresh dir of its own under `root`, with no repo, under nono with only its provider's network unless `sandbox` is `none`, and returns its raw stdout. */
 export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: string, prompt: string, { agent, model }: { agent: AgentName; model: string }, spec: Spec, sandbox: Repo["sandbox"] = "nono") {
   const nono = sandbox === "nono";
   mkdirSync(root, { recursive: true });
@@ -235,7 +233,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
   }
 }
 
-/** Asks a judge task's agent for its reply on this runner's own login of that agent. Never throws; a failure, or a reply over `MAX_VERDICT`, is the result's `error`. */
+/** Never throws: a failure is the result's `error`. */
 export async function runJudge(cfg: Config, io: Io, tenderDir: string, run: JudgeRun, call = callJudge, root = join(cfg.workspaceRoot, ".intake"), sandbox: Repo["sandbox"] = "nono"): Promise<JudgeResult> {
   try {
     if (!Object.hasOwn(AGENTS, run.agent) || !MODEL.test(run.model) || !Object.hasOwn(SPECS, run.ask) || typeof run.prompt !== "string") throw new Error("not a judge task this runner can run");
@@ -249,7 +247,6 @@ export async function runJudge(cfg: Config, io: Io, tenderDir: string, run: Judg
   }
 }
 
-/** What a runner reports for an intake-kind task: an intake run's `result`, or a judge task's `verdict`, sandboxed as the task's repo is. */
 export async function runTask(cfg: Config, io: Io, tenderDir: string, task: { id: string; body: string; repo: string }, state = "", call = callJudge, root?: string): Promise<{ result: IntakeResult } | { verdict: JudgeResult }> {
   let body: unknown;
   try {

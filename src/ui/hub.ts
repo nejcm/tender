@@ -14,7 +14,7 @@ const TIMEOUT_MS = 5000;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes.filter((n) => n.following).length);
 
-/** The hub's `GET /v1/status` for this node's token; a refusal or an unreachable hub is `{error}`, so the worktrees still show. A `local` hub, opened in-process by this command, never sees the feed polls of the process serving it, so its `following` is unknown (`null`). */
+/** A `local` hub, opened in-process by this command, never sees the feed polls of the process serving it, so its `following` is unknown (`null`). */
 export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
   call(io, node, "GET", "/v1/status", undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
@@ -31,7 +31,6 @@ const TASK: Record<keyof BoardTask, (x: unknown) => boolean> = {
   attempts: num, created_at: num, started_at: orNull(num), finished_at: orNull(num),
 };
 
-/** The hub's `GET /v1/board` for this node's token; a failure is `{error}`. */
 export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Promise<Board | { error: string }> =>
   call(io, node, "GET", "/v1/board", undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => {
@@ -45,7 +44,6 @@ const PAGE = 500;
 
 const MALFORMED = "hub: malformed answer for tender team";
 
-/** `tender team`: the sessions, live pool instances and live claims in the token's repos, from `GET /v1/presence` and every page of `GET /v1/tasks?held=1`; a failure is `{error}`. */
 export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
   try {
     const sibling = new AbortController();
@@ -70,7 +68,7 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
 const field = (x: unknown, max = 80) => clean(String(x ?? "-"), max);
 const who = (name: unknown, owner: unknown) => (owner === null ? field(name, 64) : `${field(name, 64)} via ${field(owner, 64)}`);
 
-/** `tender team`'s lines: each session, each live pool instance, then each claim, never merged, since a session can be linked to a task someone else holds. */
+/** Never merged, since a session can be linked to a task someone else holds. */
 export function teamLines(t: Team | { error: string }, now = Date.now()) {
   if ("error" in t) return [clean(t.error, 200)];
   return [
@@ -83,7 +81,6 @@ export function teamLines(t: Team | { error: string }, now = Date.now()) {
 
 const LOOK: Record<string, Look> = { working: "working", idle: "idle", stale: "orphan", offline: "ended" };
 
-/** The dashboard's team view: `teamLines` with a state glyph each, the row `sel` kept in view; `t` undefined is still loading. */
 export function teamScreen(t: Team | { error: string } | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette): Line[] {
   if (h <= 0) return [];
   const bg = { bg: P.head };
@@ -138,10 +135,9 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
   return lines.slice(0, h);
 }
 
-/** The date a hub token ends when that is 14 days off or less; undefined on a `local` hub, which mints its own again. */
+/** Undefined on a `local` hub, which mints its own again. */
 export const tokenDue = (h: HubStatus & { local?: true }, at: number | undefined, now: number) => (!h.local && at !== undefined && at - now <= AUTH_EXPIRY_WARN_MS ? iso(at)?.split("T")[0] : undefined);
 
-/** `status`'s hub lines: a summary, then each node, area, open ask and overlap, then the team's sessions and claims, its runners being the nodes. */
 export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | { error: string }) {
   if ("error" in h) return [`hub ${clean(url, 80)}  ${clean(h.error, 200)}`];
   const expiry = (at?: number) => {
@@ -172,13 +168,11 @@ const itemLine = (i: Wire) => {
   return `${i.kind === "blocked" ? "blocked" : "in review"} ${at}  ${clean(i.title, 120)}${i.prs ? `  ${clean(i.prs.join(", "), 200)}` : ""}`;
 };
 
-/** `tender inbox`: one page from offset `after` of what waits on the token's human, a line each, then how to get the next page. */
 export async function inbox(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, after = 0, wait: Sleep = sleep) {
   const page = (await call(io, node, "GET", `/v1/status?inbox=${after}`, undefined, { retry: true, wait })).inbox as Inbox;
   return [...page.items.map(itemLine), ...(page.next === null ? [] : [`more: tender inbox --after ${page.next}`])].join("\n");
 }
 
-/** The dashboard's hub chip: following/all nodes, areas and outbox (`short`: the node count alone), then open asks highlighted, since they need you. */
 export function hubChip(h: HubView | undefined, P: Palette, short = false): Line {
   if (!h) return [];
   const bg = { bg: P.head };

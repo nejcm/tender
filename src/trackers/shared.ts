@@ -15,7 +15,7 @@ export const ticketRepo = (labels: string[], description?: string | null) => rep
 
 const MAX_WAIT_MS = 60_000;
 
-/** A JSON REST call of `base` + `path`, named `name` in logs and errors. A mutation is logged, and skipped in dry runs; a read's 429 waits as told (at most a minute) and is retried once; a write's is not, so it never outlives its caller's guard. */
+/** A read's 429 waits as told (at most a minute) and is retried once; a write's is not, so it never outlives its caller's guard. */
 export async function restJson(io: Io, name: string, base: string, path: string, init: { method: string; headers: Record<string, string>; body?: object }, mutate = init.method !== "GET", wait = (ms: number) => Bun.sleep(ms)): Promise<any> {
   if (mutate) io.log(`${io.dry ? "dry: " : ""}${name} ${init.method} ${path}${init.body ? ` ${JSON.stringify(init.body)}` : ""}`);
   if (mutate && io.dry) return {};
@@ -32,7 +32,7 @@ export async function restJson(io: Io, name: string, base: string, path: string,
   return text ? JSON.parse(text) : {};
 }
 
-/** Markdown as plain text for trackers whose comments take no Markdown: fenced code and link URLs kept, emphasis markers and heading marks dropped, a tender marker that dropping them would form broken. */
+/** For trackers whose comments take no Markdown; a tender marker that dropping marks would form is broken. */
 export function plainText(md: string) {
   const parts: string[] = [];
   let at = 0;

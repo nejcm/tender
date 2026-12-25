@@ -28,13 +28,11 @@ export interface QuestionSidecar {
   answerId?: string;
 }
 
-/** A PR comment by a listed author (case-insensitive) that tender did not post. */
 export function byOperator(authors: string[]) {
   const allowed = new Set(authors.map((a) => a.toLowerCase()));
   return (c: TicketComment) => !!c.author && allowed.has(c.author.toLowerCase()) && !/^\s*tender:/i.test(c.body);
 }
 
-/** A ticket comment the hub took in from an `owner` or `allowlisted` author, not one typed as tender's. */
 export const fromOperator = (c: TicketComment) => (c.trust === "owner" || c.trust === "allowlisted") && !OWN.test(c.body);
 /** An operator comment's `from`; some trackers name its author only by id. */
 export const authorAttr = (c: TicketComment) => attr(c.author ?? "operator");
@@ -52,13 +50,12 @@ function readSteer(file: string): number {
   return o.seq;
 }
 
-/** The hub event id of the newest ticket comment `<ID>`'s session was given. */
 export const givenComments = (dir: string, id: string) => (existsSync(join(dir, `${id}.steer`)) ? readSteer(join(dir, `${id}.steer`)) : undefined);
 
 const readQuestion = (wt: string) => readRun(wt, "question.md", MAX_QUESTION_BYTES)?.replace(/\r\n?/g, "\n").trim();
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
-/** A posted question still waiting for its answer; an unreadable sidecar counts as none. */
+/** An unreadable sidecar counts as none. */
 export function openQuestion(dir: string, id: string) {
   try {
     const q = readQuestionSidecar(join(dir, `${id}.question`));
@@ -68,7 +65,6 @@ export function openQuestion(dir: string, id: string) {
   }
 }
 
-/** Whether the session sits idle on the question it posted at least `ms` ago, still in question.md, with no answer from the hub yet. */
 export async function stillWaits(dir: string, id: string, ms: number, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>) {
   const q = readQuestionSidecar(join(dir, `${id}.question`));
   if (q?.askId === undefined || q.answerId !== undefined || Date.now() - q.postedAt < ms) return false;
@@ -76,7 +72,7 @@ export async function stillWaits(dir: string, id: string, ms: number, state: () 
   return !!text && hashOf(text) === q.hash && !(await hub(q.askId)) && (await state()) === "idle";
 }
 
-/** Puts the answer to a stopped session's question, once the hub has one, behind the question in answer.md, records it and removes question.md; false while there is none. answer.md goes first: once answerId is recorded the hub is not asked again. */
+/** answer.md goes first: once answerId is recorded the hub is not asked again. */
 export async function takeAnswer(io: Io, dir: string, id: string, hub: (askId: number) => Promise<TicketComment | undefined>) {
   const file = join(dir, `${id}.question`);
   const q = readQuestionSidecar(file);
@@ -95,7 +91,7 @@ export async function takeAnswer(io: Io, dir: string, id: string, hub: (askId: n
   return true;
 }
 
-// The hub `ask` goes first, under a key that replays, and the hub comments it on the ticket; the sidecar then marks it sent.
+// The hub `ask` goes first, under a key that replays; the sidecar then marks it sent.
 export async function syncQuestion(t: Ticket, tr: RunnerTracker, io: Io, dir: string, wt: string, ask: (question: string, round: string) => Promise<number | undefined>, answered: (askId: number) => Promise<unknown>, about: NotifyAbout = { title: t.title, url: t.url }, alertLine?: (question: string) => string | undefined) {
   let text: string | undefined;
   try {
@@ -135,7 +131,7 @@ async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash:
   put(io, file, hash);
 }
 
-/** Per pass: a worktree's live state as `tender status` resolves it, or with `raw` the feed's own (a stale `working` stays); each feed is prepared at most once, on first use. */
+/** `raw` gives the feed's own state, where a stale `working` stays. */
 export function liveStates(home = homedir(), prepare = (a: AgentName, wts: string[]) => AGENTS[a].live(home, wts)) {
   const feeds = new Map<string, Promise<Lookup>>();
   return async (dir: string, id: string, now = Date.now(), raw = false): Promise<State> => {
@@ -158,7 +154,7 @@ async function launcherPane(io: Io, win: string, script: string) {
   return panes.length === 1 ? { pane: panes[0]![1]!, copying: panes[0]![2] !== "0" } : undefined;
 }
 
-/** The pane in `win` started by the ticket's launcher script, not pane order; none while in copy mode, where keys would run as bindings. */
+/** Found by the launcher script, not pane order; none while in copy mode, where keys would run as bindings. */
 export async function agentPane(io: Io, win: string, script: string) {
   const p = await launcherPane(io, win, script);
   return p && !p.copying ? p.pane : undefined;
@@ -171,14 +167,14 @@ export async function paste(io: Io, id: string, pane: string, line: string) {
   await write(io, ["tmux", "send-keys", "-t", pane, "Enter"]);
 }
 
-/** A pane gets the line pasted; null (a live inbox waiter) gets it through `.tender/run/inbox`, read even at an idle prompt. */
+/** A null `pane` is a live inbox waiter, which reads `.tender/run/inbox` even at an idle prompt. */
 export async function nudge(io: Io, id: string, wt: string, pane: string | null, line: string) {
   if (pane) return paste(io, id, pane, line);
   io.log(`${io.dry ? "dry: " : ""}inbox ${id}: ${line}`);
   if (!io.dry) writeRun(wt, "inbox", `${line}\n`);
 }
 
-/** null when the agent's inbox waiter runs in the session's scope; otherwise the launcher's pane, undefined if missing or in copy mode. */
+/** Null when the agent's inbox waiter runs in the session's scope; undefined when the pane is missing or in copy mode. */
 export async function deliveryPane(io: Io, agent: AgentName | undefined, win: string, script: string, unit: string) {
   return (await waiterLive(io, unit, agent)) ? null : agentPane(io, win, script);
 }
@@ -196,7 +192,6 @@ export function answerFrame(c: TicketComment, id: string, tag: "answer" | "messa
   return `<${tag} from="${authorAttr(c)}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
-/** A restarted ticket's comments by tender (those the hub marks `trust: "hub"`) or an operator, oldest first, the newest kept under the cap. */
 export function historyFrame(comments: TicketComment[], id: string) {
   const at = (c: TicketComment) => Date.parse(c.createdAt) || 0;
   const items = comments.filter((c) => c.trust === "hub" || fromOperator(c)).sort((a, b) => at(a) - at(b)).map((c) => {
@@ -213,7 +208,7 @@ export function historyFrame(comments: TicketComment[], id: string) {
   return `<history ticket="${id}">\n${omitted}${items.slice(n).join("")}</history>\n`;
 }
 
-/** An earlier session's hand-off notes from the hub, as data: agent-written, so stripped and every tag a run file trusts escaped. */
+/** Agent-written, so stripped and every tag a run file trusts escaped. */
 export function notesFrame(n: { handoff: string }, id: string) {
   const text = n.handoff.split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/<(\s*\/?\s*)(run-notes|history|operator|tender|answer|message|hub-message|feedback)\b/gi, "&lt;$1$2");
   return `<run-notes ticket="${id}">\n${text}\n</run-notes>\n`;
@@ -242,7 +237,6 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
   if (!io.dry && text && hashOf(text) === q.hash) removeRun(wt, "question.md");
 }
 
-/** Hub task messages waiting for a session's next prompt, as `<hub-message>` envelopes. */
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
 
 type Comments = (after: number) => Promise<TicketComment[]>;
@@ -250,14 +244,13 @@ const undelivered = async (comments: Comments, cursor: number) => (await comment
 
 export const prWritten = (dir: string, id: string) => runMtime(join(dir, id), "pr.md") !== undefined;
 
-/** Operator comments are still undelivered and the session can take them, now or once it is idle or its pane leaves copy mode. */
 export async function commentsBeforePr(id: string, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, comments: Comments) {
   const file = join(dir, `${id}.steer`);
   if (!existsSync(file) || ["ended", "unknown"].includes(await state()) || !(await undelivered(comments, readSteer(file))).length) return false;
   return (await waiterLive(io, unit, recordedAgent(dir, id))) || !!(await launcherPane(io, win, `${join(dir, id)}.sh`));
 }
 
-/** Operator comments the hub took in after `<ID>.steer`'s cursor, except those it took as an answer (deliverAnswer's), and the `hub` messages pending; true when a delivery was attempted. */
+/** True when a delivery was attempted. */
 export async function deliverMessages(t: Ticket, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, comments: Comments, hub?: Pending, busyOk = true) {
   const file = join(dir, `${t.id}.steer`);
   const queued = hub?.list() ?? [];

@@ -42,7 +42,6 @@ function instructionFile(dir: string, p: unknown, at: string, check: Check) {
   return file ?? "";
 }
 
-/** A `types` list, from a profile or a repo, with each `instructions` resolved in the profile at `dir`. */
 export function parseTypes(raw: unknown, at: string, dir: string, check: Check): TaskType[] {
   check(Array.isArray(raw) && raw.length <= 50, `${at}: list of at most 50 types`);
   const types = (Array.isArray(raw) ? raw : []).map((t, i): TaskType => {
@@ -64,7 +63,6 @@ export function parseTypes(raw: unknown, at: string, dir: string, check: Check):
   return types;
 }
 
-/** Reads and validates `<dir>/types.yaml`; throws listing every problem. */
 export function loadProfile(dir: string): Profile {
   const errs: string[] = [];
   const check: Check = (ok, msg) => ok || errs.push(msg);
@@ -82,7 +80,6 @@ export function loadProfile(dir: string): Profile {
 }
 
 let shipped: Profile | undefined;
-/** tender's own `profile/`. */
 export const defaultProfile = () => (shipped ??= loadProfile(join(TENDER_DIR, "profile")));
 
 /** A repo type replaces the profile's of the same name in place; a new one goes before `default`. */
@@ -91,13 +88,10 @@ export function mergeTypes(base: TaskType[], over: TaskType[]) {
   return [...kept.slice(0, -1), ...over.filter((o) => !base.some((t) => t.name === o.name)), kept.at(-1)!];
 }
 
-/** Each type a finding may be filed as, by name, with the first label it matches on. */
 export const findingLabels = (types: TaskType[]) => Object.fromEntries(types.flatMap((t) => (t.match ? [[t.name, t.match.labels[0]!]] : [])));
 
-/** The first type, in order, with a label the ticket has; `default` matches every ticket. */
 export const typeFor = (types: TaskType[], labels: string[] = []) => types.find((t) => !t.match || t.match.labels.some((l) => hasLabel(labels, l)))!;
 
-/** `a` with the ticket's `agent-model:` and `agent-effort:` labels applied, validated like config; on an invalid label `a` unchanged and the `error`. */
 export function labelAgent(a: AgentConfig, labels: string[] = []): { agent: AgentConfig; error?: string } {
   const values = (k: string) => labels.flatMap((l) => (l.toLowerCase().startsWith(`${k}:`) ? [l.slice(k.length + 1).trim()] : []));
   const [model, effort] = [values("agent-model"), values("agent-effort")];
@@ -112,7 +106,6 @@ export function labelAgent(a: AgentConfig, labels: string[] = []): { agent: Agen
 export const SKILL_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
 const MAX_LABEL_SKILLS = 5;
 
-/** `skill:<name>` ticket labels filtered by `allowed`; invalid, unlisted or over-cap names land in `ignored` with reasons while the rest still apply. */
 export function labelSkills(labels: string[] = [], allowed: string[] = []): { skills: string[]; ignored: { name: string; reason: string }[] } {
   const allow = new Set(allowed);
   const skills: string[] = [];

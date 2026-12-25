@@ -20,10 +20,9 @@ type Cursor = { seenAt: number; ticketSeq?: number; ciShas?: string[]; dirtyShas
 
 const cursorOf = (db: Database, id: number): Cursor => JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(id)?.c ?? '{"seenAt":0,"rounds":0}');
 
-/** Hub event id past which a ticket comment is not yet given to task `id`'s feedback round. */
 export const roundAfter = (db: Database, id: number) => cursorOf(db, id).ticketSeq;
 
-/** Operator ticket comments no session of in-review task `id` was given: taken in after the newest one attempt `attempt` reported as delivered (after its report, when it named none) and after the last round's. */
+/** Counts from the newest comment the attempt reported as delivered, or from its report when it named none. */
 export function ticketFeedback(db: Database, id: number, attempt: number) {
   const after = Math.max(
     roundAfter(db, id) ?? 0,
@@ -40,7 +39,7 @@ export function ticketFeedback(db: Database, id: number, attempt: number) {
   return { after: items.at(-1)?.seq ?? after, items };
 }
 
-/** Records that a human holds task `id` (its park label or pause is set), so the next feedback read takes the PR head they leave as tender's own. */
+/** So the next feedback read takes the PR head the human leaves as tender's own. */
 export function humanHeld(db: Database, id: number) {
   const cur = cursorOf(db, id);
   if (cur.head && !cur.held) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, held: true } satisfies Cursor), id]);
@@ -58,7 +57,7 @@ export function prItems(pr: Pick<Pr, "talk">, lines: any[]): Item[] {
   ];
 }
 
-/** `items` of PR `url` without those someone other than their author last edited, each logged; a review requesting changes stays without its text, as only its author can request them. */
+/** A review requesting changes stays without its text, as only its author can request them. */
 export async function unaltered(io: Io, forge: Forge, url: string, items: Item[]) {
   const ids = items.flatMap((c) => c.edited ?? []);
   const altered = ids.length ? await forge.editedByOther(io, ids) : undefined;
@@ -69,7 +68,6 @@ export async function unaltered(io: Io, forge: Forge, url: string, items: Item[]
   });
 }
 
-/** What the gate's PR view fetches for `prFeedback`. */
 export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
 const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(feedback|comment|failed-check|log|conflict)\b/gi, "&lt;$1$2");
@@ -83,10 +81,8 @@ async function runLog(io: Io, repo: string, run: string) {
   }
 }
 
-/** What `prFeedback` asks of its caller: the round limit, read only once feedback is found, and whether a human holds the task now; `delivered` gets the PR comment ids a round it opens carries. */
 export type FeedbackHold = { rounds: () => Promise<number>; held?: () => boolean; parked?: () => Promise<boolean>; delivered?: (ids: string[]) => void };
 
-/** Reopens in-review task `t` as a feedback round on its unparked PR's new author comments, its ticket's new operator comments, failed checks or conflict; parks it past `rounds`, or when someone else moved its PR head since tender's last report. */
 export async function prFeedback(db: Database, at: () => number, io: Io, t: { id: number; slug: string; attempt: number }, r: Repo, pr: Pr, h: FeedbackHold): Promise<"clear" | "pending" | "round" | "capped" | "foreign"> {
   const forge = forgeOf(t.slug);
   const n = String(pr.number);

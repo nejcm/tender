@@ -29,13 +29,12 @@ function tunnel(proxy: URL, target: string) {
   return new Promise<number>((ok, bad) => server.once("error", (e) => bad(new Error(`cannot listen on loopback; does the rule set loopback: true? ${e.message}`))).listen(0, "127.0.0.1", () => ok((server.address() as AddressInfo).port)));
 }
 
-/** SQL options for `url`, through `local` (a tunnel port) if given; `ca` (a PEM file) verifies the server, else TLS is required but unverified, like `sslmode=require`. */
+/** Without `ca`, TLS is required but unverified, like `sslmode=require`. */
 export function sqlOptions(url: string, ca?: string, local?: number) {
   const host = new URL(url).hostname;
   return { url, max: 1, prepare: false, tls: { serverName: host, ...(ca && { ca: Bun.file(ca) }) }, ...(local && { hostname: "127.0.0.1", port: local }) };
 }
 
-/** A one-connection client for PG_INTAKE_URL, tunneled through HTTPS_PROXY when set. */
 export const open: Open = async (ca) => {
   const url = process.env.PG_INTAKE_URL;
   if (!url) throw new Error("PG_INTAKE_URL is not set");
@@ -45,7 +44,6 @@ export const open: Open = async (ca) => {
   return { q: (text, params) => (params ? sql.unsafe(text, params) : sql.unsafe(text).simple()), close: () => sql.close() };
 };
 
-/** Runs `fn` on a fresh connection and always closes it. */
 export async function withDb<T>(open: Open, ca: string | undefined, fn: (q: Query) => Promise<T>) {
   const db = await open(ca);
   try {

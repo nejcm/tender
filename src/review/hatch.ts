@@ -28,7 +28,7 @@ export const ESCAPE_HATCHES = BUILTIN.map(([p]) => p);
 const HIDDEN = ["invisible or bidi character", new RegExp(`[${INVISIBLE}${BIDI}]`, "u")] as const;
 const HATCH_MS = 5000;
 
-/** Added lines of a unified diff with their file, and an entry for each binary file it only names (a deleted one aside); hunk counts decide what is content, so an added "+++ x" line is not a header. */
+/** Hunk counts decide what is content, so an added "+++ x" line is not a header. */
 export function addedLines(diff: string) {
   const out: { file: string; line: string; binary?: true }[] = [];
   let file = "";
@@ -52,7 +52,6 @@ export function addedLines(diff: string) {
   return out;
 }
 
-/** The first binary file, or added line matching a built-in escape hatch or one of the repo's regexes, as a reason. */
 export function escapeHatch(diff: string, extra: string[]) {
   const pats = [...BUILTIN, HIDDEN, ...extra.map((p) => [p, new RegExp(p)] as const)];
   for (const { file, line, binary } of addedLines(diff)) {
@@ -62,7 +61,7 @@ export function escapeHatch(diff: string, extra: string[]) {
   }
 }
 
-/** `escapeHatch` in a worker, so a backtracking repo regex is cut off after `ms`; "" when clean, and a cut-off holds the merge back. */
+/** In a worker, so a backtracking repo regex is cut off after `ms`, which holds the merge back. */
 export function hatchInWorker(diff: string, extra: string[], ms = HATCH_MS) {
   const w = new Worker(join(TENDER_DIR, "src/review/hatch.ts"));
   let timer: Timer | undefined;

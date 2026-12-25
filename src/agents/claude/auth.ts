@@ -8,7 +8,6 @@ import { save } from "../../util";
 /** The person's own host login, which sessions must never read, relative to home. */
 export const CREDENTIALS = ".claude/.credentials.json";
 export const CLAUDE_TOKEN = ".claude-tender/oauth-token";
-/** When `tender auth claude` stored the token, the end date given for it, and its sha256. */
 export const CLAUDE_MINTED = `${CLAUDE_TOKEN}.minted`;
 const YEAR = 365 * 86_400_000;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -22,7 +21,6 @@ const shaped = (path: string) => {
   }
 };
 
-// The recorded mint date and given end date of the token in the file; a token saved by hand has neither.
 function recorded(home: string, token?: string): { minted?: number; expires?: number } | undefined {
   try {
     token ??= readFileSync(join(home, CLAUDE_TOKEN), "utf8").trim();
@@ -59,7 +57,6 @@ const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
   return { status: "broken", reason: `${path} expired on ${new Date(end).toISOString().slice(0, 10)}: run \`tender auth claude\`` };
 };
 
-/** A `claude setup-token` token: nono's proxy injects it, and only an unsandboxed session's script reads it. */
 export const claudeToken: AuthSource = {
   file: CLAUDE_TOKEN,
   secretEnv: ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_MINTED", "CLAUDE_CODE_OAUTH_TOKEN_EXPIRES", "ANTHROPIC_AUTH_TOKEN", "TENDER_CLAUDE_CREDENTIAL"],

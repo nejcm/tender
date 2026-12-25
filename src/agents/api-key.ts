@@ -11,7 +11,6 @@ const KEY = new RegExp(`^[${KEY_CHARS}]{1,4096}$`);
 // What health and the launch script both drop: trailing CR and LF, nothing else.
 const unEol = (s: string) => s.replace(/[\r\n]+$/, "");
 
-/** Writes `value` to `file` under home as a private file, replacing any link there; the path. */
 export function storeSecret(io: Io, file: string, value: string) {
   if (!KEY.test(value)) throw new Error(`the credential must be one line of printable characters (${KEY_CHARS}), at most 4 KiB`);
   const path = join(io.home, file);
@@ -22,7 +21,6 @@ export function storeSecret(io: Io, file: string, value: string) {
   return path;
 }
 
-/** The key in the private file at `path`, as a session's launch reads it, or undefined. */
 export function readKey(path: string) {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -39,7 +37,7 @@ export function readKey(path: string) {
   } catch {}
 }
 
-// nono derives the CLI's base URL env var from the route name; unsandboxed, the session's launch script (for a repo secret too) or the judge's wrapper exports the real key and `setup` runs on it.
+// nono derives the CLI's base URL env var from the route name.
 export function apiKey(name: string, file: string, route: Omit<CredentialRoute, "credential_key">, setup?: { session: string; judge?: string }): AuthSource {
   const read = (io: Pick<Io, "home">) => readKey(join(io.home, file));
   const broken = (io: Pick<Io, "home">) => `${join(io.home, file)} must be a private, non-empty API key file (chmod 600)`;
