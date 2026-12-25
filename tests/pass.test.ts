@@ -709,11 +709,12 @@ test("skill:<name> labels add the skills line outside <ticket>, ignore unlisted/
 });
 
 test("codexLogin copies only the allowlisted fields of a fresh template login, refresh token emptied, and runs nothing", async () => {
-  login(Date.now() + 5 * DAY);
+  const fresh = Date.now() + 5 * DAY;
+  login(fresh);
   const { io, cmds } = fakeIo();
   const s = await codexLogin(io);
   const o = JSON.parse(s);
-  expect(o.tokens).toEqual({ id_token: "i", access_token: jwt(Date.now() + 5 * DAY), refresh_token: "", account_id: "a", login_owner_id: "u", oauth_provenance: { issuer: "https://auth", client_id: "c" } });
+  expect(o.tokens).toEqual({ id_token: "i", access_token: jwt(fresh), refresh_token: "", account_id: "a", login_owner_id: "u", oauth_provenance: { issuer: "https://auth", client_id: "c" } });
   expect(o).toEqual({ auth_mode: "chatgpt", last_refresh: "x", tokens: o.tokens });
   expect(s).not.toContain("secret");
   expect(cmds).toEqual([]);
@@ -721,11 +722,12 @@ test("codexLogin copies only the allowlisted fields of a fresh template login, r
 });
 
 test("codexLogin refreshes a login expiring within a day on the host first, and fails when that does not help", async () => {
+  const fresh = Date.now() + 10 * DAY;
   login(Date.now() + 3600_000);
   const { io, cmds } = fakeIo((a) => {
-    if (a[0] === "bash") login(Date.now() + 10 * DAY);
+    if (a[0] === "bash") login(fresh);
   });
-  expect(JSON.parse(await codexLogin(io)).tokens.access_token).toBe(jwt(Date.now() + 10 * DAY));
+  expect(JSON.parse(await codexLogin(io)).tokens.access_token).toBe(jwt(fresh));
   expect(cmds).toEqual([codexRefresh(root).join(" ")]);
   expect(codexRefresh(root).slice(-2)).toEqual(["tender-codex-refresh", join(root, ".codex-tender")]);
   login(Date.now() + 3600_000);
