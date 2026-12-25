@@ -65,6 +65,13 @@ test("random globs agree with globRe, alone and in lists, those over 32 characte
   expect(asked.filter(([l, p]) => matchesAny(l, p) !== l.some((g) => globRe(g).test(p)))).toEqual([]);
 });
 
+test("a glob over the 256 characters validGlob allows, as an old store may hold, matches beside short ones", () => {
+  const long = "x".repeat(300);
+  const globs = ["src/a", `docs/${long}`, `*${long}/**/b?`, "*.md"];
+  const paths = ["src/a/b", `docs/${long}`, `docs/${long}/c`, `a${long}/c/bd`, "x/a.md", `docs/${long}x`, `a${long}/c/b`, "docs/x", "src/ab"];
+  expect(paths.filter((p) => matchesAny(globs, p))).toEqual(paths.slice(0, 5));
+});
+
 test("a full list of the longest globs over many long paths, and a glob of any length, answer quickly", async () => {
   const paths = Array.from({ length: 100 }, (_, i) => `${"a".repeat(1000)}${i}`);
   const globs = Array.from({ length: 100 }, (_, i) => `${"*a".repeat(120)}*b${i}`);

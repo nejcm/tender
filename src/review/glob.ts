@@ -1,5 +1,3 @@
-import { MAX_GLOB_CHARS } from "../config/config";
-
 const SLASH = 47;
 
 // Case as a regex's `i` flag folds it: one UTF-16 unit at a time, never from outside ASCII into it.
@@ -64,7 +62,7 @@ function compile(globs: readonly string[]): (path: string) => boolean {
   };
   let table: ReturnType<typeof build> | undefined;
   return (path) => {
-    // Also keeps a glob of any length from building a table larger than the path calls for.
+    // Also skips building a table when every glob needs more characters than the path has.
     if (path.length < least) return false;
     const { takes, rows, ascii, any, segment, dirs, start, end } = (table ??= build());
     const at = start.slice();
@@ -90,15 +88,11 @@ function compile(globs: readonly string[]): (path: string) => boolean {
   };
 }
 
-const compiled = new WeakMap<readonly string[], ReturnType<typeof compile>[]>();
+const compiled = new WeakMap<readonly string[], ReturnType<typeof compile>>();
 
 /** Compiled once per list, so never change a list after its first use. */
 export function matchesAny(globs: readonly string[], path: string) {
-  let tests = compiled.get(globs);
-  if (!tests) {
-    const long = globs.filter((g) => g.length > MAX_GLOB_CHARS);
-    tests = [long.length ? globs.filter((g) => g.length <= MAX_GLOB_CHARS) : globs, ...long.map((g) => [g])].map(compile);
-    compiled.set(globs, tests);
-  }
-  return tests.some((t) => t(path));
+  let test = compiled.get(globs);
+  if (!test) compiled.set(globs, (test = compile(globs)));
+  return test(path);
 }
