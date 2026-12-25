@@ -233,6 +233,20 @@ test("follow prints appends and survives replacement, truncation and a vanished 
   expect(out.slice(1).map((l) => l.slice(16))).toEqual(["zero", "one", "two", "3", "4"]);
 });
 
+test("follow prints a file recreated on the vanished one's inode at the same size", async () => {
+  const wt = join(root, "acme/web/PER-15");
+  const f = claudeFile(wt, "s.jsonl", say("a"));
+  linkSync(f, `${f}.kept`);
+  const steps = [() => rmSync(f), () => (writeFileSync(`${f}.kept`, `${cwdLine(wt)}\n${say("b")}\n`), renameSync(`${f}.kept`, f))];
+  const wait = async () => {
+    const step = steps.shift();
+    step?.();
+    return !!step;
+  };
+  const out = await run("PER-15", 20, true, wait);
+  expect(out.slice(1).map((l) => l.slice(16))).toEqual(["a", "b"]);
+});
+
 test("follow switches to a newer transcript (restart, /clear) and announces it", async () => {
   const wt = join(root, "acme/web/PER-13");
   const old = claudeFile(wt, "a.jsonl", say("first"));
