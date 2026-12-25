@@ -1283,6 +1283,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     // Nor does a skewed call count: it renews nothing, and a heartbeat would keep the runner's lapsed claims from requeuing and its pool slot taken.
     const silent = skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
     const caller = authenticate(db, now, bearer, silent ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
+    // A session token runs its runner's checkout, already checked, and its sandbox may not be able to run `git` for a version.
     if (skew && !caller.bound) throw skew;
     // After the version check: a route only a newer tender knows is that machine's skew, not a 404.
     if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);

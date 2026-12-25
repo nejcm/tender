@@ -12,6 +12,7 @@ const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, reque
 const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
 // Agents outside pools and live pools share one namespace, `RUNNER_NAMED` in src/hub/auth.ts; no index spans both tables.
+// A person renames them, not a migration: which one keeps the name decides where `runner:<name>` tickets go.
 function refuseNameClashes(db: Database) {
   const clashes = db
     .query<{ who: string }, []>("SELECT group_concat(who, ' and ') AS who FROM (SELECT name, 'agent ' || name || ' (id ' || id || ')' AS who FROM identities WHERE kind = 'agent' AND pool_id IS NULL UNION ALL SELECT name, 'pool ' || name || ' (id ' || id || ')' FROM pools WHERE revoked_at IS NULL) GROUP BY lower(name) HAVING count(*) > 1 ORDER BY lower(name)")

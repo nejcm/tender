@@ -83,7 +83,7 @@ On an average task, tender's own prompt instructions and progress, hand-off and 
 - [End-to-end runs](docs/e2e.md): the throwaway setup, the reset script and the live scenario checklist
 - [Code layout](docs/code-layout.md)
 - Design notes: [agent questions](docs/agent-questions.md)
-- [ADRs](docs/adr/): why tender is shaped as it is, and what was rejected: [one hub](docs/adr/0001-one-hub.md), [trackers and the gate](docs/adr/0002-trackers-and-the-gate.md), [dispatch and leases](docs/adr/0003-dispatch-and-leases.md), [runner identity](docs/adr/0004-runner-identity.md), [review rounds](docs/adr/0005-review-rounds.md), [agent logins](docs/adr/0006-agent-logins.md), [collaboration](docs/adr/0007-collaboration.md), [agent surface](docs/adr/0008-agent-surface.md), [one binary, one config](docs/adr/0009-one-binary-one-config.md), [store migrations](docs/adr/0010-store-migrations.md), [version skew](docs/adr/0011-version-skew.md)
+- [ADRs](docs/adr/): why tender is shaped as it is, and what was rejected: [one hub](docs/adr/0001-one-hub.md), [dispatch and leases](docs/adr/0003-dispatch-and-leases.md), [runner identity](docs/adr/0004-runner-identity.md), [review rounds](docs/adr/0005-review-rounds.md), [agent logins](docs/adr/0006-agent-logins.md), [collaboration](docs/adr/0007-collaboration.md), [one binary, one config](docs/adr/0009-one-binary-one-config.md), [store migrations](docs/adr/0010-store-migrations.md)
 
 ## Status
 

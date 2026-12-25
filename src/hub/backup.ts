@@ -221,6 +221,7 @@ export function migratesFrom(file: string) {
 export function migrateStore(file: string) {
   const from = migratesFrom(file);
   if (from === undefined) return undefined;
+  // Not `<store>.bak`, which the hourly backup replaces.
   const copy = `${file}.v${from}.bak`;
   try {
     copyStore(file, copy, (next) => setAside(copy, next), true);

@@ -36,6 +36,7 @@ export class Limited extends HubError {
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 export const OWNER_LIFE = { idle: 90 * DAY, ttl: 365 * DAY };
+// 30 days covers a holiday; one day made every machine off over a weekend need a human. Never extend a live token in place: whoever holds a copy could extend it too.
 export const SESSION_LIFE = { idle: 30 * DAY, ttl: 365 * DAY };
 export const JOIN_TTL = HOUR;
 export const ALL: Scopes = { repos: ["*"], actions: ["*"] };

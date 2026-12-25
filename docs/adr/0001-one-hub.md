@@ -1,18 +1,12 @@
-# ADR 0001: one hub coordinates every runner and developer
+# ADR 0001: one hub claims, writes trackers and merges
 
-Each company runs one self-hosted hub, and every runner and developer client goes through it; solo use runs the same hub in-process. The hub is a single instance on a local SQLite file and never runs repo code or an agent: intake scripts and the judge are tasks that runners claim.
+Each company runs one self-hosted hub, a single instance on a local SQLite file; solo use runs the same hub in-process. Every runner and developer client goes through it. Only the hub reads and writes trackers, so runners need no tracker keys. One gate merges both worker PRs and developer PRs linked to a task, and only it closes a ticket: an agent's report never does. The hub holds every tracker key, so it never runs repo code or an agent: intake scripts and the judge are tasks that runners claim.
 
-## Why
+Nothing is worked twice only if every claim goes through one place, one writer can dedupe and order comments, and one merge path leaves no second one to audit.
 
-- Nothing is worked twice only if every claim goes through one place.
-- Trust, reservations and the inbox key on ownership, and a hub per team would split the overlap view.
-- One code path is simpler than a tracker-polling mode beside a hub mode; the two used to differ in about 50 branches.
-- The hub holds every tracker key and the store, so it must not run code a repo or an agent controls.
-- No deployment needs more than one instance yet, so recovery is a restore from backup.
+## Rejected
 
-## Options considered
-
-- **Direct (tracker-polling) runner mode beside the hub.** We had it and deleted it: two code paths, and a runner holding tracker keys.
-- **Adopting Vercel Board.** Its model is channel-first, and it would replace the hub's leases, fences, gate and tracker outbox rather than build on them. Task and event shapes stay bridgeable instead.
-- **A hub per team.** It splits the overlap view.
-- **A remote database and failover.** Not needed yet.
+- **Runners that poll and write trackers themselves.** We had this mode and deleted it: two code paths, two write paths, and tracker keys on every worker.
+- **A hub per team.** Trust, reservations and the inbox key on ownership, and it would split the overlap view.
+- **Adopting Vercel Board.** It is channel-first and would replace the leases, fences, gate and outbox, not carry them.
+- **A remote database and failover.** No deployment needs more than one instance yet; recovery is a restore from backup.
