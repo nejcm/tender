@@ -1,5 +1,5 @@
-import { afterAll } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { beforeAll } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +23,7 @@ const { spawn, spawnSync } = Bun;
 const withEnv = <T extends object>(o: T) => ({ env: process.env, ...o });
 Bun.spawn = ((a: any, o?: any) => (Array.isArray(a) ? spawn(a, withEnv(o ?? {})) : spawn(withEnv(a)))) as typeof Bun.spawn;
 Bun.spawnSync = ((a: any, o?: any) => (Array.isArray(a) ? spawnSync(a, withEnv(o ?? {})) : spawnSync(withEnv(a)))) as typeof Bun.spawnSync;
-afterAll(() => {
-  for (const d of [process.env.TMUX_TMPDIR!, process.env.XDG_STATE_HOME!, process.env.XDG_RUNTIME_DIR!]) rmSync(d, { recursive: true, force: true });
+// Never delete these dirs in an `afterAll`: with `--parallel --no-isolate` it runs after every file, but this preload only once per worker.
+beforeAll(() => {
+  for (const k of ["TMUX_TMPDIR", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]) if (!existsSync(process.env[k]!)) throw new Error(`tests/preload.ts: the ${k} dir is gone, so tests could reach the developer's own`);
 });

@@ -10,7 +10,7 @@
     "service": "scripts/run.sh service",
     "status": "bun tender.ts status",
     "watch": "bun tender.ts watch",
-    "test": "bun test",
+    "test": "bun test --parallel=4 --no-isolate",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

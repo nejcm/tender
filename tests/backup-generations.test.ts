@@ -94,10 +94,9 @@ test("a backup waits for a running one, then clears what a killed one left behin
   expect(readdirSync(root).filter((f) => f.startsWith("hub.db.bak"))).toEqual(["hub.db.bak"]);
 });
 
-const SHM = "/dev/shm";
-const otherDisk = () => statSync(SHM, { throwIfNoEntry: false })?.dev;
-test.skipIf(IN_NONO || [undefined, statSync(tmpdir()).dev].includes(otherDisk()))("where no hard link can be made, the last backup is copied into its generation, once an hour", () => {
-  const far = mkdtempSync(join(SHM, "tender-"));
+const otherDisk = ["/dev/shm", "/tmp"].find((d) => ![undefined, statSync(tmpdir()).dev].includes(statSync(d, { throwIfNoEntry: false })?.dev));
+test.skipIf(IN_NONO || !otherDisk)("where no hard link can be made, the last backup is copied into its generation, once an hour", () => {
+  const far = mkdtempSync(join(otherDisk!, "tender-"));
   try {
     symlinkSync(far, dir());
     const db = openHubDb(file());

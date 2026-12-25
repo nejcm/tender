@@ -5,7 +5,8 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -14,4 +15,7 @@ jobs:
       - run: tmux -V
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test
+      - run: bun run test
+        env:
+          # In memory: on the runner's disk, SQLite's fsyncs starve the other test processes.
+          TMPDIR: /dev/shm
