@@ -23,7 +23,9 @@ const { spawn, spawnSync } = Bun;
 const withEnv = <T extends object>(o: T) => ({ env: process.env, ...o });
 Bun.spawn = ((a: any, o?: any) => (Array.isArray(a) ? spawn(a, withEnv(o ?? {})) : spawn(withEnv(a)))) as typeof Bun.spawn;
 Bun.spawnSync = ((a: any, o?: any) => (Array.isArray(a) ? spawnSync(a, withEnv(o ?? {})) : spawnSync(withEnv(a)))) as typeof Bun.spawnSync;
-// Never delete these dirs in an `afterAll`: with `--parallel --no-isolate` it runs after every file, but this preload only once per worker.
+const DIRS = ["TMUX_TMPDIR", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"];
+// Deletes the dirs once this process is gone and its end of the pipe closes: `afterAll` runs after every file with `--no-isolate`, and `bun test` fires no exit event.
+spawn(["sh", "-c", 'trap "" INT TERM HUP; cat; rm -rf "$@"', "sh", ...DIRS.map((k) => process.env[k]!)], { stdin: "pipe", stdout: "ignore", stderr: "ignore", detached: true }).unref();
 beforeAll(() => {
-  for (const k of ["TMUX_TMPDIR", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"]) if (!existsSync(process.env[k]!)) throw new Error(`tests/preload.ts: the ${k} dir is gone, so tests could reach the developer's own`);
+  for (const k of DIRS) if (!existsSync(process.env[k]!)) throw new Error(`tests/preload.ts: the ${k} dir is gone, so tests could reach the developer's own`);
 });
