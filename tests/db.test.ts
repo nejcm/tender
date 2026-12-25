@@ -4,7 +4,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, recorder, SCHEMA, sqliteCheck } from "../src/db";
 import { NODE_DB, openNodeDb } from "../src/node/client";
-import { root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -126,18 +126,18 @@ test("processes opening and polling new files while they are created see each on
   for (const db of open) db.close();
   expect(await Promise.all(readers.map((p) => stderrOf(p)))).toEqual(["", "", "", "", ""]);
   expect(codes).toEqual([0, 0, 0, 0, 0]);
-});
+}, CLI_TIMEOUT);
 
 test("two processes create and write at once while a reader reads", async () => {
   const script = (n: number) => `const { recorder } = await import(${JSON.stringify(join(import.meta.dir, "../src/db.ts"))}); const e = recorder(${JSON.stringify(file())}, "p${n}", (m) => console.error(m)); for (let i = 0; i < 200; i++) e("start", "acme/web", "gh-" + i);`;
   const procs = [1, 2].map((n) => Bun.spawn(["bun", "-e", script(n)], { stderr: "pipe" }));
   const codes = await Promise.all(procs.map((p) => p.exited));
-  // The recorder drops and logs an event that waits out the busy timeout, which a slow disk can cause.
+  // The recorder drops and logs an event that waits out the busy timeout, which a slow disk can cause; a recorder that does not wait loses most of them.
   const drops = (await Promise.all(procs.map((p) => stderrOf(p)))).join("").split("\n").filter(Boolean);
   expect(drops.filter((l) => !/^event start acme\/web\/gh-\d+ not recorded: database is locked$/.test(l))).toEqual([]);
   expect(codes).toEqual([0, 0]);
   const kept = 400 - drops.length;
-  expect(kept).toBeGreaterThan(0);
+  expect(kept).toBeGreaterThan(300);
   const writer = openDb(file());
   const reader = new Database(file(), { readonly: true });
   writer.run("BEGIN IMMEDIATE");
