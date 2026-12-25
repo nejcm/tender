@@ -51,8 +51,8 @@ export type AuthResolution = {
   /** The tokens its written files hold now, which a judge's output must not carry. */
   tokens?: () => string[];
 };
-/** A session sets `listed` when its repo lists this binary in `agentClis`. */
-export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe"; listed?: boolean };
+/** A session sets `listed` when its repo lists this binary in `agentClis`. `cli` finds the agent's binary and env for a source that asks it, on the host, whether the provider still takes the login. */
+export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe"; listed?: boolean; cli?: () => { exe?: string; env: Record<string, string> } };
 export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; deviceAuth?: boolean; expires?: string; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string>; hubStore?: { file: string; commit(login: string): void } };
 export interface AuthSource {
   secretEnv: string[];

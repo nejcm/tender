@@ -861,6 +861,7 @@ test("doctor: on the Antigravity login, runs agy login --status with the agy fir
   expect(readdirSync(store)).toEqual([".gemini"]);
   expect(await run({ code: 2, err: 'Error: unexpected argument "login"\n' })).toEqual({ ok: false, lines: [`antigravity login failed: ${named} does not read tender's login: Error: unexpected argument "login"`] });
   expect((await run({ out: "You are not logged into Antigravity\n", err: "Using file-based token storage\n" })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: You are not logged into Antigravity`]);
+  expect((await run({ code: 1, err: "Error: not signed in (saved credentials are expired or revoked); run 'antigravity login' to sign in\n" })).lines).toEqual(["antigravity login failed: Google refused tender's login as expired or revoked: run `tender auth antigravity`"]);
   const thrown = await run({ throws: 'Executable not found in $PATH: "sh"' });
   expect([thrown.ok, thrown.lines]).toEqual([false, [`antigravity login failed: the runner's agy ${exe}: Executable not found in $PATH: "sh"`]]);
   expect((await run({ code: 1, out: `${text}\n` })).lines).toEqual([`antigravity login failed: ${named} does not read tender's login: exit 1`]);
