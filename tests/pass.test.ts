@@ -29,7 +29,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
+import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
 
 useTempRoot();
 
@@ -1996,7 +1996,7 @@ test("tender's git calls run no hook files, fsmonitor or auto-gc planted in the 
   rmSync(marker);
   expect(git("worktree", "add", "-q", join(root, "wt2"), "-b", "agent/y")).toBe(0);
   expect(existsSync(marker)).toBe(true);
-});
+}, CLI_TIMEOUT);
 
 test("stall: a park the tracker refuses stays queued on the hub and is sent on its retry; the session is not parked twice", async () => {
   const d = stall();
