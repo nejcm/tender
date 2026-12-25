@@ -867,7 +867,8 @@ test("hubPolicy.areasOf shares one read of a repo while it runs and for 10 secon
 });
 
 const version = (file: string) => {
-  const db = new Database(file, { readonly: true });
+  // Writable: a killed process can leave a journal that a read-only open cannot roll back.
+  const db = new Database(file, { readwrite: true });
   try {
     return db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
   } finally {

@@ -208,9 +208,11 @@ test("a cut PGP block's line breaks, backslash runs and escaped breaks in armour
 test("a 1 MiB run of any prefixed shape's prefix, alone or joined by a separator, is redacted in linear time", () => {
   const prefixes = ["ghp_", "ghs_", "ghs_1_eyJ", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
   const runs = prefixes.flatMap((p) => ["", "-", "_", ".", "a-", "Aa1_-"].map((sep) => (p + sep).repeat(Math.ceil(2 ** 20 / (p + sep).length))));
-  const start = performance.now();
-  for (const s of [...runs, "eyJ-".repeat(260_000), `eyJabcdefg.${"eyJ-".repeat(260_000)}`]) redactEnv(s);
-  expect(performance.now() - start).toBeLessThan(2000);
+  for (const s of [...runs, "eyJ-".repeat(260_000), `eyJabcdefg.${"eyJ-".repeat(260_000)}`]) {
+    const start = performance.now();
+    redactEnv(s);
+    expect(performance.now() - start, s.slice(0, 30)).toBeLessThan(500);
+  }
 });
 
 test("a key cut before its END and followed by over 1 MiB of breaks, spaces, backslashes or short lines is hidden to the end in linear time, after a whole key that still goes", () => {
