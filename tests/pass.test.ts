@@ -1,6 +1,6 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validRepo } from "../src/config/config";
 import { labelSkills } from "../src/config/profile";
@@ -13,7 +13,7 @@ import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { netProfile, writeAuthFiles } from "../src/agents/agent";
 import { CURATED } from "../src/config/network";
-import { authStamp, CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
+import { CODEX_AUTH, codexHooksWarning, codexLogin, codexRefresh, refreshCodexCopy, seedCodex } from "../src/agents/codex/login";
 import { codexRepoMcp } from "../src/agents/codex/mcp";
 import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
@@ -24,12 +24,13 @@ import { linkExternal } from "../src/hub/auth";
 import { rmTree } from "../src/session/dispose";
 import { lastFailure } from "../src/ui/tail";
 import { idle, RESUME } from "../src/pass";
+import { spawnRun } from "../src/run";
 import { openPr, pushPhases } from "../src/session/publish";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
+import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
 
 useTempRoot();
 
@@ -719,17 +720,14 @@ test("codexLogin copies only the allowlisted fields of a fresh template login, r
   expect(readFileSync(join(root, CODEX_AUTH), "utf8")).toContain("secret-rt");
 });
 
-const stamp = () => authStamp(join(root, CODEX_AUTH));
-
 test("codexLogin refreshes a login expiring within a day on the host first, and fails when that does not help", async () => {
   login(Date.now() + 3600_000);
-  const seen = stamp();
   const { io, cmds } = fakeIo((a) => {
     if (a[0] === "bash") login(Date.now() + 10 * DAY);
   });
   expect(JSON.parse(await codexLogin(io)).tokens.access_token).toBe(jwt(Date.now() + 10 * DAY));
-  expect(cmds).toEqual([codexRefresh(root, seen).join(" ")]);
-  expect(codexRefresh(root, seen).slice(-3)).toEqual(["tender-codex-refresh", join(root, ".codex-tender"), seen]);
+  expect(cmds).toEqual([codexRefresh(root).join(" ")]);
+  expect(codexRefresh(root).slice(-2)).toEqual(["tender-codex-refresh", join(root, ".codex-tender")]);
   login(Date.now() + 3600_000);
   await expect(codexLogin(fakeIo(() => ({ code: 1 })).io)).rejects.toThrow("could not refresh the Codex login");
   await expect(codexLogin(fakeIo().io)).rejects.toThrow("could not refresh the Codex login");
@@ -767,48 +765,47 @@ test("codexLogin refuses a missing, malformed or non-ChatGPT template login", as
   }
 });
 
-test("the refresh script asks app-server to refresh and closes stdin only after the reply", () => {
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  // Fake app-server: answers account/read, then exits only on EOF, so a script that never closes stdin hangs.
-  writeFileSync(join(bin, "codex"), `#!/usr/bin/env bash\nwhile IFS= read -r l; do case $l in *account/read*refreshToken*true*) echo "$CODEX_HOME" > "$CODEX_HOME/called"; echo '{"method":"note","params":{"id":1}}'; echo '{"id":1,"result":{}}';; esac; done\n`, { mode: 0o755 });
+// A `codex` whose app-server runs `reply` for the request that refreshes, and exits only on EOF, so a caller that never closes stdin hangs.
+const fakeAppServer = (reply: string) => writeFileSync(join(onPath("codex"), "codex"), `#!/usr/bin/env bash\nwhile IFS= read -r l; do case $l in *account/read*refreshToken*true*) ${reply};; esac; done\n`, { mode: 0o755 });
+const REFRESHED = `echo '{"method":"note","params":{"id":1}}'; echo '{"id":1,"result":{}}'`;
+
+test("the refresh script asks app-server to refresh and closes stdin only after the reply", async () => {
   login(Date.now() + 3600_000);
-  const run = (seen = stamp()) => Bun.spawnSync(["timeout", "10", ...codexRefresh(root, seen)], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
-  expect(run().exitCode).toBe(0);
+  fakeAppServer(`echo "$CODEX_HOME" > "$CODEX_HOME/called"; ${REFRESHED}`);
+  const run = () => spawnRun(codexRefresh(root), undefined, 10);
+  expect(await run()).toMatchObject({ code: 0 });
   expect(readFileSync(join(root, ".codex-tender/called"), "utf8").trim()).toBe(join(root, ".codex-tender"));
-  rmSync(join(root, ".codex-tender/called"));
-  // Replaced since tender read it: another process refreshed while this one waited for the lock.
-  expect(run("0 0").exitCode).toBe(0);
-  expect(existsSync(join(root, ".codex-tender/called"))).toBe(false);
-  writeFileSync(join(bin, "codex"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
-  expect(run().exitCode).toBe(1);
+  writeFileSync(join(root, "bin/codex"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+  expect(await run()).toMatchObject({ code: 1 });
 });
 
-test("concurrent refresh scripts run app-server one at a time", async () => {
-  const bin = join(root, "bin");
-  mkdirSync(bin);
+test("concurrent refreshes run app-server one at a time, and one that waited past another's refresh runs none", async () => {
   const home = join(root, ".codex-tender");
-  writeFileSync(join(bin, "codex"), `#!/usr/bin/env bash\nwhile IFS= read -r l; do case $l in *account/read*) mkdir "$CODEX_HOME/busy" || touch "$CODEX_HOME/overlap"; sleep 0.5; rmdir "$CODEX_HOME/busy"; echo '{"id":1,"result":{}}';; esac; done\n`, { mode: 0o755 });
+  const fresh = Date.now() + 10 * DAY;
+  login(fresh);
+  renameSync(join(root, CODEX_AUTH), join(home, "next.json"));
   login(Date.now() + 3600_000);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
-  const codes = await Promise.all([1, 2].map(() => Bun.spawn(["timeout", "10", ...codexRefresh(root, stamp())], { env, stderr: "ignore" }).exited));
-  expect(codes).toEqual([0, 0]);
-  expect(existsSync(join(home, "overlap"))).toBe(false);
+  fakeAppServer(`echo x >> "$CODEX_HOME/calls"; mkdir "$CODEX_HOME/busy" || touch "$CODEX_HOME/overlap"; sleep 0.5; mv "$CODEX_HOME/next.json" "$CODEX_HOME/auth.json"; rmdir "$CODEX_HOME/busy"; ${REFRESHED}`);
+  const io = { ...fakeIo().io, run: spawnRun };
+  const got = await Promise.all([codexLogin(io), codexLogin(io)]);
+  expect(got.map((l) => JSON.parse(l).tokens.access_token)).toEqual(Array(2).fill(jwt(fresh)));
+  expect([readFileSync(join(home, "calls"), "utf8"), existsSync(join(home, "overlap"))]).toEqual(["x\n", false]);
 });
 
-test("app-server does not inherit the refresh lock", async () => {
-  const bin = join(root, "bin");
-  mkdirSync(bin);
+test("a refresh holds the login's lock while app-server runs, and never lets what app-server leaves behind hold it", async () => {
+  const home = join(root, ".codex-tender");
   const mark = `30.${process.pid}`;
-  // A fake app-server that leaves a child running after it answers.
-  writeFileSync(join(bin, "codex"), `#!/usr/bin/env bash\nsetsid sleep ${mark} </dev/null >/dev/null 2>&1 & echo '{"id":1,"result":{}}'\n`, { mode: 0o755 });
   login(Date.now() + 3600_000);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  fakeAppServer(`${SETSID} sleep ${mark} </dev/null >/dev/null 2>&1 & touch "$CODEX_HOME/asked"; until [ -e "$CODEX_HOME/go" ]; do sleep 0.01; done; ${REFRESHED}`);
   // Another test run's `sleep 30`, which this test's cleanup must leave alone.
   const bystander = Bun.spawn(["sleep", "30"]);
   try {
-    await Bun.spawn(["timeout", "10", ...codexRefresh(root, stamp())], { env }).exited;
-    expect(Bun.spawnSync(["flock", "-n", join(root, ".codex-tender"), "true"]).exitCode).toBe(0);
+    const refreshing = codexLogin({ ...fakeIo().io, run: spawnRun }).catch((e) => e.message);
+    while (!existsSync(join(home, "asked"))) await Bun.sleep(10);
+    expect(flockFree(home)).toBe(false);
+    writeFileSync(join(home, "go"), "");
+    expect(await refreshing).toContain("could not refresh the Codex login");
+    expect(flockFree(home)).toBe(true);
   } finally {
     Bun.spawnSync(["pkill", "-fx", `sleep ${mark.replace(".", "\\.")}`]);
     bystander.kill("SIGKILL");

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup, restore } from "../src/hub/backup";
 import { propose } from "../src/hub/tasks";
-import { IN_NONO, root, useTempRoot } from "./helpers";
+import { flockHolder, IN_NONO, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -87,8 +87,7 @@ test("a backup waits for a running one, then clears what a killed one left behin
   mkdirSync(writing);
   writeFileSync(join(writing, "store"), "being written");
   const seen = join(root, "seen");
-  const other = Bun.spawn(["flock", root, "sh", "-c", `echo locked; sleep 0.5; cat '${writing}/store' >'${seen}'`], { stdout: "pipe" });
-  await other.stdout.getReader().read();
+  await flockHolder(root, false, `sleep 0.5; cat '${writing}/store' >'${seen}'`);
   backup(file());
   expect(readFileSync(seen, "utf8")).toBe("being written");
   expect(readdirSync(root).filter((f) => f.startsWith("hub.db.bak"))).toEqual(["hub.db.bak"]);

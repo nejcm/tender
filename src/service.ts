@@ -47,7 +47,7 @@ export function runnerPath() {
   const dirs = (process.env.PATH ?? "").split(":");
   // capturePath lists dirs in tool order; in PATH order no earlier dir can shadow a later tool's own copy.
   const rank = (tool: string) => dirs.findIndex((d) => d && which(tool, d));
-  const tools = ["bun", ...AGENT_NAMES.map((n) => AGENTS[n].binary), ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout", "flock"] : [])];
+  const tools = ["bun", ...AGENT_NAMES.map((n) => AGENTS[n].binary), ...forgeOf().tools, "nono", "tmux", "git", ...(mac ? ["gtimeout"] : [])];
   return capturePath(tools.toSorted((a, b) => rank(a) - rank(b)));
 }
 

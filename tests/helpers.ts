@@ -1,7 +1,7 @@
 import type { Row } from "../src/ui/status";
 import { afterEach, beforeEach, expect } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, type Stats, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,20 @@ export function tenderFixture() {
   if (!existsSync(dir)) cpSync(join(TENDER_DIR, "nono"), join(dir, "nono"), { recursive: true });
   return dir;
 }
+const PERL_FLOCK = ["perl", "-MFcntl=:flock", "-e", 'open(my $f, -d $ARGV[0] ? "<" : ">>", $ARGV[0]) or die $!; flock($f, eval $ARGV[1]) or exit 1; $| = 1; print "held\\n"; $ARGV[2] ? system $ARGV[2] : <STDIN>'];
+/** Another process's flock on `file`, taken by perl, which macOS and Linux both have, so tender's own lock code is never its own witness; held while `sh` runs, else until the release this answers. */
+export async function flockHolder(file: string, shared = false, sh = "") {
+  const p = Bun.spawn([...PERL_FLOCK, file, shared ? "LOCK_SH" : "LOCK_EX", sh], { stdin: "pipe", stdout: "pipe" });
+  expect(new TextDecoder().decode((await p.stdout.getReader().read()).value)).toBe("held\n");
+  return async () => {
+    p.kill("SIGKILL");
+    await p.exited;
+  };
+}
+/** Whether another process could lock `file` now. */
+export const flockFree = (file: string, shared = false) => Bun.spawnSync([...PERL_FLOCK, file, `LOCK_NB | ${shared ? "LOCK_SH" : "LOCK_EX"}`, "exit"]).exitCode === 0;
+/** For a test's shell scripts: `setsid`, which macOS lacks. */
+export const SETSID = "perl -MPOSIX=setsid -e 'setsid; exec @ARGV'";
 /** A runnable copy of tender's checkout, so a test can put a tender.json in one; answers its real path, as a child run there reports it. */
 export function checkoutCopy() {
   const dir = join(root, "tender");
@@ -144,6 +158,19 @@ export function useTempRoot() {
 }
 
 const PATH = process.env.PATH;
+export const inode = (s: Stats) => `${s.dev}:${s.ino}`;
+/** Each open descriptor's file, pipe or socket. */
+export const openFds = () => readdirSync("/dev/fd").flatMap((fd) => {
+  try {
+    return [inode(fstatSync(Number(fd)))];
+  } catch {
+    return [];
+  }
+});
+
+/** `args` as `service --print` writes them. */
+export const unitArgs = (...args: string[]) => (process.platform === "darwin" ? args.map((a) => `<string>${a}</string>`).join("") : args.map((a) => `"${a}"`).join(" "));
+
 export function onPath(...names: string[]) {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });

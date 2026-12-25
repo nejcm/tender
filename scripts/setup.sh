@@ -26,7 +26,7 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
-for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout flock || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
+for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 [ -d node_modules/@nejcm/oncue ] || { echo "MISSING: node_modules (run: bun install)"; exit 1; }
 

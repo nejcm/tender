@@ -164,7 +164,7 @@ export function backup(file: string, to = `${file}.bak`) {
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
   const lock = openSync(dirname(to), "r");
   try {
-    if (!flock(lock, false, 60)) throw new Error(`another backup into ${dirname(to)} is still running after a minute`);
+    for (const end = performance.now() + 60_000; !flock(lock); Bun.sleepSync(20)) if (performance.now() >= end) throw new Error(`another backup into ${dirname(to)} is still running after a minute`);
     copyStore(file, to, () => keepGeneration(to, dir));
     if (existsSync(dir)) for (const n of expired(readdirSync(dir), new Date())) rmSync(join(dir, n), { force: true });
   } finally {

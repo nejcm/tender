@@ -18,7 +18,7 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../src/args";
-import { checkoutCopy, CLI_TIMEOUT, fakeIo, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
+import { checkoutCopy, CLI_TIMEOUT, fakeIo, flockFree, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -408,7 +408,7 @@ trusting("a local hub, and doctor for one, refuse a webhook-only source, which i
     const err = await watch.stderr.getReader().read();
     expect(new TextDecoder().decode(err.value)).toContain(`${path}: local hub not shown: source h: tracker hooked takes only webhooks`);
     expect(existsSync(join(ws, "tender.db.admin.lock"))).toBe(true);
-    expect(Bun.spawnSync(["flock", "-n", join(ws, "tender.db.admin.lock"), "true"]).exitCode).toBe(0);
+    expect(flockFree(join(ws, "tender.db.admin.lock"))).toBe(true);
   } finally {
     watch.kill();
     await watch.exited;

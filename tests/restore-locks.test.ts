@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { openHubDb } from "../src/db";
 import { backup } from "../src/hub/backup";
-import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, flockHolder, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -14,14 +14,11 @@ const tender = async (cfg: string, ...args: string[]) => {
 };
 
 const holding = async (lock: string, shared: boolean, fn: () => Promise<void>) => {
-  writeFileSync(lock, "");
-  const holder = Bun.spawn(["flock", ...(shared ? ["-s"] : []), lock, "cat"], { stdin: "pipe" });
+  const release = await flockHolder(lock, shared);
   try {
-    while (Bun.spawnSync(["flock", "-n", lock, "true"]).exitCode === 0) await Bun.sleep(10);
     await fn();
   } finally {
-    holder.kill();
-    await holder.exited;
+    await release();
   }
 };
 

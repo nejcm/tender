@@ -1,4 +1,4 @@
-import { dlopen, FFIType, read as peek } from "bun:ffi";
+import { dlopen, FFIType, type Pointer, read as peek } from "bun:ffi";
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -178,20 +178,36 @@ export function put(io: Io, path: string, data: string, mode = 0o644) {
   renameSync(`${path}.tmp`, path);
 }
 
-/** The kernel releases it when the process holding it dies or closes the fd. */
-export const flock = (fd: number, shared = false, wait = 0) => Bun.spawnSync(["flock", ...(wait ? ["-w", `${wait}`] : ["-n"]), ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
+let libcFlock: ((fd: number, op: number) => number) | undefined;
+/** flock(2) without waiting. The lock is the open file description's: it ends when every process holding a copy of the fd has closed it or died, and excludes the `flock` command's. */
+export function flock(fd: number, shared = false) {
+  if (!libcFlock) {
+    const mac = process.platform === "darwin";
+    const errno = mac ? "__error" : "__errno_location";
+    const { symbols: s } = dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 }, [errno]: { args: [], returns: FFIType.ptr } });
+    // LOCK_SH 1, LOCK_EX 2 and LOCK_NB 4 are the same on both.
+    libcFlock = (fd, op) => (s.flock!(fd, op) === 0 ? 0 : peek.i32(s[errno]!() as Pointer, 0));
+  }
+  const e = libcFlock(fd, (shared ? 1 : 2) | 4);
+  if (e && e !== OS.errno.EWOULDBLOCK) throw new Error(`flock failed: errno ${e}`);
+  return !e;
+}
+
+/** Tries until `ms` passed, as a waiting flock(2) would block the event loop. */
+export async function flockWithin(fd: number, ms: number) {
+  for (const end = performance.now() + ms; !flock(fd); await Bun.sleep(20)) if (performance.now() >= end) return false;
+  return true;
+}
 
 /** So a poll, `open` and `resume` never interleave. */
 export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: () => Promise<T>): Promise<T> {
   const file = join(cfg.workspaceRoot, ".pass.lock");
   mkdirSync(cfg.workspaceRoot, { recursive: true });
   const fd = openSync(file, "a");
-  // flock locks the open file description, which `fd` keeps after the child exits; closing it releases the lock.
-  const lock = (wait: boolean) => Bun.spawn(["flock", ...(wait ? [] : ["-n"]), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exited;
   try {
-    if ((await lock(false)) !== 0) {
+    if (!flock(fd)) {
       log(`waiting for the poll holding ${file}`);
-      if ((await lock(true)) !== 0) throw new Error(`could not lock ${file}`);
+      await flockWithin(fd, Infinity);
     }
     return await fn();
   } finally {
