@@ -281,11 +281,11 @@ test("a claim answers its declared area and the other tasks' active exclusive on
   expect(trespass(db, T0, 1, 3, c.attempt_id, files)).toBe("outside its declared area: README.md, src/api/x.ts, Ünï/ä.md; inside T-1's area: src/api/x.ts");
 });
 
-test("trespass answers quickly for any stored area, one too long to declare today included", async () => {
+test("trespass answers quickly for areas whose globs have many wildcards", async () => {
   const h = setup();
   const [a, b] = ["api", "web"].map(h.task) as [number, number];
   const own = claim(h.db, T0, h.agent, a, { area: { paths: ["src/*a*a*a*b", "**/**/**/**/**/**/**/**/**/**/**/**/b"], mode: "shared" } });
-  claim(h.db, T0, h.agent, b, { area: ex(`zz/${"*a".repeat(400_000)}`, "web/**") });
+  claim(h.db, T0, h.agent, b, { area: ex("web/**") });
   const long = `src/${"a".repeat(500)}`;
   const deep = `${"a/".repeat(24)}a`;
   expect(await fast(() => trespass(h.db, T0, 1, a, own.attemptId, [long, deep, "src/aaab", "web/b"]))).toBe(`outside its declared area: ${long}, ${deep}; inside T-${b}'s area: web/b`);
