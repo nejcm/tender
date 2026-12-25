@@ -2,6 +2,7 @@ name: pr-title
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
+permissions: {}
 jobs:
   conventional:
     runs-on: ubuntu-latest
