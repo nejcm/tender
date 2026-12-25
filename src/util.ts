@@ -178,7 +178,7 @@ export function put(io: Io, path: string, data: string, mode = 0o644) {
   renameSync(`${path}.tmp`, path);
 }
 
-let libcFlock: ((fd: number, op: number) => number) | undefined;
+let libcFlock: ((fd: number, op: number) => number | undefined) | undefined;
 /** flock(2) without waiting. The lock is the open file description's: it ends when every process holding a copy of the fd has closed it or died, and excludes the `flock` command's. */
 export function flock(fd: number, shared = false) {
   if (!libcFlock) {
@@ -186,11 +186,12 @@ export function flock(fd: number, shared = false) {
     const errno = mac ? "__error" : "__errno_location";
     const { symbols: s } = dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 }, [errno]: { args: [], returns: FFIType.ptr } });
     // LOCK_SH 1, LOCK_EX 2 and LOCK_NB 4 are the same on both.
-    libcFlock = (fd, op) => (s.flock!(fd, op) === 0 ? 0 : peek.i32(s[errno]!() as Pointer, 0));
+    libcFlock = (fd, op) => (s.flock!(fd, op) === 0 ? undefined : peek.i32(s[errno]!() as Pointer, 0));
   }
   const e = libcFlock(fd, (shared ? 1 : 2) | 4);
-  if (e && e !== OS.errno.EWOULDBLOCK) throw new Error(`flock failed: errno ${e}`);
-  return !e;
+  // Any other errno, a lost 0 included, must not read as held or free.
+  if (e !== undefined && e !== OS.errno.EWOULDBLOCK) throw new Error(`flock failed: errno ${e}`);
+  return e === undefined;
 }
 
 /** Tries until `ms` passed, as a waiting flock(2) would block the event loop. */
