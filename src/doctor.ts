@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
-import { which } from "@nejcm/oncue";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { feedbackWarnings, keyWarnings, NO_APP, noneWarnings } from "./config/config";
 import { repoConfig } from "./config/repo-config";
 import { baseBranch, forgeOf } from "./forges";
@@ -11,7 +10,7 @@ import { hubStatus, tokenDue } from "./ui/hub";
 import { hasOwnerToken } from "./node/cli";
 import { sessionShim, shimGrants } from "./session/launcher";
 import { cloned } from "./session/clone";
-import { agentExeGrant, plantedExe, isolated, isolationReason, nonoAuthProfile, nonoRun, PTY_BOX, PTY_GRANTS, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/grants";
+import { agentExeGrant, cliCopies, isolated, isolationReason, nonoAuthProfile, nonoRun, PTY_BOX, PTY_GRANTS, refuseLoginGrants, repoHosts, sessionGrants, sessionHosts } from "./session/grants";
 import { takesIntake } from "./session/windows";
 import type { Config, Io, Repo, RepoConfig } from "./types";
 import type { HubJudge } from "./protocol";
@@ -188,43 +187,6 @@ async function usedAgents(cfg: Config, io: Io) {
   const used = await agentsOf(io, Object.values(cfg.repos), () => {});
   if (cfg.judge) used.add(cfg.judge.agent);
   return used;
-}
-
-const realOf = (p: string) => {
-  try {
-    return realpathSync(p);
-  } catch {
-    return undefined;
-  }
-};
-// It deletes itself when it finds no other copy on its PATH.
-const OMARCHY_DISPATCHER = /\/omarchy\/agent-accounts\/bin\/[^/]+$/;
-
-/** Drops dirs that sessions can write or that hold a copy they can write, so no dispatcher reaches one. */
-export function cliCopies(cfg: Config, home: string, path: string, bin: string) {
-  const isPlanted = plantedExe(cfg, home);
-  const planted = (dir: string, exe: string, real: string) => {
-    try {
-      return isPlanted(dir, exe, real);
-    } catch {
-      return true;
-    }
-  };
-  const dirs = path.split(":").filter(isAbsolute);
-  const found = dirs.flatMap((dir) => {
-    const exe = which(bin, dir);
-    const real = exe && realOf(exe);
-    return exe && real ? [{ dir, exe, real, planted: planted(dir, exe, real) }] : [];
-  });
-  const unsafe = new Set(found.filter((f) => f.planted).map((f) => f.dir));
-  const runPath = dirs.filter((d) => {
-    const real = realOf(d);
-    return real && !unsafe.has(d) && !planted(d, d, real);
-  });
-  const dispatcher = (f: { exe: string; real: string }) => OMARCHY_DISPATCHER.test(f.exe) || OMARCHY_DISPATCHER.test(f.real);
-  const target = found.some((f) => !f.planted && !dispatcher(f));
-  const copies = found.map((f) => ({ ...f, skip: f.planted ? "sessions can write it" : !target && dispatcher(f) ? `an Omarchy dispatcher with no other ${bin} to run, which it would delete` : undefined }));
-  return { copies, path: runPath.join(":") };
 }
 
 const VERSION = /(?<![\d.])(\d+)\.(\d+)\.(\d+)(?!\.?\d)/;

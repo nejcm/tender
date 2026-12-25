@@ -10,14 +10,14 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, findBun, findExe, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
 import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
 import { dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, setAside, stopScope, waitingFile, windows, winName } from "./windows";
-import { agentExeGrant, cliDirs, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
+import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
 import { cloneSession, ensureClone, fetchBranch } from "./clone";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
@@ -269,10 +269,10 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     const { binary, home } = AGENTS[n];
     const dir = home(wt);
     const listed = r.agentClis.includes(binary);
-    const resolved = source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed, exe: () => findExe(binary, io.run, [cfg.workspaceRoot]) });
+    const resolved = source.resolve(io, { dir, nono, purpose: n === r.agent ? "primary" : "helper", listed, cli: () => hostCli(cfg, io.home, binary) });
     auth[n] = await notOurs(resolved.catch((e) => {
-      const { status, reason } = authState(cfg, io, n, nono);
-      throw n === r.agent && status === "broken" ? new BrokenAuth(n, reason!) : e;
+      const h = n === r.agent && source.health(io, nono);
+      throw h && h.status === "broken" ? new BrokenAuth(n, h.reason) : e;
     }));
     if (nono && listed && source.helperEnv) helpers.set(binary, source.helperEnv(dir));
   }

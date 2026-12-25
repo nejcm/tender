@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { type AgentName, AGENT_NAMES, AGENTS, agentSecrets, authState, authTodos, BrokenAuth, optedIn } from "../src/agents";
+import { type AgentName, AGENT_NAMES, AGENTS, agentSecrets, authState, authTodos, BrokenAuth, optedIn, pauseAgent } from "../src/agents";
 import { writeAuthFiles } from "../src/agents/agent";
 import { antigravityHome } from "../src/agents/antigravity";
 import { parseRepoConfig, type Entry } from "../src/config/repo-config";
@@ -12,10 +12,10 @@ import { serviceJob } from "../src/service";
 import { agentLogins } from "../src/ui/status";
 import { runJudge } from "../src/session/intake";
 import { launcher, resume, start } from "../src/session/launcher";
-import { isolated, nonoAuthProfile, PTY_BOX, refuseLoginGrants } from "../src/session/grants";
+import { hostCli, isolated, nonoAuthProfile, PTY_BOX, refuseLoginGrants } from "../src/session/grants";
 import { dropLogins, scopeUnit } from "../src/session/windows";
 import { TENDER_DIR } from "../src/util";
-import { agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, worktree } from "./helpers";
+import { agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, withEnv, worktree } from "./helpers";
 
 useTempRoot();
 
@@ -673,6 +673,9 @@ test("a login Google refused fails a session start and a judge call as broken au
   expect(state().status).toBe("ok");
   expect(await judge()).toEqual({ error: REFUSED_REASON() });
   expect([state() as object, ran, readdirSync(dirname(loginStore()))]).toEqual([broken, ["status", "status"], ["login"]]);
+  await expect(go()).rejects.toThrow(REFUSED_REASON());
+  expect(await judge()).toEqual({ error: REFUSED_REASON() });
+  expect(ran).toEqual(["status", "status"]);
 
   again("ya29.third");
   for (status of [{ code: 1, err: OFFLINE }, { code: 2, err: 'Error: unexpected argument "login"\n' }, { code: 0 }]) {
@@ -682,6 +685,45 @@ test("a login Google refused fails a session start and a judge call as broken au
   }
   await go();
   expect(existsSync(sidecarToken())).toBe(true);
+});
+
+test("the login check runs the first agy sessions cannot write, off whose PATH theirs are, without tracker, agent or repo secrets, and clears only copies a killed check left over 10 minutes ago", async () => {
+  fakeAgyLogin();
+  const planted = join(root, "acme/web/gh-9/bin");
+  mkdirSync(planted, { recursive: true });
+  writeFileSync(join(planted, "agy"), "#!/bin/sh\n", { mode: 0o755 });
+  const bin = onlyOnPath("agy");
+  const [stale, live] = ["doctor-stale", "doctor-live1"].map((d) => join(dirname(loginStore()), d));
+  for (const d of [stale!, live!]) mkdirSync(d);
+  const old = new Date(Date.now() - 11 * 60_000);
+  utimesSync(stale!, old, old);
+  const c = config({ runner: { auth: { antigravity: "login" } } });
+  c.repos["acme/web"]!.secrets = { WEB_TOKEN: { file: "/x", url: "https://example.com" } };
+  const seen: { argv: string[]; env: Record<string, string> }[] = [];
+  const { io } = fakeIo((argv, opts) => void seen.push({ argv, env: opts!.env! }));
+  await withEnv({ PATH: `${planted}:${bin}`, LINEAR_API_KEY: "k", GEMINI_API_KEY: "k", CLAUDE_CODE_OAUTH_TOKEN: "k", CODEX_API_KEY: "k", WEB_TOKEN: "k" }, () => login.resolve(io, { dir: join(root, "w"), nono: true, purpose: "primary", cli: () => hostCli(c, root, "agy") }));
+  expect(seen.map((s) => s.argv)).toEqual([[join(bin, "agy"), "login", "--status"]]);
+  expect(seen[0]!.env).toMatchObject({ PATH: bin, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" });
+  expect(["LINEAR_API_KEY", "GEMINI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "WEB_TOKEN"].filter((k) => k in seen[0]!.env)).toEqual([]);
+  expect(readdirSync(dirname(loginStore())).sort()).toEqual(["doctor-live1", "login"]);
+});
+
+test("a resume whose auth source fails while its login reads healthy throws that error, also with an auth pause running", async () => {
+  fakeAgyLogin();
+  const c = config({ runner: { auth: { antigravity: "login" } } });
+  repoFiles["config.yaml"] = "agent: antigravity\n";
+  const { io } = fakeIo(noPr);
+  await start(c, gh(c), web(c), ticket(1), fakeTracker({ ready: [ticket(1)] }).tr, io, tenderFixture(), undefined, fakeHeld);
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "editor\n");
+  pauseAgent(c, io, "antigravity", "auth", undefined, Date.now());
+  expect(authState(c, io, "antigravity").status).toBe("broken");
+  const unrelated = new Error("this session's claim has ended");
+  const resolve = spyOn(login, "resolve").mockRejectedValue(unrelated);
+  try {
+    expect(await resume(c, io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld).catch((e) => e)).toBe(unrelated);
+  } finally {
+    resolve.mockRestore();
+  }
 });
 
 test("a judge whose agy lives in the login store, or reaches it through a link, never starts; no grant may be, hold or lie in the store", async () => {

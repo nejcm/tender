@@ -10,7 +10,7 @@ import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, pa
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
 import { clean, findExe, GIT, read, strip } from "../util";
-import { isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
+import { hostCli, isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
 
 const JUDGE_SECS = 180;
 /** The longest one intake command (clone, fetch, script, judge) runs, `timeout`'s 5 s kill grace included: a run stopped this long before its claim's requeue never overlaps the next attempt. */
@@ -208,7 +208,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const exe = await findExe(AGENTS[agent].binary, io.run, [cfg.workspaceRoot]);
     const home = join(dir, "home");
     const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
-    const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono, purpose: "judge", exe: async () => exe });
+    const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono, purpose: "judge", cli: () => hostCli(cfg, io.home, AGENTS[agent].binary) });
     const box = nono ? judgeBox(cfg, io, tenderDir, dir, exe, agent, auth) : [];
     const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
     const off = (await AGENTS[agent].judge.off?.(io, exe, env)) ?? [];

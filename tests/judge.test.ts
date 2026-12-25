@@ -244,7 +244,11 @@ test("antigravity judge reply: the result's structured_output, also after an ans
   expect(reply(agyJudge(want, DENIED_ACTIONS))).toThrow('antigravity: the judge tried a tool: [{"action":"command","display_name":"Bash"}]');
   for (const denied_actions of ["run_command", 1, { run_command: 1 }]) expect(reply(agyJudge(want, { denied_actions }))).toThrow("antigravity: the judge tried a tool");
   for (const step of [{ step_type: "subagent" }, {}]) expect(reply(agyJudge(want, {}, [step]))).toThrow("antigravity: the judge tried a tool");
-  for (const event of [{ event: "tool_call" }, null, []]) expect(reply(`${JSON.stringify(event)}\n${agyJudge(want)}`)).toThrow("antigravity: the judge tried a tool");
+  expect(reply(agyJudge(want, {}, [{ ...AGY_DENIED, tool_name: { x: 1 } }]))).toThrow("antigravity: the judge tried a tool: ");
+  expect(reply(agyJudge(want, {}, [{ step_index: 3, state: "DONE", step_type: "checkpoint", duration_seconds: 0.53 }]))()).toEqual(want);
+  const [init, ...events] = agyJudge(want).split("\n");
+  for (const event of [{ event: "tool_call" }, null, [], JSON.parse(init!)]) expect(reply([init, JSON.stringify(event), ...events].join("\n"))).toThrow("antigravity: the judge tried a tool");
+  for (const first of [[], [init!.replace('"agent":"tender-judge",', "")], [init!.replace("tender-judge", "default")]]) expect(reply([...first, ...events].join("\n"))).toThrow("antigravity: the run did not start as tender-judge");
   expect(reply(agyJudge(undefined, { status: "ERROR", error: "authentication failed or timed out" }))).toThrow("antigravity: status ERROR: authentication failed or timed out");
   for (const structured_output of [undefined, null, [1], verdict()]) expect(reply(agyJudge(want, { structured_output }))).toThrow("antigravity answered no structured output");
   expect(reply(agyJudge(want).split("\n").slice(0, -2).join("\n"))).toThrow("antigravity: status undefined");

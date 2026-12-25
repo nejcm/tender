@@ -51,7 +51,7 @@ export const CODEX_FEATURES = readFileSync(join(import.meta.dir, "fixtures/codex
 export const FAKE_API_KEY = "sk-test-host-credential-only";
 const agyStep = (step: object) => ({ event: "step_update", step_update: { conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", ...step } });
 const AGY_USAGE = { input_tokens: 1604, output_tokens: 272, thinking_tokens: 206, cache_read_tokens: 0, total_tokens: 1876 };
-/** agy 1.6.4's answer to the judge argv, captured, its ids, paths and tool list cut: `over` changes the `result`, `steps` go in before the answer's. */
+/** agy 1.6.4's answer to the judge argv, captured, its ids and paths replaced and its `tools` cut (every tool agy has, whatever the agent file lists): `over` changes the `result`, `steps` go in before the answer's. */
 export const agyJudge = (answer: unknown, over: object = {}, steps: object[] = []) =>
   [
     { event: "init", conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", init: { model: "gemini-4-hydrogen-low", cwd: "/d/cwd", agent: "tender-judge", tools: ["finish", "manage_task", "run_command"], permission_mode: "request-review", json_schema: {}, expanded_commands: [{ name: "plan", type: "system" }] } },

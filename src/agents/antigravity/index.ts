@@ -1,6 +1,6 @@
 import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type Agent, type AuthHealth, type AuthSource, files, hookState, tmpHome, UUID } from "../agent";
+import { type Agent, type AuthHealth, type AuthSource, type AuthTarget, files, hookState, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -114,11 +114,11 @@ const loginSource: AuthSource = {
     return dir;
   },
   health: (io) => loginState(io.home).health,
-  resolve: async (io, { dir, nono, purpose, listed, exe }) => {
+  resolve: async (io, { dir, nono, purpose, listed, cli }) => {
     if (purpose === "probe") return { domains: LOGIN_HOSTS };
     const helper = purpose === "helper";
     if (helper && !(nono && listed)) return {};
-    if (!helper && exe && !io.dry) await checkRefused(io, exe);
+    if (!helper && cli && !io.dry) await checkRefused(io, cli);
     const { text, health } = loginState(io.home);
     if (health.status === "broken") {
       if (helper) return {};
@@ -153,15 +153,18 @@ const refreshed = (dir: string) => {
 };
 
 // Runs agy on the token as a session gets it, in a scratch HOME beside the store, so agy writes nothing into the store or the host's login.
-async function onCopy<T>(io: Io, text: string, path: string | undefined, fn: (agy: (...argv: string[]) => ReturnType<Io["run"]>, scratch: string) => Promise<T>) {
-  const scratch = mkdtempSync(join(dirname(antigravityStore(io.home)), "doctor-"));
+async function onCopy<T>(io: Io, text: string, host: Record<string, string>, fn: (agy: (...argv: string[]) => ReturnType<Io["run"]>, scratch: string) => Promise<T>) {
+  const parent = dirname(antigravityStore(io.home));
+  // A killed check leaves its copy; a live one takes at most two 30 s runs.
+  for (const d of readdirSync(parent).filter((d) => d.startsWith("doctor-")).map((d) => join(parent, d)))
+    if ((lstatSync(d, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) < Date.now() - 600_000) rmSync(d, { recursive: true, force: true });
+  const scratch = mkdtempSync(join(parent, "doctor-"));
   try {
     for (const [f, t] of [[TOKEN_FILE, text], [SESSION_FILE, ""]] as const) {
       mkdirSync(dirname(join(scratch, f)), { recursive: true, mode: 0o700 });
       writeFileSync(join(scratch, f), t, { mode: 0o600 });
     }
-    const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
-    const env = { ...host, ...(path !== undefined && { PATH: path }), ...agyDirs(scratch), ...FILE_TOKENS };
+    const env = { ...host, ...agyDirs(scratch), ...FILE_TOKENS };
     return await fn((...argv) => io.run(argv, scratch, 30, { env }), scratch);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -169,12 +172,13 @@ async function onCopy<T>(io: Io, text: string, path: string | undefined, fn: (ag
 }
 
 // An agy on a refused login waits at its sign-in menu, or 60 s with -p. Any other failure (offline, an older agy) says nothing about the login.
-async function checkRefused(io: Io, exe: () => Promise<string>) {
+async function checkRefused(io: Io, cli: NonNullable<AuthTarget["cli"]>) {
   const { text } = loginState(io.home);
   if (!text) return;
   try {
-    const agy = await exe();
-    const r = await onCopy(io, text, undefined, (run) => run(agy, "login", "--status"));
+    const { exe, env } = cli();
+    if (!exe) throw new Error("no agy on the runner's PATH that sessions cannot write");
+    const r = await onCopy(io, text, env, (agy) => agy(exe, "login", "--status"));
     if (r.code !== 0 && REFUSED.test(r.err)) refused = { home: io.home, text };
   } catch (e) {
     io.log(`antigravity login not checked: ${clean((e as Error).message)}`);
@@ -187,7 +191,8 @@ async function loginCheck(io: Io, exe: string, path: string) {
   const { token } = JSON.parse(text!);
   const store = antigravityStore(io.home);
   const recorded = lstatSync(join(store, AGY_FILE), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(store, AGY_FILE), "utf8").trim() : "";
-  return onCopy(io, text!, path, async (agy, scratch) => {
+  const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
+  return onCopy(io, text!, { ...host, PATH: path }, async (agy, scratch) => {
     const version = await agy(exe, "--version");
     const named = `the runner's agy ${exe} (${version.code === 0 ? clean(lines(version)[0] ?? "") || "no version" : "--version failed"})`;
     const warn = recorded && realOr(recorded) !== realOr(exe) ? `${named} is not the agy \`tender auth antigravity\` ran, ${recorded}` : undefined;
@@ -321,9 +326,10 @@ export const antigravity: Agent = {
       const events = out.trim().split("\n").map((l) => JSON.parse(l));
       const o = events.at(-1)?.result;
       if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.error === "string" ? `: ${clean(o.error)}` : ""}`);
+      if (events[0]?.init?.agent !== JUDGE_AGENT) throw new Error(`antigravity: the run did not start as ${JUDGE_AGENT}`);
       // Both end in SUCCESS and exit 0: a call agy denied is in `denied_actions`, one of a tool the agent file does not list only in its step.
-      const odd = events.slice(0, -1).find((e) => !e?.init && !JUDGE_STEPS.includes(e?.step_update?.step_type));
-      if (odd !== undefined) throw new Error(`antigravity: the judge tried a tool: ${clean(odd?.step_update?.tool_name ?? JSON.stringify(odd))}`);
+      const odd = events.slice(1, -1).find((e) => !JUDGE_STEPS.includes(e?.step_update?.step_type));
+      if (odd !== undefined) throw new Error(`antigravity: the judge tried a tool: ${clean(String(odd?.step_update?.tool_name ?? JSON.stringify(odd)))}`);
       const denied = o.denied_actions ?? [];
       if (!Array.isArray(denied) || denied.length) throw new Error(`antigravity: the judge tried a tool: ${clean(JSON.stringify(denied))}`);
       // `response` joins every attempt, those the schema refused included.

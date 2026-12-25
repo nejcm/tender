@@ -1,5 +1,6 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { which } from "@nejcm/oncue";
 import { AGENT_CLIS, AGENT_NAMES, AGENTS, agentSecrets, authSource, exeHelperGrants, type AgentName } from "../agents";
 import { type AllowDomain, authProfile, type AuthResolution, tmpHome } from "../agents/agent";
 import { apiKey } from "../agents/api-key";
@@ -95,6 +96,49 @@ export function plantedExe(cfg: Config, home: string) {
     if (r.sandbox === "nono") writable.push(...cliDirs(home, r.agentClis), ...r.mcp.flatMap((n) => cfg.mcpServers[n]!.allow ?? []));
   }
   return (dir: string, exe: string, target: string) => writableBy([resolve(exe), realpathSync(dir), target], writable);
+}
+
+const realOf = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return undefined;
+  }
+};
+// It deletes itself when it finds no other copy on its PATH.
+const OMARCHY_DISPATCHER = /\/omarchy\/agent-accounts\/bin\/[^/]+$/;
+
+/** Drops dirs that sessions can write or that hold a copy they can write, so no dispatcher reaches one. */
+export function cliCopies(cfg: Config, home: string, path: string, bin: string) {
+  const isPlanted = plantedExe(cfg, home);
+  const planted = (dir: string, exe: string, real: string) => {
+    try {
+      return isPlanted(dir, exe, real);
+    } catch {
+      return true;
+    }
+  };
+  const dirs = path.split(":").filter(isAbsolute);
+  const found = dirs.flatMap((dir) => {
+    const exe = which(bin, dir);
+    const real = exe && realOf(exe);
+    return exe && real ? [{ dir, exe, real, planted: planted(dir, exe, real) }] : [];
+  });
+  const unsafe = new Set(found.filter((f) => f.planted).map((f) => f.dir));
+  const runPath = dirs.filter((d) => {
+    const real = realOf(d);
+    return real && !unsafe.has(d) && !planted(d, d, real);
+  });
+  const dispatcher = (f: { exe: string; real: string }) => OMARCHY_DISPATCHER.test(f.exe) || OMARCHY_DISPATCHER.test(f.real);
+  const target = found.some((f) => !f.planted && !dispatcher(f));
+  const copies = found.map((f) => ({ ...f, skip: f.planted ? "sessions can write it" : !target && dispatcher(f) ? `an Omarchy dispatcher with no other ${bin} to run, which it would delete` : undefined }));
+  return { copies, path: runPath.join(":") };
+}
+
+/** `bin` as the host may run it unsandboxed: the first copy no session can write, with those they can off its PATH and no session secret in its env. */
+export function hostCli(cfg: Config, home: string, bin: string) {
+  const { copies, path } = cliCopies(cfg, home, process.env.PATH ?? "", bin);
+  return { exe: copies.find((c) => !c.skip)?.exe, env: { ...withoutSessionSecrets(secretNames(cfg)), PATH: path } as Record<string, string> };
 }
 
 /** A dispatcher can run the next CLI on PATH. Never follow one planted in a session-writable directory. */
