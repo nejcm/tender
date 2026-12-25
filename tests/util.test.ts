@@ -83,7 +83,7 @@ test("GIT works in a clone and in a bare repo named with --git-dir, never in a b
   expect(git(...GIT, "-C", "bare", "rev-parse", "--git-dir")).toBe(128);
 });
 
-test.skipIf(process.platform !== "linux")("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {
+test("SYSTEMD: on only with a user manager socket under XDG_RUNTIME_DIR, as a container without one runs sessions without scopes", () => {
   const systemd = (env: Record<string, string | undefined>) => Bun.spawnSync(["bun", "-e", `console.log((await import("${join(import.meta.dir, "../src/util")}")).SYSTEMD)`], { env: { PATH: process.env.PATH, ...env } }).stdout.toString().trim();
   mkdirSync(join(root, "run/systemd"), { recursive: true });
   expect(systemd({ XDG_RUNTIME_DIR: join(root, "run") })).toBe("false");

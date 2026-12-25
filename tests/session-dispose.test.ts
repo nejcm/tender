@@ -1,12 +1,13 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkFeedbackClone, dispose, KeptClone, rmTree } from "../src/session/dispose";
 import { cloneSession } from "../src/session/clone";
 import { secretNames } from "../src/session/grants";
-import type { Session } from "../src/types";
+import type { Io, Session } from "../src/types";
 import { agentBranch, GIT, Kept } from "../src/util";
-import { config, fakeIo, root, tenderFixture, noSessionSecrets, repoSecret, SESSION_SECRETS, useTempRoot, web, withEnv } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, root, tenderFixture, noSessionSecrets, repoSecret, SESSION_SECRETS, useTempRoot, web, withEnv } from "./helpers";
 
 useTempRoot();
 
@@ -24,7 +25,17 @@ test("rmTree stays on one filesystem with each platform's own flag, and on macOS
   expect(rmTree("/ws/a", "darwin")).toEqual(["/bin/rm", "-rf", "-x", "--", "/ws/a"]);
 });
 
-// Session clones made the launcher's way from a base clone of a local origin; `hook` sees every command first.
+// The first made the launcher's way, the rest copies of it, which take one git command instead of eight.
+async function clones(io: Io, r: Session, dir: string, ids: number[]) {
+  const [first, ...rest] = ids.map((n) => join(dir, `gh-${n}`));
+  if (first) await cloneSession(io, r, first, agentBranch(`gh-${ids[0]}`));
+  for (const [i, wt] of rest.entries()) {
+    cpSync(first!, wt, { recursive: true });
+    git(wt, "branch", "-m", agentBranch(`gh-${ids[i + 1]}`));
+  }
+}
+
+// Session clones from a base clone of a local origin; `hook` sees every command first.
 async function fixture(ids: number[], hook: (x: string[], env?: Record<string, string>) => unknown = () => undefined, gh: (x: string[]) => { code?: number; out?: string } = () => ({ out: "null" })) {
   const origin = join(root, "origin.git");
   const base = join(root, "src-web");
@@ -37,7 +48,7 @@ async function fixture(ids: number[], hook: (x: string[], env?: Record<string, s
   const r = web(c);
   const dir = join(root, "acme/web");
   mkdirSync(dir, { recursive: true });
-  for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
+  await clones(io, r as Session, dir, ids);
   const tenderDir = tenderFixture();
   // A failed git check keeps the clone too.
   const outcome = (n: number) => dispose(io, r, dir, `gh-${n}`, tenderDir, secretNames(c)).then(() => "removed", (e) => (e instanceof Kept ? e.key : "git failed"));
@@ -132,9 +143,11 @@ test("keeps work the session's own config or refs would hide: untracked files, f
   writeFileSync(join(wt12, ".git/info/exclude"), "lw\n");
   writeFileSync(join(wt12, "lw/new"), "x");
   const graft = (wt: string) => kept(wt, "a graft file, commondir, linked worktree or submodule");
-  expect(await outcomes()).toEqual([changes(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", kept(wt7, "local tags, stash, notes or replace refs"), changes(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
+  // On macOS git status reads the replaced tree without failing.
+  const treeReplaced = process.platform === "darwin" ? kept(wt10, "local tags, stash, notes or replace refs") : "git failed";
+  expect(await outcomes()).toEqual([changes(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", kept(wt7, "local tags, stash, notes or replace refs"), changes(wt8), graft(wt9), treeReplaced, "git failed", graft(wt12)]);
   expect(wts.map(existsSync)).toEqual([true, true, true, false, false, false, true, true, true, true, true, true]);
-});
+}, CLI_TIMEOUT);
 
 test("keeps a clone holding a nested repository, node_modules included, or a .git file pointer, a bare repo, or one made during the git checks, with the same key every time; a symlinked repo does not keep it", async () => {
   const ids = [1, 2, 3, 4, 5, 6, 7];
@@ -167,7 +180,7 @@ test("keeps a clone holding a nested repository, node_modules included, or a .gi
   expect((await outcomes()).filter((_, i) => held[i] !== "removed")).toEqual(held.filter((o) => o !== "removed"));
   expect(wts.map(existsSync)).toEqual([true, false, true, false, true, true, true]);
   expect(existsSync(join(base, "elsewhere/.git"))).toBe(true);
-});
+}, CLI_TIMEOUT);
 
 test("removes a clone whose commits a person built on before the PR merged and its branch was deleted, and keeps one with work beyond that PR, naming the PR head and clone tip only when origin advertises that head", async () => {
   const { origin, wts, outcomes } = await fixture([1, 2, 3]);
@@ -187,7 +200,7 @@ test("removes a clone whose commits a person built on before the PR merged and i
   writeFileSync(join(root, "acme/web/gh-3.pr"), "https://github.com/acme/web/pull/10");
   const short = (dir: string) => sh("git", "-C", dir, "rev-parse", "--short=7", "HEAD").stdout.toString().trim();
   expect(await outcomes()).toEqual(["removed", kept(wts[1]!, `1 local commit not on any remote branch (PR #9: head ${short(person)}, clone tip ${short(wts[1]!)})`), unpushed(wts[2]!)]);
-});
+}, CLI_TIMEOUT);
 
 test("removes a clone whose commits a rebase force-pushed off a merged PR, as GitHub records them; keeps one with work beyond them, with an unmerged PR or a failed lookup, or whose own reflog alone says pushed", async () => {
   const pushedOff = (state: string, ...oids: (string | null)[]) => ({ out: JSON.stringify({ state, timelineItems: { nodes: oids.map((oid) => ({ beforeCommit: oid && { oid } })) } }) });
@@ -204,7 +217,7 @@ test("removes a clone whose commits a rebase force-pushed off a merged PR, as Gi
   git(wts[1]!, "commit", "-q", "--allow-empty", "-m", "never pushed");
   Object.assign(answers, { "p=1": pushedOff("MERGED", null, "f".repeat(40), tips[0]!), "p=2": pushedOff("MERGED", tips[1]!), "p=3": pushedOff("CLOSED", tips[2]!), "p=4": { code: 1 }, "p=5": pushedOff("MERGED"), "p=6": pushedOff("MERGED", "--all") });
   expect(await outcomes()).toEqual(["removed", ...wts.slice(1).map(unpushed)]);
-});
+}, CLI_TIMEOUT);
 
 test("a replaced head someone else pushed, which neither clone has, proves the commits under it once fetched; a head GitHub no longer has does not stop that, but alone it keeps the clone, as work beyond the head does", async () => {
   const gone = "f".repeat(40);
@@ -225,7 +238,7 @@ test("a replaced head someone else pushed, which neither clone has, proves the c
   }
   git(wts[1]!, "commit", "-q", "--allow-empty", "-m", "never pushed");
   expect(await outcomes()).toEqual(["removed", unpushed(wts[1]!), "removed", unpushed(wts[3]!)]);
-});
+}, CLI_TIMEOUT);
 
 test("removes a handed-off clone despite another tool's refs, stale remote-tracking refs and an origin/main fetched past the base's; keeps local work and the session's own branch deleted unmerged; a file named HEAD or a ref that shortens to the session's tracking ref changes nothing", async () => {
   const { origin, wts, outcomes } = await fixture([1, 2, 3, 4, 5, 6, 7]);
@@ -266,7 +279,7 @@ test("removes a handed-off clone despite another tool's refs, stale remote-track
   git(wt7, "update-ref", "refs/refs/remotes/origin/agent/gh-7", "HEAD");
   git(wt7, "reset", "-q", "--hard", "origin/main");
   expect(await outcomes()).toEqual(["removed", "removed", "removed", unpushed(wt4), unpushed(wt5), "removed", "removed"]);
-});
+}, CLI_TIMEOUT);
 
 test("checkFeedbackClone keeps never-pushed commits (branch, detached HEAD, side branch, amended, replace graft) and grafts/bad .git, while allowing force-pushed history, untracked/modified files, nested repos and submodules", async () => {
   const origin = join(root, "origin.git");
@@ -288,7 +301,7 @@ test("checkFeedbackClone keeps never-pushed commits (branch, detached HEAD, side
   mkdirSync(dir, { recursive: true });
   const tenderDir = tenderFixture();
   const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-  for (const n of ids) await cloneSession(io, r as Session, join(dir, `gh-${n}`), agentBranch(`gh-${n}`));
+  await clones(io, r as Session, dir, ids);
   const wts = ids.map((n) => join(dir, `gh-${n}`));
   const [wt1, wt2, wt3, wt4, wt5, wt6, wt7, wt8, wt9, wt10] = wts as [string, string, string, string, string, string, string, string, string, string];
   const push = (wt: string, ...args: string[]) => git(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", ...args);
@@ -368,7 +381,7 @@ test("checkFeedbackClone keeps never-pushed commits (branch, detached HEAD, side
   ]);
   expect(envs.length).toBeGreaterThan(0);
   for (const e of envs) noSessionSecrets(e);
-});
+}, CLI_TIMEOUT);
 
 test("checkFeedbackClone wraps corrupt-ref git failures as KeptClone", async () => {
   const origin = join(root, "origin-corrupt.git");
@@ -447,6 +460,12 @@ test("a directory over the scan's cap keeps the clone before its entries are sor
   const flat = join(wts[0]!, "flat");
   writeFileSync(join(wts[0]!, ".git/info/exclude"), "flat\n");
   mkdirSync(join(flat, ".git"), { recursive: true });
-  for (let i = 0; i < 100_000; i++) writeFileSync(join(flat, `${i}`), "");
-  expect(await outcomes()).toEqual([`${wts[0]}: keeping clone, may hold a nested repository: more than 100000 entries`]);
-}, 30_000);
+  // An empty slot throws when read as an entry.
+  const list = fs.readdirSync;
+  const listed = spyOn(fs, "readdirSync").mockImplementation(((dir: string, o: object) => (dir === flat ? new Array(100_001) : list(dir, o as never))) as never);
+  try {
+    expect(await outcomes()).toEqual([`${wts[0]}: keeping clone, may hold a nested repository: more than 100000 entries`]);
+  } finally {
+    listed.mockRestore();
+  }
+});

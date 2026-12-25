@@ -8,7 +8,7 @@ export PATH="$HOME/.local/bin:$PATH"
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; try { const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" ")); } catch (e) { console.error(`FAILED: tender.json: ${(e as Error).message}`); process.exit(1); }') " || { echo "fix tender.json, then run again"; exit 1; }
 case $sandboxes in *" nono "*) nono=nono ;; *) nono= ;; esac
 mac=; [ "$(uname)" = Darwin ] && mac=1
-for c in bun git gh tmux $nono $([ -n "$mac" ] && echo gtimeout flock || echo systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (run scripts/setup.sh)"; exit 1; }; done
+for c in bun git gh tmux $nono $([ -n "$mac" ] && echo gtimeout || echo systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (run scripts/setup.sh)"; exit 1; }; done
 out=$(bun tender.ts runner doctor 2>&1) || { echo "$out"; echo "preflight failed: bun tender.ts runner doctor"; exit 1; }
 grep -E '^WARN |: feedbackAuthors is empty' <<<"$out" || true
 

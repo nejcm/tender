@@ -277,7 +277,7 @@ test("an antigravity judge runs under nono with only the Gemini API route and do
       expect(cmd.at(-1)).toStartWith(SPECS.verdict.system);
       expect(cmd.at(-1)).toEndWith("\n\np");
       const phantom = "1234567890abcdef".repeat(4);
-      const boot = (k: string) => Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, GEMINI_API_KEY: k, NONO_PROXY_TOKEN: phantom } }).exitCode;
+      const boot = (k: string) => Bun.spawnSync([shell!, flag!, setup!, label!, "/usr/bin/true"], { env: { ...opts?.env, GEMINI_API_KEY: k, NONO_PROXY_TOKEN: phantom } }).exitCode;
       expect([boot(phantom), boot(FAKE_API_KEY)]).toEqual([0, 1]);
       return { out: JSON.stringify({ status: "SUCCESS", response: '{"worth":1}' }) };
     });

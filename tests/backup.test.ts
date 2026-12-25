@@ -11,7 +11,7 @@ import { ID_GAP } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { parseArgs } from "../src/args";
 import { storeV20 } from "./fixtures/store-v20";
-import { CLI_TIMEOUT, raw, root, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, flockHolder, raw, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -162,13 +162,11 @@ test("hub backup and restore from the CLI; restore waits for hub serve's lock", 
   expect(await tender("backup")).toEqual({ code: 0, err: `${store} backed up to ${store}.bak\n` });
 
   const lock = `${store}.lock`;
-  const holder = Bun.spawn(["flock", lock, "cat"], { stdin: "pipe" });
+  const release = await flockHolder(lock);
   try {
-    await until(() => Bun.spawnSync(["flock", "-n", lock, "true"]).exitCode !== 0);
     expect(await tender("restore", `${store}.bak`)).toEqual({ code: 1, err: `hub serve or a local tender runner run holds ${lock}; stop it first\n` });
   } finally {
-    holder.kill();
-    await holder.exited;
+    await release();
   }
   const before = Date.now();
   const done = await tender("restore", `${store}.bak`);

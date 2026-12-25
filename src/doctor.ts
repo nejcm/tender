@@ -91,7 +91,7 @@ export function hostChecks(sources: [source: string, hosts: string[]][]): Check[
   });
 }
 
-const ENV_REAL = '{ for k in $(compgen -e); do case ${k,,} in *token*|*key*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
+const ENV_REAL = '{ for k in $(compgen -e); do case $k in *[Tt][Oo][Kk][Ee][Nn]*|*[Kk][Ee][Yy]*) [ "${!k}" = "$NONO_PROXY_TOKEN" ] || echo "$k";; esac; done; } 2>/dev/null';
 
 // A ~/.ssh the host can't list (EACCES, ENOTDIR) has no key probes; its `ls` probe still runs.
 const names = (dir: string) => {

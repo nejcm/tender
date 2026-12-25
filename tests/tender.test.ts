@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
@@ -14,7 +14,7 @@ import { agentSecrets } from "../src/agents";
 import { NO_APP } from "../src/config/config";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { insert, storeV20 } from "./fixtures/store-v20";
-import { CLI_TIMEOUT, config, fakeIo, raw, root, SECRETS, src, useTempRoot } from "./helpers";
+import { CLI_TIMEOUT, config, fakeIo, flockHolder, raw, root, SECRETS, SETSID, src, useTempRoot, inode, openFds } from "./helpers";
 
 useTempRoot();
 
@@ -180,17 +180,10 @@ test("spawnRun returns at the deadline even when a TERM-ignoring grandchild hold
   }
 }, 15_000);
 
-const fds = () => new Set(readdirSync("/proc/self/fd").flatMap((fd) => {
-  try {
-    return [readlinkSync(`/proc/self/fd/${fd}`)];
-  } catch {
-    return [];
-  }
-}));
 // Bun closes a finished pipe's fd a tick or two after its stream ends.
-const leftOpen = async (before: Set<string>) => {
+const leftOpen = async (before: string[]) => {
   for (let tries = 0; ; tries++) {
-    const opened = [...fds()].filter((fd) => !before.has(fd));
+    const opened = [...openFds()].filter((fd) => !before.includes(fd));
     if (!opened.length || tries === 100) return opened;
     await Bun.sleep(10);
   }
@@ -199,8 +192,8 @@ const leftOpen = async (before: Set<string>) => {
 test("spawnRun kills a finished command's group, gives up on output a child that left the group holds open, and releases its pipes", async () => {
   // Bun opens spawnSync's own event loop fds on its first call, which the pgrep below would count as left open.
   Bun.spawnSync(["true"]);
-  for (const [mark, prefix] of [[sleepMark(10_005), ""], [sleepMark(10_006), "setsid "]]) {
-    const before = fds();
+  for (const [mark, prefix] of [[sleepMark(10_005), ""], [sleepMark(10_006), `${SETSID} `]]) {
+    const before = openFds();
     const t0 = performance.now();
     try {
       // The group is killed once sh exits, so it waits for setsid to take its child out.
@@ -261,22 +254,13 @@ test("status CLI hides ended rows by default, shows them with --all, and lists a
   ]);
 }, 20_000);
 
-test.skipIf(!existsSync("/proc/self/fd"))("a refused lock leaves no descriptor open", async () => {
+test("a refused lock leaves no descriptor open", async () => {
   const file = join(root, "x.lock");
-  const holder = Bun.spawn(["flock", file, "cat"], { stdin: "pipe" });
+  const release = await flockHolder(file);
   try {
-    for (let i = 0; Bun.spawnSync(["flock", "-n", file, "true"]).exitCode === 0; i++) if (i > 500) throw new Error("no lock");
-    const open = () => readdirSync("/proc/self/fd").filter((fd) => {
-      try {
-        return readlinkSync(`/proc/self/fd/${fd}`) === file;
-      } catch {
-        return false;
-      }
-    }).length;
-    expect([lockFd(file), lockFd(file, true), open()]).toEqual([undefined, undefined, 0]);
+    expect([lockFd(file), lockFd(file, true), openFds()]).toEqual([undefined, undefined, expect.not.arrayContaining([inode(statSync(file))])]);
   } finally {
-    holder.kill("SIGKILL");
-    await holder.exited;
+    await release();
   }
 });
 
@@ -475,14 +459,12 @@ test("with no sources, doctor writes no store, token or lock, and fails on the g
 
 test("a local run holds the store: a second run and hub serve are refused, and a run is refused before it writes while another holds .lock", async () => {
   const t = localCli();
-  const holder = Bun.spawn(["flock", join(root, ".lock"), "cat"], { stdin: "pipe" });
+  const release = await flockHolder(join(root, ".lock"));
   try {
-    for (let i = 0; Bun.spawnSync(["flock", "-n", join(root, ".lock"), "true"]).exitCode === 0; i++) if (i > 500) throw new Error("no lock");
     expect(await t.done(t.tender("runner", "run"))).toEqual({ code: 1, err: `another tender runner run holds ${join(root, ".lock")}; stop it first\n` });
     expect(t.written()).toEqual([".lock"]);
   } finally {
-    holder.kill("SIGKILL");
-    await holder.exited;
+    await release();
   }
   const run = t.tender("runner", "run");
   try {

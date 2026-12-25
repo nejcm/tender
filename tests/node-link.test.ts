@@ -72,7 +72,7 @@ test("a shared session on a new ticket's branch creates its task, reserved for t
   }
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", attempt_id: t.attempt_id, lease_expires_at: h.now() + LEASE });
   expect(h.logs).toEqual([]);
-});
+}, CLI_TIMEOUT);
 
 test("an open, unclaimed task intake made is reserved for the owner, then claimed; one already reserved for them is claimed with no reserve", async () => {
   const h = setup();

@@ -142,7 +142,7 @@ test.each([...AGENT_NAMES])("%s auth conforms to the shared resolve and health c
   expect(api.files).toBeUndefined();
   expect(api.shellEnv).toBeUndefined();
   agent.seed(io, wt, "/work", { primary: true, nono: true });
-  const spawn = (credential: string) => Bun.spawnSync(authCommand([api], ["/bin/true"]), {
+  const spawn = (credential: string) => Bun.spawnSync(authCommand([api], ["/usr/bin/true"]), {
     env: { HOME: root, CLAUDE_CONFIG_DIR: dir, CODEX_HOME: dir, [f.env]: credential, NONO_PROXY_TOKEN: PHANTOM },
   });
   expect(spawn(FAKE_API_KEY).exitCode).toBe(1);

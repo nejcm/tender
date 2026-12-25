@@ -9,7 +9,7 @@ function fakeClone() {
   const [clone, home, bin] = ["clone", "home", "bin"].map((d) => join(root, d)) as [string, string, string];
   for (const d of [clone, home, bin]) mkdirSync(d);
   cpSync(resolve(import.meta.dir, "../scripts"), join(clone, "scripts"), { recursive: true });
-  for (const c of ["bun", "git", "gh", "tmux", "pgrep", "timeout", "gtimeout", "flock", "systemd-run", "systemctl"]) writeFileSync(join(bin, c), "#!/bin/sh\n", { mode: 0o755 });
+  for (const c of ["bun", "git", "gh", "tmux", "pgrep", "timeout", "gtimeout", "systemd-run", "systemctl"]) writeFileSync(join(bin, c), "#!/bin/sh\n", { mode: 0o755 });
   const setup = (...args: string[]) => Bun.spawnSync([join(clone, "scripts/setup.sh"), ...args], { env: { HOME: home, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
   return { clone, home, bin, setup };
 }

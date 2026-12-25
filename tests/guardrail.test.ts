@@ -235,7 +235,7 @@ test("an unreadable mergedAt records nothing and is retried next run", async () 
 test("runs inside tender intake after the rules, only when on and no single rule is named; a runner calls the agent", async () => {
   for (const [on, only, runs] of [[true, undefined, true], [false, undefined, false], [true, "errs", false]] as const) {
     const s = setup({ guardrails: on });
-    rmSync(join(root, DB_FILE), { force: true });
+    for (const f of ["", "-wal", "-shm"]) rmSync(join(root, DB_FILE + f), { force: true });
     const ev = recorder(join(root, DB_FILE), "box", s.io.log);
     ev("feedback-round", "acme/web", "gh-1", { pr: PR(1), task: "T-1", comments: DELIVERED });
     ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));

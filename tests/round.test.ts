@@ -14,7 +14,7 @@ import { resume } from "../src/session/launcher";
 import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
 import { GIT } from "../src/util";
-import { claudeFile, config, fakeHeld, fakeIo, fakeTracker, root, tenderFixture, ticket, ticketComment, useTempRoot, web } from "./helpers";
+import { CLI_TIMEOUT, claudeFile, config, fakeHeld, fakeIo, fakeTracker, root, tenderFixture, ticket, ticketComment, useTempRoot, web } from "./helpers";
 import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -416,7 +416,7 @@ test("a feedback round keeps a clone with never-pushed commits, parks the task w
   expect(a.starts()).toBe(2);
   expect(existsSync(join(wt, "local.txt"))).toBe(true);
   expect(readParked(repoDir(a.cfg, "acme/web"), "gh-1")).toBeNull();
-});
+}, CLI_TIMEOUT);
 
 test("a feedback round proceeds despite untracked files, a nested repo, and earlier commits overwritten by someone else's force-push", async () => {
   const { h, a, tr, origin, wt } = await realGitRound();
@@ -435,7 +435,7 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
   expect(a.starts()).toBe(2);
   expect(existsSync(join(wt, "forced.txt"))).toBe(true);
   expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
-});
+}, CLI_TIMEOUT);
 
 test("a feedback round on a hub-only task with unpushed commits pauses it until unparked", async () => {
   const h = nodeSetup();
@@ -478,7 +478,7 @@ test("a feedback round on a hub-only task with unpushed commits pauses it until 
   unpark(h.db, h.now(), 1, 2);
   await a.run(tr);
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(2);
-});
+}, CLI_TIMEOUT);
 
 test("release with park: true validates inputs/scope, holds claim-next before drain and drops as superseded if canceled before drain", async () => {
   const h = nodeSetup();

@@ -111,17 +111,26 @@ export function worktreesFor(cfg: Config, id: string) {
   return (onDisk.length ? onDisk : Object.keys(cfg.repos)).map((k) => ({ key: k, wt: join(repoDir(cfg, k), id) }));
 }
 
+// The bytes just before `pos`, which appending never changes.
+const before = (fd: number, pos: number) => {
+  const b = Buffer.alloc(Math.min(pos, 1024));
+  readSync(fd, b, 0, b.length, pos - b.length);
+  return b;
+};
+
 export function reader(path: string) {
   let pos = 0;
+  let last = Buffer.alloc(0);
   let file = "";
   return () => {
     // Its inode can go to the file that replaces it, so a gone file is forgotten.
     if (!existsSync(path)) file = "";
     return withFile(path, (fd, st) => {
-      // Replaced (new inode) or truncated: start over on the new content.
-      if (`${st.dev}:${st.ino}` !== file || st.size < pos) [file, pos] = [`${st.dev}:${st.ino}`, 0];
+      // Replaced (new inode, or the old one reused), truncated or rewritten: start over on the new content.
+      if (`${st.dev}:${st.ino}` !== file || st.size < pos || !before(fd, pos).equals(last)) [file, pos] = [`${st.dev}:${st.ino}`, 0];
       const r = lines(fd, st.size, pos);
       pos = r.next;
+      last = before(fd, pos);
       return r.text.split("\n").flatMap(events);
     }) ?? [];
   };

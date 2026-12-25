@@ -1,5 +1,5 @@
-import { dlopen, FFIType, read as peek } from "bun:ffi";
-import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType, type Pointer, read as peek } from "bun:ffi";
+import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
@@ -178,20 +178,37 @@ export function put(io: Io, path: string, data: string, mode = 0o644) {
   renameSync(`${path}.tmp`, path);
 }
 
-/** The kernel releases it when the process holding it dies or closes the fd. */
-export const flock = (fd: number, shared = false, wait = 0) => Bun.spawnSync(["flock", ...(wait ? ["-w", `${wait}`] : ["-n"]), ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
+let libcFlock: ((fd: number, op: number) => number | undefined) | undefined;
+/** flock(2) without waiting. The lock is the open file description's: it ends when every process holding a copy of the fd has closed it or died, and excludes the `flock` command's. */
+export function flock(fd: number, shared = false) {
+  if (!libcFlock) {
+    const mac = process.platform === "darwin";
+    const errno = mac ? "__error" : "__errno_location";
+    const { symbols: s } = dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 }, [errno]: { args: [], returns: FFIType.ptr } });
+    // LOCK_SH 1, LOCK_EX 2 and LOCK_NB 4 are the same on both.
+    libcFlock = (fd, op) => (s.flock!(fd, op) === 0 ? undefined : peek.i32(s[errno]!() as Pointer, 0));
+  }
+  const e = libcFlock(fd, (shared ? 1 : 2) | 4);
+  // Any other errno, a lost 0 included, must not read as held or free.
+  if (e !== undefined && e !== OS.errno.EWOULDBLOCK) throw new Error(`flock failed: errno ${e}`);
+  return e === undefined;
+}
+
+/** Tries until `ms` passed, as a waiting flock(2) would block the event loop. */
+export async function flockWithin(fd: number, ms: number) {
+  for (const end = performance.now() + ms; !flock(fd); await Bun.sleep(20)) if (performance.now() >= end) return false;
+  return true;
+}
 
 /** So a poll, `open` and `resume` never interleave. */
 export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: () => Promise<T>): Promise<T> {
   const file = join(cfg.workspaceRoot, ".pass.lock");
   mkdirSync(cfg.workspaceRoot, { recursive: true });
   const fd = openSync(file, "a");
-  // flock locks the open file description, which `fd` keeps after the child exits; closing it releases the lock.
-  const lock = (wait: boolean) => Bun.spawn(["flock", ...(wait ? [] : ["-n"]), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exited;
   try {
-    if ((await lock(false)) !== 0) {
+    if (!flock(fd)) {
       log(`waiting for the poll holding ${file}`);
-      if ((await lock(true)) !== 0) throw new Error(`could not lock ${file}`);
+      await flockWithin(fd, Infinity);
     }
     return await fn();
   } finally {
@@ -205,6 +222,20 @@ export const fdPath = (fd: number, platform = process.platform) => {
   const { dev, ino } = fstatSync(fd);
   return `/.vol/${dev}/${ino}`;
 };
+
+const linuxStat = (pid: number) => {
+  const s = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
+  return { comm: s.slice(s.indexOf("(") + 1, s.lastIndexOf(")")), ppid: Number(f[1]), start: f[19]! };
+};
+/** A process's parent, start time and command name from `ps`, for hosts without `/proc` such as macOS. */
+export const psStat = (pid: number) => {
+  const m = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*?)\s*$/.exec(Bun.spawnSync(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stderr: "ignore" }).stdout.toString());
+  if (!m) throw new Error(`no process ${pid}`);
+  // macOS prints comm as a path, and a login shell's as `-zsh`.
+  return { comm: basename(m[3]!).replace(/^-/, ""), ppid: Number(m[1]), start: m[2]!.replace(/\s+/g, " ") };
+};
+export const procStat = existsSync("/proc/self/stat") ? linuxStat : psStat;
 
 // An agent-writable dir: pin it by fd (no symlink) so a swap can't redirect tender elsewhere.
 export function inDir<T>(dir: string, fn: (dir: string) => T): T {
@@ -318,7 +349,7 @@ export const labelPriority = (labels: string[]) => {
 
 /** Sessions run in systemd scopes only on Linux with a user manager (absent in most containers); elsewhere the tmux window is the only handle. */
 // systemctl and systemd-run --user connect to this socket, and logind removes the runtime dir when the manager stops.
-export const SYSTEMD = process.platform === "linux" && !!process.env.XDG_RUNTIME_DIR && existsSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"));
+export const SYSTEMD = !!process.env.XDG_RUNTIME_DIR && existsSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"));
 
 const WRAPPER = /\/mise\/(shims|command-wrappers)\//;
 const under = (p: string, dir: string) => p === dir || p.startsWith(`${dir}/`);

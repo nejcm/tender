@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { pick, type AuthSource } from "../agent";
 import type { HubLoginState, LoginBroker } from "../../protocol";
 import type { Io, McpServer } from "../../types";
-import { inDir, once, readIn, write } from "../../util";
+import { flockWithin, inDir, once, readIn, write } from "../../util";
 import { codexMcp, parsed, tomlStr, trusted } from "./mcp";
 
 /** The ChatGPT login sessions copy, relative to home; only the host holds and uses its refresh token. */
@@ -13,20 +13,32 @@ const REFRESH_MARGIN = 24 * 3600_000;
 // What an access-token ChatGPT login needs; API keys, PATs, Bedrock keys and anything newer stay on the host.
 const LOGIN = ["auth_mode", "last_refresh"];
 const TOKENS = ["id_token", "access_token", "account_id", "login_owner_id"];
-// app-server's `account/read` with `refreshToken` forces a refresh. flock: two concurrent refreshes of a rotating token invalidate the login.
-// A login changed while waiting ($2 is the content hash tender read) was already refreshed; app-server never holds the lock.
+// app-server's `account/read` with `refreshToken` forces a refresh. It never holds the lock (fd 3). Works in macOS's bash 3.2, so two FIFOs in place of a coproc.
 const REFRESH = [
   'export CODEX_HOME="$1"',
-  'exec {L}<"$CODEX_HOME" && flock -w 30 "$L" || exit 1',
-  'h=$(sha256sum <"$CODEX_HOME/auth.json" 2>/dev/null); [[ ${h%% *} == "$2" ]] || exit 0',
-  'coproc APP { exec {L}<&- codex app-server 2>/dev/null; }',
-  `printf '%s\\n' '{"method":"initialize","id":0,"params":{"clientInfo":{"name":"tender","version":"1"}}}' '{"method":"initialized"}' '{"method":"account/read","id":1,"params":{"refreshToken":true}}' >&"\${APP[1]}"`,
-  `while IFS= read -r l <&"\${APP[0]}"; do [[ $l == '{"id":1,'* ]] && { exec {APP[1]}>&-; wait; exit 0; }; done`,
+  'd=$(mktemp -d) && mkfifo "$d/in" "$d/out" || exit 1',
+  'codex app-server <"$d/in" >"$d/out" 2>/dev/null 3<&- &',
+  'exec 4>"$d/in" 5<"$d/out"',
+  'rm -rf "$d"',
+  'trap "" PIPE',
+  `printf '%s\\n' '{"method":"initialize","id":0,"params":{"clientInfo":{"name":"tender","version":"1"}}}' '{"method":"initialized"}' '{"method":"account/read","id":1,"params":{"refreshToken":true}}' >&4`,
+  `while IFS= read -r l <&5; do [[ $l == '{"id":1,'* ]] && { exec 4>&-; wait; exit 0; }; done`,
   "exit 1",
 ].join("\n");
 // A content hash, not mtime: uutils `stat` rounds `%.9Y`, so a time stamp never matched there.
 export const authStamp = (file: string) => (existsSync(file) ? new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex") : "");
-export const codexRefresh = (home: string, seen: string) => ["bash", "-c", REFRESH, "tender-codex-refresh", join(home, ".codex-tender"), seen];
+export const codexRefresh = (home: string) => ["bash", "-c", REFRESH, "tender-codex-refresh", join(home, ".codex-tender")];
+
+// One at a time: two concurrent refreshes of a rotating token invalidate the login. One changed while this waited for the lock was already refreshed.
+async function refresh(io: Io, file: string, seen: string) {
+  if (io.dry) return void (await write(io, codexRefresh(io.home)));
+  const lock = openSync(dirname(file), "r");
+  try {
+    if ((await flockWithin(lock, 30_000)) && authStamp(file) === seen) await write(io, codexRefresh(io.home), undefined, undefined, { lock });
+  } finally {
+    closeSync(lock);
+  }
+}
 
 const expiresAt = (o: any) => {
   try {
@@ -58,7 +70,7 @@ export async function codexLogin(io: Io, now = Date.now()) {
   const seen = authStamp(file);
   let o = loadCodex(file);
   if (expiresAt(o) - now < REFRESH_MARGIN) {
-    await write(io, codexRefresh(io.home, seen)).catch(() => undefined);
+    await refresh(io, file, seen).catch(() => undefined);
     if (!io.dry && expiresAt((o = loadCodex(file))) - now < REFRESH_MARGIN) {
       refreshFailed = { file, stamp: authStamp(file), reason: `could not refresh the Codex login in ${file}: ${FIX}` };
       throw new Error(refreshFailed.reason);

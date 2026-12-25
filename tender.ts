@@ -161,7 +161,6 @@ export const execHandoff = (cfg: Config, tool: string, wt: string, argv: string[
 /** Closing the returned descriptor releases the lock. */
 export function lockFd(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
-  // flock locks the open file description, which this process keeps open (close-on-exec) after the child exits.
   const fd = openSync(file, "a");
   let held = false;
   try {

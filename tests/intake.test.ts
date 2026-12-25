@@ -14,7 +14,7 @@ import { claimNext, findTask, propose, report } from "../src/hub/tasks";
 import { adapter, register } from "../src/trackers";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
-import { spawnRun } from "../src/run";
+import { spawnRun, TIMEOUT } from "../src/run";
 import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, requiredOnly, root, intakeCycle as cycle, runIntakeTasks, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
@@ -82,7 +82,7 @@ test("protocol: output over the byte cap kills the command and fails it", async 
   const r = await spawnRun(["sh", "-c", "head -c 3000000 /dev/zero; echo done"], undefined, 10, { max: 1024 * 1024 });
   expect(r.code).not.toBe(0);
   expect(r.err).toContain("printed over 1048576 bytes");
-  expect((await spawnRun(["sh", "-c", "echo $X"], undefined, 10, { env: { X: "only" } })).out).toBe("only\n");
+  expect((await spawnRun(["sh", "-c", "echo $X"], undefined, 10, { env: { PATH: process.env.PATH!, X: "only" } })).out).toBe("only\n");
 });
 
 test("a command given no byte cap still fails once it printed 64 MiB", async () => {
@@ -97,13 +97,11 @@ test.skipIf(IN_NONO || process.platform !== "linux" || !Bun.which("script"))("pr
   expect([detached !== "124", attached]).toEqual([true, "124"]);
 });
 
-test.skipIf(process.platform !== "linux")("protocol: timeout starts with TTIN and TTOU ignored, so a command reading the terminal cannot stop it with its group", async () => {
+test("protocol: timeout starts with TTIN and TTOU ignored, so a command reading the terminal cannot stop it with its group", async () => {
   const bin = join(root, "fake-bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "timeout"), "#!/bin/sh\ngrep SigIgn /proc/$$/status\n", { mode: 0o755 });
-  const out = (await spawnRun(["true"], undefined, 1, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })).out;
-  const ignored = BigInt(`0x${/SigIgn:\s*([0-9a-f]+)/.exec(out)![1]}`);
-  expect([(ignored >> 20n) & 1n, (ignored >> 21n) & 1n]).toEqual([1n, 1n]);
+  writeFileSync(join(bin, TIMEOUT), "#!/usr/bin/perl\nprint \"@SIG{'TTIN', 'TTOU'}\";\n", { mode: 0o755 });
+  expect((await spawnRun(["true"], undefined, 1, { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })).out).toBe("IGNORE IGNORE");
 });
 
 test("protocol: a detached command still meets its deadline", async () => {
@@ -689,7 +687,8 @@ test("dry run: a current WAL db whose writer has closed is left byte for byte, w
   live.close();
   const listing = () => readdirSync(root).filter((n) => n.startsWith("tender.db")).map((n) => [n, readFileSync(join(root, n)).toString("base64")]);
   const before = listing();
-  expect(before.map(([n]) => n)).toEqual(["tender.db"]);
+  // macOS's SQLite keeps both after the last close.
+  if (process.platform !== "darwin") expect(before.map(([n]) => n)).toEqual(["tender.db"]);
   const s = setup(() => ({ out: line("a") }));
   s.io.dry = true;
   await s.go();
