@@ -32,7 +32,6 @@ const setup = (db: Database = memoryDb()) => {
   const post = async (token: string, url: string, body: object = {}) => JSON.parse((await send(token, "POST", url, body)).text);
   const claim = (id: string, token = worker) => post(token, `/v1/tasks/${id}/claim`);
   const hold = (c: { attempt_id: number; fence: number }) => ({ attempt_id: c.attempt_id, fence: c.fence });
-  // What the gate does once a PR merges.
   const done = (id: number) =>
     tx(db, () => {
       db.run("UPDATE tasks SET state = 'done', updated_at = ? WHERE id = ?", [clock, id]);

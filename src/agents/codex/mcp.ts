@@ -36,7 +36,6 @@ export function codexMcp(servers: Record<string, McpServer>) {
   }).join("");
 }
 
-/** A note naming the template's own MCP servers, which every Codex session loads beside a repo's `mcp`. */
 export function codexTemplateMcp(home: string) {
   const file = join(home, ".codex-tender/config.toml");
   let names: string[] = [];

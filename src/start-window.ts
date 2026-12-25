@@ -24,7 +24,6 @@ const zoned = (timeZone: unknown) => {
   }
 };
 
-/** The window `runner.startWindow` sets, its faults told to `check`. */
 export function parseWindow({ hours, days = DAYS, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone }: Record<string, any>, check: Check): StartWindow {
   const [, opens = "", closes = ""] = (typeof hours === "string" && /^((?:[01]\d|2[0-3]):[0-5]\d)-((?:[01]\d|2[0-3]):[0-5]\d)$/.exec(hours)) || [];
   check(opens !== closes, 'runner.startWindow.hours: "HH:MM-HH:MM", two different times from 00:00 to 23:59');
@@ -43,10 +42,9 @@ const opener = (w: StartWindow) => {
   };
 };
 
-/** Whether new sessions may start at `now`: always with no window. */
 export const isOpen = (w: StartWindow | undefined, now: number) => !w || opener(w)(now);
 
-/** The next instant `isOpen` flips. Walks the clock minute by minute, so a clock change that skips or repeats an edge needs no case of its own. */
+/** Walks the clock minute by minute, so a clock change that skips or repeats an edge needs no case of its own. */
 export function nextChange(w: StartWindow, now: number) {
   const open = opener(w);
   const was = open(now);
@@ -56,7 +54,6 @@ export function nextChange(w: StartWindow, now: number) {
   return at;
 }
 
-/** When new sessions start again, as one line; undefined while they may. */
 export function closedNote(w: StartWindow | undefined, now: number) {
   if (!w || isOpen(w, now)) return;
   const at = nextChange(w, now);

@@ -19,7 +19,6 @@ const API_KEY_SETUP = String.raw`(umask 077; set -C; printf '{"auth_mode":"apike
 /** The ticket's own CODEX_HOME, a sidecar of its worktree; Claude sessions get one too, to run Codex. */
 export const codexHome = (wt: string) => `${wt}.codex`;
 
-/** `<wt>/.tender/run/codex-state.json` as written by tender's Codex hooks, if well-formed and recorded since `since` (ms). */
 export const codexState = (wt: string, since: number, now: number) => hookState(wt, "codex-state.json", since, now);
 
 export const codex: Agent = {
@@ -116,7 +115,6 @@ export const codex: Agent = {
   manual: [["a Codex session is in the app history", false]],
 };
 
-// `task_complete.error.codex_error_info`, a string or a one-key object; any other value is not classified.
 const CODEX_ERRORS: Record<string, FailureCause> = { http_connection_failed: "network", model_not_found: "model", usage_limit_exceeded: "quota", rate_limit_exceeded: "rate_limit", context_window_exceeded: "context" };
 
 // A usage limit's reset is on the turn's last `token_count` line, written before its `task_complete`.
@@ -146,7 +144,6 @@ export function parseFeatures(out: string) {
   return rows;
 }
 
-/** The features the judge disables: every enabled one Codex still has that is not kept. */
 export const judgeOff = (rows: ReturnType<typeof parseFeatures>) => rows.filter((r) => r.enabled && r.stage !== "removed" && !JUDGE_KEEP.has(r.name)).map((r) => r.name);
 
 /** Codex's `codex queue`; `--resume` loads an idle thread. */

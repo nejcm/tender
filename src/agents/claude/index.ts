@@ -18,7 +18,6 @@ export const claudeHome = (wt: string) => `${wt}.claude`;
 /** Claude Code's project dir name for a cwd: every non-alphanumeric char becomes "-". */
 export const claudeDir = (wt: string) => join(claudeHome(wt), "projects", wt.replace(/[^A-Za-z0-9]/g, "-"));
 
-/** Claude's session records as live state by exact cwd, newest session wins. */
 export function parseAgents(list: unknown[]): Map<string, Live> {
   const m = new Map<string, Live & { at: number }>();
   for (const a of list as any[]) {

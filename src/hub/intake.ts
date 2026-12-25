@@ -16,29 +16,27 @@ import { hasLabel, once as logOnce } from "../util";
 export const POLL_MS = 20_000;
 
 type Intake = Changes & { prs?: SeenPr[] };
-/** A tracker source, or a forge's PR feed, the hub polls: `adapter` names its cursor and its identity, `system` its refs. Only a `forge` watch's PRs (`prs`, `pr`) are taken, so a plugin's never are. */
+/** Only a `forge` watch's PRs (`prs`, `pr`) are taken, so a plugin's never are. */
 export type Watch = {
   adapter: string;
   system: string;
   tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
   forge?: boolean;
-  /** A repo's `feedbackAuthors`, whose ticket comments are `allowlisted`; set only for a tracker whose comment `author` is a handle no one else can take. */
+  /** Set only for a tracker whose comment `author` is a handle no one else can take. */
   authors?: (repo: string) => string[];
-  /** The lifecycle labels tender sets on the source's tickets, which a close outside the gate's merge leaves behind; never its ready or needs-human label. Set only for a tracker with `removeLabels`. */
+  /** Never the source's ready or needs-human label; set only for a tracker with `removeLabels`. */
   stateLabels?: string[];
 };
 
-/** A line for each source whose comment authors only `tender hub link` can trust (no `authors`) and with no linked user of its tracker. */
 export const unlinkedSources = (db: Database, ws: Watch[]) =>
   ws
     .filter((w) => !w.authors && !w.forge && !db.query("SELECT 1 FROM external_identities WHERE tracker = ? AND trust IN ('owner', 'allowlisted')").get(w.system))
     .map((w) => `${w.adapter}: no ${w.system} user is linked (tender hub link): its ticket comments are never trusted, so a reply answers no question and reaches no session`);
 
-/** The `adapter` identity a source writes as, created on first use. */
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
-/** Applies `seen` inside the caller's transaction: a ready ticket without a task gets one, a known ticket's ref takes its URL and its task follows its own ticket, `ticketRef`, alone (its state, its title, labels and priority, and its author (`authorId`) while none is stored; labels that are not a list of strings count as not sent), and comments not written by the hub are added to their task with the author's trust, decided here once: its mapping, else `allowlisted` for one of the repo's `authors` (such a comment, or one by the owner, answers its open question). Its own ticket seen closed with any of `stateLabels` on it, once its task was ever claimed (a give-back aside), queues the removal of all of them (`unlabel`); seen open again, any unsent one is dropped as superseded. Returns how many changes it made, counting a change of labels (which can route or unroute a task and its children) but not of title or priority, nor that removal, which append no event. */
+/** A comment's trust is decided here, once. A label change counts as a change, as it can route or unroute a task and its children. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
@@ -104,7 +102,6 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
   return changed;
 }
 
-/** Fills task `id`'s author from its own ticket's `authorId` while none is stored; the creator never changes. */
 function author(db: Database, id: number, system: string, authorId: unknown) {
   if (typeof authorId === "string" && authorId) db.run("UPDATE tasks SET author_tracker = ?1, author_id = ?2 WHERE id = ?3 AND author_id IS NULL", [system, userKey(system, authorId), id]);
 }
@@ -116,10 +113,8 @@ function unlabel(db: Database, at: number, taskId: number, ref: { system: string
 }
 
 const REREAD_MS = 3_600_000;
-// Session tasks in review or blocked, with the PR their current attempt last reported, including one `pinned` blocked.
 const PINNED = `SELECT t.id, (SELECT json_extract(data, '$.pr') FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.in_review' AND json_extract(data, '$.attempt_id') = t.attempt_id ORDER BY id DESC LIMIT 1) AS pr FROM tasks t JOIN attempts a ON a.id = t.attempt_id AND a.session = 1 WHERE t.state IN ${inSet([...REVIEWING, "blocked"])}`;
 
-/** Records `pr` in `prs`, holds a session review to it (`pinned`) and settles its branch; `repoId` limits the task writes to that repo. True when it changed a task. */
 export function linkPr(db: Database, at: number, actor: number, pr: SeenPr, log: (m: string) => void, repoId?: number) {
   pr = { ...pr, url: forgeOf(pr.repo).prKey(pr.url) };
   type Row = { repo: string; branch: string | null; state: string; draft: number; on_base: number };
@@ -137,7 +132,7 @@ export function linkPr(db: Database, at: number, actor: number, pr: SeenPr, log:
   return (row.branch ? settle(db, at, actor, row.repo, row.branch, log, repoId, pr.url) : 0) + changed > 0;
 }
 
-/** Settles `repo`'s `branch` from current state (its PRs in `prs`, presence, refs) and `fresh`, the PR just read: only `fresh` gets a ref or a session claim's first link (as the one eligible PR); cached PRs are only handed to `verify` to read. A user's request passes the `repoId` it may act on. See docs/hub-api.md#pr-linking. Returns how many changes it made. */
+/** Only `fresh` gets a ref or a session claim's first link; cached PRs are only handed to `verify` to read. See docs/hub-api.md#pr-linking. */
 export function settle(db: Database, at: number, actor: number, repo: string, branch: string, log: (m: string) => void, repoId?: number, fresh?: string, verify?: (url: string) => void) {
   // Worker branches link through their worker's own report.
   if (branch.startsWith("agent/")) return 0;
@@ -178,7 +173,6 @@ export function settle(db: Database, at: number, actor: number, repo: string, br
   return changed;
 }
 
-/** Cached open PRs no task has a ref to, on a branch naming the ticket of a task not closed: a fresh read of one can link it. */
 export const unlinked = (db: Database) =>
   db
     .query<{ url: string; repo: string; branch: string }, []>("SELECT url, repo, branch FROM prs WHERE state = 'open' AND branch IS NOT NULL AND branch NOT GLOB 'agent/*'")
@@ -191,7 +185,7 @@ export const unlinked = (db: Database) =>
 
 const queues = new Map<string, Promise<unknown>>();
 
-/** Runs `fn` after every earlier `serial` call for `w`'s tracker system, so a tracker read is applied before the next read of any source of that system starts and an older snapshot never lands after a newer one. */
+/** A tracker read is applied before the next read of any source of that system starts, so an older snapshot never lands after a newer one. */
 export function serial<T>(w: Pick<Watch, "system">, fn: () => Promise<T>): Promise<T> {
   const run = (queues.get(w.system) ?? Promise.resolve()).then(fn);
   queues.set(w.system, run.catch(() => {}));
@@ -201,7 +195,6 @@ export function serial<T>(w: Pick<Watch, "system">, fn: () => Promise<T>): Promi
 export const BLOCKER_READS = 5;
 export const BLOCKER_READ_MS = 15_000;
 
-// A plugin's list answer: an array with no holes, all strings.
 const stringList = (v: unknown): v is string[] => Array.isArray(v) && Array.from(v).every((x) => typeof x === "string");
 
 // A plugin may reject with any value, even one whose coercion throws.
@@ -213,7 +206,6 @@ export const printable = (e: unknown) => {
   }
 };
 
-/** Reads the blockers of up to `BLOCKER_READS` claimable tasks' own tickets per tracker, never-read first by creation time with one slot kept for the least recently attempted re-read, through the source `route` sends each to, and a ticket's labels while the task has none (with its author, while none is stored); stores why each is held as `blocked` as each read settles (one with no answer in `ms` is unknown), and clears a ticket whose route has no `blockers` and needs no labels; `saved` runs for each task it clears. */
 export async function readBlockers(db: Database, now: () => number, route: Route, log: (m: string) => void, ms = BLOCKER_READ_MS, saved: () => void = () => {}) {
   const start = now();
   const mark = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()!.id ?? 0;
@@ -270,7 +262,6 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   await Promise.all(reads);
 }
 
-/** One poll from the stored cursor, applied with `apply`. */
 export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) =>
   serial(w, async () => {
     const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;

@@ -45,13 +45,11 @@ const setup = () => {
   const task = () => db.query<{ state: string; attempt_id: number | null }, []>("SELECT state, attempt_id FROM tasks WHERE id = 1").get()!;
   const ask = (id: number) => db.query<{ state: string; answer: string | null }, [number]>("SELECT state, answer FROM asks WHERE id = ?").get(id)!;
   const kinds = () => db.query<{ kind: string }, []>("SELECT kind FROM events WHERE subject_type = 'task' AND subject_id = 1 ORDER BY id").all().map((e) => e.kind);
-  // A node config whose token file holds `token`, with its fetch wired to this hub.
   const nodeOf = (name: string, token: string) => {
     mkdirSync(join(root, name), { recursive: true });
     writeFileSync(join(root, name, "token"), token);
     return { hub: "http://hub", tokenFile: join(root, name, "token") };
   };
-  // Routes the task's ticket to `tr`, as a hub with that tracker configured does.
   const routeTo = (tr: Tracker) => (route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: tr, ticket: t1(), label: "needs-human" } : undefined));
   const sync = () => drain(db, () => clock, route, () => {});
   return { db, api, owner, routeTo, sync, agent, laptop, peer, stranger, box, call, task, ask, kinds, nodeOf, step: (ms: number) => (clock += ms), now: () => clock };

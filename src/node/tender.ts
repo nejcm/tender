@@ -4,7 +4,6 @@ import type { Worker } from "./worker";
 import type { Config, HubTracker, Io, Source, Ticket } from "../types";
 import { hasLabel, Kept, once, SAFE_ID } from "../util";
 
-/** The runner's one source: its hub's tasks, from its node's hub, or without a node from its local hub. */
 export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "", needsHumanLabel: "needs-human" };
 export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks in the repos this host serves";
@@ -19,10 +18,9 @@ const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel)
 const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review", "verifying"];
 const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
 const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
-/** A claim-next grant, with when it was asked for by this host's clock. */
 export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; backlog?: FeedEvent[]; through?: number; comments_after?: number; state?: string; at: number; mono?: number };
 
-/** The ticket a hub task runs as: a task with a ticket is named by its ticket's id, so its worktree and branch keep that name. */
+/** A task with a ticket is named by its ticket's id, so its worktree and branch keep that name. */
 export const hubTicket = (t: Task): Ticket => {
   const k = t.ticket;
   const hold = parkedTask(t) ? [NATIVE.needsHumanLabel] : [];
@@ -31,10 +29,9 @@ export const hubTicket = (t: Task): Ticket => {
   const labels = (t.labels ?? []).filter((l) => !hasLabel([l], NATIVE.needsHumanLabel) && !(k.label && hasLabel([l], k.label)));
   return { id: k.id!, ref: k.external_id, externalId: t.id, title: t.title, body: t.body, url: k.url ?? "", repo: t.repo, labels: [...labels, ...hold], ...extra, hub: { system: k.system, phases: k.phases, filing: k.filing, ...(k.closes && { closes: k.closes }) } };
 };
-/** Why a task with a ticket cannot run here, if it cannot. */
 export const unnamed = (t: Task) => (t.ticket && (t.ticket.id === null || !SAFE_ID.test(t.ticket.id)) ? `its ticket ${t.ticket.system}:${t.ticket.external_id} has no usable id here` : undefined);
 
-/** The hub's tasks in `repos`, read with `worker`'s token once per instance, as `hubTicket` names them. State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
+/** State writes are the lease, the fenced report and the gate; ticket writes are queued on the hub. */
 export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTracker {
   const serves = (repo: string) => repos.some((k) => k.toLowerCase() === repo.toLowerCase());
   const ticket = hubTicket;

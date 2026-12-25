@@ -22,7 +22,6 @@ export type LoopOptions = {
   attribution?: (repo: string) => boolean;
 };
 
-/** Serves the hub API on `hostname:port`, with webhooks for `watches`, named areas from `areasOf`, reply chains capped at `hopLimit` and claims paced by `pace` and worker GitHub tokens minted by `app` and agent logins served from `logins`, shows its runners `judge`, refuses machines not on the minor of `version`, and runs `loops` beside it. */
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now">> & Omit<HubOptions, "nodeCap"> = {}) {
   const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, app, io, logins, judge, attribution, version } = o;
   const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, route, app, logins, judge, version });
@@ -46,7 +45,6 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   };
 }
 
-/** The hub's timers: first it logs each source with no linked user whose comments only a link can trust (`unlinkedSources`), then every `SWEEP_MS` it sweeps expired leases, queues owner alerts as ticket comments starting with `mention[tracker]` (or PR comments, sent with `io`, for a task with no ticket) and sends due outbox rows through `route` and refreshes each due agent login of `logins`, every `POLL_MS` it polls `watches` and then starts a blocker pass unless one is still running, every `gateMs` it runs a `gate` round, and it wakes `api`'s feed waiters on a change. Returns a stop, which resolves once the work it started has ended. */
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, o: LoopOptions) {
   const { route, watches, gate, gateMs, mention = {}, now = Date.now, io, logins, attribution } = o;
   const busy = new Set<Promise<unknown>>();

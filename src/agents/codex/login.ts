@@ -50,7 +50,6 @@ function loadCodex(file: string) {
   return o;
 }
 
-// The template login, by its stamp, whose refresh last failed in this process: the `login` source reads broken until it changes.
 let refreshFailed: { file: string; stamp: string; reason: string } | undefined;
 
 /** The template's ChatGPT login, allowlisted, with an empty refresh token (Codex rejects a missing one); refreshed on the host first when it expires within a day. */
@@ -103,7 +102,6 @@ function record(dir: string, id: { account: string; user: string }, token: strin
   renameSync(`${codexAccount(dir)}.tmp`, codexAccount(dir));
 }
 
-/** Rewrites a session's existing Codex `auth.json` with `login` when it still holds the token tender last wrote for the same account and user, from the same `source`, keeping its `agent_identity`. */
 export function refreshCodexCopy(io: Io, dir: string, login: string, source?: string): "written" | "same" | "changed" | "skipped" {
   const next = JSON.parse(login);
   const id = codexIdentity(next);
@@ -158,7 +156,6 @@ export function refreshCodexCopy(io: Io, dir: string, login: string, source?: st
   }
 }
 
-/** A warning when the template config lacks tender's Codex state hooks, without which answers and PR feedback are never delivered. */
 export function codexHooksWarning(home: string) {
   const file = join(home, ".codex-tender/config.toml");
   const lines = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
@@ -352,7 +349,6 @@ export const codexBroker: LoginBroker = {
   },
 };
 
-/** The host-side file, beside a session's CODEX_HOME `dir`, the runner writes its claim's login from the hub to. */
 export const codexHubFile = (dir: string) => `${dir}-hub`;
 
 function hubCopy(dir: string) {

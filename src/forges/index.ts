@@ -14,13 +14,12 @@ const redacting = (f: Forge): Forge => ({
 // Made on first use: the forge modules import this one, so `githubForge` is not set while it loads.
 let github: Forge | undefined;
 
-/** The forge hosting `repo`, its writes redacted; GitHub until a second forge exists. */
+/** GitHub until a second forge exists. */
 export const forgeOf = (_repo?: string): Forge => (github ??= redacting(githubForge));
 
-/** Whether `pr` is not the PR at the reported `url` of ticket `id`: the URL is the agent's claim, so only the ticket's own branch, or the `branch` the hub linked the PR by, in the same repo and no fork, counts. */
+/** The URL is the agent's claim, so only the ticket's own branch, or the `branch` the hub linked the PR by, in the same repo and no fork, counts. */
 export const foreignPr = (pr: Pick<Pr, "url" | "fork" | "head">, url: string, id: string, branch?: string | null) => !forgeOf().sameRepo(pr.url, url) || pr.fork || (pr.head !== agentBranch(id) && (branch == null || pr.head !== branch));
 
-/** `baseBranch` from tender.json, else the remote's default branch (cached with the repo's name). */
 export async function baseBranch(io: Io, r: Repo) {
   if (r.baseBranch) return r.baseBranch;
   const branch = await forgeOf(r.key).defaultBranch(io, r.key);
@@ -28,7 +27,7 @@ export async function baseBranch(io: Io, r: Repo) {
   return branch;
 }
 
-/** PR `n` of `repo` as a ticket's comment thread, for a task with no ticket: `tender: `-prefixed comments, so feedback never reads them as a human's. */
+/** `tender: `-prefixed, so feedback never reads these comments as a human's. */
 export const prThread = (io: Io, repo: string, n: string) => ({
   comment: async (_t: Ticket | undefined, body: string) => void (await forgeOf(repo).comment(io, repo, n, `tender: ${body}`)),
   comments: async (_t: Ticket | undefined, since: number): Promise<(TicketComment & { own?: boolean })[]> => ((await forgeOf(repo).viewPr(io, repo, n, ["talk"])).talk ?? []).filter((c) => Date.parse(c.createdAt) >= since),

@@ -4,12 +4,11 @@ import { forgeOf } from "../forges";
 import { type Config, type Io, type Repo, type Session } from "../types";
 import { GIT, ours, read, SLOW_SECS, write } from "../util";
 
-/** Clones every allowlisted repo that has no clone yet and still resolves to itself; a failure is logged and retried at its next start. */
 export async function cloneAll(cfg: Config, io: Io) {
   for (const r of Object.values(cfg.repos)) await cloned(cfg, io, r).catch((e) => io.log(`clone ${r.key} failed: ${e.message}`));
 }
 
-/** Clones `r` if it has no clone yet; false, not cloned, if GitHub now resolves it to another repo (logged by `canonical`). */
+/** False when GitHub now resolves it to another repo. */
 export async function cloned(cfg: Config, io: Io, r: Repo) {
   const name = existsSync(r.path) ? r.key : await forgeOf(r.key).canonical(io, r.key, true);
   if (!name) throw new Error(`${r.key}: GitHub lookup failed`);

@@ -16,7 +16,7 @@ export interface Assessment {
   reason: string;
 }
 
-/** Validates the agent-written merge file; it is untrusted, so anything off throws. */
+/** Agent-written, so untrusted: anything off throws. */
 export function parseAssessment(raw: string): Assessment {
   const a = JSON.parse(raw);
   const line = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
@@ -68,7 +68,7 @@ function ask<T>(files: PrFile[], s: object, what: string, f: () => T): T {
 }
 const trusted = (s: Trust, files: PrFile[]) => ask(files, s, "trust", () => files.flatMap(paths).map((path) => ({ path, mode: trustRule(s, path)?.autoMerge })));
 
-/** The lowest mode across the PR's files and old paths, capped by the host; without files, the highest any file could get. */
+/** Without files, the highest mode any file could get. */
 export function prMode(s: Trust, files?: PrFile[]): AutoMerge {
   const ranks = (files ? trusted(s, files) : []).map((p) => rank(p.mode ?? s.autoMerge));
   const r = !files ? Math.max(rank(s.autoMerge), ...s.trust.map((t) => rank(t.autoMerge))) : ranks.length ? Math.min(...ranks) : rank(s.autoMerge);
@@ -79,13 +79,13 @@ const OPT_OUT = "no-automerge";
 // updatedAt moves on every push, so with zero checks it bounds how long CI had to register one.
 const CI_GRACE_MS = 2 * 60_000;
 
-/** A field the forge may leave unread; throws then, so the gate never reads it as passing. */
+/** Throws on a field the forge left unread, so the gate never reads it as passing. */
 export const prField = <T>(v: T | undefined, name: string): T => {
   if (v === undefined) throw new Error(`PR ${name} unread`);
   return v;
 };
 
-/** Whether tender may merge the PR now. The assessment is agent-written and untrusted: it can only hold a merge back. */
+/** The assessment is agent-written and untrusted: it can only hold a merge back. */
 export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
   const no = (reason: string) => ({ merge: false, reason });
   const mode = prMode(s, pr.files);
@@ -135,7 +135,7 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
   return { merge: true, reason: mode === "all" ? "autoMerge all" : `${tier} change${a ? `; agent: ${a.reason}` : ""}` };
 }
 
-/** Whether a PR is ready for a human to merge, from the forge's view alone; nothing the agent writes counts. */
+/** From the forge's view alone; nothing the agent writes counts. */
 export const prReady = (pr: Pr) => pr.state === "open" && !pr.draft && pr.mergeable === "yes" && pr.review !== "changes" && !!pr.checks?.every((c) => ["success", "neutral"].includes(c.state));
 
 /** The forge refuses the merge until a review or another branch rule is satisfied. */

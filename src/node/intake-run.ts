@@ -23,7 +23,6 @@ const tokenless = (r: any) => {
   return [r?.findings, r?.rechecks].flat().flatMap((x) => [x?.key, x?.fixes]).every((v) => typeof v !== "string" || redact(v) === v);
 };
 
-/** The intake and judge grants this runner works in the background, each in its own attempt dir, and the answers it owes the hub. */
 export function intakeRunner(
   cfg: Config,
   io: Io,

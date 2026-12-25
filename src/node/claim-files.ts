@@ -18,7 +18,6 @@ const LOGIN_REFRESH_MS = 20 * 3_600_000;
 const LOGIN_ASK_MS = 3_600_000;
 const LOGIN_RETRY_MS = 5 * 60_000;
 
-/** A claim's credential files beside its clone: the App token, the session token and the hub-held agent logins, minted through the hub while the claim is held and removed once it is not. */
 export function claimFiles(
   cfg: Config & { node: NonNullable<Config["node"]> },
   io: Io,
@@ -87,14 +86,12 @@ export function claimFiles(
       return file ? [[n, file] as const] : [];
     });
   });
-  // Gone with the live claim, whichever source wrote it.
   const unlogin = (r: Pick<Row, "repo" | "ticket">) => {
     for (const [n, file] of loginFiles(r, true)) {
       clearing(io, "login", r.repo, r.ticket, () => rmSync(file, { force: true }));
       loginDue.delete(`${winName(r.repo, r.ticket)} ${n}`);
     }
   };
-  // A failure is logged, and the tick removes the files of every row no longer held again.
   const unloginLater = (r: Pick<Row, "repo" | "ticket">) => {
     try {
       unlogin(r);

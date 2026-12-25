@@ -8,7 +8,6 @@ export interface AgentConfig {
   effort?: string;
 }
 
-/** Host-side settings for one allowlisted repo, from tender.json. */
 export interface Repo {
   key: string;
   path: string;
@@ -78,13 +77,11 @@ export interface Needs {
   ports: number;
   compose?: string;
 }
-/** A profile's types end with `default`. */
 export interface Profile {
   dir: string;
   types: TaskType[];
 }
 
-/** A repo's `.tender/` at one base commit. */
 export interface RepoConfig {
   agent: AgentName;
   model?: string;
@@ -141,7 +138,7 @@ export interface OperatorIntakeRule extends IntakeRule {
   repo: string;
 }
 
-/** Host and repo settings combined for one start or merge decision; `baseSha` is the origin/<base> commit `.tender/` was read at. */
+/** `baseSha` is the origin/<base> commit `.tender/` was read at. */
 export type Session = Omit<Repo, "baseBranch"> & Omit<RepoConfig, "autoMerge"> & { baseBranch: string; ceiling: AutoMerge; baseSha?: string };
 
 export type AutoMerge = "off" | "shadow" | "intelligent" | "all";
@@ -150,7 +147,6 @@ export type Share = "ticket-branch" | "explicit";
 
 export type { GitHubSource, JiraSource, LinearSource } from "./trackers";
 export type { SourceBase };
-/** A configured source: the common fields and its tracker's own. */
 export type Source = SourceBase & Record<string, unknown>;
 export type Check = (ok: unknown, msg: string) => unknown;
 
@@ -172,7 +168,7 @@ export interface Config {
   judge?: { agent: AgentName; model: string; maxPerRun: number; guardrails?: true };
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
-  /** The `hub` section, which `hub serve` and a runner's in-process hub use: `hub serve` listens on `hostname:port`, keeps the hub in `db`, runs the merge gate every `gateMs`, caps reply chains at `hopLimit`, starts a planner's children `staggerMs` apart and starts owner alerts on a ticket with `mention[tracker]`. */
+  /** Used by `hub serve` and a runner's in-process hub; `mention[tracker]` starts an owner alert on a ticket. */
   hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
   runner?: true;
@@ -251,7 +247,6 @@ export type Seen = Ticket & { externalId: string; state: "ready" | "open" | "clo
 export type Changes = { tickets: Seen[]; comments: (TicketComment & { externalId: string })[] };
 
 export interface Tracker {
-  /** One-line summary for `tender status`. */
   describe(): string;
   /** Done or deleted (cleanup), canceled (stop, keep data) or still open. */
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
@@ -320,7 +315,6 @@ export type HubTracker = RunnerTracker & {
 export const PHASES = ["createPhase", "listPhases", "setPhase"] as const;
 export const INTAKE = ["fileTicket", "findMarker", "reopen", "addLabels"] as const;
 export type With<K extends keyof Tracker> = Tracker & Required<Pick<Tracker, K>>;
-/** A tracker with the phases and intake groups, `ownComments`, `createTicket`, `blockers` and `removeLabels`, as the built-ins are. */
 export type FullTracker = With<(typeof PHASES)[number] | (typeof INTAKE)[number] | "ownComments" | "createTicket" | "blockers" | "removeLabels">;
 
 /** Where intake files: the repo, and its `tracker.<system>` block for the filing source, if any. */
@@ -339,6 +333,6 @@ export interface Io {
   log: (msg: string) => void;
   home: string;
   sleep?: (ms: number) => Promise<unknown>;
-  /** Appends to `tender.db`'s events (the hub's, on a host with `node`), once per `once` key when given; unset in dry runs. Never throws. `about` reaches only `runner.notify`, never the store. */
+  /** Once per `once` key when given; unset in dry runs. Never throws. `about` reaches only `runner.notify`, never the store. */
   event?: (kind: EventKind, repo: string, ticket: string, data?: object, once?: string, about?: NotifyAbout) => void;
 }

@@ -181,7 +181,6 @@ function syncWait(cfg: Config, io: Io, t: Ticket & { repo: string }, dir: string
   pauseAgent(cfg, io, f.agent, f.cause, until, f.since, pausedEvent(io, t, f, { title: t.title, url: t.url, ...(pr && { pr }) }), { session, since: f.waitingSince });
 }
 
-// Pauses the agent per its cause, so the hub hears it and this host gives that agent's tasks back until then; the exit sends the same end.
 function stopped(cfg: Config, io: Io, t: Ticket & { repo: string }, f: NonNullable<ReturnType<typeof failureOf>>, about: NotifyAbout) {
   io.log(`stop ${t.id}: ${f.agent} ${f.cause}`);
   const until = pauseAgent(cfg, io, f.agent, f.cause, f.until, f.since, pausedEvent(io, t, f, about));
@@ -237,7 +236,6 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   put(io, file, String(at));
 }
 
-// The sessions stopped while their question waits whose claims this node still holds.
 const waitingClaims = (cfg: Config, worker: Worker) =>
   Object.keys(cfg.repos).flatMap((key) => {
     const dir = repoDir(cfg, key);
@@ -383,7 +381,7 @@ async function recordClose(io: Io, repo: string, dir: string, id: string, ended:
   put(io, f, state === "merged" ? "merged" : end);
 }
 
-// This host's In Review plus Ready to merge tickets per repo, and the claims it still holds that will open a PR, only when a limit is set (else an empty map); undefined if a listing failed.
+// An empty map when no limit is set; undefined if a listing failed.
 async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: HubTracker }, worker: Worker) {
   const counts = new Map<string, number>();
   if (cfg.maxInReview === undefined && Object.values(cfg.repos).every((r) => r.maxInReview === undefined)) return counts;
@@ -405,7 +403,6 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
   return counts;
 }
 
-/** One poll of `worker`'s hub tasks: each starts only under the hub lease it claims first. */
 export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
   if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
     // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
@@ -517,7 +514,6 @@ async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Ma
   return { max: free, repos, ...(Object.keys(limits).length && { limits }), ...(reviewFull.length && { review_full: reviewFull }), intake };
 }
 
-// Starts each grant, giving back (and logging why) those never tried; the host's pulls pass over every one not started. Answers how many started.
 async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[], wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
   let started = 0;
   const busy = () => running(wins) + worker.intakeRuns();
@@ -552,7 +548,6 @@ async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, st
   }
 }
 
-// Each agent this host's runner config or a repo config it has read names, as `authState` reads it.
 function authStates(cfg: Config, io: Io) {
   const used = new Set<AgentName>(Object.keys(cfg.agentAuth ?? {}) as AgentName[]);
   if (cfg.judge) used.add(cfg.judge.agent);
@@ -570,7 +565,6 @@ const native = (cfg: Config, io: Io, worker: Worker): Native => {
   return { s: NATIVE, io: sio, tr: tenderTracker(worker, Object.keys(cfg.repos), sio) };
 };
 
-/** Between passes: waits up to `wait` s on the hub for work while this host has a free slot, and starts what it grants inside `locked`. */
 export async function idle(cfg: Config, io: Io, worker: Worker, wait: number, tenderDir = TENDER_DIR, locked: (f: () => Promise<void>) => Promise<void> = (f) => f()) {
   // Ends at the window's next edge: the hub keeps the request, so a longer wait would claim by the old answer.
   if (cfg.startWindow) wait = Math.min(wait, Math.max(1, (nextChange(cfg.startWindow, Date.now()) - Date.now()) / 1000));

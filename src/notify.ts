@@ -2,7 +2,6 @@ import type { Config, EventKind, Io, NotifyAbout } from "./types";
 import { clean, processGroup } from "./util";
 
 const DEFAULT_KINDS: readonly EventKind[] = ["park", "question", "ready-to-merge", "agent-paused"];
-/** What `runner.notifyOn` may list. */
 export const NOTIFY_KINDS: readonly EventKind[] = [...DEFAULT_KINDS, "merged"];
 const TIMEOUT_MS = 10_000;
 const STDERR_WAIT_MS = 500;
@@ -24,7 +23,6 @@ const headline = (kind: EventKind, data: object | undefined) => {
   return typeof why === "string" && why ? `parked (${line(why, 60)})` : "parked";
 };
 
-/** The JSON `runner.notify` gets: tracker text as one control-free line, capped. */
 export function notifyEvent(kind: EventKind, host: string, repo: string, ticket: string, data?: object, about: NotifyAbout = {}, at = new Date()): NotifyEvent {
   const title = line(about.title ?? "", 120);
   const pr = line(about.pr ?? "", 2048);
@@ -66,7 +64,6 @@ function stderrHead(stream: ReadableStream<Uint8Array>) {
   };
 }
 
-/** Runs `argv` once, detached, with `event` as JSON on stdin; its process group is killed after `timeout`. Resolves to why it failed, or undefined. */
 export function sendNotify(argv: string[], event: NotifyEvent, timeout = TIMEOUT_MS): Promise<string | undefined> {
   const p = Bun.spawn(
     argv.map((a) => (a === MESSAGE_ARG ? event.message : a)),
@@ -104,7 +101,6 @@ export function sendNotify(argv: string[], event: NotifyEvent, timeout = TIMEOUT
   });
 }
 
-/** `event`, plus `cfg.notify` sent once per event of a `cfg.notifyOn` kind through `sendNotify`, not awaited; a failure is logged and never retried. */
 export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify" | "notifyOn">, log: (m: string) => void, timeout = TIMEOUT_MS): Io["event"] {
   const argv = cfg.notify;
   if (!event || !argv) return event;
@@ -129,7 +125,6 @@ export function notifying(event: Io["event"], cfg: Pick<Config, "host" | "notify
   };
 }
 
-/** `runner notify-test`: sends a sample park event through `cfg.notify` and waits for it; false when unset or the command failed. */
 export async function notifyTest(cfg: Pick<Config, "host" | "notify" | "repos">, print = console.log, fail = console.error, timeout = TIMEOUT_MS) {
   if (!cfg.notify) return fail("notify-test: runner.notify is not set"), false;
   const repo = Object.keys(cfg.repos)[0] ?? "owner/repo";

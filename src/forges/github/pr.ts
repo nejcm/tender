@@ -22,7 +22,7 @@ export const toFile = (f: any): PrFile => ({
   deletions: f.deletions,
 });
 
-/** `gh pr view`/`gh pr list` JSON as a `Pr`; fields the read did not fetch stay undefined, and a null read stays null. */
+/** Fields the read did not fetch stay undefined; a null read stays null. */
 export const toPr = (p: any): Partial<Pr> | null => p && {
   number: p.number,
   url: p.url,

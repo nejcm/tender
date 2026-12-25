@@ -9,7 +9,6 @@ import { flock } from "../util";
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
-// What `read` finds in the store being replaced; undefined when that is missing or unreadable.
 function ofReplaced<T>(file: string, read: (old: Database) => T) {
   if (!existsSync(file)) return undefined;
   try {
@@ -31,7 +30,6 @@ const many = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
 
-// A warning for each kind of access that works in the backup's store `db` and that the store it replaces, `old`, had ended.
 function broughtBack(old: Database, db: Database, now: number) {
   // Each enrollment of a pool instance revokes its last token; only `pool revoke` disables it.
   const ended = old.query("SELECT 1 FROM tokens t JOIN identities i ON i.id = t.identity_id WHERE t.hash = ? AND ((t.revoked_at IS NOT NULL AND i.pool_id IS NULL) OR i.disabled_at IS NOT NULL)");
@@ -74,7 +72,6 @@ const rmSidecars = (file: string) => {
 
 const rolledBack = new Error("rolled back");
 
-// Restore's own work on a staged copy, inside the caller's transaction: check it is a whole tender store, bring it to this version unless `asIs`, and append `hub.restored`; returns that event's id.
 function prepare(db: Database, from: string, live: { events: number; tasks: number }, now: number, asIs = false) {
   const ok = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
   if (ok.length !== 1 || ok[0]!.integrity_check !== "ok") throw new Error(`${from}: integrity check failed: ${ok.map((r) => r.integrity_check).join("; ")}`);
@@ -162,7 +159,6 @@ function copyGeneration(latest: string, generation: string) {
   }
 }
 
-/** Writes a consistent copy of the hub store `file` to `to` with `VACUUM INTO`, while the hub keeps writing, and keeps the copy it replaces in `<file>.backups`; returns `to`. The store is only read. */
 export function backup(file: string, to = `${file}.bak`) {
   const dir = `${file}.backups`;
   if (!existsSync(file)) throw new Error(`${file}: no hub store to back up`);
@@ -211,7 +207,6 @@ function copyStore(file: string, to: string, keepOld: (copy: string) => void, as
   }
 }
 
-/** The schema `migrateStore` would migrate the store `file` from; undefined when it is missing, empty, current, or a file `openDb` refuses. */
 export function migratesFrom(file: string) {
   if (!existsSync(file)) return undefined;
   const db = openExisting(file);
@@ -222,7 +217,7 @@ export function migratesFrom(file: string) {
   }
 }
 
-/** Backs an older store up to `<file>.v<schema>.bak`, then migrates it to this version's schema; undefined when `migratesFrom` finds nothing to migrate. The caller keeps every other process off the store. */
+/** The caller keeps every other process off the store. */
 export function migrateStore(file: string) {
   const from = migratesFrom(file);
   if (from === undefined) return undefined;
@@ -243,7 +238,7 @@ export function migrateStore(file: string) {
   return { from, to: SCHEMA.version, backup: copy };
 }
 
-/** Replaces the stopped hub's store `file` with the backup `from` and appends `hub.restored` an `ID_GAP` past the newest id of either and past `now`, and records the replaced store's newest task id, when it can still be read, so `propose` numbers past it, so no event id is given out twice and a feed cursor past the backup stays refused; returns that event's id. `warn` gets a line for each access the replaced store had ended that works again. */
+/** Skips `ID_GAP` past the newest id of either store and past `now`, so no event id is given out twice and a feed cursor past the backup stays refused. */
 export function restore(from: string, file: string, now = Date.now(), warn: (line: string) => void = () => {}) {
   const live = liveHead(file);
   const dir = mkdtempSync(join(dirname(file), ".restore-"));

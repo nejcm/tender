@@ -54,7 +54,7 @@ const held = (f: string) => {
   }
 };
 
-/** Every port a session (`<ID>.needs`) in this workspace holds; a file that cannot be read throws. */
+/** A file that cannot be read throws. */
 export function reservedPorts(cfg: Config) {
   const used = new Set<number>();
   for (const r of Object.values(cfg.repos)) {
@@ -75,7 +75,7 @@ export function portFree(port: number) {
   }
 }
 
-/** `n` ports no session holds and nothing listens on now; call under the pass lock. */
+/** Call under the pass lock. */
 export function allocatePorts(cfg: Config, n: number, free = portFree) {
   const used = reservedPorts(cfg);
   const out: number[] = [];
@@ -84,7 +84,6 @@ export function allocatePorts(cfg: Config, n: number, free = portFree) {
   return out;
 }
 
-/** Docker-safe and unique per workspace, repo and ticket, with the ticket readable. */
 export const composeProject = (cfg: Config, key: string, id: string) => `${scopePrefix(cfg)}-${id.toLowerCase()}-${createHash("sha256").update(`${key}\0${id}\0session`).digest("hex").slice(0, 8)}`;
 
 const dockerEnv = (io: Io, ports: number[]) => ({ PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, ...Object.fromEntries(ENV.flatMap((k) => (process.env[k] ? [[k, process.env[k]!]] : []))), ...portEnv(ports) });
@@ -106,7 +105,6 @@ async function compose(io: Io, args: string[], secs: number, ports: number[] = [
   return r.out;
 }
 
-/** Throws unless every published port is on 127.0.0.1 and one of `ports`, and no service uses the host's network. */
 export function checkMappings(json: string, ports: number[]) {
   const services: Record<string, any> = JSON.parse(json).services ?? {};
   for (const [name, s] of Object.entries(services)) {
@@ -116,7 +114,7 @@ export function checkMappings(json: string, ports: number[]) {
   }
 }
 
-/** Throws if the file pulls in another (`include`, `extends.file`): only the declared file is a critical path. */
+/** Only the declared file is a critical path, so one that pulls in another is refused. */
 export function checkSources(yaml: string) {
   const doc = Bun.YAML.parse(yaml) as Record<string, any> | null;
   if (doc?.include !== undefined) throw new Error("compose: include is not allowed; keep the services in the declared file");
@@ -142,7 +140,7 @@ function checkInput(what: string, path: string, tree: string, critical: string[]
 // Buildx reads a comma-separated list; spaces and quotes it would refuse are dropped here, so no spelling passes.
 const localCache = (v: string) => v.split(/[,\r\n]/).some((f) => /^type=local$/i.test(f.replace(/[^\w=]/g, "")));
 
-/** Throws if a build uses an SSH key path, a local cache or an oci-layout context, and unless every local path the services use is in `tree`, free of symlinks and covered by a critical path; `json` needs `--no-env-resolution`, which keeps `env_file`. */
+/** `json` needs `--no-env-resolution`, which keeps `env_file`. */
 export function checkInputs(json: string, tree: string, critical: string[]) {
   const c = JSON.parse(json);
   const each = (kind: string, of: Record<string, any> | undefined, paths: (v: any) => string[]) => {
@@ -167,10 +165,9 @@ export function checkInputs(json: string, tree: string, critical: string[]) {
   each("volume", c.volumes, ({ driver_opts: o }) => (/\br?bind\b/.test(o?.o ?? "") ? [resolve("/", o.device ?? "")] : []));
 }
 
-/** Removes the project's containers, networks and volumes by name alone; a no-op when it has none. */
 export const composeDown = (io: Io, project: string) => compose(io, ["-p", project, "down", "-v"], 120);
 
-/** `docker compose up -d --wait` from the base commit's tree, never a session clone, with a clean env; the project is taken down first. */
+/** From the base commit's tree, never a session clone, with a clean env. */
 export async function composeUp(io: Io, j: ComposeJob, dir: string, secs: number) {
   await composeDown(io, j.project);
   const tree = join(dir, "tree");
@@ -192,7 +189,7 @@ export async function composeUp(io: Io, j: ComposeJob, dir: string, secs: number
   await compose(io, [...f, "up", "-d", "--wait"], secs, j.ports);
 }
 
-/** Takes down a session's services and deletes `<ID>.compose`; throws, keeping it, if `down` fails. */
+/** Throws, keeping `<ID>.compose`, if `down` fails. */
 export async function composeTeardown(io: Io, dir: string) {
   if (!existsSync(join(dir, "job.json"))) return;
   await composeDown(io, (readJson(join(dir, "job.json")) as ComposeJob).project);
@@ -204,7 +201,6 @@ export async function composeTeardown(io: Io, dir: string) {
   }
 }
 
-/** Why a session's services did not start, as the launcher's `up` recorded it. */
 export const composeError = (dir: string) => {
   try {
     return errorTail(readFileSync(join(dir, "error"), "utf8")) || undefined;

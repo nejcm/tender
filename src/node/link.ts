@@ -26,7 +26,6 @@ const lost = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "");
 // The refusals that end a branch's link; a `version_skew` ends with this machine's upgrade, so its link stays in flight.
 const settled = (e: unknown) => fatal(e) && (e as { code?: string }).code !== "version_skew";
 
-/** The repo's `share` in `<top>/.tender/config.yaml`: `ticket-branch` when unset, `explicit` when unreadable or invalid. */
 export function repoShare(top: string): Share {
   const file = join(top, ".tender", "config.yaml");
   try {
@@ -43,7 +42,6 @@ export function repoShare(top: string): Share {
 const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, { signal: AbortSignal.timeout(DEAD_MS), key });
 const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
 
-/** Keeps each registered session's claim and its branch's ticket link; `tender node` runs it every minute. Returns the sessions (`<cli>:<id> <repo>`) whose origin it found on that repo. */
 export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<Config, "sshAliases" | "repos">> = {}) {
   const env = withoutSessionSecrets(secretNames(cfg));
   const verified = new Set<string>();
@@ -106,7 +104,7 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<C
   return verified;
 }
 
-/** Binds a claim `tender task claim` made to the session this process runs under, releasing the claim that session held before; a task its branch's ticket names is released, as a linked one is, when the branch leaves it. False when there is no session. */
+/** A task its branch's ticket names is released, as a linked one is, when the branch leaves it. */
 export async function bindClaim(io: Pick<Io, "fetch" | "log" | "run">, node: Node, db: Database, task: string, hold: Hold, proc = sessionProcess()) {
   const was = proc && db.query<Row, [number, string]>("SELECT * FROM sessions WHERE pid = ? AND proc_start = ? AND dead_at IS NULL").get(proc.pid, proc.start);
   if (!was || !bind(db, task, proc, hold)) return false;
@@ -129,7 +127,6 @@ async function head(io: Io, cwd: string, env?: Record<string, string>) {
   return { top, branch: ref.startsWith("refs/heads/") ? ref.slice(11) : null };
 }
 
-// Proposes the branch's ticket for the session's human, then claims the task when it is theirs to take, else links it for awareness only.
 async function link(io: Io, node: Node, db: Database, s: Row, repo: string, branch: string, ticket: string, env: Record<string, string>) {
   const who = `session ${s.cli}:${s.id}`;
   // Rechecked after each await: `tender private` or another claim may land meanwhile.

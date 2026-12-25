@@ -31,7 +31,6 @@ const TRACKER = `{ describe: () => "plug", closed: async () => undefined, claim:
 const plugin = (system: string, over = "", feed = ', changes: async () => ({ tickets: [], comments: [], cursor: "c" })') =>
   `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker())}, "1");\nexport default { apiVersion: 1, system: ${JSON.stringify(system)}, parse: () => ({}), make: () => (${TRACKER.replace("%FEED%", feed)}), ticket: () => undefined, ownsId: (id) => /^plug_\\d+$/.test(id), label: (t) => t.id, secretEnv: ["FIXTURE_TOKEN"]${over} };\n`;
 
-// Writes <dir>/tender.json with `sources` and each of `files` under <dir>/trackers/; returns the config path.
 function setup(files: Record<string, string>, sources: object[] = [{ name: "p", tracker: "plug" }], dir = join(root, "cfg"), over: object = {}) {
   mkdirSync(join(dir, "trackers"), { recursive: true });
   for (const [f, text] of Object.entries(files)) {

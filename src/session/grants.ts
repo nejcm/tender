@@ -57,14 +57,12 @@ export function refuseLoginGrants(home: string, grants: [string, string][], cfg:
   refuseGrants(grants, [...Object.values(AGENTS).flatMap((a) => a.loginStore?.(home) ?? []), ...cliDirs(home, privateClis(cfg))], "which no sandbox may read");
 }
 
-/** What every session profile allows before its auth, network and MCP hosts: the forge's and each agent CLI's. */
 export const sessionHosts = (forge: Pick<Forge, "sessionHosts">): AllowDomain[] => [...forge.sessionHosts, ...Object.values(AGENTS).flatMap((a) => a.sessionHosts ?? [])];
 
 /** Each repo secret's credential route; apiKey reads its file under home, and a relative path reaches any absolute one. */
 export const repoSecrets = (io: Io, r: Pick<Repo, "secrets">, wt: string, nono: boolean, purpose: "primary" | "probe") =>
   Promise.all(Object.entries(r.secrets).map(([env, s]) => apiKey(env.toLowerCase(), relative(io.home, s.file), { upstream: s.url, env_var: env, ...(s.header && { inject_header: s.header }), ...(s.format && { credential_format: s.format }), endpoint_rules: [{ method: "*", path: "/**" }] }).resolve(io, { dir: wt, nono, purpose })));
 
-/** The hosts a repo's sessions reach with any method beyond the profile's, by source: each MCP server's `domains` and `url` host, then its `agentClis`'. */
 export const repoHosts = (mcpServers: Config["mcpServers"], r: Pick<Repo, "mcp" | "agentClis">): [source: string, hosts: string[]][] => [
   ...[...new Set(r.mcp)].map((n): [string, string[]] => {
     const s = mcpServers[n]!;
@@ -73,16 +71,14 @@ export const repoHosts = (mcpServers: Config["mcpServers"], r: Pick<Repo, "mcp" 
   ["agentClis", r.agentClis.flatMap((c) => AGENT_CLIS[c]!.hosts)],
 ];
 
-/** A session's nono grants: its clone, tmpdir and config dirs read-write, the `base` clone's objects read-only. */
 export function sessionGrants(wt: string, base: string, ports: number[] = []): [string, string][] {
   const own = Object.values(AGENTS).map((a): [string, string] => ["--allow", a.home(wt)]);
   const tmp = tmpHome(wt);
   return [["--allow", wt], ["--allow-unix-socket-subtree-bind", wt], ["--allow", tmp], ["--allow-unix-socket-subtree-bind", tmp], ...own, ["--read", join(base, ".git", "objects")], ...portGrants(ports)];
 }
 
-/** Every repo's `secrets` names, which no session or tmux server may inherit from the runner's env. */
+/** No session or tmux server may inherit these from the runner's env. */
 export const secretNames = (cfg: Partial<Pick<Config, "repos">>) => [...new Set(Object.values(cfg.repos ?? {}).flatMap((r) => Object.keys(r.secrets)))];
-/** The runner's env without tracker, agent or `secrets` names: the tmux server's, and git reads' of a session clone. */
 export const withoutSessionSecrets = (secrets: string[], env: Record<string, string | undefined> = process.env) => {
   const dropped = new Set([...agentSecrets(), ...secrets]);
   return Object.fromEntries(Object.entries(withoutTrackerSecrets(env)).filter(([k]) => !dropped.has(k)));
@@ -91,7 +87,7 @@ export const withoutSessionSecrets = (secrets: string[], env: Record<string, str
 export const cliDirs = (home: string, clis: string[]) => clis.flatMap((c) => AGENT_CLIS[c]!.dirs.map((d) => join(home, d)));
 export const pathDirs = (path = process.env.PATH ?? "") => path.split(":").filter(isAbsolute);
 
-/** Whether the copy `exe` in PATH dir `dir`, resolving to `target`, sits where a session can write: no session is granted it. */
+/** A copy where a session can write is granted to no session. */
 export function plantedExe(cfg: Config, home: string) {
   const writable = [intakeRoot(cfg)];
   for (const r of Object.values(cfg.repos)) {

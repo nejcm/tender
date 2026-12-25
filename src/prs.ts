@@ -18,7 +18,7 @@ const MAX_DIGEST = 30_000;
 const TMUX_SECS = 5;
 const GH_SECS = 20;
 
-/** Report classes of an open PR; `ready` is the forge's clean merge state, so only a human merge is missing. */
+/** `ready` is the forge's clean merge state, so only a human merge is missing. */
 export function classify(pr: Pick<OpenPr, "mergeable" | "checks" | "updatedAt" | "createdAt" | "draft" | "mergeState">, staleDays: number, now: number) {
   const old = (at = "") => now - Date.parse(at) > staleDays * DAY;
   const c: string[] = [];
@@ -31,13 +31,11 @@ export function classify(pr: Pick<OpenPr, "mergeable" | "checks" | "updatedAt" |
 
 const AGENT_BRANCH = new RegExp(`^${agentBranch("(.+)")}$`);
 
-/** The ticket id of a same-repo `agent/<ID>` PR, else undefined. */
 export const agentTicket = (pr: Pick<OpenPr, "head" | "fork">) => {
   const id = AGENT_BRANCH.exec(pr.head!)?.[1];
   return !pr.fork && id && SAFE_ID.test(id) ? id : undefined;
 };
 
-// The source that started it when its sidecar is still there; else every source that could own the id, or the hub's tasks when none does.
 function owners(cfg: Config, key: string, id: string, native: boolean) {
   const all = native ? [NATIVE, ...cfg.sources] : cfg.sources;
   const named = sourceOf(repoDir(cfg, key), id);
@@ -49,7 +47,7 @@ function owners(cfg: Config, key: string, id: string, native: boolean) {
 
 type Ends = { closed: (id: string, repo: string, pr: Pick<OpenPr, "url" | "head">) => ReturnType<Tracker["closed"]> };
 
-// Done, canceled or deleted only when every owning tracker says so; none, an open state or an error is unknown.
+// Ended only when every owning tracker says so; an open state or an error is unknown.
 async function ticketEnd(trs: Ends[], id: string, key: string, pr: Pick<OpenPr, "url" | "head">) {
   if (!trs.length) return;
   const ends = await Promise.all(trs.map((t) => t.closed(id, key, pr)));
@@ -60,7 +58,7 @@ const HUB_READ_MS = 10_000;
 // A refused token, or a hub behind a proxy that cannot reach it.
 const OFF = [401, 502, 503, 504];
 
-/** Hub tasks, found by the PR they recorded, read with `node`'s token and no presence refresh: in that repo, on the branch of the task's own id (or its ticket's), "canceled" when the task is canceled or failed and, for a ticketed task, "done" when done; anything else, a 404 included, leaves its PR open. A missing or refused token, or a hub unreachable, behind a failing gateway or past `HUB_READ_MS`, stops the reads, logged once. */
+/** Anything but a canceled, failed or done task, a 404 included, leaves its PR open. */
 export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Config["node"]>, ms = HUB_READ_MS): Ends {
   let off = false;
   const stop = (e: Error) => void ((off = true), io.log(`hub tasks' PRs not checked: ${e.message}`));
@@ -81,7 +79,6 @@ export function nativeEnds(io: Pick<Io, "fetch" | "log">, node: NonNullable<Conf
   };
 }
 
-/** Sweeps open PRs in the allowlisted repos: closes orphan agent PRs (with `native`, hub tasks' too), reports the rest, rewrites `prs.digestIssue`; returns the report. */
 export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s: Source) => makeTracker(s, io, Object.keys(cfg.repos)), native = undefined as Ends | undefined } = {}) {
   const trackers = new Map<string, Ends>(native ? [[NATIVE.name, native]] : []);
   const trackerOf = (s: Source) => trackers.get(s.name) ?? trackers.set(s.name, tracker(s)).get(s.name)!;

@@ -21,7 +21,6 @@ import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessio
 import { CLOSED, PLANNER, type State } from "../protocol";
 import { fault } from "../warnings";
 
-/** What the hub's gate hands `autoMerge`: the PR the attempt reported, the head branch the hub linked it by, whether a forge user is the human who holds the claim, its ticket's tracker, its `.tender/run/merge.json`, when that attempt started, the state moves, false once the task left the gate, why its changed files are out of bounds, and the task it waits to merge after. */
 type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
@@ -44,7 +43,6 @@ const unrouted = (io: Io, id: number, r: { ref: { system: string; external_id: s
 // Pinned to the viewed base and head, like prHatch; a rebase that changes no line of the PR keeps it.
 const prPatchId = (io: Io, repo: string, pr: Pr) => forgeOf(repo).patchId(io, repo, pr.baseSha, pr.headSha);
 
-// The PR's failed checks that also failed on its base branch's head: noise the PR did not cause.
 async function baseNoise(io: Io, repo: string, pr: Pr): Promise<string[]> {
   const failed: string[] = [...new Set((pr.checks ?? []).filter((c) => c.state === "failed").map((c) => c.name).filter(Boolean))];
   if (!failed.length) return [];
@@ -59,8 +57,7 @@ async function close(tr: Tracker, t: Ticket, step: HubGate["step"]) {
   return true;
 }
 
-// tender merges, pinned to the head it judged (the agent's git credential can still push to the base; see docs/auto-merge.md). "Not merged" and shadow's verdict are commented once per head SHA and reason; shadow skips a push that keeps its last verdict.
-// The first view also fetches `extra`; returns that view unless tender merged, or tried to merge, the PR.
+// Merges are pinned to the head it judged, as the agent's git credential can still push to the base; see docs/auto-merge.md.
 async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io, parked: boolean, extra: "talk"[], hub: HubGate): Promise<Pr | undefined> {
   const dir = repoDir(cfg, r.key);
   const forge = forgeOf(r.key);
@@ -342,7 +339,7 @@ async function unpin(db: Database, now: () => number, io: Io, id: number, slug: 
   return false;
 }
 
-/** One gate round on the hub: each task in review is judged on the PR its attempt reported, and only this moves it to `verifying` and `done`; a refusal is a `task.bounced` event with the reason. A planner is closed, with its ticket, once every child is done. Returns how many steps it took and `needs` links it added or dropped. */
+/** Only this moves a task to `verifying` and `done`. */
 export async function gate(db: Database, now: () => number, cfg: Config, io: Io, route: Route, stopped = () => false) {
   await reconcile(db, io);
   const sessions = new Map<string, Promise<Session | undefined>>();

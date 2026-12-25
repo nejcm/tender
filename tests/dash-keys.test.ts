@@ -308,7 +308,6 @@ test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, ar
   expect(filterRow?.what).toContain("enter");
   expect(filterRow?.what).toContain("esc");
 
-  // Confirm filterKey covers the `/` typing path (printable, backspace, enter, esc).
   const rs = [statusRow({ id: "PER-1" })];
   const open = reduce(v, "filter", 1);
   expect(filterKey(open, { name: "a" }, rs).filter).toEqual({ text: "a", editing: true });
@@ -331,7 +330,6 @@ test("D6: help rows match action() over KEYS plus g/G/Shift-Tab and / filter, ar
   const intakeStates: View[] = [{ ...v, intake: { sel: 0 } }, { ...v, intake: { sel: 1 } }, { ...v, intake: { sel: 0 }, help: true }];
   expect(new Set(HELP_ROWS.intake.flatMap((r) => r.actions))).toEqual(worksIn(intakeStates, "acme/web:errs"));
 
-  // Every view's help fits inside 80x24 without clipping any row or exceeding 80 cols.
   const P = palette({ NO_COLOR: "1" });
   const bases: Record<HelpView, ReturnType<typeof teamScreen>> = {
     tickets: Array.from({ length: 24 }, () => [{ t: " ".repeat(80) }]),

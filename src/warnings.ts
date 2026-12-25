@@ -8,7 +8,7 @@ export type Warning = { data: Record<string, readonly string[]>; title: string; 
 
 const REPRODUCE = "Reproduce the failure first; if you cannot, change nothing and ask.";
 
-// Why one of tender's own steps failed, as `faultOf` tells it; `refused` is only set by hand.
+// `refused` is only set by hand.
 const CAUSES = {
   file: { why: "a file operation failed", data: { errno: ["EACCES", "EPERM", "ENOENT", "ENOSPC", "EROFS", "EIO", "EMFILE", "other"] } },
   store: { why: "a SQLite store failed", data: { sqlite: ["busy", "full", "readonly", "constraint", "corrupt", "other"] } },
@@ -54,7 +54,6 @@ const object = (v: unknown, what: string) => {
   return v as Record<string, unknown>;
 };
 
-/** A `warning` event's `{code, data}`, checked against the registry, with `data`'s keys sorted; throws on anything else. */
 export function checkWarning(v: unknown): { code: WarningCode; data: Record<string, string> } {
   const o = object(v, "data");
   if (Object.keys(o).some((k) => k !== "code" && k !== "data")) throw new Error("data takes only code and data");
@@ -75,7 +74,7 @@ export function checkWarning(v: unknown): { code: WarningCode; data: Record<stri
   return { code, data };
 }
 
-/** Records a registry-checked `warning` event; never throws, and a failure here only logs, so reporting cannot report itself. */
+/** Never throws, and a failure here only logs, so reporting cannot report itself. */
 export function warn(io: Pick<Io, "event" | "log">, code: WarningCode, repo: string, ticket: string, data: Record<string, string>) {
   try {
     const w = checkWarning({ code, data });
@@ -86,7 +85,6 @@ export function warn(io: Pick<Io, "event" | "log">, code: WarningCode, repo: str
   }
 }
 
-/** The `invalid` callback a run-file reader calls when `<ID>.<file>` opened but did not read back. */
 export const invalidRunFile = (io: Pick<Io, "event" | "log">, repo: string, ticket: string, file: (typeof WARNINGS)["run_file.invalid"]["data"]["file"][number]) => () => warn(io, "run_file.invalid", repo, ticket, { file });
 
 type Site = "session_start" | "clone_cleanup" | "gate_check" | "source_pass" | "event_record" | "intake_result" | "tracker_write";
@@ -97,7 +95,6 @@ const SOCKET = ["socket", "connect", "bind", "listen", "accept", "send", "sendto
 const FILE_CODES = [...CAUSES.file.data.errno, "EBUSY", "EDQUOT", "EEXIST", "EFBIG", "EISDIR", "ELOOP", "ENAMETOOLONG", "ENFILE", "ENOTDIR", "ENOTEMPTY", "EXDEV", "ERR_FS_EISDIR"] as readonly string[];
 const pick = (values: readonly string[], v: string) => (values.includes(v) ? v : "other");
 
-/** Why `e` is tender's own failure, with its closed data; undefined for a network, provider, login or lease error, an expected refusal, and any error whose cause its type does not show. */
 export function faultOf(e: unknown): { cause: Cause; data: Record<string, string> } | undefined {
   const seen = new Set<unknown>();
   // One that is not extensible could not take the `ours` tag.
@@ -120,7 +117,6 @@ export function faultOf(e: unknown): { cause: Cause; data: Record<string, string
 // An error that passes through two reporting steps is one failure.
 const reported = new WeakSet<object>();
 
-/** Records `e` at `site` when it is tender's own failure (`faultOf`), once per error; anything else records nothing. */
 export function fault(io: Reporter, site: Site, repo: string, ticket: string, e: unknown) {
   const f = faultOf(e);
   if (!f || reported.has(e as object)) return;
@@ -130,7 +126,6 @@ export function fault(io: Reporter, site: Site, repo: string, ticket: string, e:
   warn(io, code as WarningCode, repo, ticket, f.data);
 }
 
-/** Runs `fn`, recording a failure of tender's own at `site` before it goes on to the caller. */
 export async function reporting<T>(io: Reporter, site: Site, repo: string, ticket: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
@@ -140,7 +135,6 @@ export async function reporting<T>(io: Reporter, site: Site, repo: string, ticke
   }
 }
 
-/** Runs `fn`, which empties or removes a claim's token file, recording a file error before it goes on to the caller. */
 export function clearing(io: Reporter, file: (typeof WARNINGS)["token_file.kept"]["data"]["file"][number], repo: string, ticket: string, fn: () => void) {
   try {
     fn();
@@ -158,7 +152,7 @@ export const WARNING_VOLUME = `SELECT json_extract(data, '$.code') AS code, coun
 
 export type WarningVolume = { code: WarningCode; events: number; attempts: number; unbound: number; last: string };
 
-/** The `WARNING_VOLUME` rows whose code is in the registry, so no stored text reaches a view. */
+/** Only registry codes, so no stored text reaches a view. */
 export const warningVolume = (db: Database, since: string, repo: string | null = null) =>
   db.query<WarningVolume, [string, string | null]>(WARNING_VOLUME).all(since, repo).filter((r) => typeof r.code === "string" && Object.hasOwn(WARNINGS, r.code));
 
@@ -172,7 +166,7 @@ type SnapshotRow = { at: string; host: string; repo: string; ticket: string; dat
 
 export type Occurrence = { code: WarningCode; data: Record<string, string>; at: string; repo: string; ticket: string; attempt_id: number | null; host: string; ref?: string };
 
-/** An operator rule's `inputs: [warnings]`: the last `SNAPSHOT_DAYS` of registry-checked `warning` rows in valid repos, newest first, at most `SNAPSHOT_MAX`, with no stored text; a task's ticket ref only when `ticketId` takes it. */
+/** With no stored text; a task's ticket ref only when `ticketId` takes it. */
 export function warningsSnapshot(db: Database, now: number, ticketId: (system: string, id: string) => boolean) {
   const since = new Date(now - SNAPSHOT_DAYS * 86_400_000).toISOString();
   const occurrences: Occurrence[] = [];

@@ -29,7 +29,6 @@ const MARK = "\n\ntender-hub: T-1 gate:1";
 const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
 const assessment = JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason: "small fix, tests pass" });
 
-// A task in review on PR 7, reported with `merge`, and a hub gate whose `gh` serves `pr` (MERGED once `gh pr merge` ran, unless `refuse`).
 const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: Area, repo: object = {}) => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
@@ -52,7 +51,6 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: 
   const round = (r = route) => gate(db, () => T0, cfg, io, r);
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
   const steps = () => db.query<{ kind: string; data: string }, []>("SELECT kind, data FROM events WHERE kind IN ('task.verifying', 'task.done', 'task.bounced') ORDER BY id").all().map((e) => [e.kind, JSON.parse(e.data).reason]);
-  // The feedback round a red check opens, reported back in review.
   const rereport = () => {
     const g = claim(db, T0, 1, 1);
     report(db, T0, 1, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: PR, merge });
@@ -71,7 +69,6 @@ test("green checks and a passing merge decision move a task in_review → verify
   expect(h.f.calls).toHaveLength(2);
 });
 
-// Answers `gh` calls `over` matches, before the rig's own fake.
 const answer = (h: ReturnType<typeof setup>, over: (a: string[]) => { code?: number; out?: string; err?: string } | undefined) => {
   const run = h.io.run;
   h.io.run = async (argv, ...rest) => {
@@ -609,7 +606,6 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
   };
   for (const id of [1, 2]) enter(id);
   const merged = new Set<string>();
-  // PR numbers whose next file list read fails; `over[n].error` fails its view instead.
   const once = new Set<string>();
   const view = (n: string) => ({ ...facts({ number: Number(n), url: `https://github.com/acme/web/pull/${n}`, headRefName: `agent/gh-${"879".indexOf(n) + 1}`, headRefOid: n.repeat(40), changedFiles: files[Number(n)]?.length ?? 1, ...over[Number(n)] }), ...(merged.has(n) && { state: "MERGED", mergedAt: new Date(T0).toISOString() }) });
   // A PR's head SHA is its number repeated, so a compare names its PR too.
@@ -627,9 +623,7 @@ const pair = (files: Record<number, string[]>, over: Record<number, object> = {}
   return {
     db,
     once,
-    // T-3 on PR 9, in review from here on.
     third: () => enter(3),
-    // The forge calls a round makes about PR `n`, by number or head SHA.
     calls: async (n: number) => {
       const from = cmds.length;
       await gate(db, () => T0, cfg, io, route);
@@ -715,7 +709,6 @@ const closing = async (before: (h: ReturnType<typeof pair>, over: Record<number,
 };
 
 const session = (h: ReturnType<typeof pair>) => h.db.run("UPDATE attempts SET session = 1 WHERE task_id = 2");
-// What PR intake does with an observation of the older PR, by webhook or poll.
 const intake = (h: ReturnType<typeof pair>, state: "open" | "closed", draft = false) => linkPr(h.db, T0, 1, { repo: "acme/web", url: OLDER, state, branch: "agent/gh-2", draft, onBase: true }, () => {});
 const intakeCloses = (h: ReturnType<typeof pair>) => (session(h), expect(intake(h, "closed")).toBe(true));
 const closes: Record<string, Parameters<typeof closing>[0]> = {

@@ -9,10 +9,8 @@ import { bypasses, type Cli, enqueue, type Session, sessions } from "./registry"
 
 export type Trust = "owner" | "allowlisted-human" | "local-agent" | "cloud-agent" | "external";
 export type Message = { from: string; trust: Trust; task: string; kind: string; body: string };
-/** A CLI's native last hop: `inject` into a busy session's turn, or `wake` an idle one. */
 export type Deliverer = { inject(s: Session, text: string): Promise<void>; wake(s: Session, text: string): Promise<void> };
 export type Deliverers = Partial<Record<Cli, Deliverer>>;
-/** Keeps a held message for its owner to release; without one it stays in `node.db`. */
 export type Holder = (s: Session, m: Message, text: string, event?: number) => Promise<unknown>;
 
 const ENTITY: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
@@ -44,7 +42,6 @@ async function hold(db: Database, s: Session, m: Message, text: string, log: (li
   db.run("INSERT INTO held (cli, session, text) VALUES (?, ?, ?)", [s.cli, s.id, text]);
 }
 
-/** Holds for their owner the messages queued for a session before it came to bypass permissions, which its hook no longer pulls. */
 export async function holdQueued(db: Database, log: (line: string) => void, holder?: Holder) {
   for (const s of db.query<Session, []>("SELECT * FROM sessions WHERE dead_at IS NULL AND share IS NOT 'private'").all().filter(bypasses))
     for (const r of db.query<{ seq: number; text: string; unvetted: string }, [string, string]>("SELECT seq, text, unvetted FROM inbox WHERE cli = ? AND session = ? AND unvetted IS NOT NULL ORDER BY seq").all(s.cli, s.id)) {
@@ -54,7 +51,6 @@ export async function holdQueued(db: Database, log: (line: string) => void, hold
     }
 }
 
-/** Delivers `m` to `s` by policy: natively when it may go now or the session is idle, else, or when the native hop fails, through the session's hook pull. */
 export async function deliver(db: Database, native: Deliverers, s: Session, m: Message, log: (line: string) => void, holder?: Holder, event?: number) {
   const text = envelope(m);
   const how = policy(m, s);
@@ -73,7 +69,6 @@ export async function deliver(db: Database, native: Deliverers, s: Session, m: M
   queue();
 }
 
-/** The message a feed event carries for sessions, if any. */
 export function message(e: FeedEvent): Message | undefined {
   // The counterpart's node reported these paths and its task, so the notice carries that node's trust.
   if (e.kind === "task.overlap") {
@@ -96,7 +91,6 @@ export function message(e: FeedEvent): Message | undefined {
   return { from: p.author ?? "unknown", trust: TRACKER_TRUST[p.trust ?? ""] ?? "external", task: `T-${e.subject_id}`, kind: "tracker", body: String(p.body ?? "") };
 }
 
-/** Delivers a feed event's message to every live session holding its task, or one of the tasks the hub routed it `to`; a task message or bounce also to each worker ticket this node holds on one of them. An overlap notice goes only to the shared session or worker task it names. A held message the owner released goes to its session's hook pull. */
 export async function deliverEvent(db: Database, native: Deliverers, e: FeedEvent, log: (line: string) => void, holder?: Holder) {
   if (e.kind === "hold.released") {
     const p = (e.payload ?? {}) as { ask_id?: number; session?: string; text?: string };
@@ -123,7 +117,6 @@ const routedOf = (m: Message) => ({ ...m, trust: ROUTED_TRUST[m.trust] ?? m.trus
 // A hub event still pending for the ticket is queued once; one already delivered is queued again for a new round's session.
 const inbox = (db: Database, repo: string, ticket: string, task: string, m: Message, event: number) => db.run("INSERT OR IGNORE INTO ticket_inbox (repo, ticket, text, event) VALUES (?, ?, ?, ?)", [repo, ticket, envelope(m.task === task ? m : routedOf(m)), event]);
 
-/** Queues for the worker ticket on `task` the messages and bounces the hub kept for it while its PR was in review, which its feedback round's grant carries, less those still pending there. */
 export function backfill(db: Database, repo: string, ticket: string, task: string, events: FeedEvent[]) {
   for (const e of events) {
     const m = message(e);

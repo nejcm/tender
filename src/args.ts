@@ -128,7 +128,6 @@ export const configPath = (vals: Map<string, string>, cwd = ".", tenderDir = TEN
   return { path: resolve(vals.get("--config") ?? (found ? here : user)), configured, found, plugins: !found && !vals.has("--no-plugins"), ignored: present && !found && !same(here, user) };
 };
 
-/** Command, ticket target and option values, or the reason the arguments are invalid. */
 export function parseArgs(argv: string[]) {
   const fail = (error: string) => ({ error });
   const pos: string[] = [];

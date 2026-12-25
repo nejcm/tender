@@ -24,7 +24,7 @@ function ownerOf(db: Database, id: number) {
 const insert = (db: Database, at: number, a: Omit<Ask, "id" | "state">) =>
   Number(db.run("INSERT INTO asks (task_id, kind, from_id, to_owner_id, attempt_id, session, question, state, from_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)", [a.task_id, a.kind, a.from_id, a.to_owner_id, a.attempt_id, a.session, a.question, a.from_state, at]).lastInsertRowid);
 
-/** The holder's question to its human owner: the task is `blocked: awaiting_human`, its claim kept, until the owner answers, which puts it back `working` (a question shows its session started); it replaces the task's open question. */
+/** An answer puts the task back to `working`, as a question shows its session started. */
 export function ask(db: Database, at: number, actor: number, h: Hold & { question: string }) {
   return tx(db, () => {
     const t = held(db, at, actor, h);
@@ -39,11 +39,9 @@ export function ask(db: Database, at: number, actor: number, h: Hold & { questio
   });
 }
 
-/** A node keeps a message from its `session` for the owner of its identity to release. */
 export const hold = (db: Database, at: number, actor: number, taskId: number, session: string, text: string) =>
   tx(db, () => ({ ask_id: insert(db, at, { task_id: taskId, kind: "hold", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: null, session, question: text, from_state: null }) }));
 
-/** The owner's answer: a question's unblocks its task while the asking attempt still holds it, and a hold's releases the message to its node. Any other identity is refused. */
 export function answer(db: Database, at: number, actor: number, askId: number, text?: string, via = "hub", ref?: string) {
   return tx(db, () => {
     const a = db.query<Ask, [number]>("SELECT * FROM asks WHERE id = ?").get(askId);
@@ -65,7 +63,6 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
   });
 }
 
-/** A tracker comment answers its task's open question when it is made after the question, does not start with `tender:`, and its author is `listed` (the repo's `feedbackAuthors`) or mapped, as `owner` or `allowlisted`, to the human the question is for. */
 export function trackerAnswer(db: Database, at: number, system: string, taskId: number, c: TicketComment, listed: boolean) {
   if (!c.body.trim() || /^\s*tender:/i.test(c.body)) return;
   const a = db.query<{ id: number; owner: number; created_at: number }, [number]>("SELECT id, to_owner_id AS owner, created_at FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open' ORDER BY id DESC LIMIT 1").get(taskId);
@@ -74,7 +71,6 @@ export function trackerAnswer(db: Database, at: number, system: string, taskId: 
   if ((listed && !!c.author) || mapped) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker", c.id);
 }
 
-/** The asks for or from `identityId` on tasks in `repos`, oldest first. */
 export const asks = (db: Database, identityId: number, repos: string[], taskId?: number, state?: string) =>
   db
     .query(

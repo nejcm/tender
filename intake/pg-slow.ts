@@ -9,7 +9,6 @@ import { open as openPg, withDb, type Open, type Query } from "./pg";
 export interface Snapshot {
   at: string;
   reset: string | null;
-  /** The `--user` list the counters were summed over. */
   users?: string[];
   q: Record<string, [number, number] | [number, number, string]>;
 }
@@ -25,7 +24,6 @@ const DML = /^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*\n)*(select|insert|update|delete|w
 
 const comparable = (prev: Snapshot, now: Snapshot) => prev.reset === now.reset && String(prev.users) === String(now.users);
 
-/** Queries over both thresholds in the window `prev`..`now`; none across a stats reset or a changed `--user` list, and a query whose counters went down or whose entry was re-created starts over. */
 export function slow(prev: Snapshot, now: Snapshot, min: { calls: number; meanMs: number }): Slow[] {
   if (!comparable(prev, now)) return [];
   const out: Slow[] = [];
@@ -78,7 +76,6 @@ const load = (file: string): Snapshot | undefined => {
   } catch {}
 };
 
-/** stdout for `argv`: the slow queries since the snapshot in TENDER_STATE (which it then replaces; the first run only stores it), or the `--recheck` verdict. */
 export async function main(argv: string[], env = process.env, open: Open = openPg) {
   const { values: a } = parseArgs({
     args: argv,

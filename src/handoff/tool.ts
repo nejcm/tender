@@ -14,7 +14,6 @@ export interface HandoffContext {
   bin(name: string): string;
 }
 
-/** A way to continue a handed-off clone: `check` before anything is parked, `argv` once after the stop. */
 export interface HandoffTool {
   name: string;
   check?(ctx: HandoffContext): void;
@@ -26,7 +25,7 @@ const inside = (dir: string, p: string) => {
   return !(r === ".." || r.startsWith(`..${sep}`) || isAbsolute(r));
 };
 
-/** `name`'s absolute path on `path`, skipping relative entries and any inside `clone`, which the sandboxed agent wrote. */
+/** Skips entries inside `clone`, which the sandboxed agent wrote. */
 export function findBin(name: string, clone: string, path = "") {
   if (name.includes("/")) throw new Error(`${name} is not a command name`);
   const dirs = path.split(delimiter).filter((d) => isAbsolute(d) && !inside(clone, d));
@@ -35,7 +34,6 @@ export function findBin(name: string, clone: string, path = "") {
   return found;
 }
 
-/** `argv` as `tool` returned it, refused unless every word is a string without NUL and a first word exists and is not empty. */
 export function checkArgv(tool: string, argv: unknown): string[] {
   if (!Array.isArray(argv)) throw new Error(`${tool}: the command is not a list`);
   if (argv.some((w) => typeof w !== "string" || w.includes("\0"))) throw new Error(`${tool}: every word of the command must be a string without NUL`);

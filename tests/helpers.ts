@@ -47,7 +47,6 @@ export const IN_NONO = !!process.env.NONO_CAP_FILE;
 export const ROOT_UNMAPPED = ![0, process.getuid!()].includes(statSync("/").uid);
 
 export let root: string;
-/** `codex features list` stdout from Codex 0.174. */
 export const CODEX_FEATURES = readFileSync(join(import.meta.dir, "fixtures/codex-features-0.174.txt"), "utf8");
 export const FAKE_API_KEY = "sk-test-host-credential-only";
 export const CLI_TIMEOUT = 30_000;
@@ -73,7 +72,6 @@ export function checkoutCopy() {
 }
 export const fakePark = (calls: string[] = []) => async (key: string, id: string) => void calls.push(`${key}/${id}`);
 export const fakeHeld = async (open: () => Promise<unknown>) => (await open(), true);
-/** What the fake git serves as `.tender/<name>` at `origin/<base>`; reset per test. */
 export let repoFiles: Record<string, string> = {};
 export let baseSha = "a".repeat(40);
 export const setBaseSha = (sha: string) => void (baseSha = sha);
@@ -108,19 +106,16 @@ export const FAKE_TOKEN = `ghp_${"A1b2".repeat(9)}`;
 
 // Stores the tests and hub fakes open, closed after each test so their fds never pile up until a GC, and the workers on them.
 const closers: (() => void)[] = [];
-/** Runs what `useTempRoot` runs after each test: closes its workers, then its stores. */
 export const closeStores = () => {
   for (const close of closers.splice(0)) close();
 };
 
-/** A node store at `file`, closed after the test. */
 export const nodeStore = (file: string) => {
   const d = openNodeDb(file);
   closers.push(() => d.close());
   return d;
 };
 
-/** A worker whose timers are cleared after the test, before its store closes. */
 export const nodeWorker = (...args: Parameters<typeof worker>) => {
   const w = worker(...args);
   closers.unshift(() => w.close());
@@ -150,7 +145,6 @@ export function useTempRoot() {
 }
 
 const PATH = process.env.PATH;
-/** Puts an executable for each name in `<root>/bin`, first on PATH until the test ends; answers the dir. */
 export function onPath(...names: string[]) {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
@@ -172,11 +166,9 @@ export function cliInLoginStore(name: string) {
 export const gh = (c: Config = config()) => c.sources[0] as GitHubSource;
 export const lin = (c: Config, i = 0) => c.sources[i] as LinearSource;
 export const src = (over: object = {}) => ({ name: "web", tracker: "github", ...over });
-/** `runner.hub` and `runner.token`: a runner of a remote hub. */
 export const NODE = { hub: "http://hub", token: "file:node.token" };
-/** A runner of a remote hub with no `hub` section, one session at a time. */
 export const BARE = { hub: undefined, runner: { ...NODE, maxConcurrent: 1 } };
-/** A solo host; a `hub` or `runner` in `over` merges into its section, `undefined` drops it. */
+/** `undefined` in `over` drops a section. */
 export const raw = (over: Record<string, any> = {}) => {
   const r: Record<string, any> = { host: "box", workspaceRoot: root, reposRoot: join(root, "repos"), defaults: { sandbox: "nono" }, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [src()] }, runner: {} };
   for (const [k, v] of Object.entries(over)) r[k] = (k === "hub" || k === "runner") && v?.constructor === Object ? { ...r[k], ...v } : v;
@@ -251,13 +243,12 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
 }
 
 const OPTIONAL: string[] = [...PHASES, ...INTAKE, "ownComments", "createTicket", "blockers", "toReadyToMerge", "linkPr", "removeLabels", "listRecent", "markerTickets"];
-/** `tr` with every optional capability removed: a tracker that implements only the required core. */
 export const requiredOnly = (tr: Tracker): Tracker => Object.fromEntries(Object.entries(tr).filter(([k]) => !OPTIONAL.includes(k))) as unknown as Tracker;
 
 export type OddSource = SourceBase & { space: string };
 const oddRef = (n: string, repo?: string): Ticket => ({ id: `odd-${n}`, ref: `r${n}`, externalId: `ODD-${n}`, title: "", body: "", url: `https://odd.example/t?key=ODD-${n}`, repo });
 export const oddTicket = (n: number, repo = "acme/web"): Ticket => ({ ...oddRef(String(n), repo), title: `Odd ${n}`, body: "odd body" });
-/** A tracker shaped like none of the built-ins: local id `odd-7`, external id `ODD-7`, ref `r7`, URL `https://odd.example/t?key=ODD-7`, escaping `NEEDLE`, and no optional capabilities beyond parsing, making and URL recovery. */
+/** Shaped like none of the built-ins, with no optional capabilities beyond parsing, making and URL recovery. */
 export function oddAdapter(tr: Tracker = requiredOnly(fakeTracker({}).tr)): Adapter<OddSource> {
   return {
     apiVersion: 1,
@@ -365,11 +356,8 @@ export const phase = (key: string, status: unknown, over: object = {}) => ({ key
 
 // Activity defaults to now: a window with recent output, so never idle.
 export const windowsOut = (names: string[], at = Math.floor(Date.now() / 1000)) => ({ out: names.map((n, i) => `@${i} ${at} ${n}`).join("\n") });
-/** The branch a `findPr` listing asks for, undefined for any other command. */
 export const prBranch = (a: string[]) => (a[1] === "api" && a[2]?.includes("/pulls?head=") ? decodeURIComponent(/head=[^:]+:([^&]+)/.exec(a[2])![1]!) : undefined);
-/** A `findPr` answer: these PRs, open and from the repo itself. */
 export const prRows = (...urls: string[]) => ({ out: JSON.stringify(urls.map((html_url) => ({ html_url, state: "open", merged_at: null, head: { repo: { full_name: "acme/web" } }, base: { repo: { full_name: "acme/web" } } }))) });
-/** Whether `a` reads a PR's files, by number or as the compare of two commits. */
 export const listsFiles = (a: string[]) => a[1] === "api" && (a[2] === "--paginate" ? !!a[3]?.includes("/files?") : !!a[2]?.includes("/compare/"));
 export const noPr = (argv: string[]) => (argv[1] === "pr" || prBranch(argv) ? { out: "[]" } : undefined);
 
@@ -405,7 +393,6 @@ export const statusRow = (over: Partial<Row> = {}): Row => ({
 /** The tracker secret names, spelled out so tests do not mirror `TRACKER_SECRETS`. */
 export const SECRETS = ["LINEAR_API_KEY", "JIRA_EMAIL", "JIRA_API_TOKEN", "GITHUB_WEBHOOK_SECRET", "LINEAR_WEBHOOK_SECRET", "PLANE_API_KEY", "PLANE_WEBHOOK_SECRET", "CLICKUP_API_KEY", "CLICKUP_WEBHOOK_SECRET"];
 
-/** Runs `fn` with every tracker secret set in tender's own env; returns the env each matching command was given. */
 export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => Promise<unknown>, io: Io) {
   const prev = SECRETS.map((k) => [k, process.env[k]] as const);
   for (const k of SECRETS) process.env[k] = "s3cret";
@@ -623,7 +610,7 @@ export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUp
   return { io, logs, reqs, state, fields, id: cuId, writes: () => reqs.filter((r) => r.method !== "GET").length };
 }
 
-/** A local hub over `f`'s tickets, as a solo host runs: each listed ticket (and each worktree on disk) a task routed to `f.tr`, set to the state its listing names and held by this host's node; `run` passes as that node, then sends the hub's queued tracker writes to `f.tr` (calls without their hub marker); `wire.cut`, when set, takes every node request to the hub. */
+/** Each listed ticket, and each worktree on disk, is a task held by this host's node; `wire.cut`, when set, takes every node request to the hub. */
 export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") {
   const db = memoryDb();
   closers.push(() => db.close());
@@ -721,7 +708,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   return { ...f, db, api, run, taskOf, wire, earlier, worker: (cfg: Config, io: Io) => node(cfg, io).w };
 }
 
-/** Claims hub task `task` as `node` and records it in `w` as ticket `id` of `repo`, as a pull's grant is; the grant, or the hub's refusal thrown. */
+/** The hub's refusal is thrown. */
 export async function claimFor(w: Worker, io: Pick<Io, "fetch">, node: { hub: string; tokenFile: string }, task: string, repo: string, id: string) {
   const g = { ...(await call(io, node, "POST", `/v1/tasks/${task}/claim`)), at: Date.now() } as Grant;
   await w.hold(repo, id, g);
@@ -729,17 +716,14 @@ export async function claimFor(w: Worker, io: Pick<Io, "fetch">, node: { hub: st
 }
 
 const hubs = new WeakMap<Tracker, ReturnType<typeof onHub>>();
-/** `fakeTracker` on its own hub, which `hubPass` finds by its `tr`. */
 export const hubTracker = (s: Parameters<typeof fakeTracker>[0]) => {
   const h = onHub(fakeTracker(s));
   hubs.set(h.tr, h);
   return h;
 };
-/** One pass as the node of the hub `mk`'s tracker came from. */
 export const hubPass = (cfg: Config, io: Io, mk: () => Tracker, dir?: string, state?: ReturnType<typeof liveStates>) => hubs.get(mk())!.run(cfg, io, dir, state);
 
 let appKey: string | undefined;
-/** A GitHub App installed on every repo of a fake GitHub, minting `ghs_test` for an hour. */
 export const fakeApp = (): GithubApp => ({
   id: 1,
   key: (appKey ??= generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey),
@@ -765,7 +749,6 @@ export function hubMirror(tr: Tracker, t: Ticket, system: string, externalId: st
   };
 }
 
-/** A runner's half of intake in one process: claims each open intake task in the hub's store, runs its rule and reports the result. */
 export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
   if (io.dry || !existsSync(hubFile(cfg))) return;
   const db = openHubDb(hubFile(cfg));
@@ -776,7 +759,6 @@ export async function runIntakeTasks(cfg: Config, io: Io, at: number) {
   }
 }
 
-/** Runs every claimable intake-kind task in `db` as a runner would and reports it; `call` stands in for the judge agent. */
 export async function runAsks(cfg: Config, io: Io, db: Database, at: number, call?: Parameters<typeof runTask>[5]) {
   const node = db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'node' AND name = 'intake-runner'").get()?.id ?? createIdentity(db, at, "node", "intake-runner");
   for (let c; (c = claimNext(db, at, node, { repos: ["*"], kinds: [INTAKE_KIND], intake: true })); ) {
@@ -787,14 +769,12 @@ export async function runAsks(cfg: Config, io: Io, db: Database, at: number, cal
   }
 }
 
-/** One intake round at `o.now`: the hub schedules, a runner runs the due tasks, then the hub's next pass files their results. */
 export async function intakeCycle(cfg: Config, io: Io, o: Parameters<typeof intake>[2] & { now: number }) {
   await intake(cfg, io, o);
   await runIntakeTasks(cfg, io, o.now);
   await intake(cfg, io, { ...o, only: undefined });
 }
 
-/** One judge round at `now`: the hub asks, a runner answers through `call`, and the hub's next pass files the verdicts. */
 export async function judgeCycle(cfg: Config, io: Io, db: Database, a: [string, Session, IntakeRule, Source, Tracker, { left: number }], call: Parameters<typeof runTask>[5], now = Date.now()) {
   const [id, r, rule, s, tr, budget] = a;
   await judgeRule(cfg, io, db, id, r, rule, s, tr, budget, now);
@@ -803,33 +783,29 @@ export async function judgeCycle(cfg: Config, io: Io, db: Database, a: [string, 
 }
 
 let clock = Date.now();
-/** One guardrail round: the hub asks, a runner answers through `call`, and the hub's next pass files the proposals. */
 export async function guardrailCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, tracker: (s: Source) => Tracker, call: Parameters<typeof runTask>[5]) {
   await guardrails(cfg, io, db, budget, tracker, (clock += 60_000));
   await runAsks(cfg, io, db, clock, call);
   await guardrails(cfg, io, db, { left: 0 }, tracker, (clock += 1));
 }
 
-/** One triage round at `now`: the hub asks about its held findings, a runner answers through `call`, and the hub's next pass settles them. */
 export async function triageCycle(cfg: Config, io: Io, db: Database, budget: { left: number }, route: Route, call: Parameters<typeof runTask>[5], now: number) {
   await triage(cfg, io, db, budget, route, now);
   await runAsks(cfg, io, db, now, call);
   await triage(cfg, io, db, { left: 0 }, route, now + 1);
 }
 
-/** The hub's intake reads comment `id` on ticket acme/web#1, `op` a listed author; its hub event id. */
 export function ticketComment(db: Database, at: number, id: string, body: string, author = "op", createdAt = at - 600_000) {
   tx(db, () => apply(db, at, { adapter: "web", system: "github", authors: () => ["op"] }, { tickets: [], comments: [{ id, externalId: "acme/web#1", body, createdAt: new Date(createdAt).toISOString(), author }] }, () => {}));
   return db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id;
 }
 
 const GATE_PR = "https://github.com/acme/web/pull/7";
-/** A `gh pr view` answer for PR 7 on acme/web, open, clean and green, with `over` on top. */
 export const prView = (over: object = {}) => ({
   number: 7, url: GATE_PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
   statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], labels: [], reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
 });
-/** Hub task T-1 (ticket gh-1) in review on PR 7, claimed and reported by runner identity `runner`; `round()` runs one gate round at `clock.now` and delivers its ticket writes into `calls`. */
+/** `round()` runs one gate round at `clock.now` and delivers its ticket writes into `calls`. */
 export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicket?: boolean; autoMerge?: AutoMerge } = {}) {
   const db = memoryDb();
   closers.push(() => db.close());

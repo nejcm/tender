@@ -54,7 +54,6 @@ test("hub tasks with a priority start first, then the rest oldest first", async 
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window")).map((c) => c.split(" ")[6])).toEqual(["acme/web/gh-3", "acme/web/gh-1", "acme/web/T-2", "acme/web/T-4"]);
 });
 
-// The bodies of the node's claim-next calls.
 const pulls = (a: { io: { fetch: typeof fetch } }) => {
   const sent: object[] = [];
   const fetch0 = a.io.fetch;

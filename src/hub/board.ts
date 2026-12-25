@@ -10,7 +10,6 @@ const ROW = `SELECT t.id, r.slug AS repo, t.title, t.state, t.paused, x.external
   LEFT JOIN attempts a ON a.id = (SELECT max(id) FROM attempts WHERE task_id = t.id AND end_reason IS NOT 'given_back')`;
 type Row = Omit<BoardTask, "task" | "id" | "url" | "paused" | "pr_state" | "finished_at"> & { id: number; paused: number; pr_key: string | null; updated_at: number };
 
-/** The tasks waiting to start and the latest finished ones, intake runs left out, in the repos of a token's scope. */
 export function board(db: Database, route: Route, repos: string[]): Board {
   const scope: [number, string] = [repos.includes("*") ? 1 : 0, JSON.stringify(repos)];
   const where = (states: string) => `WHERE ${states} AND t.kind <> '${INTAKE_KIND}' AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))`;

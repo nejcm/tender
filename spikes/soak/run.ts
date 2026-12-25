@@ -23,7 +23,6 @@ function rssMb(pid: number) {
   return Math.round((kb / 1024) * 10) / 10;
 }
 
-// Least-squares growth over the fitted span; flat when it stays within twice the residual spread (or FLOOR_MB).
 function trend(points: [number, number][]) {
   const n = points.length;
   const mx = points.reduce((s, [x]) => s + x, 0) / n;

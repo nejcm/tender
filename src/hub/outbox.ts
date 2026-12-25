@@ -22,7 +22,6 @@ const SKEW = 10 * 60_000;
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
-/** `label` and `readyLabel` are the needs-human and ready labels of the source the ref routes to. */
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; readyLabel?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null; maybe_try: number | null };
 
@@ -33,22 +32,19 @@ const FILED = "out-of-scope finding from this session, filed as a new ticket (no
 const TRIAGED = "out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):";
 /** How long a finding the hub triages waits for its verdict before it is filed as new. */
 export const HOLD_MS = 6 * 3_600_000;
-/** The line that marks a tracker comment as the hub's own write for `key`. */
 export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskId} ${key}`;
-/** Whether a tracker comment is one the hub wrote, so intake never reads it as a human's. */
+/** So intake never reads the hub's own comment as a human's. */
 export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-hub: T-\d+ \S+$/.test(l.trim()));
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
 export const ticketRef = (db: Database, taskId: number) =>
   db.query<{ system: string; external_id: string; url: string | null; completed: number | null }, [number]>("SELECT system, external_id, url, completed FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
 
-/** The task's ticket ref and where `route` sends it: the one ticket the gate reads and parks the task on. */
 export const routed = (db: Database, route: Route, taskId: number) => {
   const ref = ticketRef(db, taskId);
   return ref && { ref, hit: route(ref.system, ref.external_id) };
 };
 
-/** `routed`, with what the route throws (as a plugin's `ticket()`) as `error` in place of a hit. */
 export const safeRouted = (db: Database, route: Route, taskId: number) => {
   const ref = ticketRef(db, taskId);
   if (!ref) return undefined;
@@ -59,7 +55,6 @@ export const safeRouted = (db: Database, route: Route, taskId: number) => {
   }
 };
 
-/** Queues `op` for the task's tracker ticket (or `ref`) inside the caller's transaction, as attempt `by`'s when set; a key queued before, or the same write `by` still has queued (for a Ready to merge flip, with no move queued after it), is a no-op. Returns the row id. */
 export function enqueue(db: Database, at: number, actor: number | null, taskId: number, op: Op, key: string, by?: Hold, ref: { system: string; external_id: string } | null = ticketRef(db, taskId)) {
   if (!ref) throw new HubError("no_tracker", 409, `T-${taskId} has no tracker ticket`);
   const { op: name, ...args } = op;
@@ -78,13 +73,11 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   return row.id;
 }
 
-/** The head of the task's last ticket move when that move was to Ready to merge, else null. */
 export const readyHead = (db: Database, taskId: number) => {
   const last = db.query<{ op: string; payload: string }, [number]>(`SELECT op, payload FROM outbox WHERE task_id = ? AND op IN ${MOVES} AND outcome IS NOT 'superseded' ORDER BY id DESC LIMIT 1`).get(taskId);
   return last?.op === "to_ready" ? (JSON.parse(last.payload) as { head: string }).head : null;
 };
 
-/** `POST /v1/tasks/:id/tracker`: the attempt that holds the task, or has its PR in review, queues a write to its task's tracker ticket; a `park` of a task with no ticket pauses it instead and returns null. */
 export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & Op) =>
   tx(db, () => {
     const { taskId, attemptId, fence, ...op } = h;
@@ -116,7 +109,7 @@ const superseded = (db: Database, at: number, r: Row) => {
   return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! })) && !pinBlocked(db, r.task_id, r.attempt_id) && !parkedRelease(db, r);
 };
 
-/** Whether the task's current attempt has a park still undelivered, which holds its PR as the label would. */
+/** An undelivered park holds the PR as the label would. */
 export const parkQueued = (db: Database, taskId: number) =>
   !!db.query("SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND o.done_at IS NULL AND o.attempt_id = t.attempt_id AND o.fence = t.fence").get(taskId);
 
@@ -128,7 +121,6 @@ class Superseded extends Error {
 class Unconfirmed extends Error {}
 const dropped = (r: Row) => `outbox ${r.id} (T-${r.task_id} ${r.op}) dropped: attempt ${r.attempt_id} no longer holds the task`;
 
-// An owner alert on a task with no ticket, posted on its bound PR only while that PR is still the task's own.
 async function onPr(db: Database, r: Row, p: { external_id: string; body: string; branch?: string }, io?: Io) {
   if (!io) throw new Error("no code host to comment on a PR here");
   const repo = repoOf(db, r.task_id)!;
@@ -242,7 +234,7 @@ async function created(db: Database, r: Row, name: string, create: (go: () => vo
 }
 const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
 
-/** Queues inside the caller's transaction what a holder's artifact mirrors on its task's ticket: each phase's sub-ticket at its status (a `done` held at `in-progress` until `final`), once per key and status and never moving back, and a finding's ticket once per content, held `HOLD_MS` for triage when `triage`. Drops and returns a task's phase keys past the 20th besides the round keys, and counts the writes queued; refuses its 6th finding. */
+/** A phase's status never moves back, and a `done` is held at `in-progress` until `final`. */
 export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }, triage = false) {
   const out = { dropped: [] as string[], sent: 0 };
   const ref = ticketRef(db, h.taskId);
@@ -277,15 +269,12 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
 
 const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL";
 
-/** The findings held for triage at `at` and in no batch yet, oldest first. */
 export const heldFindings = (db: Database, at: number) =>
   db.query<{ id: number; task_id: number; adapter_id: string; payload: string; repo: string }, [number]>(`SELECT id, task_id, adapter_id, payload, (SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = outbox.task_id) AS repo FROM outbox WHERE ${HELD} AND next_try_at > ? ORDER BY id`).all(at);
 
-/** Whether `repo` has a finding to file that its tracker does not show yet: due, decided or retried, not held for triage at `at`. */
 export const filing = (db: Database, at: number, repo: string) =>
   db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ? AND o.op = 'file' AND o.done_at IS NULL AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?)`).get(repo, at) !== null;
 
-/** Makes the held findings `ids` due at `at`, in the caller's transaction, to be filed as new. */
 export const release = (db: Database, at: number, ids: number[]) => {
   for (const id of ids) db.run(`UPDATE outbox SET next_try_at = ?1 WHERE id = ?2 AND ${HELD} AND next_try_at > ?1`, [at, id]);
 };
@@ -293,7 +282,6 @@ export const release = (db: Database, at: number, ids: number[]) => {
 export type Decision = { row: number } & ({ action: "new" } | { action: "update" | "skip"; externalId: string; url: string });
 const SETTLED = { new: null, update: "triaged", skip: "skipped" } as const;
 
-/** Applies triage ask `batch`'s decisions to the findings still held, in the caller's transaction: `new` files, `update` comments on the issue instead, `skip` ends the row; the summary follows the batch's last row. Returns the rows it settled. */
 export function settle(db: Database, at: number, batch: number, decisions: Decision[]) {
   const tasks = new Set<number>();
   const settled: number[] = [];
@@ -376,9 +364,8 @@ const ALERTS: Record<string, (p: Alert) => string> = {
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
 };
-// The label of a session's own words an alert quotes.
 const NOTES: Record<string, string> = { stall: "Last pane lines", session_dead: "Last message", retries_exhausted: "Last message" };
-/** `. <label>:` and untrusted `text`, its mentions on tracker `to` neutralized, fenced so it cannot close the fence; empty when there is none. */
+/** `text` is untrusted, so it is fenced such that it cannot close the fence. */
 export function quoted(label: string, text: string | undefined, to?: string) {
   const cut = excerpt(text);
   if (!cut) return "";
@@ -389,7 +376,6 @@ export function quoted(label: string, text: string | undefined, to?: string) {
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
 
-/** Queues one comment on its task's ticket, or with none on the PR the alert was bound to when raised, for each owner alert (`alert.*`) appended since the last call, starting with `mention[tracker]` when set; returns how many. */
 export function notifyOwners(db: Database, at: number, mention: Record<string, string> = {}) {
   return tx(db, () => {
     const from = db.query<{ event_id: number }, [number]>("SELECT event_id FROM read_positions WHERE identity_id = ? AND scope = 'alerts'").get(NOTIFIER)?.event_id ?? 0;
@@ -417,7 +403,6 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-/** Sends every due outbox row once (a superseded holder write, or an alert's PR no longer the task's own, is dropped) through `route`, or `io`'s code host for a PR, backing off after each try and alerting the owner on the 5th failure; returns the rows tried. */
 export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false, attribution?: (repo: string) => boolean) {
   for (let tried = 0; ; tried++) {
     if (stopped()) return tried;

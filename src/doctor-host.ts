@@ -26,7 +26,6 @@ function problemIn(file: string, busyMs: number) {
   }
 }
 
-/** Runs `PRAGMA quick_check` read-only on the hub store and `node.db` where they exist; false when one is damaged or unreadable. */
 export function storeHealth(cfg: Config, say: Say, busyMs = HUB_BUSY_MS) {
   const hub = hubFile(cfg);
   const node = join(cfg.workspaceRoot, NODE_DB);
@@ -51,7 +50,6 @@ export function storeHealth(cfg: Config, say: Say, busyMs = HUB_BUSY_MS) {
   return ok;
 }
 
-/** False when a filesystem holding the hub store has less free space for this user than twice the store with its -wal. */
 export function storeDisk(cfg: Config, say: Say, statfs: (path: string) => { blocks: number; bavail: number; bsize: number } = statfsSync) {
   const file = hubFile(cfg);
   let ok = true;
@@ -77,7 +75,6 @@ export function storeDisk(cfg: Config, say: Say, statfs: (path: string) => { blo
 
 const DU_SECS = 30;
 
-/** Prints one line on the session clones with no running session: count, size with their `<ID>.*` files and folders, the oldest, and free disk. Never fails. */
 export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()) {
   try {
     const clones = diskRepos(cfg).flatMap((key) => {
@@ -104,7 +101,6 @@ export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()
 
 const UNITS = Object.keys(JOBS).flatMap((n) => [`tender-${n}.service`, `tender-${n}.timer`]);
 
-/** Says when this user's lingering is off; false when that keeps an enabled tender unit from starting on a headless host. */
 export async function lingering(io: Io, platform: NodeJS.Platform, say: Say) {
   if (platform !== "linux" || !SYSTEMD) return true;
   const user = await io.run(["loginctl", "show-user", `${process.getuid!()}`, "-p", "Linger", "-p", "Sessions"], undefined, 10);
@@ -123,7 +119,6 @@ export async function lingering(io: Io, platform: NodeJS.Platform, say: Say) {
   return true;
 }
 
-/** Doctor's checks of the host itself: stores, free disk, kept clones and lingering; true if none fail. */
 export async function hostHealth(cfg: Config, io: Io, say: Say, platform: NodeJS.Platform) {
   const stores = storeHealth(cfg, say);
   const disk = storeDisk(cfg, say);

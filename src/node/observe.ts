@@ -25,7 +25,6 @@ async function listed(io: Io, git: string[], ahead: boolean, env?: Record<string
 
 export const changed = (io: Io, git: string[], ahead: boolean, env?: Record<string, string>) => listed(io, git, ahead, env).then(fit);
 
-/** The changed paths of each live session that is not private in its checkout, and of each held worker clone (under the tender-check nono profile on nono lanes, as cleanup reads them); with `full`, each session's ref, the task of either, a clone's attempt and whether its paths were cut to directories, unless its task, checkout or attempt changed while it was read. */
 export async function observe(cfg: Config, io: Io, db: Database, tenderDir = TENDER_DIR, full = false) {
   const out: { seen: Seen; was: string; now: () => string | null }[] = [];
   const look = (repo: string, git: string[], ahead: boolean, more: { session_ref?: string; task?: string | null; attempt?: number }, was: string, now: () => string | null, env?: Record<string, string>) =>
@@ -75,7 +74,6 @@ const within = (io: Io, all: Seen[], limit = MAX_REQUEST - 1024) => {
   return sent.map((s) => (bytes(s) > share ? { ...s, paths: topLevel(s.paths, MAX_AREA_PATHS, share / 8), truncated: true as const } : s));
 };
 
-/** Sends this node's observed areas to the hub, replacing the last report. */
 export async function reportObserved(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database) {
   const sessions = await observe(cfg, io, db, TENDER_DIR, true);
   await call(io, cfg.node, "POST", "/v1/scopes/observed", { sessions: within(io, sessions), partial: true }, { signal: AbortSignal.timeout(DEAD_MS) });

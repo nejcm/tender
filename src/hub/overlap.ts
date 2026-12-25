@@ -12,7 +12,6 @@ type Unit = { key: string; task: number | null; holder: number; ref?: string; at
 type Row = { unit: Unit; source: number; paths: string[]; truncated: number; globs?: string[] };
 type Pair = { a: Unit; b: Unit; shared: Set<string>; truncated: number; sources: Map<string, Set<number>> };
 
-/** What a receiving session or worker task (`to`) shares with one counterpart (`other`): another task, or a session with no task; a worker's counterpart is always the session. */
 export type Overlap = { to: Unit; other: string; task: number | null; withs: Unit[]; sources: number[]; files: string | null; dirs: string[]; tops: string[] };
 
 // An interactive claim with no reported session may be the claim of any session of its node, so it never overlaps them.
@@ -68,7 +67,7 @@ function rows(db: Database, at: number, repoId: number) {
   return { seen, declared };
 }
 
-/** Each receiver's overlap with each counterpart in the repo, from the stored reports and claims alone, so the order nodes report in does not change it. */
+/** From the stored reports and claims alone, so the order nodes report in does not change it. */
 function pairs(db: Database, at: number, repoId: number) {
   const { seen, declared } = rows(db, at, repoId);
   const exact = new Map<string, Row[]>();
@@ -142,7 +141,7 @@ const told = (db: Database, repo: string, to: string) => {
   return tops;
 };
 
-/** Appends `task.overlap` (with its repo, so the feed scopes it) to each receiving session's node, or worker task's agent, in the repos `repoIds` not yet told of that counterpart in each top-level directory; it carries who reported the counterpart and the trust that gives, so the node holds another human's as it holds their agents' messages. A worker hears only of a session's paths, as its status shows them, with its attempt so a later attempt's ticket does not take it. */
+/** A worker hears only of a session's paths, as its status shows them, with its attempt so a later attempt's ticket does not take the notice. */
 export function notice(db: Database, at: number, repoIds: number[]) {
   const human = humans(db);
   const name = memo((id: number) => named(db, id));
@@ -175,7 +174,6 @@ export function notice(db: Database, at: number, repoIds: number[]) {
   }
 }
 
-/** The current overlaps of the sessions of nodes `holders` in the repos `repoIds`, for `status`. */
 export function overlapsOf(db: Database, at: number, holders: number[], repoIds: number[]) {
   const human = humans(db);
   return repoIds.flatMap((repoId) => {

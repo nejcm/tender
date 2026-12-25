@@ -22,7 +22,6 @@ export const once = (io: Pick<Io, "log">, msg: string, key = msg) => void (warne
 
 export const has = <K extends keyof Tracker>(tr: Tracker, ...k: K[]): tr is With<K> => k.every((x) => tr[x] !== undefined);
 
-/** `has`, logging once per source and feature when `tr` lacks a member, so the caller skips the feature. */
 export function can<K extends keyof Tracker>(io: Io, tr: Tracker, source: string, feature: string, ...k: K[]): tr is With<K> {
   if (has(tr, ...k)) return true;
   lacks(io, source, feature, `its tracker has no ${k.filter((x) => tr[x] === undefined).join(", ")}`);
@@ -44,9 +43,7 @@ export async function step(io: Io, what: string, fn: () => Promise<unknown>) {
 
 export const validBranch = (b: string) => /^[\w.][\w./-]*$/.test(b) && !b.includes("..");
 
-/** `s` escaped for a double-quoted attribute of a frame tag. */
 export const attr = (s: string) => s.replace(/[&"<]/g, (m) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;" })[m]!);
-/** One single-quoted shell word. */
 export const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
@@ -78,17 +75,16 @@ function describeCheckout() {
   return described;
 }
 const release = (s = "") => /^v?(\d+\.\d+\.\d+[\w.+-]*)$/.exec(s.trim())?.[1];
-/** This tender's version: `TENDER_VERSION`, else the release tag its checkout is at or descends from; undefined when neither is an `x.y.z`. */
 export const tenderVersion = (env: Record<string, string | undefined> = process.env, describe: () => string = describeCheckout) => release(env.TENDER_VERSION) ?? release(describe());
 
-/** Whether `body` has `marker` as a whole line, so a marker for key `a` never matches one for `abc`. */
+/** A whole line, so a marker for key `a` never matches one for `abc`. */
 export const hasMarker = (body: string, marker: string) => body.split("\n").some((l) => l.trim() === marker);
 
 type Thread<T> = { comments(t: T, since: number): Promise<TicketComment[]>; ownComments?(t: T, since: number): Promise<TicketComment[]> };
-/** Whether a comment of tender's own account since `since` on `t`'s thread carries `marker`, so a write whose answer was lost landed; without `ownComments` anyone's counts, as a second post is worse. */
+/** So a write whose answer was lost counts as landed; without `ownComments` anyone's comment counts, as a second post is worse. */
 export const landed = async <T>(thread: Thread<T>, t: T, since: number, marker: string) => (await (thread.ownComments ? thread.ownComments(t, since) : thread.comments(t, since))).some((c) => hasMarker(c.body, marker));
 
-/** Whether `sig` is the hex HMAC-SHA256 of `body` under `secret`; never without a secret. */
+/** Never true without a secret. */
 export function signed(secret: string | undefined, body: string | Uint8Array, sig: string | null | undefined) {
   if (!secret || !sig || !/^[0-9a-f]{64}$/i.test(sig)) return false;
   return timingSafeEqual(Buffer.from(sig, "hex"), createHmac("sha256", secret).update(body).digest());
@@ -96,7 +92,6 @@ export function signed(secret: string | undefined, body: string | Uint8Array, si
 
 export const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
-/** Milliseconds to wait from `Retry-After` (integer seconds) or `X-RateLimit-Reset` (epoch or HTTP date), or undefined. */
 export function retryAfter(r: Response, now = Date.now()) {
   const secs = r.headers.get("retry-after");
   if (secs !== null && /^\d+$/.test(secs.trim())) return Number(secs) * 1000;
@@ -115,7 +110,6 @@ export const strip = (s: string) =>
     .replace(new RegExp(`[${INVISIBLE}]`, "gu"), "")
     .replace(new RegExp(`[\\p{Cc}${BIDI}]`, "gu"), " ");
 
-/** `s` for a terminal or a log: `strip` line by line, so its line breaks stay. */
 export const printable = (s: string) => s.split("\n").map(strip).join("\n");
 
 /** `v` as JSON that parses to the same value, with the characters `strip` drops written as `\uXXXX`. */
@@ -135,7 +129,6 @@ export const dur = (ms: number | null) => {
 /** Untrusted text with `tender-hub`, `tender-intake` and `tender-guardrail` broken, a Markdown-escaped hyphen included, so it cannot plant one of tender's markers. */
 export const defang = (s: string) => s.replace(/tender\\*-(hub|intake|guardrail)/gi, "tender_$1");
 
-/** Untrusted multi-line text: each line stripped, cut to its last `max` code points; undefined when nothing is left. */
 export function excerpt(text: string | undefined, max = 1500) {
   const cps = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/^\s*\n/, "").trimEnd()];
   return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
@@ -158,13 +151,12 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
 // `faultOf` takes no untaggable error for tender's own.
 const tagged = (e: unknown, ours: string | false) => (Object.isExtensible(e) ? Object.assign(e as object, { ours }) : e);
 
-/** Tags the failure of a command that is tender's own and local (no network, no provider), so `faultOf` can tell it from the rest. */
+/** Tags a failure as tender's own and local (no network, no provider), for `faultOf`. */
 export const ours = <T>(tool: "git" | "rm" | "tmux", p: Promise<T>): Promise<T> => p.catch((e) => Promise.reject(tagged(e, tool)));
 
-/** Tags the failure of a step that reads the operator's setup, such as a login, so `faultOf` never takes it for tender's own. */
+/** Tags a step that reads the operator's setup, such as a login, so `faultOf` never takes its failure for tender's own. */
 export const notOurs = <T>(p: Promise<T>): Promise<T> => p.catch((e) => Promise.reject(tagged(e, false)));
 
-/** Writes `text` to `file` (mode 600) through a fresh temp file and a rename, making missing parents (mode 700). */
 export const save = (file: string, text: string) => {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
@@ -186,10 +178,10 @@ export function put(io: Io, path: string, data: string, mode = 0o644) {
   renameSync(`${path}.tmp`, path);
 }
 
-/** Kernel flock on open file `fd`, released when the process holding it dies or closes the fd; false if another holds it, for `wait` seconds. */
+/** The kernel releases it when the process holding it dies or closes the fd. */
 export const flock = (fd: number, shared = false, wait = 0) => Bun.spawnSync(["flock", ...(wait ? ["-w", `${wait}`] : ["-n"]), ...(shared ? ["-s"] : []), "3"], { stdio: ["ignore", "ignore", "ignore", fd] }).exitCode === 0;
 
-/** Runs `fn` holding `<workspaceRoot>/.pass.lock`, waiting for any holder, so a poll, `open` and `resume` never interleave. */
+/** So a poll, `open` and `resume` never interleave. */
 export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: () => Promise<T>): Promise<T> {
   const file = join(cfg.workspaceRoot, ".pass.lock");
   mkdirSync(cfg.workspaceRoot, { recursive: true });
@@ -235,7 +227,7 @@ export const mtime = (p: string) => {
   }
 };
 
-/** Last write (ms) to the regular file `.tender/run/<file>`, never through a symlink. */
+/** Never through a symlink. */
 export function runMtime(wt: string, file: string) {
   try {
     const st = inRun(wt, (d) => lstatSync(`${d}/${file}`));
@@ -319,7 +311,6 @@ export function removeRun(wt: string, file: string) {
 }
 
 const PRIORITIES = ["urgent", "high", "medium", "low"];
-/** Most urgent `priority:<urgent|high|medium|low>` label as a rank from 1 (urgent) to 4 (low), or undefined. */
 export const labelPriority = (labels: string[]) => {
   const ranks = labels.map((x) => PRIORITIES.indexOf(/^priority:(\w+)$/i.exec(x)?.[1]?.toLowerCase() ?? "") + 1).filter((r) => r > 0);
   return ranks.length ? Math.min(...ranks) : undefined;
@@ -342,7 +333,6 @@ export function hostExe(name: string, path: string | null | undefined, writable:
   return r;
 }
 
-/** The real executable for `name`: `mise which` when mise exists, else PATH. */
 export async function findExe(name: string, run: Run, writable: string[], which: (cmd: string) => string | null = Bun.which) {
   const viaMise = which("mise") ? await run(["mise", "which", name], TENDER_DIR) : undefined;
   return hostExe(name, viaMise?.code === 0 ? viaMise.out.trim() : which(name), writable);
@@ -370,7 +360,6 @@ function linuxPidfd(): Pidfd | null {
 export function processGroup(pid: number, sys = linuxPidfd()) {
   let fd = sys?.grouped ? sys.open(pid) : -1;
   return {
-    /** The path that delivered `sig`, or undefined when the group is gone. */
     signal(sig: number): "pidfd" | "kill" | undefined {
       if (fd >= 0 && sys!.grouped) {
         const e = sys!.send(fd, sig);

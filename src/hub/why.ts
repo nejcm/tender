@@ -25,7 +25,7 @@ const LIVE_TOKENS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.
   WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1
   AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.repos') WHERE value IN ('*', ?2)) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
 
-// What `claim` and `claimNext` refuse this one token for `t`, in `claim`'s order; claim-next's planner skip comes last.
+// In `claim`'s order; claim-next's planner skip comes last.
 function tokenReasons(t: Task, s: Scopes, owner: number, route: Routing, runner: { name: string | null; pool: string | null }, accept: Accept | null, notOwner?: string): Reason[] {
   const reservedOnly = s.claim === "reserved";
   if (!inScopes(t, s)) return [{ code: "scope_denied", text: `this token does not cover T-${t.id}'s kind or labels` }];
@@ -126,7 +126,6 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
   return [{ code: "stopped", text: `${t.state} by ${who}${when}${what ? `: ${what}` : ""}; ${reopen}` }];
 }
 
-/** Why task `t` in `repo` is not starting or not moving, read-only: what `claim` would refuse it for any runner (`deps.ticketHold`, `deps.pace`) and, per live runner token that may claim in its repo, for that runner; else where it stands. A snapshot: it can go stale before it is read. */
 export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDeps) {
   const ticketed = !!db.query("SELECT 1 FROM external_refs WHERE task_id = ? AND kind = 'ticket'").get(t.id);
   const open = claimable(t);
@@ -147,7 +146,6 @@ export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDe
   return { state: t.state, reasons: free ? [{ code: "claimable", text: "nothing holds it back: a runner below takes it on its next pull" }, ...reasons] : reasons, runners: rs };
 }
 
-/** Why a ticket the hub has no task for has none, from one live read of it through its tracker; `readyLabel` and `label` (needs-human) are its source's. */
 export async function untasked(hit: { tracker: Pick<Tracker, "view">; ticket: Ticket; label?: string; readyLabel?: string }): Promise<Reason[]> {
   let v: Awaited<ReturnType<Tracker["view"]>>;
   try {

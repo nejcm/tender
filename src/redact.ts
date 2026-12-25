@@ -78,10 +78,10 @@ function quotedEnd(s: string, start: number, cover: Int32Array, memo: Map<number
   return res;
 }
 
-/** `s` with every known token shape replaced by `[redacted]`; unknown formats pass. */
+/** Unknown token formats pass. */
 export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
 
-/** `redact`, plus each of `values` and the value of every `NAME=value` whose name holds KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL: for machine output only. */
+/** For machine output only: it also hides the value of every `NAME=value` with a secret-like name. */
 export function redactEnv(s: string, values: string[] = []): string {
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
   const spans: [number, number][] = [];
@@ -160,10 +160,10 @@ function hideDirs(s: string, dirs: [dir: string, label: string][]) {
   return names.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${names.join("|")})`, "g"), (n) => labels.get(n)!) : s;
 }
 
-/** A session note as `excerpt` cuts it: stripped, then `redactEnv` with `values`, then each of `dirs` as its label (one inside another listed before it keeps that one's), then cut, so neither an escape code, a label nor the cut can split a secret from its name. */
+/** Stripped, redacted and labeled before the cut, so neither an escape code, a label nor the cut can split a secret from its name. */
 export const noteExcerpt = (s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = []) => excerpt(hideDirs(redactEnv(excerpt(s, Infinity) ?? "", values), dirs));
 
-/** The first line of `s` that has text, redacted before any cut; `excerpt` strips it first, as an invisible character inside a token hides its shape. */
+/** Redacted before any cut; stripped first, as an invisible character inside a token hides its shape. */
 export const redactedFirstLine = (s: string, values: string[]) => redact(redactEnv(excerpt(s, Infinity) ?? "", values)).split("\n").find((l) => l.trim());
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
@@ -214,7 +214,7 @@ function dropNonoBanner(s: string) {
   return s.slice(0, head.start) + (next < 0 ? "" : s.slice(next));
 }
 
-/** Captured pane rows, stripped, less the first row, which may have begun above the capture, cut from its name, and less a key body cut from its BEGIN or END. */
+/** Without the first row, which may have begun above the capture, cut from its name. */
 export function paneText(rows: string) {
   // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
   const pane = rows.split("\n").map(strip).join("\n");
@@ -234,14 +234,13 @@ export function paneText(rows: string) {
   return pane.slice(from, to);
 }
 
-/** A launch's `<ID>.exit` (raw joined pane history, then its status line) as note lines, or "" for a file cut short: `paneText` less nono's first banner, redacted (with `values`), then the last 20 non-blank lines and the status. */
 export function exitLines(raw: string, values?: string[]) {
   const at = raw.search(/(?:^|\n)exit status \d+\n$/);
   if (at < 0) return "";
   return [...redactEnv(dropNonoBanner(paneText(raw.slice(0, at))), values).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
 
-/** A parsed JSON value with `redact` applied to each string, so it stays valid; throws, naming the key's path under `at` but not the key, when an object key holds a token. */
+/** By string, so it stays valid JSON; throws, naming the path but not the key, when an object key holds a token. */
 export const redactLeaves = <T>(v: T, at = "body"): T => {
   if (typeof v === "string") return redact(v) as T;
   if (Array.isArray(v)) return v.map((x, i) => redactLeaves(x, `${at}[${i}]`)) as T;

@@ -416,7 +416,6 @@ export type HubOptions = {
   version?: string;
 };
 
-/** The hub's HTTP API as one `fetch` handler over `db`, with webhooks for the `watches` that take them, a repo's named areas from `areasOf`, reply chains capped at `hopLimit`, claims paced per repo by `pace`, worker GitHub tokens minted by `app` (without one, runners use their own gh login), and agent logins served from `logins`; with `version`, the hub's own, a machine on another minor is refused; `notify` wakes feed waiters after a write made outside it. */
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
   const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
@@ -737,7 +736,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           log(`why ${JSON.stringify(ref)}: its route failed: ${(e as Error).message}`);
           throw unknown;
         }
-        // A ticket that names no repo is read only for a token with no repo restriction.
         if (!hit || !grants(c.caller.scopes.repos, hit.ticket.repo ?? "*")) throw unknown;
         limit(bucket(c.caller), c.at);
         return { task: null, ref, repo: hit.ticket.repo ?? null, reasons: await untasked(hit), runners: [] };
@@ -1217,7 +1215,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     return new Response(res.status === 204 ? null : res.body, { status: res.status, headers: JSON_TYPE });
   };
 
-  // claim-next's long poll: each try is its own write, woken by `notify`, so no transaction spans the wait; an aborted request tries no more.
+  // Each try is its own write, so no transaction spans the wait.
   const pull = async (c: Ctx, key: string, request: string, run: () => unknown) => {
     const wait = Number(c.query.get("wait") ?? 0);
     if (!(wait >= 0 && wait <= MAX_PULL_WAIT)) throw bad(`wait must be 0 to ${MAX_PULL_WAIT} seconds`);

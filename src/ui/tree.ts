@@ -83,7 +83,6 @@ export function treeLayout(root: TreeNode, width: number, roomy = false) {
   return { cards, connectors, height: y - gapY };
 }
 
-/** `treeLayout` inset one column from each edge, as `treeView` draws it. */
 export function treeFit(root: TreeNode, width: number, roomy = false) {
   const g = width >= 10 ? 1 : 0;
   const L = treeLayout(root, width - 2 * g, roomy);
@@ -93,7 +92,6 @@ export function treeFit(root: TreeNode, width: number, roomy = false) {
 
 export const hasPhases = (r: Row | undefined) => !!r?.phases?.items.length;
 
-/** Whether the ticket's tree has motion: a working, waiting or question session, parked or not. */
 export const treeLive = (r: Row) => ["working", "waiting", "question"].includes(sessionLook(r));
 
 const PHASE = { done: ["✓", "Done", "ok"], working: ["◐", "Active", "accent"], idle: ["○", "Todo", "dim"] } as const;
@@ -188,7 +186,6 @@ const JOINT: Record<number, string> = { 1: "│", 2: "─", 3: "╰", 4: "│", 
 
 const ROOMY_H = 17;
 
-/** Phase tree for `r` drawn into `width`×(at most `maxH`), using full 7-row cards when room allows and compact 4-row cards otherwise, auto-scrolled to the active phase unless `scroll` is set. */
 export function treeView(
   r: Row | undefined,
   width: number,

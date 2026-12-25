@@ -14,7 +14,6 @@ import { agentBranch, clean, Kept, GIT, localGit, put, read, readRun, strip, wri
 export const PR_TITLE_MAX = 120;
 export const PR_BODY_MAX = 16_000;
 
-/** Title and body from the agent-written `pr.md`: first non-empty line is the title, the rest the body; both sanitized and capped. */
 export function prText(raw: string) {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   const at = lines.findIndex((l) => clean(l));
@@ -23,7 +22,6 @@ export function prText(raw: string) {
   return { title, body };
 }
 
-/** Opens the PR from the session's `.tender/run/pr.md` once per version of that file, labeled `tender`; the URL, or undefined if there is nothing to open (or a dry run). */
 export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, fresh: () => Promise<unknown> = async () => {}): Promise<string | undefined> {
   const bad = (m: string) => new BadPr(`pr.md: ${m}`, `${t.repo}/${t.id}:pr:${m}`);
   let raw: string | undefined;
@@ -58,7 +56,6 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
   }
 }
 
-/** Pushes `agent/<ID>` from the host once per phase the agent marks done while the clone has commits beyond the base branch, keys recorded in `<ID>.pushed`; a failed push throws and is tried again next pass. */
 export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">, secrets: string[]) {
   const phases = readPhases(join(dir, t.id));
   if (!phases) return;

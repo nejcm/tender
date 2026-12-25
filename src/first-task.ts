@@ -18,7 +18,6 @@ type TaskRow = { id: number; title: string; state: string; created_at: number };
 type StepEvent = { kind: string; repo: string; ticket: string; at: string; task: number | null };
 type Progress = { id: number; title: string; ticket: string; steps: number; movedAt: number };
 
-/** The task whose progress shows: the furthest one, a stopped one only when there is no other. */
 export function leading(tasks: TaskRow[], events: StepEvent[]): Progress | undefined {
   const key = (e: StepEvent) => `${e.repo}/${e.ticket}`;
   const taskOf = new Map(events.flatMap((e) => (e.task === null ? [] : [[key(e), e.task]])));
@@ -35,7 +34,6 @@ export function leading(tasks: TaskRow[], events: StepEvent[]): Progress | undef
     .sort((a, b) => Number(b.steps === STEPS.length) - Number(a.steps === STEPS.length) || Number(stopped.has(a.id)) - Number(stopped.has(b.id)) || b.steps - a.steps || a.movedAt - b.movedAt || a.id - b.id)[0];
 }
 
-/** The lines `t` adds to those already printed for `was`. */
 export function progress(t: Progress, was?: Progress): string[] {
   const same = was?.id === t.id;
   const done = STEPS.slice(0, t.steps).map((s) => `  ok  ${s.label}${s.kind === "start" ? `     tender runner tail ${clean(t.ticket)}` : ""}`);
@@ -63,7 +61,7 @@ const addOne = (cfg: Config) => {
   return `First task: none yet. Add one with: tender task new owner/repo "..."${labels ? `, or label an issue ${labels}` : ""}`;
 };
 
-/** Logs what changed since its last call in how far a local hub's first task is, and why it has not moved for 5 minutes, until the store has a `review` event; without a local `hub`, nothing. Its promise never rejects, so a caller need not wait. */
+/** The promise never rejects, so a caller need not wait. */
 export function firstTask(cfg: Config, io: Io, hub: { db: Database; owner: NonNullable<Config["node"]> } | undefined, now = Date.now) {
   if (!hub) return async () => {};
   const began = now();

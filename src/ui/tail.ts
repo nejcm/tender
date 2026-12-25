@@ -12,7 +12,6 @@ const CHUNK = 256 * 1024;
 
 const seg = new Intl.Segmenter();
 
-/** `s` truncated (with …) or padded to exactly `w` terminal columns. */
 export function fit(s: string, w: number) {
   if (w <= 0) return "";
   const sw = Bun.stringWidth(s);
@@ -28,7 +27,7 @@ export function fit(s: string, w: number) {
   return out + "…" + " ".repeat(w - 1 - n);
 }
 
-/** Complete lines in [pos, size) of the open file, capped to the last CHUNK bytes; `next` is where the following read starts. */
+/** Capped to the last CHUNK bytes; `next` is where the following read starts. */
 export function lines(fd: number, size: number, pos: number) {
   const from = Math.max(pos, size - CHUNK - 1);
   const buf = Buffer.alloc(size - from);
@@ -47,7 +46,6 @@ const hhmmss = (ts: unknown) => {
   return isNaN(d.getTime()) ? "--:--:--" : d.toTimeString().slice(0, 8);
 };
 
-/** Condensed one-line events (assistant text, tool calls, tool errors) from one agent transcript JSONL line; [] for anything else. */
 export function events(line: string): string[] {
   try {
     return lineEvents(JSON.parse(line));
@@ -64,13 +62,13 @@ function lineEvents(o: any): string[] {
 
 const sayText = (o: any) => Object.values(AGENTS).map((a) => a.say(o)).find(Boolean) ?? "";
 
-/** Raw, untrusted text of the last non-empty assistant message in `wt`'s newest transcript (since `since` ms). */
+/** Raw, untrusted text. */
 export function lastSay(wt: string, agent: AgentName, since = 0) {
   const o = tailRecords(wt, agent, since)?.find((o) => sayText(o).trim());
   return o && sayText(o);
 }
 
-/** The provider error `wt`'s newest transcript (since `since` ms) ends on: a line that reports one with no assistant text, tool call or notice that the session goes on after it. */
+/** Only when no assistant text, tool call or notice that the session goes on follows it. */
 export function lastFailure(wt: string, agent: AgentName, since: number): Failure | undefined {
   const rs = tailRecords(wt, agent, since) ?? [];
   for (let i = 0; i < rs.length; i++) {
@@ -88,7 +86,6 @@ export function newest(paths: string[]) {
 
 const headCwd = (file: string, cwdOf: Agent["cwd"]) => withFile(file, (fd) => fdCwd(fd, cwdOf));
 
-/** Newest transcript written for `wt` since `since` (ms) whose recorded cwd is `wt`. */
 export function transcript(wt: string, agent?: AgentName, home = homedir(), since = 0) {
   return newest((agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => ownedTranscript(a, wt, home, since) ?? []));
 }
@@ -107,14 +104,13 @@ export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0
   return writes.length ? Math.max(...writes) : undefined;
 }
 
-/** Worktree paths for a ticket id; falls back to configured repos so a finished ticket's transcript is still found. */
+/** Falls back to configured repos so a finished ticket's transcript is still found. */
 export function worktreesFor(cfg: Config, id: string) {
   if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(id.slice(0, 70))}`);
   const onDisk = diskRepos(cfg).filter((k) => existsSync(join(repoDir(cfg, k), id)));
   return (onDisk.length ? onDisk : Object.keys(cfg.repos)).map((k) => ({ key: k, wt: join(repoDir(cfg, k), id) }));
 }
 
-/** Incremental event reader for one transcript: each call returns the events written since the last. */
 export function reader(path: string) {
   let pos = 0;
   let file = "";
@@ -128,7 +124,6 @@ export function reader(path: string) {
     }) ?? [];
 }
 
-/** Events from the transcript at `p`, restarting on a new `p`; `switched` is true on the call where it changed. */
 export function follower() {
   let path: string | null = null;
   let next: (() => string[]) | undefined;
@@ -139,7 +134,7 @@ export function follower() {
   };
 }
 
-/** Splits `<ID>` or `<owner/repo>/<ID>`; checks only the repo, so the caller checks the ID. */
+/** Checks only the repo, so the caller checks the ID. */
 export function ticketTarget(target: string): { repo?: string; id: string } {
   const i = target.lastIndexOf("/");
   const [repo, id] = [i < 0 ? undefined : target.slice(0, i), target.slice(i + 1)];
@@ -147,7 +142,6 @@ export function ticketTarget(target: string): { repo?: string; id: string } {
   return { repo, id };
 }
 
-/** Prints the last `n` events of `<ID>` or `<owner/repo>/<ID>`'s newest transcript; with `follow`, keeps printing (switching to a newer transcript) until `wait` resolves false. */
 export async function tail(cfg: Config, target: string, n: number, follow: boolean, home = homedir(), print = (s: string) => console.log(s), wait = () => Bun.sleep(1000).then(() => true)) {
   const { repo, id } = ticketTarget(target);
   const all = worktreesFor(cfg, id);

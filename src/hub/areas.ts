@@ -30,14 +30,12 @@ export function overlapping(globs: readonly string[]) {
   };
 }
 
-/** The active exclusive areas other tasks than `taskId` hold in the repo. */
 export const taken = (db: Database, at: number, repoId: number, taskId: number) =>
   db
     .query<{ task_id: number; paths: string }, [number, number, number]>("SELECT task_id, paths FROM areas WHERE repo_id = ? AND task_id <> ? AND mode = 'exclusive' AND released_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY id")
     .all(repoId, taskId, at)
     .map((r) => ({ task: r.task_id, paths: JSON.parse(r.paths) as string[] }));
 
-/** The tasks other than `taskId` holding an active exclusive area in the repo that overlaps `paths`. */
 export function conflicts(db: Database, at: number, repoId: number, taskId: number, paths: string[]) {
   const meets = overlapping(paths);
   return [...new Set(taken(db, at, repoId, taskId).filter((r) => r.paths.some((g) => meets(fixed(g)))).map((r) => r.task))];
@@ -45,7 +43,6 @@ export function conflicts(db: Database, at: number, repoId: number, taskId: numb
 
 const listed = (paths: string[]) => (paths.length > 10 ? `${paths.slice(0, 10).join(", ")} and ${paths.length - 10} more` : paths.join(", "));
 
-/** Why the gate sends back a PR of the attempt that changes `files`: paths outside the attempt's declared area, or inside another task's active exclusive one. */
 export function trespass(db: Database, at: number, repoId: number, taskId: number, attemptId: number, files: string[]) {
   const own = db.query<{ paths: string }, [number, number]>("SELECT paths FROM areas WHERE task_id = ? AND holder_type = 'attempt' AND holder_id = ?").get(taskId, attemptId);
   const area = own && (JSON.parse(own.paths) as string[]);
@@ -61,20 +58,16 @@ export const OBSERVED_MS = 3 * 60_000;
 /** Who cut a report's paths to top-level directories, as bits: its node, over 100 paths, or the hub, for the report as a whole. */
 export const CUT = { node: 1, hub: 2 };
 
-/** One session's or worker clone's changed paths; `ref` names a developer's session, `taskId` the task it works on, `attemptId` the clone's attempt, `truncated` the `CUT` bits of a report cut to top-level directories. */
 export type Observed = { repoId: number; paths: string[]; ref?: string; taskId?: number; attemptId?: number; truncated?: number };
 
-/** Replaces the node's observed areas with each session's changed paths, anchored at the repo root. */
 export function observe(db: Database, at: number, nodeId: number, seen: Observed[]) {
   db.run("DELETE FROM areas WHERE source = 'observed' AND holder_id = ?", [nodeId]);
   // The task goes in `observed_task`, not `task_id`, so it never counts as that task's claimed area.
   for (const s of seen) db.run("INSERT INTO areas (repo_id, holder_type, holder_id, paths, mode, source, expires_at, session_ref, observed_task, observed_attempt, truncated) VALUES (?, 'session', ?, ?, 'exclusive', 'observed', ?, ?, ?, ?, ?)", [s.repoId, nodeId, JSON.stringify(s.paths.map((p) => `/${p}`)), at + OBSERVED_MS, s.ref ?? null, s.taskId ?? null, s.attemptId ?? null, s.truncated || null]);
 }
 
-/** SQL: repo `?1`'s observed areas unexpired at `?2`, with their nodes. */
 export const OBSERVED = "SELECT i.name, a.paths FROM areas a JOIN identities i ON i.id = a.holder_id WHERE a.repo_id = ? AND a.released_at IS NULL AND a.source = 'observed' AND a.expires_at > ? ORDER BY a.id";
 
-/** The nodes whose unexpired observed areas in the repo overlap `paths`. */
 export function observedBy(db: Database, at: number, repoId: number, paths: string[]) {
   const rows = db.query<{ name: string; paths: string }, [number, number]>(OBSERVED).all(repoId, at);
   const meets = overlapping(paths);
@@ -84,10 +77,9 @@ export function observedBy(db: Database, at: number, repoId: number, paths: stri
 export const holdArea = (db: Database, repoId: number, taskId: number, attemptId: number, fence: number, a: Area) =>
   void db.run("INSERT INTO areas (repo_id, holder_type, holder_id, task_id, paths, mode, source, fence) VALUES (?, 'attempt', ?, ?, ?, ?, 'declared', ?)", [repoId, attemptId, taskId, JSON.stringify(a.paths), a.mode, fence]);
 
-/** SQL: the tasks blocked last on an area task `?1` held. */
 export const SCOPE_WAITING = "SELECT t.id FROM tasks t JOIN events e ON e.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.blocked') WHERE t.state = 'blocked' AND json_extract(e.data, '$.cause') = 'scope' AND ?1 IN (SELECT value FROM json_each(e.data, '$.held_by'))";
 
-/** Releases the task's areas and opens each task blocked on one of them, whose next claim checks again. */
+/** The next claim of each task it opens checks its area again. */
 export function freeAreas(db: Database, at: number, taskId: number) {
   if (!db.run("UPDATE areas SET released_at = ? WHERE task_id = ? AND released_at IS NULL", [at, taskId]).changes) return;
   const waiting = db.query<{ id: number }, [number]>(SCOPE_WAITING).all(taskId);

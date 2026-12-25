@@ -1333,7 +1333,6 @@ async function hubDeliver() {
   let n = 0;
   let cursor = 0;
   const say = (task: string, kind: string, body: string) => d.api.fetch(new Request(`http://hub/v1/tasks/${task}/messages`, { method: "POST", headers: { authorization: `Bearer ${peer}`, "idempotency-key": `k${++n}` }, body: JSON.stringify({ kind, body }) }));
-  // What `tender node` does with the feed.
   const follow = async () => {
     const page = feed(d.db, authenticate(d.db, Date.now(), owner), cursor);
     for (const e of page.events) await deliverEvent(node, {}, e, () => {});

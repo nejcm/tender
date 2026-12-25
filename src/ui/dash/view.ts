@@ -11,7 +11,6 @@ import { agentBranch, clean, dur } from "../../util";
 
 export type ListPane = "list" | "history";
 export type Pane = ListPane | "tail";
-/** A list entry: a ticket with a clone here, or a hub task without one. */
 export type Item = Row | BoardTask;
 export const isRow = (i: Item | undefined): i is Row => !!i && "agent" in i;
 
@@ -63,7 +62,6 @@ function authUnhealthy(x: AuthState, now: number): "bad" | "warn" | undefined {
   return undefined;
 }
 
-/** Header chip when any local runner agent login is broken, paused, or expiring within 14 days; empty when all are healthy. */
 export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined, now: number, P: Palette, short = false): Line {
   if (!auth) return [];
   const bad = (Object.entries(auth) as [AgentName, AuthState][])
@@ -82,17 +80,14 @@ export function authChip(auth: Partial<Record<AgentName, AuthState>> | undefined
   return [s(P, tone, text, { bg: P.head, b: true })];
 }
 
-/** Column widths shared by every row of both lists. */
 export interface Cols {
   id: number;
   pr: number;
 }
 export type Pick = "on" | "quiet" | false;
 
-/** `id` without the owner of an `owner/repo#n`, which the detail pane has. */
 const shortId = (id: string) => clean(id, 200).replace(/^[^/#]+\/(?=[^/#]+#\d+$)/, "");
 
-/** `id` padded or cut to `width`; a cut one keeps its `#number`. */
 function idCell(id: string, width: number): string {
   const num = /#\d+$/.exec(id)?.[0] ?? "";
   const cut = Bun.stringWidth(id) > width && num.length < width - 1 ? fit(id.slice(0, id.length - num.length), width - num.length) + num : id;
@@ -106,13 +101,11 @@ const pickRow = (body: Line, n: number, pick: Pick, P: Palette): Line => {
   return clip([pick ? s(P, pick === "on" ? "accent" : "dim", "▌", { ...st, b: pick === "on" }) : s(P, "fg", " ", st), ...clip(body, n - 2, st), s(P, "fg", " ", st)], n, st);
 };
 
-/** `left`, `text` cut to the room between, then `right` flush to column `n`. */
 function gridRow(left: Line, text: Line, right: Line, n: number, st: Omit<Span, "t">): Line {
   const gap = right.length ? 2 : 0;
   return [...left, ...clip(text, n - w(left) - w(right) - gap, st), { ...st, t: " ".repeat(gap) }, ...right];
 }
 
-/** A list card (2 lines, or 1 when `two` is false) exactly `n` columns wide; the first column is the selection bar. */
 export function card(r: Row, n: number, two: boolean, pick: Pick, P: Palette, cols: Cols): Line[] {
   const look = label(r);
   const gone = ["ended", "orphan"].includes(sessionLook(r));
@@ -164,7 +157,6 @@ function taskLook(t: BoardTask): { glyph: string; tone: Tone; word: string } {
 
 const mergedPr = (t: BoardTask) => (t.pr && t.pr_state === "merged" ? prNumber(t.pr) : "");
 
-/** A hub task's list card, sized as `card`: its title, then a queued one's state or a finished one's merged PR and age. */
 function taskCard(t: BoardTask, n: number, two: boolean, pick: Pick, P: Palette, cols: Cols, now: number): Line[] {
   const { glyph, tone, word } = taskLook(t);
   const st = rowStyle(P, pick);
@@ -195,20 +187,19 @@ export interface Layout {
 
 const maxTop = (body: number) => (body >= 4 ? body - Math.ceil(body * 0.5) : 0);
 
-/** Whether a `width`×`height` screen has the sidebar, the only layout with room for the history list. */
+/** The only layout with room for the history list. */
 export const isWide = (width: number, height: number) => width >= 110 && height >= 14;
 
 const sidebarW = (width: number) => Math.max(42, Math.min(64, Math.round(width * 0.32)));
 
 const PAGE_W = 132;
 
-/** The maximised view's centred column: past `PAGE_W` columns a wider terminal only adds margin. */
+/** Past `PAGE_W` columns a wider terminal only adds margin. */
 export function pageOf(width: number) {
   const w = Math.min(width, PAGE_W);
   return { x: Math.floor((width - w) / 2), w };
 }
 
-/** Pane sizes for a `width`×`height` screen with `n` tickets whose detail wants `need` rows; `history` halves the wide sidebar. */
 export function layout(width: number, height: number, n: number, max: boolean, need: number, history = false): Layout {
   const body = Math.max(0, height - 2);
   const base = { body, listW: width, listH: 0, histH: 0, detailH: 0, tailH: 0, cardH: 1 as 1 | 2 };
@@ -362,7 +353,6 @@ export const HELP_ROWS: Record<HelpView, readonly HelpRow[]> = {
   ],
 };
 
-/** The key help box for `view` drawn over the middle of `screen` rows 1..n-2. */
 export function helpOverlay(screen: Line[], n: number, P: Palette, view: HelpView = "tickets", msg = ""): Line[] {
   const bw = Math.min(n, 52);
   const lines = HELP_ROWS[view].map(({ key, what }) => [s(P, "accent", key.padEnd(11), { b: true }), s(P, "fg", what)]);
@@ -389,7 +379,6 @@ export const when = (ms: number, now: number) => {
 };
 const pct = (done: number, total: number) => (total ? Math.round((done / total) * 100) : 0);
 
-/** The phase strip: one group per phase coloured by its status, or one smooth bar when phases outnumber cells. */
 export function segments(items: { status: PhaseStatus }[], n: number, P: Palette): Line {
   if (n <= 0) return [];
   if (!items.length) return clip([s(P, "faint", "─".repeat(n))], n);
@@ -450,7 +439,6 @@ function ticketTitle(r: Row, ctx: DetailCtx, P: Palette): Line {
   return title;
 }
 
-/** The ticket's fields in `n` columns, and the ones a short pane keeps longest. */
 function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line[]; urgent: Line[]; pr: Line } {
   const pr: Line = r.pr ? [s(P, "accent", prNumber(r.pr), { u: true }), ...(r.merge ? [s(P, "warn", ` ${r.merge}`)] : [])] : [];
   const kv = (k: string, v: Line): Line => [s(P, "dim", k.padEnd(9)), ...v];
@@ -483,7 +471,6 @@ function ticketMeta(r: Row, n: number, ctx: DetailCtx, P: Palette): { meta: Line
   return { meta: [...why, ...meta.filter((l) => l.length)], urgent: [...why, ...(authRow ? [authRow] : [])], pr };
 }
 
-/** The selected ticket's detail rows for an `n`-column pane, at most `rows` (Infinity: its natural height). */
 export function detail(r: Item | undefined, n: number, rows: number, ctx: DetailCtx, P: Palette): Line[] {
   if (!r) return [[s(P, "dim", "no ticket selected")]].slice(0, Math.max(0, rows));
   if (!isRow(r)) return taskDetail(r, n, ctx, P).slice(0, Math.max(0, rows));
@@ -538,10 +525,8 @@ export function detail(r: Item | undefined, n: number, rows: number, ctx: Detail
   return out.slice(0, Math.max(0, rows));
 }
 
-/** The fewest rows a maximised transcript needs to be drawn with its frame. */
 export const FRAME_MIN = 3;
 
-/** One transcript event as styled rows, the message wrapped under its own column. */
 export function event(ev: string, n: number, P: Palette): Line[] {
   if (!/^(\d\d:\d\d:\d\d|--:--:--) /.test(ev)) return [[s(P, "dim", ev)]];
   const [kindPart, rest] = cut([{ t: ev.slice(9) }], KIND);
@@ -564,12 +549,10 @@ const tailRows = (evs: string[], n: number, P: Palette, memo: Map<string, Line[]
     return r;
   });
 
-/** Total wrapped rows `evs` take in a transcript pane `n` columns wide. */
 export function tailRowCount(evs: string[], n: number, P: Palette, memo = new Map<string, Line[]>()) {
   return tailRows(evs, n, P, memo).reduce((total, r) => total + r.length, 0);
 }
 
-/** The last `h` transcript rows `back` rows above the end, and how far back it can go. */
 export function tailView(evs: string[], n: number, h: number, back: number, P: Palette, memo = new Map<string, Line[]>()) {
   const rows = tailRows(evs, n, P, memo).flat();
   const maxBack = Math.max(0, rows.length - h);
@@ -601,7 +584,6 @@ export interface Model {
   rs: Item[];
   /** The hub's finished tasks, shown in the wide view: `items` unset until the first read, `error` the last read's. */
   history?: { items?: BoardTask[]; total: number; error?: string };
-  /** The selected history row. */
   hist?: number;
   /** Set while the detail and transcript show the history selection, not the ticket list's. */
   from?: "history";
@@ -616,16 +598,12 @@ export interface Model {
   treeScroll?: number;
   help: boolean;
   back: number;
-  /** Transcript events appended while scrolled back (`back > 0`). */
   unseen?: number;
   host: string;
   at: string;
   every: number;
-  /** The `maxInReview` line, shown in the header while a limit is reached. */
   note?: string;
-  /** The intake chip, dropped first on a narrow header. */
   chip?: Line;
-  /** The hub chip's short form, kept on a header too narrow for `chip`. */
   short?: Line;
   msg: string;
   events: string[];
@@ -635,7 +613,6 @@ export interface Model {
   frame?: number;
 }
 
-/** Every screen row for `m` on a `n`×`h` terminal, each exactly `n` columns. */
 export function screen(m: Model, n: number, h: number, P: Palette, memo?: Map<string, Line[]>) {
   if (h <= 0) return { lines: [] as Line[], maxBack: 0, tailW: 1, tailH: 0, treeY: 0, treeH: 0, treeOffset: 0, maxTreeScroll: 0, tailRect: { x: 0, y: 0, h: 0 }, lists: [] as ListRect[] };
   const history = !m.max && isWide(n, h) ? m.history : undefined;

@@ -470,7 +470,6 @@ test("cloneAll clones every allowlisted repo that still resolves to itself; one 
   expect(logs.some((l) => l.includes('repo acme/moved: GitHub resolves it to "evil/moved", skipped'))).toBe(true);
 });
 
-// Tasks in review on a hub, each with PR `pull/<n>`, gated against `tr`.
 const reviewing = (tr: Tracker, n: number[]) => {
   const db = memoryDb();
   ownerToken(db, 0, "nejc");

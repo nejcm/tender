@@ -36,7 +36,6 @@ const COLORS = {
 export type Tone = keyof typeof COLORS;
 export type Palette = { mono: boolean } & Partial<Record<Tone, string>>;
 
-/** Truecolor palette, or none at all (bold/dim/reverse only) under NO_COLOR. */
 export const palette = (env: Record<string, string | undefined> = process.env): Palette => (env.NO_COLOR ? { mono: true } : { mono: false, ...COLORS });
 
 export const TONE: Record<Look, Tone> = { working: "accent", waiting: "warn", question: "warn", awaiting: "warn", parked: "warn", idle: "idle", unknown: "bad", answered: "idle", handoff: "idle", orphan: "orphan", ended: "gone" };
@@ -46,7 +45,6 @@ export const s = (P: Palette, tone: Tone, t: string, x: Omit<Span, "t"> = {}): S
 export const w = (l: Line) => l.reduce((n, x) => n + Bun.stringWidth(x.t), 0);
 const seg = new Intl.Segmenter();
 
-/** `l` truncated (with …) or padded with `pad`'s style to exactly `n` columns. */
 export function clip(l: Line, n: number, pad: Omit<Span, "t"> = {}): Line {
   const out: Line = [];
   let left = Math.max(0, n);
@@ -65,7 +63,7 @@ export function clip(l: Line, n: number, pad: Omit<Span, "t"> = {}): Line {
   return out;
 }
 
-/** `l` split at column `n`; a wide char straddling the cut becomes spaces. */
+/** A wide char straddling the cut becomes spaces. */
 export function cut(l: Line, n: number): [Line, Line] {
   const a: Line = [];
   const b: Line = [];
@@ -94,14 +92,12 @@ export function put(lines: Line[], x: number, y: number, content: Line[]) {
   });
 }
 
-/** `left`, then `right` flush to column `n` when both fit, else `left` alone; padded with `pad`. */
 export function spread(left: Line, right: Line, n: number, pad: Omit<Span, "t"> = {}): Line {
   const gap = n - w(left) - w(right);
   return gap >= 1 ? [...left, { ...pad, t: " ".repeat(gap) }, ...right] : clip(left, n, pad);
 }
 
 const EIGHTHS = "▏▎▍▌▋▊▉";
-/** A `width`-cell bar `done/total` full in eighth blocks; the unfilled track is spaces. */
 export function bar(done: number, total: number, width: number) {
   if (width <= 0) return "";
   const e = total > 0 ? Math.round((Math.max(0, Math.min(done, total)) / total) * width * 8) : 0;
@@ -126,7 +122,6 @@ interface Box {
   tone?: Tone;
 }
 
-/** A rounded box `n`×`h` around `content`; borderless when too small for one. */
 export function box(b: Box, content: Line[], n: number, h: number, P: Palette): Line[] {
   if (h <= 0 || n <= 0) return [];
   if (n < 6 || h < 3) return Array.from({ length: h }, (_, i) => clip(content[i] ?? [], n));
@@ -141,7 +136,6 @@ export function box(b: Box, content: Line[], n: number, h: number, P: Palette): 
   return [top, ...mid, bottom];
 }
 
-/** First row index to show so `sel` stays visible in `visible` lines. */
 export const scroll = (sel: number, n: number, visible: number) => Math.max(0, Math.min(sel - Math.floor(visible / 2), n - visible));
 
 export interface HintItem {
@@ -149,10 +143,9 @@ export interface HintItem {
   prio: number;
 }
 
-/** A styled key hint (`key what`) matching the dashboard footer. */
 export const hintKey = (P: Palette, key: string, what: string): Line => [s(P, "fg", ` ${key}`, { b: true }), s(P, "dim", ` ${what} `)];
 
-/** Packs `items` into `n` columns after `prefix`, dropping lower-priority hints at whole-hint boundaries while keeping display order. */
+/** Drops lower-priority hints at whole-hint boundaries, keeping display order. */
 export function hintBar(items: HintItem[], n: number, prefix: Line = []): Line {
   let used = w(prefix);
   const keep = new Array<boolean>(items.length).fill(false);
@@ -167,7 +160,6 @@ export function hintBar(items: HintItem[], n: number, prefix: Line = []): Line {
   return clip([...prefix, ...items.flatMap((x, i) => (keep[i] ? x.line : []))], n);
 }
 
-/** `t` broken into rows of at most `n` columns, at a space when one is in the back half of the row. */
 export function wrap(t: string, n: number): string[] {
   if (n <= 0) return [];
   const out: string[] = [];

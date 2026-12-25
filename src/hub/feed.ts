@@ -26,7 +26,6 @@ const parsed = (reader: number | null) => ({ data, ...e }: Omit<FeedEvent, "payl
   return { ...e, payload: owner_id === reader ? payload : { ...payload, trust: LOWERED[payload.trust as string] ?? payload.trust } };
 };
 
-/** Up to `PAGE` events after cursor `after` that `caller` may see; `next` is the cursor for the following call. Refuses a cursor this db never gave out. */
 export function feed(db: Database, caller: Caller, after: number): Page {
   const own = caller.bound?.taskId;
   if (!known(db, after) || (own !== undefined && after && !db.query("SELECT 1 FROM events WHERE id = ? AND subject_type = 'task' AND subject_id = ?").get(after, own))) throw new HubError("cursor_unknown", 400, `no event ${after}: resume from a cursor this hub gave out, or 0`);
@@ -46,18 +45,15 @@ const BACKLOG = `SELECT * FROM (SELECT e.id, e.at, e.kind, e.actor_id, e.subject
   AND (e.subject_id = ?1 OR (e.kind = 'task.message' AND EXISTS (SELECT 1 FROM json_each(e.data, '$.to') WHERE value = 'T-' || ?1)))
   AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY e.id DESC LIMIT ${PAGE}) ORDER BY id`;
 
-/** The newest `PAGE` task messages and gate bounces for task `id` since its PR last went to review that `caller` may see, oldest first: what its feedback round's claim delivers. */
 export const backlog = (db: Database, id: number, caller: Caller): FeedEvent[] =>
   db
     .query<Omit<FeedEvent, "payload"> & { data: string | null }, [number, number, string]>(BACKLOG)
     .all(id, caller.scopes.repos.includes("*") ? 1 : 0, JSON.stringify(caller.scopes.repos))
     .map(parsed(caller.kind === "human" ? caller.identityId : caller.ownerId));
 
-/** Moves the caller's read position forward to `eventId`; it never moves back. */
 export function ack(db: Database, caller: Caller, eventId: number) {
   if (eventId === 0 || !known(db, eventId)) throw new HubError("cursor_unknown", 400, `no event ${eventId}`);
   db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (?, 'feed', ?) ON CONFLICT DO UPDATE SET event_id = max(event_id, excluded.event_id)", [caller.identityId, eventId]);
 }
 
-/** The caller's read position, 0 before its first ack. */
 export const position = (db: Database, identityId: number) => db.query<{ event_id: number }, [number]>("SELECT event_id FROM read_positions WHERE identity_id = ? AND scope = 'feed'").get(identityId)?.event_id ?? 0;

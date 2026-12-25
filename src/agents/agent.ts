@@ -19,7 +19,6 @@ export type Lookup = (wt: string, since: number, now: number) => Live | undefine
 const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
 const MAX_STATE_FILE = 4096;
 
-/** `<wt>/.tender/run/<file>` as written by an agent's state hooks, if well-formed and recorded since `since` (ms). */
 export function hookState(wt: string, file: string, since: number, now: number): Live | undefined {
   let o: any;
   try {
@@ -54,13 +53,11 @@ export type AuthResolution = {
 };
 /** A session sets `listed` when its repo lists this binary in `agentClis`. */
 export type AuthTarget = { dir: string; nono: boolean; purpose: "primary" | "helper" | "judge" | "probe"; listed?: boolean };
-/** What `tender auth` hands a source: the host env, whether stdin is a terminal, the end date `--expires` gives, a CLI run on it (its exit code), one pasted secret, and on a hub host the file beside its store that a hub-held login goes to. */
 export type AuthFlow = { env: Record<string, string | undefined>; tty: boolean; deviceAuth?: boolean; expires?: string; exec(argv: string[], env?: Record<string, string>): Promise<number>; paste(prompt: string): Promise<string>; hubStore?: { file: string; commit(login: string): void } };
 export interface AuthSource {
   secretEnv: string[];
   /** A listed CLI uses its session home instead of host grants, with this env when another CLI launches it. */
   helperEnv?(dir: string): Record<string, string>;
-  /** Stores the credential on this host, from `env` when it holds one, else through the source's own flow; returns what it stored. */
   store(io: Io, flow: AuthFlow, now?: number): Promise<string>;
   health(io: Pick<Io, "home">, nono: boolean, now?: number): AuthHealth;
   resolve(io: Io, target: AuthTarget): Promise<AuthResolution>;
@@ -68,11 +65,8 @@ export interface AuthSource {
   /** A hub-held login: the host-side file beside worktree `wt` the runner writes the claim's login to, and the hub's broker that refreshes and serves it. */
   claimFile?(wt: string): string;
   broker?: LoginBroker;
-  /** Takes the hub's state of that login, which each renew answers; the source's health follows it. */
   hubState?(state: HubLoginState | undefined): void;
-  /** Its login takes `tender auth --device-auth`. */
   deviceAuth?: true;
-  /** Its credential takes an end date, `tender auth --expires`. */
   expires?: true;
   /** The credential file under home, which reads broken in this process once its agent's API has rejected it, until it is stored again. */
   file?: string;
@@ -95,7 +89,6 @@ export function authProfile<T extends { network?: { allow_domain?: AllowDomain[]
 const hostOf = (d: AllowDomain) => (typeof d === "string" ? d : d.domain);
 const readOnly = (domain: string): AllowDomain => ({ domain, endpoints: ["GET", "HEAD"].map((method) => ({ method, path: "/**" })) });
 const anyMethod = (domain: string): AllowDomain => ({ domain, endpoints: [{ method: "*", path: "/**" }] });
-/** Whether host pattern `pattern` matches `host`: a leading `*.` stands for one or more labels, any other `*` for one. */
 export const covers = (pattern: string, host: string) => new RegExp(`^${pattern.replace(/\./g, "\\.").replace(/^\*\\\./, "(?:[^.]+\\.)+").replace(/\*/g, "[^.]+")}$`).test(host);
 const overlaps = (a: string, b: string) => {
   const [x, y] = [a, b].map((p) => p.split(".").reverse());
@@ -105,7 +98,6 @@ const overlaps = (a: string, b: string) => {
   return lengthsFit && fx.every((l, i) => i >= fy.length || l === fy[i] || l === "*" || fy[i] === "*");
 };
 
-/** A session profile's `allow_domain` for the repo's `network`, `contentHosts` its forge's: the profile's hosts and `extraDomains` any method, curated and listed hosts read-only; `DENY` applies under every mode. */
 export function netProfile<T extends { network?: { allow_domain?: AllowDomain[]; deny_domain?: string[] } }>(profile: T, network: Repo["network"], contentHosts: string[], extraDomains: string[]): T {
   const net = (profile.network ??= {});
   net.deny_domain = DENY;
@@ -128,7 +120,6 @@ export function writeAuthFiles(auth: AuthResolution, root?: string) {
   for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) save(path, data);
 }
 
-/** `argv` behind each source's setup; with `exportEnv`, each source's `shellEnv` runs first, for a command no launch script exports it for. */
 export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s, exportEnv = false) {
   const setup = auth.flatMap((a) => {
     const lines = `${(exportEnv && a.shellEnv) || ""}${a.sandboxSetup ?? ""}`;
@@ -138,7 +129,6 @@ export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: 
 }
 
 export interface Agent {
-  /** The CLI's executable name, which PATH finds. */
   binary: string;
   /** Bare `tender auth --env`, `tender status` and setup's login TODOs skip it unless `runner.auth` names it, or `hub.judge.agent` does on a host with a runner (`optedIn`). */
   optIn?: true;
@@ -146,53 +136,40 @@ export interface Agent {
   isolate?: true;
   /** The host directory its login source keeps the login in, under `home`, which no sandbox grant may reach. */
   loginStore?(home: string): string;
-  /** Removes the login copy its source left in `wt`'s sidecar, once the session no longer runs. */
   dropLogin?(wt: string): void;
-  /** The script's env line and command; every argument is already a shell word, and `model` and `effort` are quoted here; `mcp`, the repo's MCP server names, which `<wt>.mcp.json` holds; `clone`, the unquoted `wt`, whose own agent config may be read; `source`, its selected auth source. */
+  /** Every argument is already a shell word, except `model` and `effort`, which are quoted here. */
   launch(wt: string, prompt: string, nono: boolean, a?: { model?: string; effort?: string; mcp?: string[]; clone?: string; source?: string; attribution?: boolean }): [env: string, argv: string[]];
-  /** The ticket's config dir and its subdir that holds every transcript of `wt`. */
   store(wt: string): [home: string, sub: string];
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
   transcripts(wt: string, home: string): string[];
   cwd(entry: any): unknown;
-  /** Once per snapshot for the worktrees in `wts`; the lookup gives a worktree's live state. */
   live(home: string, wts: string[]): Promise<Lookup>;
-  /** Why tender cannot read this agent's transcript, when it cannot. */
   noTranscript?: string;
   /** Its hooks' state file in `.tender/run`, whose writes count as activity where no transcript shows any. */
   stateFile?: string;
   efforts: string[];
-  /** The session's own config dir, a sidecar of its worktree. */
   home(wt: string): string;
-  /** Env prefixes a repo script secret may not use. */
   envPrefixes: string[];
   /** Hosts its CLI calls with any method whatever the login source; every nono session gets them, since any session may run any agent CLI. */
   sessionHosts?: string[];
-  /** Makes the session's config dir fresh at each start; `mcp`, the repo's picked MCP servers by name. */
   seed(io: Io, wt: string, root: string, o: { primary: boolean; nono: boolean; mcp?: Record<string, McpServer> }): void;
   /** Its credential sources; the first is the default. */
   auth: Record<string, AuthSource>;
-  /** One transcript line as tail events, [kind, detail]; [] for any other shape. */
   events(o: any): [kind: string, detail: string][];
   toolEvents?(o: any): ToolEvent[];
-  /** One transcript line's assistant text; "" for any other shape. */
   say(o: any): string;
   /** The provider error one transcript line written at or after `since` (ms) reports, null when it says the session went on after one; `earlier` gives the lines before it in the transcript's tail, newest first. */
   failure?(o: any, since: number, earlier: () => any[]): Failure | null | undefined;
   /** A transcript path relative to the store's subdir; the capture is the session id `resume` takes. */
   transcriptId: RegExp;
-  /** What continues `session` in the person's own CLI, or starts one told `prompt`. */
   resume(session: string | undefined, prompt: string): string[];
   /** pgrep -f pattern of an in-session waiter that takes nudges through `.tender/run/inbox`. */
   inboxWaiter?: string;
   /** The tmux key that stops its running turn, sent for an operator comment that starts with `!`. */
   interrupt?: string;
-  /** The person's own config dir, which `open` adopts sessions from and `hook install` writes to. */
   userHome(env: Record<string, string | undefined>, home: string): string;
-  /** The node hooks: the config file in `userHome`, what `--print` shows, the session's native messaging address if the CLI has one, and a hook's inbox reply. */
   hooks: {
     file: string;
-    /** `hook install`'s merge of the node hook `command` into the file's text, when not withHooks's; `ours` matches any tender node hook command. */
     merge?(text: string, command: string, ours: RegExp): string;
     print(command: string): string;
     address?(env: Record<string, string | undefined>, id: string): string | null;
@@ -202,14 +179,12 @@ export interface Agent {
   };
   /** How the node hands a message to a live session of this CLI; without one its messages wait for the session's hook pull. */
   deliverer?(io: Pick<Io, "run">): Deliverer;
-  /** The judge call's argv, settings and verdict reader; `off` reads, before the call, the CLI features `argv` disables; `source` is the selected auth source. */
   judge: {
     off?(io: Pick<Io, "run">, exe: string, env: Record<string, string>): Promise<string[]>;
     argv(exe: string, model: string, prompt: string, dir: string, spec: Spec, off: string[], source?: string): string[];
     env(home: string, dir: string, spec: Spec): Record<string, string>;
     reply(out: string): unknown;
   };
-  /** Its doctor probe slots in its own and other agents' nono profiles; `primary` when the profile runs this agent, `source` its selected auth source; `helper`, what a nono repo listing this CLI gives its helper; `login`, whether `exe`, the CLI on the runner's PATH, reads the stored login. */
   doctor(home: string, primary: boolean, source: string): { deny?: { probe: string; write: string[]; read: string[] }; reach?: { probe: string; domains: string[] }; note?: string; helper?: () => string; login?: (io: Io, exe: string, path: string) => Promise<{ fail?: string; warn?: string; ok?: string }> };
   /** Its manual check lines, [check, applies only with the sandbox]. */
   manual: [string, boolean][];
@@ -304,7 +279,6 @@ export function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
     } catch {}
 }
 
-/** The files of `paths` written since `since` (ms), newest first, as many as a lookup may open. */
 export const recent = (paths: string[], since: number) =>
   paths
     .map((p) => ({ p, m: mtime(p) ?? -1 }))

@@ -12,15 +12,13 @@ const INSTANCE_LIFE = { idle: DAY, ttl: 365 * DAY };
 export const GONE = LEASE + ORPHAN_GRACE;
 type PoolGrant = Pick<Grant, "repos" | "kinds" | "labels"> & { max: number };
 
-/** SQL: identity `i` is a live instance as of parameter `at`: enabled, with a token not revoked or expired. */
 export const alive = (at: string) => `i.disabled_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ${at} AND t.expires_at > ${at})`;
 
-/** SQL: `alive`, and heard from within `GONE`, so a pod scaled down is not listed for its token's idle day. */
+/** Heard from within `GONE`, so a pod scaled down is not listed for its token's idle day. */
 export const listed = (at: string) => `${alive(at)} AND i.last_seen_at > ${at} - ${GONE}`;
 
 const revokeTokens = (db: Database, at: number, id: number) => db.query<{ id: number }, [number, number]>("UPDATE tokens SET revoked_at = ?2 WHERE identity_id = ?1 AND attempt_id IS NULL AND revoked_at IS NULL AND idle_expires_at > ?2 AND expires_at > ?2 RETURNING id").all(id, at).map((r) => r.id);
 
-/** Local bootstrap on the hub host: a secret for a new pool `name` of `owner` (default: the only human) that enrolls up to `max` live runner instances, their tokens scoped by `g`. */
 export function newPool(db: Database, at: number, name: string, owner: string | undefined, { max, ...g }: PoolGrant) {
   if (!NAME.test(name)) throw new HubError("bad_name", 400, `${JSON.stringify(name)}: a name is 1-64 letters, digits, '_', '.' or '-'`);
   if (!Number.isSafeInteger(max) || max < 1) throw new HubError("bad_request", 400, "max must be 1 or more");
@@ -35,7 +33,7 @@ export function newPool(db: Database, at: number, name: string, owner: string | 
   });
 }
 
-/** Trades a pool secret for a token of the pool's instance `name`, an agent of the pool's owner keyed by pool and name, created if missing; enrolling an instance again replaces its token. A full pool frees the slot of its longest-silent instance only once it is `GONE`, else refuses. */
+/** A full pool frees the slot of its longest-silent instance only once it is `GONE`. */
 export function enroll(db: Database, at: number, secret: string, name: string) {
   if (!NAME.test(name)) throw new HubError("bad_name", 400, `${JSON.stringify(name)}: an instance name is 1-64 letters, digits, '_', '.' or '-'`);
   return tx(db, () => {
@@ -57,7 +55,6 @@ export function enroll(db: Database, at: number, secret: string, name: string) {
   });
 }
 
-/** Local bootstrap on the hub host: revokes instance `instance` of pool `name`, or with none the pool's secret and every instance, and orphans their claims (see `fence`). */
 export function revokePool(db: Database, at: number, name: string, instance?: string) {
   tx(db, () => {
     const pool = db.query<{ id: number; owner_id: number }, [string]>("SELECT id, owner_id FROM pools WHERE name = ? AND revoked_at IS NULL").get(name);
@@ -70,7 +67,6 @@ export function revokePool(db: Database, at: number, name: string, instance?: st
   });
 }
 
-/** Each pool not revoked, with its live instances. */
 export function pools(db: Database, at: number) {
   return db
     .query<{ id: number; name: string; owner: string; scopes: string; max: number }, []>("SELECT p.id, p.name, o.name AS owner, p.scopes, p.max_instances AS max FROM pools p JOIN identities o ON o.id = p.owner_id WHERE p.revoked_at IS NULL ORDER BY p.name")
@@ -78,7 +74,6 @@ export function pools(db: Database, at: number) {
     .map(({ id, scopes, ...p }) => ({ ...p, scopes: JSON.parse(scopes) as typeof ALL, instances: db.query<{ name: string; last_seen_at: number | null }, [number, number]>(`SELECT i.name, i.last_seen_at FROM identities i WHERE i.pool_id = ?1 AND ${listed("?2")} ORDER BY i.name`).all(id, at) }));
 }
 
-/** The live instances of pools that human `me` owns or whose repos meet `repos`, most recently seen first; at most 500. */
 export const instances = (db: Database, at: number, me: number | null, repos: string[]) =>
   db
     .query<{ name: string; owner: string; pool: string; last_seen_at: number | null }, [number, string, number, number]>(
