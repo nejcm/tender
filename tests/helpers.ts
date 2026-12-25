@@ -15,7 +15,7 @@ import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
-import { TENDER_DIR, GIT, hasLabel, procStat } from "../src/util";
+import { TENDER_DIR, GIT, hasLabel, procStat, warned } from "../src/util";
 import { repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -148,6 +148,7 @@ export function useTempRoot() {
     labelCache.clear();
     configCache.clear();
     hatchCache.clear();
+    warned.clear();
     repoFiles = {};
     baseSha = "a".repeat(40);
   });
