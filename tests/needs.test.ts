@@ -88,7 +88,8 @@ test("launcher: each assigned port is granted in nono and exported; services sta
   expect([none.includes("--open-port"), none.includes("TENDER_PORT_0=20001"), none.includes("needs.ts")]).toEqual([false, true, false]);
 });
 
-test("a start with a type that needs ports and services records both before the window, from the base commit", async () => {
+// Port grants need Landlock.
+test.skipIf(process.platform !== "linux")("a start with a type that needs ports and services records both before the window, from the base commit", async () => {
   repoFiles["config.yaml"] = "types:\n  - { name: web, match: { labels: [web] }, instructions: instructions/default.md, needs: { ports: 2, compose: compose.yaml } }\n";
   const { tr } = fakeTracker({ ready: [{ ...ticket(1), labels: ["web"] }] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[5] === "--quiet" ? { code: 1 } : noPr(a)));
@@ -198,7 +199,7 @@ test("a resume starts the recorded Compose file only while a task type still dec
     writeFileSync(join(dir, "gh-1.handoff"), "claude\n");
     writeFileSync(join(dir, "gh-1.needs"), JSON.stringify({ ports: [20001, 20002], compose: "compose.yaml" }));
     const x = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : undefined));
-    await resume(config(), x.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+    await resume(config({ defaults: { sandbox: "none" } }), x.io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
     const script = readFileSync(join(dir, "gh-1.sh"), "utf8");
     expect([script.includes("gh-1.compose"), script.includes("TENDER_PORT_1=20002"), x.logs.some((l) => l.includes("compose.yaml: no task type declares it any more"))]).toEqual([compose, true, !compose]);
   }

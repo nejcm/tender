@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { constants as OS } from "node:os";
 import { type Pidfd, processGroup } from "../src/util";
 
 function fake(open: number, answer: number) {
@@ -46,7 +47,7 @@ test("a failed pidfd_open, EINVAL or ENOSYS falls back to kill(-pid); a missing 
   expect(g.signal(9)).toBe("kill");
   await a.exited;
   expect(processGroup(a.pid, failed).signal(0)).toBeUndefined();
-  for (const errno of [22, 38]) {
+  for (const errno of [OS.errno.EINVAL, OS.errno.ENOSYS]) {
     const p = sleeper();
     const f = fake(7, errno);
     expect(processGroup(p.pid, f.sys).signal(9)).toBe("kill");
@@ -57,8 +58,7 @@ test("a failed pidfd_open, EINVAL or ENOSYS falls back to kill(-pid); a missing 
   }
 });
 
-test("on this kernel the pidfd path signals a group whose leader was reaped", async () => {
-  if (process.platform !== "linux") return;
+test.skipIf(process.platform !== "linux")("on this kernel the pidfd path signals a group whose leader was reaped", async () => {
   const p = Bun.spawn(["sh", "-c", "sleep 30 >/dev/null 2>&1 & exit 0"], { detached: true });
   const g = processGroup(p.pid);
   await p.exited;

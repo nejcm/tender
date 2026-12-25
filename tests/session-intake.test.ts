@@ -154,7 +154,7 @@ test("judge launches with the selected API-key route and a clean environment", a
       expect(existsSync(join(home, "schema.json"))).toBe(true);
       const [shell, flag, setup, label] = argv.slice(argv.indexOf("--") + 1);
       const phantom = "1234567890abcdef".repeat(4);
-      const bootstrap = Bun.spawnSync([shell!, flag!, setup!, label!, "/bin/true"], { env: { ...opts?.env, OPENAI_API_KEY: phantom, NONO_PROXY_TOKEN: phantom } });
+      const bootstrap = Bun.spawnSync([shell!, flag!, setup!, label!, "/usr/bin/true"], { env: { ...opts?.env, OPENAI_API_KEY: phantom, NONO_PROXY_TOKEN: phantom } });
       expect(bootstrap.exitCode).toBe(0);
       expect(JSON.parse(readFileSync(join(home, "auth.json"), "utf8"))).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: phantom });
       return { out: '{"worth":1}' };

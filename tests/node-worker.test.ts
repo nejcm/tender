@@ -20,6 +20,7 @@ import { INTAKE_OWNER } from "../src/session/windows";
 import type { Ticket, Tracker } from "../src/types";
 import { findBun } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
+import { rmTree } from "../src/session/dispose";
 import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
@@ -151,7 +152,7 @@ test("a task the hub no longer has, in a repo the runner's token covers, still h
   await a.run(fakeTracker({}).tr);
   const cmds = a.cmds.slice(ran);
   expect(cmds.some((c) => c.startsWith("tmux kill-window"))).toBe(true);
-  expect(cmds).toContain(`rm -rf --one-file-system -- ${join(root, "a", "acme", "web", "gh-1")}`);
+  expect(cmds).toContain(rmTree(join(root, "a", "acme", "web", "gh-1")).join(" "));
 });
 
 test("a dead session's report requeues its task at once and only once", async () => {

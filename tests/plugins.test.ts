@@ -18,7 +18,7 @@ import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trac
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../src/args";
-import { checkoutCopy, CLI_TIMEOUT, fakeIo, flockFree, raw, root, ROOT_UNMAPPED, src, useTempRoot } from "./helpers";
+import { checkoutCopy, CLI_TIMEOUT, fakeIo, flockFree, raw, root, ROOT_UNMAPPED, src, useTempRoot, unitArgs } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -141,13 +141,13 @@ test("generated hooks and services keep the config found in tender's own checkou
   const path = setup({ "plug.ts": plugin("plug") }, [src()], cwd);
   expect(own("hook", "codex", "--print").out).toContain(" --no-plugins");
   expect(own("hook", "codex", "--print", "--config", path).out).not.toContain("--no-plugins");
-  expect(own("service", "run", "--print").out).toContain('"--config" "' + path + '" "--no-plugins"');
-  expect(own("service", "run", "--print").out).toContain(`"runner" "run" "--config" "${path}"`);
+  expect(own("service", "run", "--print").out).toContain(unitArgs("--config", path, "--no-plugins"));
+  expect(own("service", "run", "--print").out).toContain(unitArgs("runner", "run", "--config", path));
   expect(own("service", "run", "--print", "--config", path).out).not.toContain("--no-plugins");
   const elsewhere = join(root, "elsewhere");
   mkdirSync(elsewhere);
   const script = Bun.spawnSync(["bun", join(cwd, "scripts/service.ts"), "run", "--print"], { cwd: elsewhere, stdout: "pipe", stderr: "pipe" }).stdout.toString();
-  expect(script).toContain('"--config" "tender.json" "--no-plugins"');
+  expect(script).toContain(unitArgs("--config", "tender.json", "--no-plugins"));
   expect(script).toContain(cwd);
   expect(script).not.toContain(elsewhere);
 

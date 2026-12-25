@@ -10,7 +10,7 @@ import { findBun, TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
 import type { HubJudge } from "../src/protocol";
-import { spawnRun } from "../src/run";
+import { spawnRun, TIMEOUT } from "../src/run";
 import { NO_APP, noneWarnings } from "../src/config/config";
 
 useTempRoot();
@@ -168,7 +168,7 @@ test("runner doctor, check and the runner's log lines strip control characters f
   const file = join(root, "tender.json");
   writeFileSync(file, JSON.stringify(raw({ hub: { sources: [src({ name: "web" })], intake: { enabled: ["acme/web:daily"] } }, repos: [{ name: "acme/web", path: repo }] })));
   const bin = onPath("nono", "claude", "codex", "agy", "tmux", "loginctl", "systemctl");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\n[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"acme/web","defaultBranchRef":{"name":"main"}}'\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\n[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"acme/web","defaultBranchRef":{"name":"main"}}' && exit\nprintf 'bad\\033[2J\\302\\233key\\n' >&2\nexit 1\n`, { mode: 0o755 });
   writeFileSync(join(bin, "ssh"), "#!/bin/sh\nprintf 'bad\\033[2J\\302\\233key\\nrefused\\n' >&2\nexit 1\n", { mode: 0o755 });
   const tender = (...args: string[]) => {
     const r = Bun.spawnSync([process.execPath, join(TENDER_DIR, "tender.ts"), ...args, "--config", file], { cwd: root, env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe" });
@@ -1004,7 +1004,7 @@ test("doctor: a CLI copy sessions can write is listed without a version and neve
   const base = realpathSync(root);
   const sys = [join(base, "sys")];
   mkdirSync(sys[0]!);
-  for (const t of ["sh", "timeout"]) symlinkSync(Bun.which(t)!, join(base, "sys", t));
+  for (const t of ["sh", TIMEOUT]) symlinkSync(Bun.which(t)!, join(base, "sys", t));
   const [disp, linked, planted, intake, tools, real] = ["disp", "linked", "acme/web/bin", ".intake/bin", "acme/web/tools", "real"].map((d) => join(base, d)) as [string, string, string, string, string, string];
   for (const d of [disp, linked, planted, intake, tools, real]) mkdirSync(d, { recursive: true });
   const ran = join(base, "planted-ran");

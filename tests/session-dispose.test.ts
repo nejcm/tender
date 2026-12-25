@@ -132,7 +132,9 @@ test("keeps work the session's own config or refs would hide: untracked files, f
   writeFileSync(join(wt12, ".git/info/exclude"), "lw\n");
   writeFileSync(join(wt12, "lw/new"), "x");
   const graft = (wt: string) => kept(wt, "a graft file, commondir, linked worktree or submodule");
-  expect(await outcomes()).toEqual([changes(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", kept(wt7, "local tags, stash, notes or replace refs"), changes(wt8), graft(wt9), "git failed", "git failed", graft(wt12)]);
+  // On macOS git status reads the replaced tree without failing.
+  const treeReplaced = process.platform === "darwin" ? kept(wt10, "local tags, stash, notes or replace refs") : "git failed";
+  expect(await outcomes()).toEqual([changes(wt1), unpushed(wt2), unpushed(wt3), "removed", "removed", "removed", kept(wt7, "local tags, stash, notes or replace refs"), changes(wt8), graft(wt9), treeReplaced, "git failed", graft(wt12)]);
   expect(wts.map(existsSync)).toEqual([true, true, true, false, false, false, true, true, true, true, true, true]);
 });
 

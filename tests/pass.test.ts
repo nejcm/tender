@@ -1504,7 +1504,7 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   const { tr } = fakeTracker({ done: ["gh-1", "gh-2"] });
   const { io: plain, cmds, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-1"]);
-    if (a[0] === "rm" && a.at(-1)?.endsWith("gh-2")) return { code: 1 };
+    if (a[0] === rmTree("")[0] && a.at(-1)?.endsWith("gh-2")) return { code: 1 };
   });
   const io = { ...plain, event: recorder(join(root, "tender.db"), "box", (m) => logs.push(m)) };
   // gh-1's done was already recorded by tender's own merge.
@@ -2783,7 +2783,7 @@ test("a session gets its own clone sharing the base's objects; cleanup deletes i
     return { code: r.exitCode, out: r.stdout.toString() };
   };
   const run = async (t: ReturnType<typeof fakeTracker>) => {
-    const { io, cmds, logs } = fakeIo((x) => (x[0] === "git" || x[0] === "nono" || x[0] === "rm" ? real(x) : noPr(x)));
+    const { io, cmds, logs } = fakeIo((x) => (x[0] === "git" || x[0] === "nono" || x[0] === rmTree("")[0] ? real(x) : noPr(x)));
     await pass(config({ runner: { maxConcurrent: 7 } }), io, () => t.tr, tenderFixture());
     return { cmds, logs };
   };

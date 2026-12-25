@@ -16,7 +16,7 @@ import { hostWhy } from "../src/ui/status";
 import { NODE_DB } from "../src/node/client";
 import { register, sessionProcess } from "../src/node/registry";
 import { parseArgs } from "../src/args";
-import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore, nodeWorker } from "./helpers";
+import { CLI_TIMEOUT, NODE, config, raw, root, useTempRoot, nodeStore, nodeWorker, unitArgs } from "./helpers";
 
 useTempRoot();
 
@@ -446,7 +446,7 @@ test("a developer's laptop: join --hub with no tender.json writes a dev-only one
       expect(r.code).toBe(1);
       expect(r.err).toContain('needs a "runner" section');
     }
-    expect((await tender("service", "node", "--print")).out).toContain(`"node" "--config" "${cfg}"`);
+    expect((await tender("service", "node", "--print")).out).toContain(unitArgs("node", "--config", cfg));
   } finally {
     await s.stop();
   }

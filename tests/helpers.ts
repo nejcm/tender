@@ -137,7 +137,8 @@ export const nodeWorker = (...args: Parameters<typeof worker>) => {
 
 export function useTempRoot() {
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "tender-test-"));
+    // macOS's temp dir is behind a symlink, and tender reports real paths.
+    root = realpathSync(mkdtempSync(join(tmpdir(), "tender-test-")));
     mkdirSync(join(root, ".claude-tender"));
     writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
     mkdirSync(join(root, ".claude"));

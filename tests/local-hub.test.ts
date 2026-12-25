@@ -1,6 +1,6 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { hubFile, openHubDb, tx } from "../src/db";
 import { authenticate, join as redeem, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE } from "../src/hub/auth";
@@ -18,7 +18,7 @@ import { register, sessionProcess } from "../src/node/registry";
 import { pass } from "../src/pass";
 import { nativeEnds } from "../src/prs";
 import type { Ticket } from "../src/types";
-import { config, fakeApp, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
+import { config, fakeApp, fakeIo, fakeTracker, noPr, oddTicket, raw, root, src, useTempRoot, windowsOut, withLinearKey, withOdd, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows, inode, openFds } from "./helpers";
 
 useTempRoot();
 
@@ -357,19 +357,12 @@ test("a second start reuses the store and both tokens", async () => {
   expect(tokens()).toEqual(before);
 });
 
-test.skipIf(!existsSync("/proc/self/fd"))("a local hub that fails after opening its store closes it", () => {
+test("a local hub that fails after opening its store closes it", () => {
   const ws = join(root, "fail-ws");
   mkdirSync(join(ws, "owner.token"), { recursive: true });
   const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web") }], hub: { sources: [] } });
-  const open = () => readdirSync("/proc/self/fd").filter((fd) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${fd}`).startsWith(hubFile(cfg));
-    } catch {
-      return false;
-    }
-  }).length;
   expect(() => localHub(cfg, () => {}, fakeIo().io)).toThrow();
-  expect(open()).toBe(0);
+  expect(openFds()).not.toContain(inode(statSync(hubFile(cfg))));
 });
 
 test("tender task without a run mints only the owner token, so it never revokes a running run's node token", () => {
