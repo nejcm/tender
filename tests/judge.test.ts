@@ -10,7 +10,7 @@ import { parseRepoConfig } from "../src/config/repo-config";
 import type { IntakeRule, Session, Source } from "../src/types";
 import { SPECS } from "../src/intake-protocol";
 import { TENDER_DIR } from "../src/util";
-import { CODEX_FEATURES, config, fakeIo, fakeTracker, gh, lin, root, runAsks, src, useTempRoot } from "./helpers";
+import { agyJudge, CODEX_FEATURES, config, fakeIo, fakeTracker, gh, lin, root, runAsks, src, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -218,40 +218,46 @@ test("judge argv: no tools, no MCP, no settings, schema output, the configured m
   expect(p.filesystem.deny).toEqual(JSON.parse(readFileSync(join(TENDER_DIR, "nono/tender-claude.json"), "utf8")).filesystem.deny);
 });
 
-// agy 1.5.31 `-p ok --output-format json`.
-const AGY_OUT = { conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", status: "SUCCESS", response: "ok\n", duration_seconds: 4.59, num_turns: 1, usage: { input_tokens: 11219, output_tokens: 19, thinking_tokens: 17, cache_read_tokens: 0, total_tokens: 11238 } };
-const agyOut = (o: object = {}) => JSON.stringify({ ...AGY_OUT, response: verdict(), ...o });
-
-test("antigravity judge argv: Gemini API mode on api-key, the file token store off the keyring on login, plan mode, JSON output, the model, its scratch HOME, and the schema in the prompt -p takes last", () => {
+test("antigravity judge argv: Gemini API mode on api-key, the file token store off the keyring on login, plan mode, the judge's agent file, the schema, streamed JSON, the model, its scratch HOME, and the prompt last", () => {
   const prompt = judgePrompt({ title: "t", body: "b" }, {}, []);
-  const text = `${SPECS.verdict.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(SPECS.verdict.schema)}\n\n${prompt}`;
-  expect(judgeArgv("antigravity", "/x/agy", "gemini-4-neon-high", prompt, "/d", undefined, [])).toEqual(["env", "HOME=/d/home", "/x/agy", "--settings", '{"modelProvider":"gemini"}', "--mode", "plan", "--output-format", "json", "--model", "gemini-4-neon-high", "-p", text]);
-  expect(judgeArgv("antigravity", "/x/agy", "gemini-4-neon-high", prompt, "/d", undefined, [], "login")).toEqual(["env", "HOME=/d/home", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "/x/agy", "--mode", "plan", "--output-format", "json", "--model", "gemini-4-neon-high", "-p", text]);
-  expect(AGENTS.antigravity.judge.env("/d/home", "/d", SPECS.verdict)).toEqual({});
+  const rest = ["--agent", "tender-judge", "--mode", "plan", "--output-format", "stream-json", "--json-schema", JSON.stringify(SPECS.verdict.schema), "--model", "gemini-4-neon-high", "-p", prompt];
+  expect(judgeArgv("antigravity", "/x/agy", "gemini-4-neon-high", prompt, "/d", undefined, [])).toEqual(["env", "HOME=/d/home", "/x/agy", "--settings", '{"modelProvider":"gemini"}', ...rest]);
+  expect(judgeArgv("antigravity", "/x/agy", "gemini-4-neon-high", prompt, "/d", undefined, [], "login")).toEqual(["env", "HOME=/d/home", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "/x/agy", ...rest]);
+  expect(AGENTS.antigravity.judge.env(join(root, "home"), root, SPECS.verdict)).toEqual({});
+  expect(readFileSync(join(root, "cwd/.agents/agents/tender-judge.md"), "utf8")).toBe(`---\nname: tender-judge\ndescription: tender's judge\ntools: [finish]\nexcludeDefaultComponents: true\nsubagent: false\n---\n\n${SPECS.verdict.system}\n`);
   expect(AGENTS.antigravity.judge.off).toBeUndefined();
 });
 
-test("antigravity judge reply: the response's JSON object, fenced or not, unknown fields and usage counts ignored; any other status, a denied tool (`denied_actions` in usage too) or no JSON object fails", () => {
+// agy 1.6.4, captured: a listed tool plan mode denies, and one the agent file does not list.
+const AGY_DENIED = { step_index: 2, state: "ERROR", step_type: "tool", tool_name: "run_command", duration_seconds: 0.034788, tool_info: { name: "run_command", parameters: { CommandLine: "touch proof.txt" }, error: { type: "TOOL_ERROR", message: 'permission check failed for unsandboxed "touch proof.txt": user denied permission to run command' } } };
+const AGY_UNLISTED = { ...AGY_DENIED, tool_info: { ...AGY_DENIED.tool_info, error: { type: "TOOL_ERROR", message: 'unknown tool: "run_command" \u2014 check spelling' } } };
+const DENIED_ACTIONS = { denied_actions: [{ action: "command", display_name: "Bash" }] };
+
+test("antigravity judge reply: the result's structured_output, also after an answer the schema refused; a tool step, a denied action, an unknown step or event, any other status or no structured output fails", () => {
   const want = JSON.parse(verdict());
-  expect(agentReply("antigravity", agyOut())).toEqual(want);
-  expect(agentReply("antigravity", agyOut({ response: `\`\`\`json\n${verdict()}\n\`\`\`\n`, brand_new: { x: 1 }, denied_actions: [], result: { denied_actions: {}, blocked: false } }))).toEqual(want);
-  expect(agentReply("antigravity", agyOut({ response: `\`\`\`\n${verdict()}\n\`\`\``, denied_actions: null }))).toEqual(want);
-  for (const extra of [{ usage: { ...AGY_OUT.usage, unblocked: 1 } }, { usage: { ...AGY_OUT.usage, rejected_prediction_tokens: 1 } }, { unblocked: 1, blockedness: "x", undenied: 2 }]) expect(agentReply("antigravity", agyOut(extra))).toEqual(want);
-  expect(() => agentReply("antigravity", agyOut({ status: "ERROR", response: "quota exceeded" }))).toThrow("antigravity: status ERROR: quota exceeded");
-  expect(() => agentReply("antigravity", JSON.stringify({ response: verdict() }))).toThrow("antigravity: status undefined");
-  for (const denied of [{ denied_actions: [{ tool: "run_command" }] }, { denied_actions: "run_command" }, { denied_actions: 1 }, { denied_actions: { run_command: 1 } }, { permission_denials: ["write_file"] }, { result: { denied_actions: [{ tool: "run_command" }] } }, { steps: [{ tool: "write_file", blocked: true }] }, { result: { rejected_actions: 1 } }, { blocked_tools: ["shell"] }, { tool: { permissionDenied: true } }, { steps: [{ wasBlocked: 1 }] }, { usage: { ...AGY_OUT.usage, denied_actions: ["run_command"] } }, { usage: { tools: { denied_actions: 1 } } }])
-    expect(() => agentReply("antigravity", agyOut(denied))).toThrow("antigravity: the judge tried a tool");
-  for (const response of ["ok\n", "[1]", "null", `Here it is:\n\`\`\`json\n${verdict()}\n\`\`\``, `\`\`\`json\n${verdict()}\n\`\`\`\nDone.`, `\`\`\`json\n${verdict()}\n\`\`\`\n\`\`\`json\n${verdict()}\n\`\`\``, 7, undefined]) expect(() => agentReply("antigravity", agyOut({ response }))).toThrow("antigravity answered no JSON object");
-  for (const out of ["", "Error: no key\n", "null", "[]"]) expect(() => agentReply("antigravity", out)).toThrow();
+  const reply = (out: string) => () => agentReply("antigravity", out);
+  expect(reply(agyJudge(want))()).toEqual(want);
+  const refused = [{ step_index: 1, state: "DONE", step_type: "agent_response", text_delta: '{"worth":5}\n' }, { step_index: 2, state: "ERROR", step_type: "finish", duration_seconds: 0.000948 }];
+  expect(reply(agyJudge(want, { response: `{"worth":5}\n${verdict()}\n`, denied_actions: [] }, refused))()).toEqual(want);
+  expect(reply(agyJudge(undefined, DENIED_ACTIONS, [AGY_DENIED]))).toThrow("antigravity: the judge tried a tool: run_command");
+  expect(reply(agyJudge(want, {}, [AGY_UNLISTED]))).toThrow("antigravity: the judge tried a tool: run_command");
+  expect(reply(agyJudge(want, DENIED_ACTIONS))).toThrow('antigravity: the judge tried a tool: [{"action":"command","display_name":"Bash"}]');
+  for (const denied_actions of ["run_command", 1, { run_command: 1 }]) expect(reply(agyJudge(want, { denied_actions }))).toThrow("antigravity: the judge tried a tool");
+  for (const step of [{ step_type: "subagent" }, {}]) expect(reply(agyJudge(want, {}, [step]))).toThrow("antigravity: the judge tried a tool");
+  for (const event of [{ event: "tool_call" }, null, []]) expect(reply(`${JSON.stringify(event)}\n${agyJudge(want)}`)).toThrow("antigravity: the judge tried a tool");
+  expect(reply(agyJudge(undefined, { status: "ERROR", error: "authentication failed or timed out" }))).toThrow("antigravity: status ERROR: authentication failed or timed out");
+  for (const structured_output of [undefined, null, [1], verdict()]) expect(reply(agyJudge(want, { structured_output }))).toThrow("antigravity answered no structured output");
+  expect(reply(agyJudge(want).split("\n").slice(0, -2).join("\n"))).toThrow("antigravity: status undefined");
+  for (const out of ["", "Error: no key\n", "null", "[]", JSON.stringify({ status: "SUCCESS", structured_output: want }), `${agyJudge(want)}trailing`]) expect(reply(out)).toThrow();
 });
 
 test("runJudge returns an antigravity verdict from its call, and an error for a reply with a denied tool", async () => {
   const run = { ask: "verdict" as const, agent: "antigravity", model: "gemini-4-neon-high", prompt: "p" };
   const call = (out: string) => async () => out;
   const { io } = fakeIo();
-  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyOut()))).toEqual({ reply: JSON.parse(verdict()) });
-  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyOut({ denied_actions: ["run_command"] })))).toEqual({ error: "antigravity: the judge tried a tool (denied_actions)" });
-  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyOut({ status: "CANCELLED", response: undefined })))).toEqual({ error: "antigravity: status CANCELLED" });
+  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyJudge(JSON.parse(verdict()))))).toEqual({ reply: JSON.parse(verdict()) });
+  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyJudge(undefined, DENIED_ACTIONS, [AGY_DENIED])))).toEqual({ error: "antigravity: the judge tried a tool: run_command" });
+  expect(await runJudge(config(), io, TENDER_DIR, run, call(agyJudge(undefined, { status: "CANCELLED" })))).toEqual({ error: "antigravity: status CANCELLED" });
 });
 
 test("codex judge features: every enabled feature Codex still has is disabled unless kept; a failed or unreadable list fails the call", async () => {

@@ -49,6 +49,17 @@ export const ROOT_UNMAPPED = ![0, process.getuid!()].includes(statSync("/").uid)
 export let root: string;
 export const CODEX_FEATURES = readFileSync(join(import.meta.dir, "fixtures/codex-features-0.174.txt"), "utf8");
 export const FAKE_API_KEY = "sk-test-host-credential-only";
+const agyStep = (step: object) => ({ event: "step_update", step_update: { conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", ...step } });
+const AGY_USAGE = { input_tokens: 1604, output_tokens: 272, thinking_tokens: 206, cache_read_tokens: 0, total_tokens: 1876 };
+/** agy 1.6.4's answer to the judge argv, captured, its ids, paths and tool list cut: `over` changes the `result`, `steps` go in before the answer's. */
+export const agyJudge = (answer: unknown, over: object = {}, steps: object[] = []) =>
+  [
+    { event: "init", conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", init: { model: "gemini-4-hydrogen-low", cwd: "/d/cwd", agent: "tender-judge", tools: ["finish", "manage_task", "run_command"], permission_mode: "request-review", json_schema: {}, expanded_commands: [{ name: "plan", type: "system" }] } },
+    agyStep({ step_index: 0, state: "DONE", step_type: "user_input" }),
+    ...steps.map(agyStep),
+    ...(answer === undefined ? [] : [agyStep({ step_index: 1, state: "DONE", step_type: "agent_response", text_delta: `${JSON.stringify(answer)}\n`, duration_seconds: 3.006061, usage: AGY_USAGE }), agyStep({ step_index: 2, state: "DONE", step_type: "finish", duration_seconds: 0.411213 })]),
+    { event: "result", result: { conversation_id: "0b8e4d7a-1c2f-4a3b-9d8e-7f6a5b4c3d2e", status: "SUCCESS", response: answer === undefined ? "" : `${JSON.stringify(answer)}\n`, duration_seconds: 3.025901, num_turns: 1, ...(answer !== undefined && { structured_output: answer }), json_schema: {}, usage: AGY_USAGE, ...over } },
+  ].map((e) => `${JSON.stringify(e)}\n`).join("");
 export const CLI_TIMEOUT = 30_000;
 export function fakeApiKey(agent: AgentName) {
   const dir = join(root, `.${agent}-tender`);

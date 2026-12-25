@@ -14,6 +14,7 @@ const API_KEY_SETUP = ":";
 
 const LOGIN_HOME = ".antigravity-tender/login";
 const LOGIN_FIX = "run `tender auth antigravity`";
+const REFUSED = /expired or revoked/i;
 const LOGIN_HOSTS = ["oauth2.googleapis.com", "www.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"];
 // agy's file token under its HOME; a refresh renames a new mode-600 file over it with the same refresh token. It asks for a new login unless the empty `-session` sibling exists too.
 const TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
@@ -76,10 +77,14 @@ function readToken(store: string) {
   }
 }
 
+// The token file's text agy last reported refused, so health reads broken in this process until it is stored again.
+let refused: { home: string; text: string } | undefined;
 // ok whatever the access token's expiry: agy refreshes it from the refresh token, which it never rotates.
 function loginState(home: string): { text?: string; health: AuthHealth } {
   try {
-    return { text: readToken(privateStore(home)), health: { status: "ok" } };
+    const text = readToken(privateStore(home));
+    if (refused?.home === home && refused.text === text) return { health: { status: "broken", reason: `Google refused the login in ${antigravityStore(home)} as expired or revoked: ${LOGIN_FIX}` } };
+    return { text, health: { status: "ok" } };
   } catch (e) {
     return { health: { status: "broken", reason: (e as Error).message } };
   }
@@ -109,10 +114,11 @@ const loginSource: AuthSource = {
     return dir;
   },
   health: (io) => loginState(io.home).health,
-  resolve: async (io, { dir, nono, purpose, listed }) => {
+  resolve: async (io, { dir, nono, purpose, listed, exe }) => {
     if (purpose === "probe") return { domains: LOGIN_HOSTS };
     const helper = purpose === "helper";
     if (helper && !(nono && listed)) return {};
+    if (!helper && exe && !io.dry) await checkRefused(io, exe);
     const { text, health } = loginState(io.home);
     if (health.status === "broken") {
       if (helper) return {};
@@ -122,7 +128,7 @@ const loginSource: AuthSource = {
   },
 };
 
-const NOT_LOGGED_IN = /not logged in/i;
+const NOT_LOGGED_IN = /not (?:logged|signed) in/i;
 const lines = (r: { out: string; err: string }) => `${r.out}\n${r.err}`.split("\n").filter((l) => l.trim());
 // The line that says why, never one holding a token of the copy it ran on; checked whole, before clean shortens it.
 const why = (r: { code: number; out: string; err: string }, tokens: string[]) => {
@@ -146,30 +152,50 @@ const refreshed = (dir: string) => {
   }
 };
 
-// The token as a session gets it, in a scratch HOME beside the store, so agy writes nothing into the store or the host's login.
+// Runs agy on the token as a session gets it, in a scratch HOME beside the store, so agy writes nothing into the store or the host's login.
+async function onCopy<T>(io: Io, text: string, path: string | undefined, fn: (agy: (...argv: string[]) => ReturnType<Io["run"]>, scratch: string) => Promise<T>) {
+  const scratch = mkdtempSync(join(dirname(antigravityStore(io.home)), "doctor-"));
+  try {
+    for (const [f, t] of [[TOKEN_FILE, text], [SESSION_FILE, ""]] as const) {
+      mkdirSync(dirname(join(scratch, f)), { recursive: true, mode: 0o700 });
+      writeFileSync(join(scratch, f), t, { mode: 0o600 });
+    }
+    const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
+    const env = { ...host, ...(path !== undefined && { PATH: path }), ...agyDirs(scratch), ...FILE_TOKENS };
+    return await fn((...argv) => io.run(argv, scratch, 30, { env }), scratch);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+// An agy on a refused login waits at its sign-in menu, or 60 s with -p. Any other failure (offline, an older agy) says nothing about the login.
+async function checkRefused(io: Io, exe: () => Promise<string>) {
+  const { text } = loginState(io.home);
+  if (!text) return;
+  try {
+    const agy = await exe();
+    const r = await onCopy(io, text, undefined, (run) => run(agy, "login", "--status"));
+    if (r.code !== 0 && REFUSED.test(r.err)) refused = { home: io.home, text };
+  } catch (e) {
+    io.log(`antigravity login not checked: ${clean((e as Error).message)}`);
+  }
+}
+
 async function loginCheck(io: Io, exe: string, path: string) {
   const { text, health } = loginState(io.home);
   if (health.status === "broken") return {};
   const { token } = JSON.parse(text!);
   const store = antigravityStore(io.home);
   const recorded = lstatSync(join(store, AGY_FILE), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(store, AGY_FILE), "utf8").trim() : "";
-  const scratch = mkdtempSync(join(dirname(store), "doctor-"));
-  try {
-    for (const [f, t] of [[TOKEN_FILE, text!], [SESSION_FILE, ""]] as const) {
-      mkdirSync(dirname(join(scratch, f)), { recursive: true, mode: 0o700 });
-      writeFileSync(join(scratch, f), t, { mode: 0o600 });
-    }
-    const { GEMINI_API_KEY: _g, GOOGLE_API_KEY: _k, ...host } = process.env as Record<string, string>;
-    const env = { ...host, PATH: path, ...agyDirs(scratch), ...FILE_TOKENS };
-    const version = await io.run([exe, "--version"], scratch, 30, { env });
+  return onCopy(io, text!, path, async (agy, scratch) => {
+    const version = await agy(exe, "--version");
     const named = `the runner's agy ${exe} (${version.code === 0 ? clean(lines(version)[0] ?? "") || "no version" : "--version failed"})`;
     const warn = recorded && realOr(recorded) !== realOr(exe) ? `${named} is not the agy \`tender auth antigravity\` ran, ${recorded}` : undefined;
-    const r = await io.run([exe, "login", "--status"], scratch, 30, { env });
+    const r = await agy(exe, "login", "--status");
+    if (r.code !== 0 && REFUSED.test(r.err)) return { fail: `Google refused tender's login as expired or revoked: ${LOGIN_FIX}`, warn };
     if (r.code !== 0 || NOT_LOGGED_IN.test(`${r.out}\n${r.err}`)) return { fail: `${named} does not read tender's login: ${why(r, [token.access_token, token.refresh_token, ...refreshed(scratch)])}`, warn };
     return { ok: `${named} reads tender's login`, warn };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
 }
 
 /** The ticket's own HOME for agy, a sidecar of its worktree: agy keeps its config under `$HOME/.gemini`. */
@@ -180,6 +206,9 @@ const ONBOARDING = "antigravity-cli/cache/onboarding.json";
 const ONBOARDED = JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: true, onboardingComplete: true });
 // Without Gemini API mode agy ignores GEMINI_API_KEY and falls back to an OAuth login.
 const GEMINI_MODE = JSON.stringify({ modelProvider: "gemini" });
+const JUDGE_AGENT = "tender-judge";
+// `finish` returns the --json-schema answer; any other step is a tool, or unknown.
+const JUDGE_STEPS = ["user_input", "agent_response", "finish", "checkpoint"];
 // The host config of the tools a session shares, which the sidecar HOME and XDG dirs would hide; never agy's own login under ~/.config/antigravity.
 const HOST_LINKS = [".config/mise", ".local/share/mise", ".gitconfig", ".config/git", ".config/gh"];
 // agy's hooks.json maps hook names to their events, and has no SessionEnd: the node marks a session dead once its agy process is gone.
@@ -280,16 +309,27 @@ export const antigravity: Agent = {
   },
   judge: {
     // HOME in argv, not env, for the same reason as launch.
-    argv: (exe, model, prompt, dir, spec, _off, source) => ["env", `HOME=${join(dir, "home")}`, ...(source === "login" ? [...envArgs(FILE_TOKENS), exe] : [exe, "--settings", GEMINI_MODE]), "--mode", "plan", "--output-format", "json", "--model", model, "-p", `${spec.system}\n\nAnswer with only a JSON object matching this schema:\n${JSON.stringify(spec.schema)}\n\n${prompt}`],
-    env: () => ({}),
+    argv: (exe, model, prompt, dir, spec, _off, source) => ["env", `HOME=${join(dir, "home")}`, ...(source === "login" ? [...envArgs(FILE_TOKENS), exe] : [exe, "--settings", GEMINI_MODE]), "--agent", JUDGE_AGENT, "--mode", "plan", "--output-format", "stream-json", "--json-schema", JSON.stringify(spec.schema), "--model", model, "-p", prompt],
+    // agy has no system-prompt or tool flag, only an agent file; `finish` is the tool that returns the --json-schema answer, and without it there is none.
+    env: (_home, dir, spec) => {
+      const agents = join(dir, "cwd/.agents/agents");
+      mkdirSync(agents, { recursive: true });
+      writeFileSync(join(agents, `${JUDGE_AGENT}.md`), `---\nname: ${JUDGE_AGENT}\ndescription: tender's judge\ntools: [finish]\nexcludeDefaultComponents: true\nsubagent: false\n---\n\n${spec.system}\n`);
+      return {};
+    },
     reply: (out) => {
-      const o = JSON.parse(out);
-      if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.response === "string" ? `: ${clean(o.response)}` : ""}`);
-      // A denied tool call still ends in SUCCESS; usage counts tokens, so only `denied_actions` counts there.
-      const { response, usage, ...envelope } = o;
-      const denied = [...denials(envelope), ...denials(usage, false)];
-      if (denied.length) throw new Error(`antigravity: the judge tried a tool (${denied.join(", ")})`);
-      return jsonAnswer(response);
+      const events = out.trim().split("\n").map((l) => JSON.parse(l));
+      const o = events.at(-1)?.result;
+      if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.error === "string" ? `: ${clean(o.error)}` : ""}`);
+      // Both end in SUCCESS and exit 0: a call agy denied is in `denied_actions`, one of a tool the agent file does not list only in its step.
+      const odd = events.slice(0, -1).find((e) => !e?.init && !JUDGE_STEPS.includes(e?.step_update?.step_type));
+      if (odd !== undefined) throw new Error(`antigravity: the judge tried a tool: ${clean(odd?.step_update?.tool_name ?? JSON.stringify(odd))}`);
+      const denied = o.denied_actions ?? [];
+      if (!Array.isArray(denied) || denied.length) throw new Error(`antigravity: the judge tried a tool: ${clean(JSON.stringify(denied))}`);
+      // `response` joins every attempt, those the schema refused included.
+      const answer = o.structured_output;
+      if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error(`antigravity answered no structured output: ${clean(String(o.response))}`);
+      return answer;
     },
   },
   doctor: (home, primary, source) => {
@@ -316,21 +356,4 @@ function transcripts(wt: string) {
     return [];
   }
   return files(dirs.at(-1)!, ".db");
-}
-
-const isEmpty = (v: unknown) => !v || (typeof v === "object" && !Object.keys(v).length);
-const DENIAL = new Set(["denied", "denial", "denials", "blocked", "rejected"]);
-const words = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/);
-const denials = (v: unknown, loose = true): string[] =>
-  v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [...((k === "denied_actions" || (loose && words(k).some((w) => DENIAL.has(w)))) && !isEmpty(x) ? [k] : []), ...denials(x, loose)]) : [];
-const FENCED = /^```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```$/;
-// The schema is only in the prompt, so the answer may come in a Markdown fence.
-function jsonAnswer(text: unknown) {
-  const t = typeof text === "string" ? text.trim() : "";
-  let v: unknown;
-  try {
-    v = JSON.parse(FENCED.exec(t)?.[1] ?? t);
-  } catch {}
-  if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`antigravity answered no JSON object: ${clean(t)}`);
-  return v;
 }

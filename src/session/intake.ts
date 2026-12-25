@@ -187,7 +187,7 @@ function decoded(agent: AgentName, out: string): string[] {
       if (depth < 4) parsed(v, depth);
     } else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) texts.push(k), walk(x, depth);
   };
-  parsed(out, 0);
+  for (const text of [out, ...out.split("\n")]) parsed(text, 0);
   try {
     walk(agentReply(agent, out));
   } catch (e) {
@@ -208,7 +208,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const exe = await findExe(AGENTS[agent].binary, io.run, [cfg.workspaceRoot]);
     const home = join(dir, "home");
     const base = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: join(dir, "tmp") };
-    const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono, purpose: "judge" });
+    const auth = await authSource(cfg, agent).resolve(io, { dir: home, nono, purpose: "judge", exe: async () => exe });
     const box = nono ? judgeBox(cfg, io, tenderDir, dir, exe, agent, auth) : [];
     const env = { ...base, ...AGENTS[agent].judge.env(home, dir, spec) };
     const off = (await AGENTS[agent].judge.off?.(io, exe, env)) ?? [];
