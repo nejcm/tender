@@ -9,12 +9,12 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
 import { observe, reportObserved } from "../src/node/observe";
-import { ancestors, bind, enqueue, hook, inLiveSession, installHooks, presence, psStat, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
+import { ancestors, bind, enqueue, hook, inLiveSession, installHooks, presence, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
 import { AGENTS } from "../src/agents";
 import type { Config } from "../src/types";
-import { GIT, TENDER_DIR } from "../src/util";
-import { spawnRun } from "../src/run";
+import { GIT, psStat, TENDER_DIR } from "../src/util";
+import { spawnRun, TIMEOUT } from "../src/run";
 import { CLI_TIMEOUT, BARE, config, fakeIo, raw, root, useTempRoot, nodeStore, liveCheckoutEnv, noSessionSecrets, repoSecret, SESSION_SECRETS, withEnv } from "./helpers";
 
 useTempRoot();
@@ -546,7 +546,7 @@ test("inLiveSession walks the full ancestor chain up to PID 1, through non-shell
   expect(inLiveSession(d, ancestors(500, readStat))).toBe(false);
 
   const probe = `import { ancestors, sessionProcess } from ${JSON.stringify(join(TENDER_DIR, "src/node/registry.ts"))}; console.log(JSON.stringify({ proc: sessionProcess(), chain: ancestors() }));`;
-  const r = Bun.spawnSync(["timeout", "10", "env", "FOO=1", process.execPath, "-e", probe], { stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync([TIMEOUT, "10", "env", "FOO=1", process.execPath, "-e", probe], { stdout: "pipe", stderr: "pipe" });
   expect(r.exitCode).toBe(0);
   const { proc, chain } = JSON.parse(r.stdout.toString()) as { proc?: { pid: number; start: string }; chain: { pid: number; start: string }[] };
   expect(proc?.pid).not.toBe(process.pid);

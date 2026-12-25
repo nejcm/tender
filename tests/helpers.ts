@@ -15,7 +15,7 @@ import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
-import { TENDER_DIR, GIT, hasLabel } from "../src/util";
+import { TENDER_DIR, GIT, hasLabel, procStat } from "../src/util";
 import { repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -78,8 +78,7 @@ export const setBaseSha = (sha: string) => void (baseSha = sha);
 // Called per test file: bun shares this module across files, so top-level hooks would only bind to the first.
 /** A Claude session record for this test process, as Claude writes it under `<dir>/sessions`. */
 export function session(dir: string, o: object) {
-  const stat = readFileSync("/proc/self/stat", "utf8");
-  const procStart = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const procStart = procStat(process.pid).start;
   mkdirSync(join(dir, "sessions"), { recursive: true });
   writeFileSync(join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, procStart, kind: "interactive", startedAt: 1, ...o }));
 }

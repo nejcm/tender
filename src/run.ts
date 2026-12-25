@@ -7,6 +7,9 @@ const LOCAL_GIT = new Set(["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIREC
 // Per stream, for a command given no `max`: git in a session's clone runs the session's filters and hooks, which can print without end.
 const MAX_OUTPUT = 64 * 1024 * 1024;
 
+/** GNU or uutils `timeout`; Homebrew's coreutils prefixes it on macOS. */
+export const TIMEOUT = process.platform === "darwin" ? "gtimeout" : "timeout";
+
 // timeout signals its whole group and still fires if tender is killed. The drain bound covers what outlives it holding the pipes.
 export const spawnRun: Run = async (argv, cwd, secs = 60, { env, max = MAX_OUTPUT, signal, detached } = {}) => {
   const start = performance.now();

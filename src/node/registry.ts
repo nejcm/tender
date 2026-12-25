@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
 import { AGENT_NAMES, AGENTS, type AgentName } from "../agents";
 import { nodeHooks } from "../agents/agent";
 import type { Config, Io, Share } from "../types";
+import { procStat } from "../util";
 import { call } from "./cli";
 import { DEAD_MS } from "./client";
 
@@ -32,29 +33,15 @@ const SHELL = /^(ba|da|z)?sh$/;
 const ID = /^[\w.:-]{1,128}$/;
 const ABSOLUTE = /^\/.{0,4095}$/;
 
-const procStat = (pid: number) => {
-  const s = readFileSync(`/proc/${pid}/stat`, "utf8");
-  const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
-  return { comm: s.slice(s.indexOf("(") + 1, s.lastIndexOf(")")), ppid: Number(f[1]), start: f[19]! };
-};
-/** A process's parent, start time and command name from `ps`, for hosts without `/proc` such as macOS. */
-export const psStat = (pid: number) => {
-  const m = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*?)\s*$/.exec(Bun.spawnSync(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stderr: "ignore" }).stdout.toString());
-  if (!m) throw new Error(`no process ${pid}`);
-  // macOS prints comm as a path, and a login shell's as `-zsh`.
-  return { comm: basename(m[3]!).replace(/^-/, ""), ppid: Number(m[1]), start: m[2]!.replace(/\s+/g, " ") };
-};
-const stat = existsSync("/proc/self/stat") ? procStat : psStat;
-
 export function sessionProcess(pid = process.ppid): Proc | undefined {
   try {
-    for (let p = stat(pid); ; p = stat((pid = p.ppid))) if (!SHELL.test(p.comm) || p.ppid <= 1) return { pid, start: p.start };
+    for (let p = procStat(pid); ; p = procStat((pid = p.ppid))) if (!SHELL.test(p.comm) || p.ppid <= 1) return { pid, start: p.start };
   } catch {
     return undefined;
   }
 }
 
-export function ancestors(pid = process.ppid, readStat: (pid: number) => { ppid: number; start: string } = stat): Proc[] {
+export function ancestors(pid = process.ppid, readStat: (pid: number) => { ppid: number; start: string } = procStat): Proc[] {
   const out: Proc[] = [];
   const seen = new Set<number>();
   try {
@@ -80,7 +67,7 @@ export function inLiveSession(db: Database | undefined, procs?: Proc[]): boolean
 // The recorded start time tells a live session from a recycled pid.
 const alive = ({ pid, start }: Proc) => {
   try {
-    return stat(pid).start === start;
+    return procStat(pid).start === start;
   } catch {
     return false;
   }

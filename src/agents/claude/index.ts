@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, opendirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, opendirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Agent, argSummary, jsonl, nodeHooks, textOf, tmpHome, UUID, withOpenTool } from "../agent";
 import { CLAUDE_TOKEN, claudeConfig, claudeToken, CREDENTIALS } from "./auth";
@@ -7,7 +7,7 @@ import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT, usageWait } from "../fa
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
-import { clean, inDir, quote, readIn } from "../../util";
+import { clean, inDir, procStat, quote, readIn } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
 const MAX_SESSION = 64 * 1024;
@@ -31,11 +31,6 @@ export function parseAgents(list: unknown[]): Map<string, Live> {
   return new Map([...m].map(([cwd, { at, ...l }]) => [cwd, l]));
 }
 
-const startTime = (pid: number) => {
-  const s = readFileSync(`/proc/${pid}/stat`, "utf8");
-  return s.slice(s.lastIndexOf(")") + 2).split(" ")[19];
-};
-
 /** `<dir>/sessions/<pid>.json` records whose process is still running, the files `claude agents` reads; never runs the agent-writable config. */
 export function claudeSessions(dir: string): unknown[] {
   const sessions = join(dir, "sessions");
@@ -58,8 +53,8 @@ export function claudeSessions(dir: string): unknown[] {
   return names.filter((f) => /^[1-9]\d{0,9}\.json$/.test(f)).slice(0, 100).flatMap((f) => {
     try {
       const s = JSON.parse(readIn(sessions, f, MAX_SESSION) ?? "null");
-      // The recorded start time tells a live session from a recycled pid.
-      return s?.pid === Number.parseInt(f) && typeof s.procStart === "string" && s.procStart === startTime(s.pid) ? [s] : [];
+      // The recorded start time tells a live session from a recycled pid; on macOS Claude records `ps`'s, in UTC.
+      return s?.pid === Number.parseInt(f) && typeof s.procStart === "string" && s.procStart.replace(/\s+/g, " ") === procStat(s.pid).start ? [s] : [];
     } catch {
       return [];
     }

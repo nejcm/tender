@@ -1,5 +1,5 @@
 import { dlopen, FFIType, read as peek } from "bun:ffi";
-import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
@@ -205,6 +205,20 @@ export const fdPath = (fd: number, platform = process.platform) => {
   const { dev, ino } = fstatSync(fd);
   return `/.vol/${dev}/${ino}`;
 };
+
+const linuxStat = (pid: number) => {
+  const s = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const f = s.slice(s.lastIndexOf(")") + 2).split(" ");
+  return { comm: s.slice(s.indexOf("(") + 1, s.lastIndexOf(")")), ppid: Number(f[1]), start: f[19]! };
+};
+/** A process's parent, start time and command name from `ps`, for hosts without `/proc` such as macOS. */
+export const psStat = (pid: number) => {
+  const m = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+[\d:]+\s+\d+)\s+(.*?)\s*$/.exec(Bun.spawnSync(["ps", "-o", "ppid=", "-o", "lstart=", "-o", "comm=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stderr: "ignore" }).stdout.toString());
+  if (!m) throw new Error(`no process ${pid}`);
+  // macOS prints comm as a path, and a login shell's as `-zsh`.
+  return { comm: basename(m[3]!).replace(/^-/, ""), ppid: Number(m[1]), start: m[2]!.replace(/\s+/g, " ") };
+};
+export const procStat = existsSync("/proc/self/stat") ? linuxStat : psStat;
 
 // An agent-writable dir: pin it by fd (no symlink) so a swap can't redirect tender elsewhere.
 export function inDir<T>(dir: string, fn: (dir: string) => T): T {
