@@ -11,7 +11,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - run: sudo apt-get install -y tmux
+      - run: tmux -V
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
