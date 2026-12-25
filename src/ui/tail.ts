@@ -118,14 +118,17 @@ export function worktreesFor(cfg: Config, id: string) {
 export function reader(path: string) {
   let pos = 0;
   let file = "";
-  return () =>
-    withFile(path, (fd, st) => {
+  return () => {
+    // Its inode can go to the file that replaces it, so a gone file is forgotten.
+    if (!existsSync(path)) file = "";
+    return withFile(path, (fd, st) => {
       // Replaced (new inode) or truncated: start over on the new content.
       if (`${st.dev}:${st.ino}` !== file || st.size < pos) [file, pos] = [`${st.dev}:${st.ino}`, 0];
       const r = lines(fd, st.size, pos);
       pos = r.next;
       return r.text.split("\n").flatMap(events);
     }) ?? [];
+  };
 }
 
 /** Events from the transcript at `p`, restarting on a new `p`; `switched` is true on the call where it changed. */
