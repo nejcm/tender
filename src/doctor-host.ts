@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, realpathSync, statfsSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { repoDir } from "./config/config";
 import { HUB_BUSY_MS, hubFile, NODE_DB } from "./db";
 import { JOBS } from "./service";
-import { sourceOf, windows, winName, worktreeIds } from "./session/windows";
+import { cloneState, sourceOf, windows, winName, worktreeIds } from "./session/windows";
 import type { Config, Io } from "./types";
 import { clean, diskRepos, dur, mtime, SYSTEMD } from "./util";
 
@@ -84,7 +84,7 @@ export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()
     if (!clones.length) return;
     const wins = await windows(cfg, io, 10);
     if (!wins.listed && !wins.absent) return say("kept clones: not counted, tmux could not list the running sessions");
-    const kept = clones.filter(({ key, id, dir }) => existsSync(join(dir, `${id}.ended`)) || !wins.has(winName(key, id)));
+    const kept = clones.filter(({ key, id, dir }) => cloneState(dir, id, wins.has(winName(key, id))) !== "running");
     if (!kept.length) return;
     const aged = kept.map(({ id, dir, wt }) => ({ wt, at: mtime(join(dir, `${id}.sh`)) ?? mtime(wt) ?? now }));
     const oldest = aged.reduce((a, b) => (b.at < a.at ? b : a));

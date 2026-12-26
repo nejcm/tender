@@ -131,7 +131,7 @@ async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash:
   put(io, file, hash);
 }
 
-/** `raw` gives the feed's own state, where a stale `working` stays. */
+/** Ask only for a session with a window, which counts as running whatever its markers say. `raw` gives the feed's own state, where a stale `working` stays. */
 export function liveStates(home = homedir(), prepare = (a: AgentName, wts: string[]) => AGENTS[a].live(home, wts)) {
   const feeds = new Map<string, Promise<Lookup>>();
   return async (dir: string, id: string, now = Date.now(), raw = false): Promise<State> => {
@@ -140,9 +140,8 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
       const agent = recordedAgent(dir, id);
       feeds.set(wt, agent ? prepare(agent, [wt]) : Promise.resolve(() => undefined));
     }
-    const session = existsSync(join(dir, `${id}.ended`)) ? "ended" : "running";
     const live = (await feeds.get(wt)!)(wt, mtime(join(dir, `${id}.sh`)) ?? mtime(wt) ?? 0, now);
-    return raw && session === "running" ? live?.state ?? "unknown" : resolve(session, live, null, now).state;
+    return raw ? live?.state ?? "unknown" : resolve("running", live, null, now).state;
   };
 }
 

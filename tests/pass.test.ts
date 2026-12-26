@@ -3694,6 +3694,15 @@ test.each(["a message is delivered", "its agent fails", "the hub is down"])("wai
   expect([r.opens(), r.has("gh-1.waiting"), r.has("gh-1.ended")]).toEqual([["acme/web/gh-1"], false, true]);
 });
 
+test("waiting: a session with a stale <ID>.ended keeps its window while its question waits", async () => {
+  const r = waitingRig();
+  writeFileSync(join(root, "acme/web/gh-1.ended"), "");
+  await r.pass();
+  r.age(15);
+  await r.pass();
+  expect([r.kills(), r.wins(), r.has("gh-1.waiting"), r.has("gh-1.ended")]).toEqual([0, ["acme/web/gh-1"], false, true]);
+});
+
 test("waiting: a PR opened for a stopped session takes its marker away even when the stop after the report fails", async () => {
   const r = await stoppedRig({ answered: false });
   r.live.pr = true;

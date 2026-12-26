@@ -138,6 +138,7 @@ const literal = (s: string, max: number) => unmention(clean(redact(strip(s)), ma
 
 
 async function blocker(cfg: Config, io: Io, key: string, id: string) {
+  // Not by `cloneState`, where `<ID>.ended` wins: a close also deletes the branch, so either marker blocks it.
   if (handedOff(repoDir(cfg, key), id)) return "handed off";
   if (setAside(repoDir(cfg, key), id)) return "waits for an answer";
   const wins = await windows(cfg, io, TMUX_SECS);

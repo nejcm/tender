@@ -22,7 +22,8 @@ A PR is an orphan when all of these hold:
 
 An orphan is still not closed while:
 
-- the ticket is handed off (`<ID>.handoff`, see [Hand-off](hand-off.md#hand-off));
+- the ticket is handed off (`<ID>.handoff`, see [Hand-off](hand-off.md#hand-off)), even once it is canceled;
+- its session is stopped until its question is answered (`<ID>.waiting`);
 - this host's tmux session has a window for it;
 - the window listing failed and tmux did not answer that the server or session is missing (a timeout or any other error counts as a possible live window).
 

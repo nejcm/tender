@@ -610,7 +610,7 @@ test("liveStates prepares each worktree's feed once, lazily, and resolves like s
   expect(await live(root, "a", 20 * 60_000)).toBe("idle");
   expect(await live(root, "busy", 20 * 60_000)).toBe("unknown");
   writeFileSync(join(root, "a.ended"), "");
-  expect(await live(root, "a")).toBe("ended");
+  expect(await live(root, "a")).toBe("idle");
   expect(prepared).toEqual([`claude ${join(root, "a")}`, `claude ${join(root, "busy")}`]);
 });
 

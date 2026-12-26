@@ -6,12 +6,12 @@ import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
-import { handedOff, IN_REVIEW_FILE, running, waitingFile, windows, winName, worktreeIds } from "../session/windows";
+import { cloneState, IN_REVIEW_FILE, running, windows, winName, worktreeIds } from "../session/windows";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus, savedType, type Step } from "../review/phases";
 import { openQuestion } from "../session/question";
-import { resolve, type State } from "../session/state";
+import { type CloneState, resolve, type State } from "../session/state";
 import { closedNote } from "../start-window";
 import type { Failure } from "../agents/failure";
 import type { AuthState } from "../protocol";
@@ -21,7 +21,6 @@ import { clean, dur, mtime } from "../util";
 
 export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "answered, waiting for a slot" };
 const isWaits = (s: string): s is keyof typeof WAITS => s in WAITS;
-const waitsOf = (dir: string, id: string) => (existsSync(waitingFile(dir, id)) ? (openQuestion(dir, id) ? "awaiting" : "answered") : undefined);
 
 export interface Row {
   id: string;
@@ -29,8 +28,7 @@ export interface Row {
   agent: AgentName;
   /** The task type chosen at start, from `<ID>.type`. */
   type: { name: string; instructions: string } | null;
-  /** tmux/marker view: `running` has a window, `ended` an `<ID>.ended`, `handoff` an `<ID>.handoff`, `awaiting` (its answer) or `answered` an `<ID>.waiting`, `orphan` none. */
-  session: "running" | "ended" | "handoff" | keyof typeof WAITS | "orphan";
+  session: CloneState;
   state: State;
   stateSince: number | null;
   waitingFor: string | null;
@@ -107,10 +105,10 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
     return worktreeIds(dir).sort().map((id): Row => {
       const wt = join(dir, id);
       const started = mtime(join(dir, `${id}.sh`)) ?? mtime(wt);
-      const ended = mtime(join(dir, `${id}.ended`));
       const agent = recordedAgent(dir, id);
       const t = transcript(wt, agent, home, started) ?? null;
-      const session = ended !== undefined ? "ended" : wins.has(winName(r.key, id)) ? "running" : handedOff(dir, id) ? "handoff" : (waitsOf(dir, id) ?? "orphan");
+      const session = cloneState(dir, id, wins.has(winName(r.key, id)));
+      const ended = session === "ended" ? mtime(join(dir, `${id}.ended`)) : undefined;
       const idleMs = t ? Math.max(0, now - (stamp(wt, agent, home, started) ?? now)) : null;
       const resolved = resolve(session, session === "running" && agent ? feeds[agent]?.(wt, started ?? 0, now) : undefined, idleMs, now);
       const pr = savedPr(dir, id);
@@ -212,7 +210,8 @@ function taskWaits(cfg: Config, wins: Map<string, string>, task: string) {
   if (!existsSync(join(cfg.workspaceRoot, NODE_DB))) return;
   return withNodeDb(cfg, (db) => {
     const held = db.query<{ repo: string; ticket: string }, [string]>("SELECT repo, ticket FROM attempts WHERE task = ? AND state = 'held'").get(task);
-    return held && !wins.has(winName(held.repo, held.ticket)) ? waitsOf(repoDir(cfg, held.repo), held.ticket) : undefined;
+    const session = held && cloneState(repoDir(cfg, held.repo), held.ticket, wins.has(winName(held.repo, held.ticket)));
+    return session && isWaits(session) ? session : undefined;
   });
 }
 
