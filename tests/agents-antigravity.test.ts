@@ -537,6 +537,41 @@ test("dropLogin removes the token and session files even when the dir cannot be 
   expect(logs).toEqual([`${wt}: login copy not removed: EACCES: permission denied`]);
 });
 
+test.skipIf(process.platform !== "linux")("dropLogin removes the token and session files from a dir its owner cannot read", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  mkdirSync(dirname(copy), { recursive: true });
+  for (const f of [copy, `${copy}-session`]) writeFileSync(f, "{}", { mode: 0o600 });
+  fs.chmodSync(dirname(copy), 0o300);
+  try {
+    expect(() => agy.dropLogin!(wt)).toThrow("EACCES");
+  } finally {
+    fs.chmodSync(dirname(copy), 0o700);
+  }
+  expect(readdirSync(dirname(copy))).toEqual([]);
+});
+
+test("dropLogin reports a login dir that becomes unreachable after its link check", () => {
+  const wt = join(root, "w");
+  const copy = join(antigravityHome(wt), TOKEN_FILE);
+  const gemini = join(antigravityHome(wt), ".gemini");
+  mkdirSync(dirname(copy), { recursive: true });
+  writeFileSync(copy, "{}", { mode: 0o600 });
+  const lstat = fs.lstatSync;
+  const spy = spyOn(fs, "lstatSync").mockImplementation(((p: string, o: object) => {
+    const st = lstat(p, o);
+    if (p === dirname(copy)) fs.chmodSync(gemini, 0);
+    return st;
+  }) as unknown as typeof fs.lstatSync);
+  try {
+    expect(() => agy.dropLogin!(wt)).toThrow("EACCES");
+  } finally {
+    spy.mockRestore();
+    fs.chmodSync(gemini, 0o700);
+  }
+  expect(existsSync(copy)).toBe(true);
+});
+
 test("tender auth antigravity on the login source runs the agy first on PATH with login --no-browser, then --status, in the store with the keyring unreachable and no Gemini key, and records that agy; --env refuses it with or without agy", async () => {
   const { io } = fakeIo();
   const agyExe = join(onPath("agy"), "agy");

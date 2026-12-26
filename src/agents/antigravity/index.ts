@@ -277,7 +277,7 @@ export const antigravity: Agent = {
   dropLogin: (wt) => {
     const home = antigravityHome(wt);
     linkFree(home, TOKEN_FILE);
-    if (!existsSync(join(home, dirname(TOKEN_FILE)))) return;
+    if (!lstatSync(join(home, dirname(TOKEN_FILE)), { throwIfNoEntry: false })) return;
     // Pinned at each level: a session child that outlived its window can still swap one for a link.
     inDir(home, (h) =>
       inDir(`${h}/.gemini`, (g) =>
