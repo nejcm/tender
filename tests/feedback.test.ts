@@ -106,7 +106,7 @@ test("feedback: the round limit parks the ticket with one comment; removing the 
   await d.round();
   expect(d.task().state).toBe("in_review");
   expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 rounds on ${d.url}: a human is needed`]);
-  expect(cursor(d)).toMatchObject({ rounds: 1, capped: true });
+  expect(cursor(d)).toMatchObject({ rounds: 1, hold: { by: "cap" } });
   d.t.labels = [];
   await d.round();
   expect(d.task().state).toBe("open");
@@ -279,10 +279,10 @@ test("feedback: a park, hand-off, pause or cancel that lands while the round lim
   expect(await capped({}, () => d.db.run("UPDATE tasks SET paused = 1"))).toBe("pending");
   d.db.run("UPDATE tasks SET paused = 0");
   expect(await capped({}, () => d.db.run("UPDATE tasks SET state = 'canceled'"))).toBe("pending");
-  expect([cursor(d)?.capped, d.db.query("SELECT op FROM outbox WHERE op IN ('park', 'comment')").all()]).toEqual([undefined, []]);
+  expect([cursor(d)?.hold, d.db.query("SELECT op FROM outbox WHERE op IN ('park', 'comment')").all()]).toEqual([undefined, []]);
 });
 
-test("feedback: the round limit raises a park event; a park the outbox superseded keeps the cursor capped", async () => {
+test("feedback: the round limit raises a park event", async () => {
   const d = gateRig({ maxRounds: 1 });
   d.gh.pr = prView({ statusCheckRollup: [fail] });
   await d.round();
@@ -290,11 +290,6 @@ test("feedback: the round limit raises a park event; a park the outbox supersede
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
   await d.round();
   expect(d.events).toContain("park acme/web gh-1");
-  d.db.run("UPDATE outbox SET done_at = 0, outcome = 'superseded' WHERE op = 'park'");
-  d.t.labels = [];
-  await d.round();
-  expect(d.task().state).toBe("in_review");
-  expect(cursor(d)).toMatchObject({ capped: true });
 });
 
 test("feedback: a superseded round-limit park from an earlier attempt does not block a new attempt's rounds, Ready to merge or auto-merge", async () => {
@@ -346,7 +341,7 @@ test("feedback: the repo's .tender feedback.maxRounds holds with autoMerge off",
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
   await d.round();
   expect(d.task().state).toBe("in_review");
-  expect(cursor(d)).toMatchObject({ rounds: 1, capped: true });
+  expect(cursor(d)).toMatchObject({ rounds: 1, hold: { by: "cap" } });
 });
 
 test("feedback: a round whose PR a human merged before any runner took it goes back to review and ends done", async () => {
@@ -370,6 +365,65 @@ test("feedback: a round whose PR closed unmerged goes back to review on its repo
   d.gh.pr = prView({ state: "CLOSED" });
   expect(await d.round()).toBe(1);
   expect(d.task()).toMatchObject({ state: "in_review", attempt_id: first, claimed_by: d.runner, feedback: null });
+});
+
+test("feedback: the round limit parks again on an attempt that got its review back from a dropped round", async () => {
+  const d = gateRig({ maxRounds: 1 });
+  const red = (sha: string) => prView({ statusCheckRollup: [fail], headRefOid: sha });
+  d.gh.pr = red("a");
+  await d.round();
+  reported(d);
+  const attempt = d.task().attempt_id;
+  d.gh.pr = red("b");
+  await d.round();
+  d.t.labels = [];
+  await d.round();
+  expect(d.task().state).toBe("open");
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "blocked", attempt_id: attempt });
+  d.gh.pr = red("b");
+  await d.round();
+  expect(d.task().state).toBe("in_review");
+  d.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
+  d.f.calls.length = 0;
+  await d.round();
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 rounds on ${d.url}: a human is needed`]);
+  await d.round();
+  expect(d.task().state).toBe("in_review");
+});
+
+test("feedback: a second round-limit park gets its own comment while the first one's still waits for its retry", async () => {
+  const d = gateRig({ maxRounds: 1 });
+  const red = (sha: string) => prView({ statusCheckRollup: [fail], headRefOid: sha });
+  const posted: string[] = [];
+  d.f.tr.comment = async (_t, body) => {
+    if (posted.push(body) === 1) throw new Error("answer lost");
+  };
+  d.f.tr.ownComments = async () => posted.map((body, i) => ({ id: String(i), body, createdAt: ago(1) }));
+  const tick = async (pr: ReturnType<typeof prView>) => {
+    d.gh.pr = pr;
+    d.clock.now += 3000;
+    await d.round();
+  };
+  await tick(red("a"));
+  reported(d);
+  await tick(red("b"));
+  d.t.labels = [];
+  await tick(red("b"));
+  expect(d.task().state).toBe("open");
+  await tick(prView({ state: "CLOSED" }));
+  await tick(prView({ state: "CLOSED" }));
+  await tick(red("b"));
+  expect(d.task().state).toBe("in_review");
+  await tick(prView({ headRefOid: "b", mergeStateStatus: "DIRTY" }));
+  expect(d.f.calls.filter((c) => c === "park gh-1")).toHaveLength(2);
+  expect(posted).toHaveLength(2);
+  d.clock.now += 60_000;
+  await d.round();
+  expect(posted).toHaveLength(2);
+  expect(d.db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").all()).toEqual([]);
 });
 
 test("feedback: a round claimed once and given back or requeued is still dropped when its PR merges", async () => {
@@ -502,7 +556,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   reported(cap);
   cap.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
   await cap.round();
-  expect(cursor(cap)).toMatchObject({ rounds: 1, capped: true });
+  expect(cursor(cap)).toMatchObject({ rounds: 1, hold: { by: "cap" } });
   expect(cap.t.labels).toContain("needs-human");
   cap.t.labels = ["agent", "in-review", "needs-human"];
   capLive.see("closed");
@@ -511,7 +565,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   await cap.round();
   expect(cap.task().state).toBe("in_review");
   expect(cap.t.labels).toEqual(["agent", "in-review", "needs-human"]);
-  expect(cursor(cap)).toMatchObject({ rounds: 1, capped: true });
+  expect(cursor(cap)).toMatchObject({ rounds: 1, hold: { by: "cap" } });
   capLive.see("open");
   expect(cap.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel'").all()).toEqual([{ outcome: "superseded" }]);
 
@@ -520,7 +574,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   await foreign.round();
   foreign.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
   await foreign.round();
-  expect(cursor(foreign)).toMatchObject({ head: "a", foreign: "b" });
+  expect(cursor(foreign)).toMatchObject({ head: "a", hold: { by: "foreign", head: "b" } });
   expect(foreign.t.labels).toContain("needs-human");
   foreign.t.labels = ["agent", "in-review", "needs-human"];
   foreignLive.see("closed");
@@ -529,7 +583,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   await foreign.round();
   expect(foreign.task().state).toBe("in_review");
   expect(foreign.t.labels).toEqual(["agent", "in-review", "needs-human"]);
-  expect(cursor(foreign)).toMatchObject({ head: "a", foreign: "b" });
+  expect(cursor(foreign)).toMatchObject({ head: "a", hold: { by: "foreign", head: "b" } });
   expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel'").all()).toEqual([{ outcome: "superseded" }]);
 
   foreignLive.see("closed");
