@@ -431,7 +431,7 @@ test("retargeting an operator rule's repo isolates intake_runs state, intake_see
   const db2 = openHubDb(join(root, "tender.db"));
   try {
     expect(findTask(db2, `T-${oldJudgeTaskId}`)?.state).toBe("canceled");
-    expect(db2.query("SELECT pending_state, filed FROM intake_runs WHERE rule = ?").get("host:acme/web:audit")).toEqual({ pending_state: null, filed: 0 });
+    expect(db2.query("SELECT unfiled, filed FROM intake_runs WHERE rule = ?").get("host:acme/web:audit")).toEqual({ unfiled: null, filed: 0 });
   } finally {
     db2.close();
   }
@@ -452,7 +452,7 @@ test("an operator result that fails before its create is sent stays on the run r
   const runRow = () => {
     const db = openHubDb(join(root, "tender.db"));
     try {
-      return db.query<{ state: string | null; pending_state: string | null; filed: number; error: string | null }, []>("SELECT state, pending_state, filed, error FROM intake_runs").get()!;
+      return db.query<{ state: string | null; unfiled: string | null; filed: number; error: string | null }, []>("SELECT state, unfiled, filed, error FROM intake_runs").get()!;
     } finally {
       db.close();
     }
@@ -462,13 +462,13 @@ test("an operator result that fails before its create is sent stays on the run r
   expect(s.runs).toHaveLength(1);
   expect(seenRows()).toEqual([]);
   expect(runRow()).toMatchObject({ state: null, filed: 0, error: "label setup failed" });
-  expect(JSON.parse(runRow().pending_state!).result.findings.map((f: { key: string }) => f.key)).toEqual(["once"]);
+  expect(JSON.parse(runRow().unfiled!).result.findings.map((f: { key: string }) => f.key)).toEqual(["once"]);
 
   down = false;
   await s.go(T0 + 15 * 60_000);
   expect(s.runs).toHaveLength(1);
   expect(seenRows()).toEqual([{ rule: "host:acme/web:audit", key: "once", state: "open", ticket_url: "https://github.com/acme/web/issues/101" }]);
-  expect(runRow()).toEqual({ state: Buffer.from("after").toString("base64"), pending_state: null, filed: 0, error: null });
+  expect(runRow()).toEqual({ state: Buffer.from("after").toString("base64"), unfiled: null, filed: 0, error: null });
 
   await s.go(T0 + 30 * 60_000);
   expect(s.runs).toHaveLength(1);
@@ -636,7 +636,7 @@ test("a private operator rule's pre-script check reads visibility afresh, so a r
   s.io.run = (argv, ...rest) => (argv.includes("visibility") ? (asked.push(visibility), Promise.resolve({ code: 0, out: `${visibility}\n`, err: "" })) : run(argv, ...rest));
   const db = openHubDb(join(root, "tender.db"));
   try {
-    db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ["host:acme/web:c", "k1", "https://github.com/acme/web/issues/101", "2025-12-31T00:00:00Z", "2025-12-31T00:00:00Z", "reopening", "{}", "2025-12-31T00:00:00Z"]);
+    db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ["host:acme/web:c", "k1", "https://github.com/acme/web/issues/101", "2025-12-31T00:00:00Z", "2025-12-31T00:00:00Z", "rechecking", "{}", "2025-12-31T00:00:00Z"]);
   } finally {
     db.close();
   }
@@ -645,7 +645,7 @@ test("a private operator rule's pre-script check reads visibility afresh, so a r
   expect(asked).toEqual(["PRIVATE", "PUBLIC", "PUBLIC"]);
   expect(s.runs.map((x) => x.env?.TENDER_RULE)).toEqual(["host:acme/web:a"]);
   expect(s.calls.filter((c) => c.startsWith("comment ") || c.startsWith("reopen "))).toEqual([]);
-  expect(seenRows()).toEqual([{ rule: "host:acme/web:c", key: "k1", state: "reopening", ticket_url: "https://github.com/acme/web/issues/101" }]);
+  expect(seenRows()).toEqual([{ rule: "host:acme/web:c", key: "k1", state: "rechecking", ticket_url: "https://github.com/acme/web/issues/101" }]);
   expect(s.logs).toContain("intake host:acme/web:c: failed: private: acme/web is PUBLIC, so this rule files nothing there");
 });
 
@@ -664,7 +664,7 @@ test("a recovery error from the pending result's settlement survives the due run
   expect(s.runs).toHaveLength(2);
   const db = openHubDb(join(root, "tender.db"));
   try {
-    expect(db.query("SELECT error, pending_state FROM intake_runs").get()).toEqual({ error: "unresolved filing lookup failed for k1", pending_state: null });
+    expect(db.query("SELECT error, unfiled FROM intake_runs").get()).toEqual({ error: "unresolved filing lookup failed for k1", unfiled: null });
   } finally {
     db.close();
   }
@@ -830,8 +830,8 @@ test("an operator rule's returned problem reopens its ticket or files a new one,
     const { fileTicket } = s.tr;
     s.tr.fileTicket = async (_t, title, ...a) => (title === "Op k2" ? Promise.reject(new Error("label failed")) : fileTicket(_t, title, ...a));
     await s.go(T0 + 5 * HOUR);
-    const [{ pending_state }] = query<{ pending_state: string }>(`SELECT pending_state FROM intake_runs WHERE rule = '${id}'`) as [{ pending_state: string }];
-    expect(JSON.parse(pending_state).result.findings[0].happened).toBe(at(4));
+    const [{ unfiled }] = query<{ unfiled: string }>(`SELECT unfiled FROM intake_runs WHERE rule = '${id}'`) as [{ unfiled: string }];
+    expect(JSON.parse(unfiled).result.findings[0].happened).toBe(at(4));
     s.tr.fileTicket = fileTicket;
     await s.go(T0 + 5 * HOUR + 1000);
     const k1 = `SELECT state, seq FROM intake_seen WHERE rule = '${id}' AND key = 'k1'`;

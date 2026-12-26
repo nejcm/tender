@@ -64,7 +64,7 @@ export async function intake(
   const db = io.dry ? memoryDb() : openHubDb(file);
   try {
     if (only === undefined && !io.dry)
-      for (const { rule } of db.query<{ rule: string }, []>("SELECT rule FROM intake_runs WHERE task_id IS NOT NULL OR pending_state IS NOT NULL").all()) if (!active.includes(rule)) retire(io, db, now, rule, "not enabled in tender.json");
+      for (const { rule } of db.query<{ rule: string }, []>("SELECT rule FROM intake_runs WHERE task_id IS NOT NULL OR unfiled IS NOT NULL").all()) if (!active.includes(rule)) retire(io, db, now, rule, "not enabled in tender.json");
     // Asks still in flight spend this pass's budget, so slow runners never stack up more than maxPerRun agent calls.
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
@@ -117,12 +117,12 @@ function retire(io: Io, db: Database, at: number, id: string, why: string) {
     }
     const t = findTask(db, `T-${db.query<{ task_id: number }, [string]>("SELECT task_id FROM intake_runs WHERE rule = ? AND task_id IS NOT NULL").get(id)?.task_id}`);
     if (!t) {
-      if (db.run("UPDATE intake_runs SET filed = 0, pending_state = NULL, error = ? WHERE rule = ? AND pending_state IS NOT NULL", [`${why}: its last result not filed`, id]).changes) io.log(`intake ${id}: ${why}: its last result not filed`);
+      if (db.run("UPDATE intake_runs SET filed = 0, next_state = NULL, unfiled = NULL, error = ? WHERE rule = ? AND unfiled IS NOT NULL", [`${why}: its last result not filed`, id]).changes) io.log(`intake ${id}: ${why}: its last result not filed`);
       return asks.length;
     }
     const open = !CLOSED.includes(t.state);
     if (open) cancel(db, at, adapterIdentity(db, at, "intake"), t.id, true);
-    db.run("UPDATE intake_runs SET task_id = NULL, filed = 0, pending_state = NULL, error = ? WHERE rule = ?", [`${why}: T-${t.id} ${open ? "canceled" : "not filed"}`, id]);
+    db.run("UPDATE intake_runs SET task_id = NULL, filed = 0, next_state = NULL, unfiled = NULL, error = ? WHERE rule = ?", [`${why}: T-${t.id} ${open ? "canceled" : "not filed"}`, id]);
     io.log(`intake ${id}: ${why}: T-${t.id} ${open ? "canceled" : "not filed"}`);
     return asks.length;
   });
@@ -156,24 +156,24 @@ export const ticketId = (system: string, id: string) => {
   }
 };
 
-// An operator rule's result waits in `pending_state` until filed, as a repo rule's waits on its task, so a failed filing retries it without running the script again.
+// An operator rule's result waits in `unfiled` until filed, as a repo rule's waits on its task, so a failed filing retries it without running the script again.
 // Every visibility check here reads afresh (a new map, never the pass's), since an earlier rule's script or this rule's fetch may outlast that answer.
 async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, exec?: OperatorRunner) {
-  const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+  const save: Save = (sql, ...params) => (io.dry ? undefined : db.run(sql, params).changes);
   const c: RuleRun = { cfg, io, db, save, id, r, rule: op, now, tracker };
-  const run = db.query<{ ran_at: string; pending_state: string | null }, [string]>("SELECT ran_at, pending_state FROM intake_runs WHERE rule = ?").get(id);
+  const run = db.query<{ ran_at: string; unfiled: string | null }, [string]>("SELECT ran_at, unfiled FROM intake_runs WHERE rule = ?").get(id);
   const fail = (e: Error, ...more: string[]) => {
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean([e.message, ...more].join("; "), 300), id);
   };
   const file = async (p: Pending, resolved?: string[]) => {
     const filed = await settle(c, { label: "the last run", ...p }, new Map(), resolved);
-    save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, pending_state = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
+    save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, unfiled = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
     return filed;
   };
   let resolved: string[] | undefined;
-  if (run?.pending_state) {
-    const filed = await file(JSON.parse(run.pending_state) as Pending).catch((e: Error) => (fail(e), undefined));
+  if (run?.unfiled) {
+    const filed = await file(JSON.parse(run.unfiled) as Pending).catch((e: Error) => (fail(e), undefined));
     if (filed === undefined) return;
     if (filed) resolved = filed;
   }
@@ -192,7 +192,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     const state = db.query<{ state: string | null }, [string]>("SELECT state FROM intake_runs WHERE rule = ?").get(id)?.state ?? "";
     const warnings = op.inputs?.includes("warnings") ? JSON.stringify(warningsSnapshot(db, now, ticketId)) : undefined;
     pending = { result: await exec(op, id, rechecks, state, warnings), ...(op.private && { private: true as const }) };
-    save("UPDATE intake_runs SET pending_state = ?, filed = 0 WHERE rule = ?", JSON.stringify(pending), id);
+    save("UPDATE intake_runs SET unfiled = ?, filed = 0 WHERE rule = ?", JSON.stringify(pending), id);
   } catch (e) {
     return fail(e as Error, ...(resolved ?? []));
   }
@@ -200,7 +200,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
 }
 
 async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
-  const save: Save = (sql, ...params) => void (io.dry || db.run(sql, params));
+  const save: Save = (sql, ...params) => (io.dry ? undefined : db.run(sql, params).changes);
   const c: RuleRun = { cfg, io, db, save, id, r, rule, now, tracker };
   const run = db.query<{ ran_at: string; task_id: number | null }, [string]>("SELECT ran_at, task_id FROM intake_runs WHERE rule = ?").get(id);
   const last = run?.task_id ? findTask(db, `T-${run.task_id}`) : undefined;
@@ -223,7 +223,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
       fail(new Error(`T-${last.id} ${last.state}${why && why !== last.state ? ` (${why})` : ""}`));
     }
     // The run's state becomes the rule's only with a result that filed.
-    save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(pending_state, state) ELSE state END, pending_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
+    save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(next_state, state) ELSE state END, next_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
   if (!collected && hasFiling(db, id)) await resolveRuleFiling(c).catch(fail);
   if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(c, force, vis).catch(fail);
@@ -269,7 +269,7 @@ export function reportResult(db: Database, at: number, actor: number, h: Hold & 
     if ("findings" in h.result && answered.length < asked.size) throw new HubError("bad_result", 400, `T-${t.id} asked ${asked.size} rechecks; the result answers ${answered.length}`);
     // The state goes only to the rule's next claim, never into the artifact any reader of the task sees.
     const { state, ...body } = h.result as IntakeResult & { state?: string };
-    if (state !== undefined) db.run("UPDATE intake_runs SET pending_state = ? WHERE task_id = ?", [state, t.id]);
+    if (state !== undefined) db.run("UPDATE intake_runs SET next_state = ? WHERE task_id = ?", [state, t.id]);
     return finish(db, at, actor, h, t, { kind: "result", body });
   });
 }

@@ -19,13 +19,18 @@ const state = (db: Database) => ({ version: version(db), ...shape(db), rows: row
 const agent = (id: number, name: string, owner_id: number, over: Row = {}): Row => ({ id, kind: "agent", name, owner_id, created_at: T0, ...over });
 const pool = (id: number, name: string, over: Row = {}): Row => ({ id, name, owner_id: 1, secret_hash: `p${id}`, scopes: "{}", max_instances: 1, created_at: T0, ...over });
 
+const storeAt = (at: number) => {
+  const db = storeV20();
+  migrate(db, { ...SCHEMA, version: at, migrations: SCHEMA.migrations!.slice(0, at - SCHEMA.floor!) });
+  return db;
+};
+
 test("the tender store has one migration for each version since its floor", () => {
   expect(SCHEMA.migrations!.length).toBe(SCHEMA.version - SCHEMA.floor!);
 });
 
-test.each([20, 21, 22, 23, 24])("a store upgraded from schema %d has the schema of a new one", (from) => {
-  const db = storeV20();
-  migrate(db, { ...SCHEMA, version: from, migrations: SCHEMA.migrations!.slice(0, from - SCHEMA.floor!) });
+test.each([20, 21, 22, 23, 24, 25])("a store upgraded from schema %d has the schema of a new one", (from) => {
+  const db = storeAt(from);
   expect(version(db)).toBe(from);
   expect(migrate(db)).toBe(from);
   expect(version(db)).toBe(SCHEMA.version);
@@ -43,7 +48,36 @@ test("an upgrade keeps every row of every table and leaves the new columns null"
     tasks: before.tasks!.map((r) => ({ ...r, author_tracker: null, author_id: null })),
     external_refs: before.external_refs!.map((r) => ({ ...r, completed: null })),
     intake_seen: before.intake_seen!.map((r) => ({ ...r, seq: 1 })),
+    intake_runs: before.intake_runs!.map(({ pending_state: _, ...r }) => ({ ...r, next_state: null, unfiled: null })),
   });
+});
+
+test.each([20, 25])("from schema %d, an intake finding in every old state keeps its row, and a begun reopen becomes a recheck's", (from) => {
+  const db = storeAt(from);
+  db.run("DELETE FROM intake_seen");
+  const states = ["filing", "open", "done", "reopening", "reopened", "closed", "canceled", "quarantined"];
+  for (const s of states) insert(db, "intake_seen", { rule: "r", key: s, state: s, ticket_url: `u/${s}`, done_at: "d", facts: "{}" });
+  const before = rows(db).intake_seen!;
+  migrate(db);
+  expect(rows(db).intake_seen).toEqual(before.map((r) => ({ ...r, seq: 1, state: r.state === "reopening" ? "rechecking" : r.state })));
+});
+
+test.each([20, 25])("from schema %d, an intake run's pending state is the rule's next state while a task holds the run, else an unfiled result", (from) => {
+  const db = storeAt(from);
+  db.run("DELETE FROM intake_runs");
+  const run = { ran_at: "t", state: "old", filed: 1 };
+  insert(db, "intake_runs", { ...run, rule: "repo", task_id: 1, pending_state: "bmV4dA==" });
+  insert(db, "intake_runs", { ...run, rule: "repo waiting", task_id: 2 });
+  insert(db, "intake_runs", { ...run, rule: "host:x", pending_state: '{"result":{}}' });
+  insert(db, "intake_runs", { ...run, rule: "idle" });
+  migrate(db);
+  const kept = { ...run, error: null, task_id: null, next_state: null, unfiled: null };
+  expect(rows(db).intake_runs).toEqual([
+    { ...kept, rule: "repo", task_id: 1, next_state: "bmV4dA==" },
+    { ...kept, rule: "repo waiting", task_id: 2 },
+    { ...kept, rule: "host:x", unfiled: '{"result":{}}' },
+    { ...kept, rule: "idle" },
+  ]);
 });
 
 test("an upgraded store refuses a case-variant runner name and takes a task from proposal to review", async () => {

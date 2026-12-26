@@ -187,7 +187,7 @@ test("a result's and a verdict's text is stored redacted, the rule's state kept 
   expect(stored).toContain("because [redacted]");
   const result = JSON.parse(db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'result'").get()!.body);
   expect(result).toMatchObject({ findings: [{ key: "k1", title: "leak [redacted]", body: "body [redacted]", facts: { n: "x [redacted]" } }] });
-  expect(db.query("SELECT pending_state FROM intake_runs").get()).toEqual({ pending_state: AWS });
+  expect(db.query("SELECT next_state FROM intake_runs").get()).toEqual({ next_state: AWS });
 });
 
 test("a reported finding's happened is stored as toISOString writes it, and a malformed one refuses the report", async () => {
@@ -300,31 +300,31 @@ test("a rule's state is never in its task's result, and advances only with a res
       db.close();
     }
   };
-  const ruleState = () => read(0, async (db) => db.query("SELECT state, pending_state FROM intake_runs").get());
+  const ruleState = () => read(0, async (db) => db.query("SELECT state, next_state FROM intake_runs").get());
   await intake(cfg, io, { now: T0, tracker: () => tr });
   const first = runner(T0, { findings: [], state: "c3RhdGU=", rechecks: [] });
   const seen = await read(T0, async (db, owner) => JSON.stringify([(await api(db, T0)(owner, "GET", `/v1/tasks/T-${first}`)).body, (await api(db, T0)(owner, "GET", "/v1/feed")).body]));
   expect(seen).toContain('"artifacts"');
   expect(seen).not.toContain("c3RhdGU=");
-  expect(await ruleState()).toEqual({ state: null, pending_state: "c3RhdGU=" });
+  expect(await ruleState()).toEqual({ state: null, next_state: "c3RhdGU=" });
   await intake(cfg, io, { now: T0 + HOUR, tracker: () => tr });
-  expect(await ruleState()).toEqual({ state: "c3RhdGU=", pending_state: null });
+  expect(await ruleState()).toEqual({ state: "c3RhdGU=", next_state: null });
   // Discarded at filing: the ready label became one of the rule's labels.
   runner(T0 + HOUR, { findings: [], state: "bmV4dA==", rechecks: [] });
   repoFiles["config.yaml"] = yaml + "    labels: [agent]\n";
   setBaseSha("d".repeat(40));
   await intake(cfg, io, { now: T0 + 2 * HOUR, tracker: () => tr });
-  expect(await ruleState()).toEqual({ state: "c3RhdGU=", pending_state: null });
+  expect(await ruleState()).toEqual({ state: "c3RhdGU=", next_state: null });
   repoFiles["config.yaml"] = yaml;
   setBaseSha("e".repeat(40));
   await intake(cfg, io, { now: T0 + 3 * HOUR, tracker: () => tr });
   runner(T0 + 3 * HOUR, { error: "boom", rechecks: [] });
   await intake(cfg, io, { now: T0 + 4 * HOUR, tracker: () => tr });
-  expect(await ruleState()).toEqual({ state: "c3RhdGU=", pending_state: null });
+  expect(await ruleState()).toEqual({ state: "c3RhdGU=", next_state: null });
   // Retired: done but never filed once the rule leaves tender.json.
   runner(T0 + 4 * HOUR, { findings: [], state: "bmV4dA==", rechecks: [] });
   await intake(config({ hub: { intake: { enabled: [] } } }), io, { now: T0 + 5 * HOUR, tracker: () => tr });
-  expect(await ruleState()).toEqual({ state: "c3RhdGU=", pending_state: null });
+  expect(await ruleState()).toEqual({ state: "c3RhdGU=", next_state: null });
 });
 
 test("a state over MAX_STATE, or not canonical base64, is no result", () => {
