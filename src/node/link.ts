@@ -19,6 +19,10 @@ type Hold = { attempt_id: number; fence: number };
 // A link in flight: its requests reuse `key`, so a lost answer replays rather than repeats.
 // `mine`: the attempt this session last held, so a relink to it is no news to its holder.
 type Pending = { branch: string; repo: string; key: string; paths: string[]; mine?: number };
+type LinkState =
+  | { state: "inactive" | "releasing" | "claimed" | "linked" | "skipped" | "unlinked"; mine?: undefined }
+  | { state: "pending"; sent: Pending; mine?: number }
+  | { state: "lost"; mine: number };
 
 // The refusals that mean the claim is no longer this session's, as for a worker.
 const LOST = ["fence_stale", "forbidden", "not_found"];
@@ -42,6 +46,20 @@ export function repoShare(top: string): Share {
 const post = (io: Pick<Io, "fetch">, node: Node, path: string, body: object, key?: string) => call(io, node, "POST", path, body, { signal: AbortSignal.timeout(DEAD_MS), key });
 const at = (task: string, what: string) => `/v1/tasks/${encodeURIComponent(task)}/${what}`;
 
+/**
+ * What a session's row says of its link, the first that holds. `inactive` is dead or private with nothing to release; `lost` held attempt `mine`.
+ * A task wins over a `link` another process's bind raced, and a `link` over `branch`, the last branch settled without a task, which `tend` still skips while HEAD is on it.
+ */
+export function linkState(s: Pick<Row, "dead_at" | "share" | "task" | "attempt_id" | "branch" | "link">): LinkState {
+  if (s.dead_at !== null || s.share === "private") return { state: s.task === null ? "inactive" : "releasing" };
+  if (s.attempt_id !== null) return { state: "claimed" };
+  if (s.task !== null) return { state: "linked" };
+  const link: Partial<Pending> = s.link ? JSON.parse(s.link) : {};
+  if (link.key !== undefined) return { state: "pending", sent: link as Pending, mine: link.mine };
+  if (link.mine !== undefined) return { state: "lost", mine: link.mine };
+  return { state: s.branch !== null ? "skipped" : "unlinked" };
+}
+
 export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<Config, "sshAliases" | "repos">> = {}) {
   const env = withoutSessionSecrets(secretNames(cfg));
   const verified = new Set<string>();
@@ -55,8 +73,9 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<C
   const renewing: Row[] = [];
   for (const s of db.query<Row, []>("SELECT * FROM sessions ORDER BY registered_at, cli, id").all()) {
     try {
-      if (s.dead_at !== null || s.share === "private") {
-        if (s.task === null) continue;
+      const { state } = linkState(s);
+      if (state === "inactive") continue;
+      if (state === "releasing") {
         await release(s, s.dead_at !== null ? "session ended" : "session went private");
         unbind(s);
         continue;
@@ -76,11 +95,11 @@ export async function tend(io: Io, node: Node, db: Database, cfg: Partial<Pick<C
         await release(s, `branch ${where.branch} left ${s.ticket}`);
         unbind(s);
         Object.assign(s, { task: null, attempt_id: null, branch: null, link: null });
-      } else if (s.attempt_id !== null) {
+      } else if (state === "claimed") {
         renewing.push(s);
         continue;
-      }
-      if (s.task !== null || !where?.branch || where.branch === s.branch || !ticket || !s.repo) continue;
+      } else if (state === "linked") continue;
+      if (!where?.branch || where.branch === s.branch || !ticket || !s.repo) continue;
       if ((s.share ?? node.share?.[s.repo] ?? repoShare(where.top)) !== "ticket-branch") continue;
       await link(io, node, db, s, s.repo, where.branch, ticket, env);
     } catch (e) {
@@ -133,10 +152,11 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   const free = () => db.query("SELECT 1 FROM sessions WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'").get(s.cli, s.id) !== null;
   const record = (task: string | null, hold?: Hold) =>
     db.run("UPDATE sessions SET task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = NULL WHERE cli = ? AND id = ? AND task IS NULL AND dead_at IS NULL AND share IS NOT 'private'", [task, hold?.attempt_id ?? null, hold?.fence ?? null, task && ticket, branch, s.cli, s.id]).changes > 0;
-  const prior = s.link ? (JSON.parse(s.link) as Partial<Pending>) : undefined;
-  const p: Pending = prior?.branch === branch && prior.repo === repo ? (prior as Pending) : { branch, repo, key: crypto.randomUUID(), mine: prior?.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true, env).catch(() => [])).filter(validGlob) : [] };
+  const was = linkState(s);
+  const sent = was.state === "pending" && was.sent.branch === branch && was.sent.repo === repo ? was.sent : undefined;
+  const p: Pending = sent ?? { branch, repo, key: crypto.randomUUID(), mine: was.mine, paths: s.cwd ? (await changed(io, [...GIT, "--no-optional-locks", "-C", s.cwd], true, env).catch(() => [])).filter(validGlob) : [] };
   if (!free()) return;
-  if (p !== prior) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
+  if (!sent) db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify(p), s.cli, s.id]);
   const send = (path: string, body: object, what: string) => post(io, node, path, body, `${p.key}:${what}`);
   const rekey = () => db.run("UPDATE sessions SET link = ? WHERE cli = ? AND id = ?", [JSON.stringify({ mine: p.mine }), s.cli, s.id]);
   let r: Wire;

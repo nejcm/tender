@@ -61,7 +61,7 @@ const PAUSE: Partial<Record<FailureCause, { ms: number; reason?: string }>> = {
 type Pause = { source: string; cause: FailureCause; until: number; since: number; stamp: string | null };
 const pausesOf = (db: Database, cfg: Config, io: Pick<Io, "home">, agent: AgentName) =>
   db.query<Pause, [string, string, string]>("SELECT source, cause, until, since, stamp FROM pauses WHERE home = ? AND agent = ? AND source || ':' LIKE ? || ':%' ORDER BY cause = 'auth' DESC, until DESC").all(io.home, agent, authName(cfg, agent));
-const live = (cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause) => Date.now() < p.until && (p.stamp === null || p.stamp === stamp(fileOf(cfg, io, agent)!));
+const live = (cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause) => pauseState(cfg, io, agent, p) === "running";
 export function withNodeDb<T>(cfg: Config, fn: (db: Database) => T) {
   const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
   try {
@@ -84,9 +84,9 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
     tx(db, () => {
       const all = pausesOf(db, cfg, io, agent);
       const was = all.find((p) => p.source === source);
-      if (was?.since === at && was.cause === cause) return was.until || undefined;
+      if (was?.since === at && was.cause === cause) return pauseState(cfg, io, agent, was) === "cleared" ? undefined : was.until;
       // A cleared pause's `since` is when `tender auth` cleared it, so a session that shared it, stopped again, pauses nothing.
-      if (all.some((p) => p.until === 0 && p.cause === cause && since <= p.since)) return undefined;
+      if (all.some((p) => pauseState(cfg, io, agent, p) === "cleared" && p.cause === cause && since <= p.since)) return undefined;
       if (cause === "auth" && path && (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > since) return undefined;
       const now = Date.now();
       // The hub takes only an integer `until`; the transcript is agent-written.
@@ -101,6 +101,12 @@ export function pauseAgent(cfg: Config, io: Pick<Io, "home">, agent: AgentName, 
   );
   if (started && pausedUntil) onNew?.(pausedUntil);
   return pausedUntil;
+}
+/** `cleared` by `tender auth` (`until` 0, which only `clearPauses` writes), `outdated` once a rejected login's file changed. */
+export function pauseState(cfg: Config, io: Pick<Io, "home">, agent: AgentName, p: Pause): "running" | "expired" | "cleared" | "outdated" {
+  if (p.until === 0) return "cleared";
+  if (Date.now() >= p.until) return "expired";
+  return p.stamp === null || p.stamp === stamp(fileOf(cfg, io, agent)!) ? "running" : "outdated";
 }
 /** Keeps a row `clearPauses` ended, and creates no `node.db`. */
 export const endWait = (cfg: Config, io: Pick<Io, "home">, waiting: string) =>

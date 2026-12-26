@@ -1,8 +1,8 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, endWait, pauseAgent } from "../src/agents";
+import { AGENTS, AGENT_NAMES, agentSecrets, authState, authTodos, clearPauses, endWait, pauseAgent, pauseState } from "../src/agents";
 import { MAX_PAUSE } from "../src/protocol";
 import { NODE_DB, openNodeDb } from "../src/db";
 import { authCommand, type AuthResolution } from "../src/agents/agent";
@@ -472,4 +472,85 @@ test("a rejected login reads broken though another session's usage-limit wait pa
   pauseAgent(cfg, io, "claude", "quota", now + 3 * 3_600_000, now, undefined, { session: "acme/web/gh-1", since: now });
   pauseAgent(cfg, io, "claude", "auth", undefined, now + 1000);
   expect(authState(cfg, io, "claude")).toMatchObject({ source: "token", status: "broken" });
+});
+
+const HOUR = 3_600_000;
+const PAUSE_ROWS = ([["quota", false], ["auth", true], ["auth", false]] as const).flatMap(([cause, stamped]) => ["future", "now", "past", "cleared"].flatMap((until) => ["same", "changed", "gone"].map((file) => ({ cause, stamped, until, file }))));
+// A pause row of `cause` taken at `since`, then left as the case says.
+function pauseRow({ cause, stamped, until, file }: (typeof PAUSE_ROWS)[number], now: number) {
+  const { io } = fakeIo();
+  const cfg = config();
+  const since = now - 1000;
+  const token = join(root, CLAUDE_TOKEN);
+  writeFileSync(token, `sk-ant-oat01-${"n".repeat(95)}`, { mode: 0o600 });
+  utimesSync(token, 1000, 1000);
+  const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+  try {
+    db.run("DELETE FROM pauses");
+    expect(pauseAgent(cfg, io, "claude", cause, undefined, since)).toBe(now + HOUR);
+    const end = { future: now + 60_000, now, past: now - 1, cleared: 0 }[until]!;
+    db.run("UPDATE pauses SET until = ?, stamp = iif(?, stamp, NULL)", [end, stamped]);
+    if (file === "changed") utimesSync(token, 2000, 2000);
+    if (file === "gone") rmSync(token);
+    return { cfg, io, since, end, row: db.query<Parameters<typeof pauseState>[3], []>("SELECT source, cause, until, since, stamp FROM pauses").get()! };
+  } finally {
+    db.close();
+  }
+}
+const pauseName = ({ stamped, until, file }: (typeof PAUSE_ROWS)[number]) => (until === "cleared" ? "cleared" : until !== "future" ? "expired" : stamped && file !== "same" ? "outdated" : "running");
+
+test("every shape of a pause row: what authState reads and what the same, an earlier and a later session's stop answer", () => {
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    for (const c of PAUSE_ROWS) {
+      const name = pauseName(c);
+      const stop = (after: number) => {
+        const { cfg, io, since } = pauseRow(c, now);
+        return pauseAgent(cfg, io, "claude", c.cause, undefined, since + after);
+      };
+      const { cfg, io, end } = pauseRow(c, now);
+      const status = c.file === "gone" ? "broken" : name !== "running" ? "ok" : c.cause === "auth" ? "broken" : "paused";
+      // A missing login file pauses nothing for `auth`, whose stop then reads as one from before the login.
+      const fresh = c.cause === "auth" && c.file === "gone" ? undefined : now + HOUR;
+      const kept = c.cause === "auth" && c.file === "gone" ? undefined : end;
+      const want = { running: [end, kept, kept], expired: [end, fresh, fresh], outdated: [end, fresh, fresh], cleared: [undefined, undefined, fresh] }[name];
+      expect({ c, status: authState(cfg, io, "claude").status, stops: [stop(0), stop(-500), stop(500)] }).toEqual({ c, status, stops: want });
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("pauseState names every shape of a pause row, and each writer's row", () => {
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    for (const c of PAUSE_ROWS) {
+      const { cfg, io, row } = pauseRow(c, now);
+      expect({ c, state: pauseState(cfg, io, "claude", row) }).toEqual({ c, state: pauseName(c) });
+    }
+    const { io } = fakeIo();
+    const cfg = config();
+    const store = <T>(fn: (db: ReturnType<typeof openNodeDb>) => T) => {
+      const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
+      try {
+        return fn(db);
+      } finally {
+        db.close();
+      }
+    };
+    const states = () => store((db) => db.query<Parameters<typeof pauseState>[3], []>("SELECT source, cause, until, since, stamp FROM pauses ORDER BY source").all().map((p) => pauseState(cfg, io, "claude", p)));
+    store((db) => db.run("DELETE FROM pauses"));
+    pauseAgent(cfg, io, "claude", "quota", undefined, now, undefined, { session: "acme/web/gh-1", since: now });
+    expect(states()).toEqual(["running"]);
+    clearPauses(cfg, io, "claude");
+    endWait(cfg, io, "acme/web/gh-1");
+    expect(states()).toEqual(["cleared"]);
+    pauseAgent(cfg, io, "claude", "quota", undefined, now + 1, undefined, { session: "acme/web/gh-1", since: now + 1 });
+    endWait(cfg, io, "acme/web/gh-1");
+    expect(states()).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
 });

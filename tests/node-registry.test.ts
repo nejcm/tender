@@ -8,6 +8,7 @@ import { OBSERVED_MS } from "../src/hub/areas";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { findTask, propose } from "../src/hub/tasks";
 import { NODE_DB } from "../src/node/client";
+import { linkState } from "../src/node/link";
 import { observe, reportObserved } from "../src/node/observe";
 import { ancestors, bind, enqueue, hook, inLiveSession, installHooks, presence, pull, reap, register, sessionProcess, sessions, taskOf, TENDER_HOOK, withHooks } from "../src/node/registry";
 import { nodeHooks } from "../src/agents/agent";
@@ -551,4 +552,31 @@ test("inLiveSession walks the full ancestor chain up to PID 1, through non-shell
   const { proc, chain } = JSON.parse(r.stdout.toString()) as { proc?: { pid: number; start: string }; chain: { pid: number; start: string }[] };
   expect(proc?.pid).not.toBe(process.pid);
   expect(chain).toContainEqual(self);
+});
+
+test("a re-registration's effect on the link columns decodes to a named state, for the same repo, another one and none", () => {
+  const d = db();
+  const pending = { branch: "gh-1", repo: "acme/web", key: "k", paths: [] };
+  const link = JSON.stringify(pending);
+  const old = { ...pending, repo: "acme/old" };
+  const after = (repo: string | null, columns: { task?: string; attempt_id?: number; branch?: string; link?: string; dead_at?: number; share?: string }) => {
+    const c = { task: null, attempt_id: null, branch: null, link: null, dead_at: null, share: null, ...columns };
+    d.run("DELETE FROM sessions");
+    const s = { cli: "claude", id: SID, address: null, mode: null } as const;
+    register(d, NOW, { ...s, repo: "acme/web" });
+    d.run("UPDATE sessions SET task = ?, attempt_id = ?, branch = ?, link = ?, dead_at = ?, share = ?", [c.task, c.attempt_id, c.branch, c.link, c.dead_at, c.share]);
+    register(d, NOW, { ...s, repo });
+    return linkState(d.query<Parameters<typeof linkState>[0], []>("SELECT * FROM sessions").get()!);
+  };
+  const each = (columns: Parameters<typeof after>[1]) => ["acme/web", "acme/api", null].map((repo) => after(repo, columns));
+  const all = (state: string) => [{ state }, { state }, { state }];
+  expect(each({})).toEqual(all("unlinked") as any);
+  expect(each({ branch: "gh-1" })).toEqual([{ state: "skipped" }, { state: "unlinked" }, { state: "unlinked" }]);
+  expect(each({ link, branch: "gh-2" })).toEqual([{ state: "pending", sent: pending }, { state: "unlinked" }, { state: "pending", sent: pending }]);
+  expect(each({ link: JSON.stringify(old) })).toEqual([{ state: "unlinked" }, { state: "unlinked" }, { state: "pending", sent: old }]);
+  expect(each({ link: '{"mine":5}' })).toEqual([{ state: "lost", mine: 5 }, { state: "unlinked" }, { state: "lost", mine: 5 }]);
+  expect(each({ task: "T-1" })).toEqual(all("linked") as any);
+  expect(each({ task: "T-1", attempt_id: 5, dead_at: NOW })).toEqual(all("claimed") as any);
+  expect(each({ task: "T-1", share: "private" })).toEqual(all("releasing") as any);
+  expect(each({ share: "private" })).toEqual(all("inactive") as any);
 });
