@@ -68,8 +68,10 @@ const MAX_REPO = 140;
 
 type Body = Record<string, unknown>;
 type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
+type Answer = { task?: { id: string }; leases?: { task: string; error?: string }[] };
 // `secret`: a write whose answer is never stored for replay.
-type Route = { method: "GET" | "POST"; path: string; action?: string; secret?: true; run: (c: Ctx) => unknown };
+// `scope`: refuses a repo or task named outside the path; it runs before `run`, and before a replay with the stored answer.
+type Route = { method: "GET" | "POST"; path: string; action?: string; secret?: true; scope?: (c: Ctx, stored?: Answer) => void; run: (c: Ctx) => unknown };
 type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
 
 const bad = (message: string) => new HubError("bad_request", 400, message);
@@ -652,9 +654,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/tasks/propose",
       action: "tasks:propose",
+      scope: (c, stored) => {
+        inScope(c.caller, repoIn(c.body));
+        // A ref may have matched another repo's task.
+        if (stored?.task) taskInScope(c.caller, found(stored.task.id), "task to return for this proposal");
+      },
       run: (c) => {
         const repo = repoIn(c.body);
-        inScope(c.caller, repo);
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
         const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
@@ -856,6 +862,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/renew",
       action: "tasks:claim",
+      scope: (c, stored) => {
+        for (const l of stored?.leases ?? []) if (l.error !== "scope_denied" && l.error !== "not_found") taskInScope(c.caller, found(l.task), `task ${l.task}`);
+      },
       run: (c) => {
         const holds = holdsIn(c.body);
         const accept = acceptIn(c.body);
@@ -998,11 +1007,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/events",
       action: "events:write",
+      scope: (c) => inScope(c.caller, repoIn(c.body)),
       run: (c) => {
         const kind = str(c.body, "kind");
         if (!(EVENT_KINDS as readonly string[]).includes(kind)) throw bad(`kind must be one of ${EVENT_KINDS.join(", ")}`);
         const repo = repoIn(c.body);
-        inScope(c.caller, repo);
         const ticket = str(c.body, "ticket");
         if (!ticket || ticket.length > 200) throw bad("ticket must be 1-200 characters");
         const host = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)!.name;
@@ -1145,11 +1154,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/asks",
       action: "asks:write",
-      run: (c) => {
+      scope: (c) => {
         const ref = str(c.body, "task");
         const t = found(ref);
         taskInScope(c.caller, t, `task ${ref}`);
         ownTask(c.caller, t.id);
+      },
+      run: (c) => {
+        const t = found(str(c.body, "task"));
         const kind = optStr(c.body, "kind") ?? "question";
         if (kind !== "question" && kind !== "hold") throw bad("kind must be question or hold");
         const question = redact(bounded(c.body, "question", kind === "hold" ? MAX_HOLD : MAX_ASK));
@@ -1163,13 +1175,13 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/asks/:id/answer",
       action: "asks:answer",
-      run: (c) => {
+      scope: (c) => {
         const id = /^\d+$/.test(c.id!) ? Number(c.id) : undefined;
         const taskId = id === undefined ? undefined : db.query<{ task_id: number }, [number]>("SELECT task_id FROM asks WHERE id = ?").get(id)?.task_id;
         if (taskId === undefined) throw new HubError("not_found", 404, `no ask ${c.id}`);
         taskInScope(c.caller, found(`T-${taskId}`), `ask ${c.id}`);
-        return answer(db, c.at, c.caller.identityId, id!, c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER));
       },
+      run: (c) => answer(db, c.at, c.caller.identityId, Number(c.id), c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER)),
     },
   ];
 
@@ -1183,7 +1195,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
-  const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false) => {
+  const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false, scope?: (stored: Answer) => void) => {
     const res = tx(db, () => {
       // Again in the write's transaction, and the write's time from here: an await since (a pull's wait, an area lookup) may have outlived a revocation or a lease.
       c.at = now();
@@ -1191,7 +1203,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       db.run("DELETE FROM idempotency WHERE created_at < ?", [c.at - KEEP_KEYS]);
       const prior = db.query<{ request_hash: string; status: number; body: string }, [number, string]>("SELECT request_hash, status, body FROM idempotency WHERE identity_id = ? AND key = ?").get(c.caller.identityId, key);
       if (prior && prior.request_hash !== request) throw new HubError("idempotency_conflict", 409, `Idempotency-Key ${key} was used for a different request`);
-      if (prior) return prior;
+      if (prior) {
+        // The key is the identity's, and its token may since have been replaced by one with narrower repos.
+        scope?.(JSON.parse(prior.body));
+        return prior;
+      }
       if (!counted) limit(bucket(c.caller), c.at);
       let status = 200;
       let body: string;
@@ -1330,7 +1346,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.run(c)), looked, beat);
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, beat, (stored) => m.route.scope?.(c, stored));
   };
 
   const fetch = async (req: Request) => {
