@@ -124,7 +124,7 @@ const loginSource: AuthSource = {
       if (helper) return {};
       throw new Error(health.reason);
     }
-    return { domains: LOGIN_HOSTS, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir) };
+    return { domains: LOGIN_HOSTS, dir, files: () => (linkFree(dir, TOKEN_FILE), { [join(dir, TOKEN_FILE)]: text!, [join(dir, SESSION_FILE)]: "" }), tokens: () => copyTokens(dir) };
   },
 };
 
