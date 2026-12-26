@@ -254,7 +254,7 @@ test("held, stalled, feedback, gate, orphaned, verifying and done each say so", 
   h.db.run("UPDATE tasks SET state = 'verifying' WHERE id = 1");
   expect(h.codes(await h.why())[1]).toBe("verifying");
 
-  h.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 0 WHERE id = 1");
+  h.db.run("UPDATE tasks SET state = 'orphaned' WHERE id = 1");
   expect(h.codes(await h.why())).toEqual(["not_claimable", "orphaned"]);
   h.db.run("UPDATE tasks SET state = 'done' WHERE id = 1");
   expect(h.codes(await h.why())).toEqual(["not_claimable", "done"]);
@@ -333,12 +333,12 @@ test("a stopped task names its gate reason, its duplicates and how it reopens; a
   expect((await h.why("T-2")).reasons.at(-1).text).toMatch(/^canceled by tracker at .*: ticket closed; make its ticket ready again to reopen it$/);
 
   h.task("Twin");
-  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 3");
+  h.db.run("UPDATE tasks SET state = 'blocked', block_cause = 'possible_duplicate' WHERE id = 3");
   say(h.db, "task.blocked", "task", 3, null, { by: "hub", cause: "possible_duplicate", duplicate_of: [2] });
   expect((await h.why("T-3")).reasons.at(-1).text).toContain("possible_duplicate of T-2");
 
   h.task("Model");
-  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 4");
+  h.db.run("UPDATE tasks SET state = 'blocked', block_cause = 'agent_model' WHERE id = 4");
   say(h.db, "task.blocked", "task", 4, null, { by: "hub", cause: "agent_model", end_reason: "agent_model" });
   expect((await h.why("T-4")).reasons.at(-1).text).toMatch(/^blocked by hub at .*: agent_model; reopen: tender task reopen T-4$/);
 

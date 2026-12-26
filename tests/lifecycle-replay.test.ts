@@ -18,7 +18,7 @@ test("RequeuedOnceUntilOwnerReopens: sessions end up to the retry budget, ticket
     exited(db, T0, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence });
   };
   for (let i = 0; i < RETRIES.infra; i++) end();
-  expect(stateOf(db)).toBe("orphaned");
+  expect(stateOf(db)).toBe("requeued");
   expect([follow(db, T0, 1, 1, "closed"), follow(db, T0, 1, 1, "ready")]).toEqual([true, true]);
   end();
   expect(stateOf(db)).toBe("blocked");

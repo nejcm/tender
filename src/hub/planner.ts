@@ -33,7 +33,7 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
     const body = { ...h.plan, tasks };
     sized(tasks);
     const { artifact_id } = attach(db, at, actor, { ...h, kind: "plan", body });
-    db.run("UPDATE tasks SET state = 'in_review', handoff_state = 'plan_ready', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
+    db.run("UPDATE tasks SET state = 'in_review', block_cause = NULL, handoff_state = 'plan_ready', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
     endAttempt(db, at, h.attemptId, "completed");
     append(db, { at, actorId: actor, kind: "task.in_review", subjectType: "task", subjectId: t.id, payload: { attempt_id: h.attemptId, fence: h.fence, pr: null, plan: artifact_id, children: tasks } });
     freeAreas(db, at, t.id);

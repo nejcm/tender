@@ -5,9 +5,8 @@ import type { Config, EventKind, Io } from "./types";
 
 export const DB_FILE = "tender.db";
 
-const CLAIMABLE_ROW = (t: string) => `(${t}.state = 'open' OR (${t}.state = 'orphaned' AND ${t}.requeue_ok))`;
 // A task with a ticket that comes back to claimable, whichever path moved it, waits for a new blocker read.
-const UNREAD_TRIGGER = `CREATE TRIGGER tasks_unread AFTER UPDATE OF state, requeue_ok ON tasks WHEN ${CLAIMABLE_ROW("NEW")} AND NOT ${CLAIMABLE_ROW("OLD")} AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END`;
+const UNREAD_TRIGGER = "CREATE TRIGGER tasks_unread AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('open', 'requeued') AND OLD.state NOT IN ('open', 'requeued') AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END";
 // A failed or canceled task's round is over, so it no longer holds a review slot or reopens as a round; only a review, never a round, goes done.
 const ROUND_TRIGGER = "CREATE TRIGGER tasks_round_closed AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('failed', 'canceled') AND NEW.feedback IS NOT NULL BEGIN UPDATE tasks SET feedback = NULL WHERE id = NEW.id; END";
 
@@ -23,7 +22,7 @@ function refuseNameClashes(db: Database) {
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 26,
+  version: 27,
   floor: 20,
   // A released step never changes, even when `sql` does: existing stores have already run it.
   migrations: [
@@ -47,6 +46,20 @@ export const SCHEMA: Schema = {
       // It also meant a return's reopen, which the store cannot tell apart; the sweep finishes either the way the rule reopens now.
       db.run("UPDATE intake_seen SET state = 'rechecking' WHERE state = 'reopening'");
     },
+    (db) => {
+      const kept = db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE tbl_name = 'tasks' AND type IN ('index', 'trigger') AND name <> 'tasks_unread' AND sql IS NOT NULL ORDER BY rowid").all();
+      // The old table is renamed, not the new one, whose stored SQL then reads as a new store's; a trigger would follow the rename.
+      db.run("DROP TRIGGER tasks_unread; DROP TRIGGER tasks_round_closed; ALTER TABLE tasks RENAME TO tasks_26");
+      db.run("CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned', 'requeued')), block_cause TEXT CHECK (block_cause IN ('awaiting_human', 'scope', 'retries_exhausted', 'agent_model', 'possible_duplicate', 'pr_unmergeable', 'tracker')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, labels TEXT, priority INTEGER, blocked TEXT, blocked_at INTEGER, feedback TEXT, feedback_cursor TEXT, author_tracker TEXT, author_id TEXT, UNIQUE (repo_id, dedupe_key), CHECK ((state = 'blocked') = (block_cause IS NOT NULL)))");
+      // A block without a cause was the tracker's.
+      db.run(`INSERT INTO tasks (state, block_cause, id, repo_id, title, body, kind, parent_id, dedupe_key, reserved_for, claimed_by, attempt_id, fence, lease_expires_at, handoff_state, created_by, created_at, updated_at, paths, paused, merging, labels, priority, blocked, blocked_at, feedback, feedback_cursor, author_tracker, author_id)
+        SELECT iif(state = 'orphaned' AND requeue_ok, 'requeued', state),
+        iif(state = 'blocked', ifnull((SELECT json_extract(e.data, '$.cause') FROM events e WHERE e.subject_type = 'task' AND e.subject_id = tasks_26.id AND e.kind = 'task.blocked' ORDER BY e.id DESC LIMIT 1), 'tracker'), NULL),
+        id, repo_id, title, body, kind, parent_id, dedupe_key, reserved_for, claimed_by, attempt_id, fence, lease_expires_at, handoff_state, created_by, created_at, updated_at, paths, paused, merging, labels, priority, blocked, blocked_at, feedback, feedback_cursor, author_tracker, author_id FROM tasks_26`);
+      db.run("DROP TABLE tasks_26");
+      for (const { sql } of kept) db.run(sql);
+      db.run("CREATE TRIGGER tasks_unread AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('open', 'requeued') AND OLD.state NOT IN ('open', 'requeued') AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END");
+    },
   ],
   sql: [
     "CREATE TABLE events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, host TEXT NOT NULL, repo TEXT NOT NULL, ticket TEXT NOT NULL, kind TEXT NOT NULL, data TEXT, once TEXT, actor_id INTEGER, subject_type TEXT, subject_id INTEGER); CREATE UNIQUE INDEX events_once ON events (kind, repo, ticket, once) WHERE once IS NOT NULL; CREATE INDEX events_subject ON events (subject_id, subject_type, kind) WHERE subject_id IS NOT NULL; CREATE INDEX events_kind ON events (kind, repo, ticket)",
@@ -57,7 +70,7 @@ export const SCHEMA: Schema = {
     "CREATE TABLE join_codes (code_hash TEXT PRIMARY KEY, agent_id INTEGER NOT NULL, created_by INTEGER NOT NULL, force INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, used_at INTEGER, scopes TEXT)",
     "CREATE TABLE external_identities (identity_id INTEGER NOT NULL, tracker TEXT NOT NULL, external_user_id TEXT NOT NULL, trust TEXT NOT NULL CHECK (trust IN ('owner', 'allowlisted', 'other')), PRIMARY KEY (tracker, external_user_id))",
     "CREATE TABLE repos (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, default_branch TEXT, tracker_id TEXT, config_ref TEXT)",
-    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, requeue_ok INTEGER NOT NULL DEFAULT 0, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, labels TEXT, priority INTEGER, blocked TEXT, blocked_at INTEGER, feedback TEXT, feedback_cursor TEXT, author_tracker TEXT, author_id TEXT, UNIQUE (repo_id, dedupe_key)); CREATE INDEX tasks_state ON tasks (state, lease_expires_at); CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL",
+    "CREATE TABLE tasks (id INTEGER PRIMARY KEY, repo_id INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'claimed', 'working', 'in_review', 'verifying', 'done', 'blocked', 'failed', 'canceled', 'orphaned', 'requeued')), block_cause TEXT CHECK (block_cause IN ('awaiting_human', 'scope', 'retries_exhausted', 'agent_model', 'possible_duplicate', 'pr_unmergeable', 'tracker')), parent_id INTEGER, dedupe_key TEXT, reserved_for INTEGER, claimed_by INTEGER, attempt_id INTEGER, fence INTEGER NOT NULL DEFAULT 0, lease_expires_at INTEGER, handoff_state TEXT, created_by INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, paths TEXT, paused INTEGER NOT NULL DEFAULT 0, merging TEXT, labels TEXT, priority INTEGER, blocked TEXT, blocked_at INTEGER, feedback TEXT, feedback_cursor TEXT, author_tracker TEXT, author_id TEXT, UNIQUE (repo_id, dedupe_key), CHECK ((state = 'blocked') = (block_cause IS NOT NULL))); CREATE INDEX tasks_state ON tasks (state, lease_expires_at); CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL",
     "CREATE TABLE task_needs (task_id INTEGER NOT NULL, needs_task_id INTEGER NOT NULL, PRIMARY KEY (task_id, needs_task_id)); CREATE INDEX task_needs_needed ON task_needs (needs_task_id, task_id)",
     "CREATE TABLE external_refs (task_id INTEGER NOT NULL, system TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('ticket', 'error', 'pr', 'other')), external_id TEXT NOT NULL, url TEXT, role TEXT NOT NULL CHECK (role IN ('origin', 'mirror', 'link')), linked_at INTEGER NOT NULL, completed INTEGER, UNIQUE (system, external_id)); CREATE INDEX external_refs_task ON external_refs (task_id)",
     UNREAD_TRIGGER,

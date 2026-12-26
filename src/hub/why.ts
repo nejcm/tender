@@ -116,13 +116,14 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
   const when = e ? ` at ${e.at}` : "";
   const who = d.by ?? e?.actor ?? "the hub";
   if (t.state === "done") return [{ code: "done", text: `done${when}` }];
-  const reopen = t.state !== "blocked" ? (d.by === "tracker" && ticketed ? "make its ticket ready again to reopen it" : "it is closed for good; file a new task for it") : d.by === "tracker" ? "it reopens when its ticket is ready again" : `reopen: tender task reopen T-${t.id}`;
-  if (d.cause === "scope") return [{ code: "scope_conflict", text: `blocked${when}: its area overlaps one held by ${(d.held_by ?? []).map((id) => `T-${id}`).join(", ")}; it opens again when that area is released` }];
-  if (d.cause === "awaiting_human") {
+  const reopen = t.state !== "blocked" ? (d.by === "tracker" && ticketed ? "make its ticket ready again to reopen it" : "it is closed for good; file a new task for it") : t.block_cause === "tracker" ? "it reopens when its ticket is ready again" : `reopen: tender task reopen T-${t.id}`;
+  if (t.block_cause === "scope") return [{ code: "scope_conflict", text: `blocked${when}: its area overlaps one held by ${(d.held_by ?? []).map((id) => `T-${id}`).join(", ")}; it opens again when that area is released` }];
+  if (t.block_cause === "awaiting_human") {
     const q = (asks(db, viewer, [repo], t.id, "open") as { id: number; question: string }[]).find((a) => a.id === d.ask_id);
     return [{ code: "ask_open", text: q ? `waits on an answer to ask ${q.id}: ${q.question.slice(0, 200)}; its owner answers with tender asks answer ${q.id} <answer>` : `waits on its owner's answer to ask ${d.ask_id}` }];
   }
-  const what = [d.cause, d.duplicate_of?.length && `of ${d.duplicate_of.map((id) => `T-${id}`).join(", ")}`, d.end_reason && d.end_reason !== d.cause && `(${d.end_reason})`, d.seen && `its ticket was seen ${d.seen}`, d.why, d.reason].filter(Boolean).join(" ");
+  const cause = t.block_cause ?? d.cause;
+  const what = [cause !== "tracker" && cause, d.duplicate_of?.length && `of ${d.duplicate_of.map((id) => `T-${id}`).join(", ")}`, d.end_reason && d.end_reason !== cause && `(${d.end_reason})`, d.seen && `its ticket was seen ${d.seen}`, d.why, d.reason].filter(Boolean).join(" ");
   return [{ code: "stopped", text: `${t.state} by ${who}${when}${what ? `: ${what}` : ""}; ${reopen}` }];
 }
 

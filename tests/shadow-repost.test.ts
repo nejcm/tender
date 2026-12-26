@@ -42,7 +42,7 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   const said = () => f.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""));
   expect(said()).toEqual(["comment gh-1 would auto-merge: small change", "comment gh-1 not auto-merged: PR is a draft"]);
   // A replaced PR comes from a new attempt, as after an owner's reopen of the blocked task.
-  db.run("UPDATE tasks SET state = 'blocked' WHERE id = 1");
+  db.run("UPDATE tasks SET state = 'blocked', block_cause = 'pr_unmergeable' WHERE id = 1");
   reopen(db, T0, 1, 1);
   facts = { ...facts, url: "https://github.com/acme/web/pull/8", number: 8, isDraft: false, headRefOid: "d".repeat(40) };
   const again = claim(db, T0, 1, 1);

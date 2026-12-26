@@ -128,14 +128,14 @@ test("revoking an instance orphans its started claim at once and keeps its reque
   const { task } = propose(db, T0, a.agentId, { repo: "acme/web", title: "x" });
   const c = claim(db, T0, a.agentId, task.id);
   report(db, T0, a.agentId, { taskId: task.id, attemptId: c.attemptId, fence: c.fence, outcome: "working" });
-  const row = () => db.query<{ state: string; requeue_ok: number; lease_expires_at: number }, [number]>("SELECT state, requeue_ok, lease_expires_at FROM tasks WHERE id = ?").get(task.id)!;
+  const row = () => db.query<{ state: string; lease_expires_at: number }, [number]>("SELECT state, lease_expires_at FROM tasks WHERE id = ?").get(task.id)!;
   const lease = row().lease_expires_at;
   revokePool(db, T0 + 1, "pods", "pod-a");
-  expect(row()).toEqual({ state: "orphaned", requeue_ok: 0, lease_expires_at: lease });
+  expect(row()).toEqual({ state: "orphaned", lease_expires_at: lease });
   sweep(db, lease + ORPHAN_GRACE - 1);
-  expect(row().requeue_ok).toBe(0);
+  expect(row().state).toBe("orphaned");
   sweep(db, lease + ORPHAN_GRACE);
-  expect(row().requeue_ok).toBe(1);
+  expect(row().state).toBe("requeued");
 });
 
 test("a replacement's heartbeats never hold its predecessor's claim: 24 h of them, and it requeues at the old token's deadline; a renew moves a claim to its token", async () => {
@@ -150,11 +150,11 @@ test("a replacement's heartbeats never hold its predecessor's claim: 24 h of the
   const deadline = T0 + LEASE + ORPHAN_GRACE;
   const again = enroll(db, T0 + 1, secret, "pod-a");
   expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: [] });
-  const state = () => db.query<{ state: string; requeue_ok: number }, []>("SELECT state || requeue_ok AS state FROM tasks WHERE id = 1").get()!.state;
+  const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
   for (; clock < T0 + 24 * 3_600_000; clock += 60_000) {
     await send(again.token, "/v1/renew", { holds: [] });
     sweep(db, clock);
-    expect(state()).toBe(clock < T0 + LEASE ? "working0" : clock < deadline ? "orphaned0" : "orphaned1");
+    expect(state()).toBe(clock < T0 + LEASE ? "working" : clock < deadline ? "orphaned" : "requeued");
   }
   const d = await send(again.token, "/v1/tasks/T-2/claim", {});
   const third = enroll(db, clock, secret, "pod-a");

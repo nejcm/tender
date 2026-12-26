@@ -431,7 +431,7 @@ test("held=1 lists working claims and human holders, not a block without an open
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/report", { attempt_id: c1.attempt_id, fence: c1.fence, outcome: "working" })).status).toBe(200);
   expect((await h.call(h.owner, "POST", "/v1/tasks/T-2/claim", {})).status).toBe(200);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-3/claim", {})).status).toBe(200);
-  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 3");
+  h.db.run("UPDATE tasks SET state = 'blocked', block_cause = 'scope' WHERE id = 3");
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-4/claim", {})).status).toBe(200);
   const rows = async (token: string) => ((await h.call(token, "GET", "/v1/tasks?held=1")).body.tasks as { id: string; state: string; holder: string | null; holder_owner: string | null }[]).map((t) => `${t.id} ${t.state} ${t.holder} ${t.holder_owner}`);
   expect(await rows(h.owner)).toEqual(["T-1 working claude nejc", "T-2 claimed nejc null", "T-4 claimed claude nejc"]);
@@ -696,10 +696,10 @@ test("scopes gate new grants only: a disjoint kinds ask gets none, an unread tas
   expect(await listed("open,claimed")).toEqual([`T-${gpu}`]);
   h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = ?", [gpu]);
   expect(await listed("in_review")).toEqual([`T-${gpu}`]);
-  h.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 0 WHERE id = ?", [gpu]);
+  h.db.run("UPDATE tasks SET state = 'orphaned' WHERE id = ?", [gpu]);
   expect(await listed("orphaned")).toEqual([`T-${gpu}`]);
-  h.db.run("UPDATE tasks SET requeue_ok = 1 WHERE id = ?", [gpu]);
-  expect(await listed("open,orphaned")).toEqual([]);
+  h.db.run("UPDATE tasks SET state = 'requeued' WHERE id = ?", [gpu]);
+  expect(await listed("open,requeued")).toEqual([]);
 });
 
 test("a claim checks scopes on the task's labels as they stand when it writes, not as they were when the request arrived", async () => {

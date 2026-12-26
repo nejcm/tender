@@ -96,7 +96,7 @@ test("a session that ends without a PR gets the hub's notice from its exit, not 
   await claimed(h);
   await h.drain();
   await h.run();
-  expect(h.state()).toBe("orphaned");
+  expect(h.state()).toBe("requeued");
   expect(h.ops()).toEqual([]);
   expect(notifyOwners(h.db, T0)).toBe(1);
   await h.drain();

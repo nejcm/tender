@@ -1,5 +1,6 @@
-export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned"] as const;
+export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned", "requeued"] as const;
 export type State = (typeof STATES)[number];
+export type BlockCause = "awaiting_human" | "scope" | "retries_exhausted" | "agent_model" | "possible_duplicate" | "pr_unmergeable" | "tracker";
 export const CLOSED: State[] = ["done", "failed", "canceled"];
 export const PLANNER = "plan";
 /** Only a runner that opts in to intake claims it. */

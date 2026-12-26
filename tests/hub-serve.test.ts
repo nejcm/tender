@@ -19,7 +19,7 @@ test("loops sweeps and gates at once, a claim lapsed while the hub was down incl
   let gates = 0;
   const now = () => LEASE + 1;
   const stop = loops(db, hub(db, now), () => {}, { route: () => undefined, watches: [], gate: async () => (gates++, 0), gateMs: 5, now });
-  expect(db.query<{ state: string; lease_expires_at: number }, []>("SELECT state, lease_expires_at FROM tasks").get()).toEqual({ state: "orphaned", lease_expires_at: expect.any(Number) });
+  expect(db.query<{ state: string; lease_expires_at: number }, []>("SELECT state, lease_expires_at FROM tasks").get()).toEqual({ state: "requeued", lease_expires_at: expect.any(Number) });
   expect(gates).toBe(1);
   for (let i = 0; gates < 3; i++) {
     if (i > 200) throw new Error("no gate timer");

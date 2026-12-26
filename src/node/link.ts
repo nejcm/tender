@@ -159,7 +159,7 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
     rekey();
     io.log(`${who}: ${t.id} is paused; claimed once a human unparks it`);
   };
-  if (t.state === "open" || (t.state === "orphaned" && t.requeue_ok === 1)) {
+  if (t.state === "open" || t.state === "requeued") {
     if (t.paused) return paused();
     try {
       if (!free()) return;

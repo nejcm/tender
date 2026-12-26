@@ -23,7 +23,7 @@ import { remove } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 export type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };
-type HubTask = { attempt_id: number | null; fence: number; state: State; kind: string; requeue_ok: number };
+type HubTask = { attempt_id: number | null; fence: number; state: State; kind: string };
 type Standing = { as: "holder" | "orphan" | "review" | "canceled" | "stale"; of?: "work" | "plan"; ended?: boolean };
 
 export const RENEW_MS = 60_000;
@@ -446,7 +446,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (got instanceof Error) return void (await lose(live, `refused: ${got.message}`));
       const task = got.task;
       const s: Standing = got.standing;
-      const free = (task.state === "orphaned" && task.requeue_ok === 1) || (task.state === "open" && task.attempt_id !== null);
+      const free = task.state === "requeued" || (task.state === "open" && task.attempt_id !== null);
       if (s.as === "review") {
         if (live.state !== "held") return;
         mark(live, "ended");

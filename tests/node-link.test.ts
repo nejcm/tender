@@ -345,7 +345,7 @@ test("a lost claim answer is replayed by its key, so the session keeps the live 
   expect(pull(g.d, "claude", "s")).toEqual([expect.stringContaining("may duplicate T-1 (eve)")]);
 });
 
-test("a lease that lapsed while the laptop slept reopens the task for its owner, and the session claims it again; a worker's lapse still orphans", async () => {
+test("a lease that lapsed while the laptop slept reopens the task for its owner, and the session claims it again; a worker's lapse still requeues", async () => {
   const h = setup();
   await h.run();
   const first = findTask(h.hubDb, "T-1")!.attempt_id;
@@ -354,7 +354,7 @@ test("a lease that lapsed while the laptop slept reopens the task for its owner,
   h.step(LEASE + MIN);
   sweep(h.hubDb, h.now());
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "open", claimed_by: null, reserved_for: 1 });
-  expect(findTask(h.hubDb, `T-${worker}`)).toMatchObject({ state: "orphaned" });
+  expect(findTask(h.hubDb, `T-${worker}`)).toMatchObject({ state: "requeued" });
   await h.run();
   expect(h.row().task).toBeNull();
   await h.run();
@@ -379,7 +379,7 @@ test("leaving the ticket's branch and coming back claims the task again", async 
 test("a requeued task reserved for the owner is claimed with no reserve", async () => {
   const h = setup();
   propose(h.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref], reservedFor: 1 });
-  h.hubDb.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1");
+  h.hubDb.run("UPDATE tasks SET state = 'requeued'");
   await h.run();
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: 3 });
   expect(h.row().attempt_id).not.toBeNull();
@@ -513,7 +513,7 @@ test("tender private after the proposal and before the reserve reserves nothing"
   expect(h.events("task.reserved")).toEqual([]);
 });
 
-test("the hub takes session: true only from a human's or an interactive agent's token; a worker token's lapse still orphans", async () => {
+test("the hub takes session: true only from a human's or an interactive agent's token; a worker token's lapse still requeues", async () => {
   const h = setup();
   const worker = redeem(h.hubDb, T0, newAgent(h.hubDb, T0, "box", "nejc")).token;
   const laptop = readFileSync(h.node.tokenFile, "utf8");
@@ -523,7 +523,7 @@ test("the hub takes session: true only from a human's or an interactive agent's 
   expect((await claimAs(worker, a)).status).toBe(200);
   expect((await claimAs(laptop, b)).status).toBe(200);
   sweep(h.hubDb, h.now() + LEASE);
-  expect(findTask(h.hubDb, `T-${a}`)).toMatchObject({ state: "orphaned", reserved_for: null });
+  expect(findTask(h.hubDb, `T-${a}`)).toMatchObject({ state: "requeued", reserved_for: null });
   expect(findTask(h.hubDb, `T-${b}`)).toMatchObject({ state: "open", reserved_for: 1, claimed_by: null });
 });
 

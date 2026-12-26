@@ -207,7 +207,7 @@ test("a restart in a kept clone with no notes on the hub drops its stale notes.m
   const { tr } = fakeTracker({ ready: [t1()] });
   await a.run(tr);
   await a.run(tr);
-  expect([a.starts(), h.state()]).toEqual([1, "orphaned"]);
+  expect([a.starts(), h.state()]).toEqual([1, "requeued"]);
   const wt = join(repoDir(a.cfg, "acme/web"), "gh-1");
   for (const f of ["notes.md", "handoff.md"]) writeFileSync(join(wt, ".tender/run", f), "stale");
   await a.run(tr);

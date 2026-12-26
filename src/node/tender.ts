@@ -15,8 +15,8 @@ const PAGE = 500;
 // A kind is the task type's label, so one the core reads as a workflow label is left off.
 const workflowLabel = (kind: string) => hasLabel([kind], NATIVE.needsHumanLabel) || /^(agent-(model|effort)|skill|runner):/i.test(kind);
 
-const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "in_review", "verifying"];
-const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned"];
+const LISTED = ["open", "claimed", "working", "blocked", "orphaned", "requeued", "in_review", "verifying"];
+const IN_PROGRESS = ["claimed", "working", "blocked", "orphaned", "requeued"];
 const parkedTask = (t: Task) => !!t.paused || t.park_queued || (!!t.ticket?.label && hasLabel(t.labels ?? [], t.ticket.label));
 export type Grant = { task: Task; attempt_id: number; fence: number; area?: { paths: string[] }; taken: { task: string; paths: string[] }[]; backlog?: FeedEvent[]; through?: number; comments_after?: number; state?: string; at: number; mono?: number };
 

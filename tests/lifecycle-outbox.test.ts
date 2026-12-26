@@ -67,7 +67,7 @@ test("a park or claim queued before its lease ran out still goes while the orpha
     sweep(db, T0 + LEASE);
     if (requeued) sweep(db, T0 + 4 * LEASE);
     await drain(db, () => T0 + 4 * LEASE, () => ({ tracker: f.tr, ticket: t1() }), () => {});
-    expect([db.query<{ requeue_ok: number }, []>("SELECT requeue_ok FROM tasks WHERE state = 'orphaned'").get()!.requeue_ok, outcomes(db)]).toEqual(requeued ? [1, ["park:superseded", "claim:superseded"]] : [0, ["park:null", "claim:null"]]);
+    expect([db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state, outcomes(db)]).toEqual(requeued ? ["requeued", ["park:superseded", "claim:superseded"]] : ["orphaned", ["park:null", "claim:null"]]);
   }
 });
 
