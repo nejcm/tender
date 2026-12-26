@@ -369,6 +369,17 @@ test("propose refuses a configured repo in another case by its configured name, 
   expect(h.count("tasks")).toBe(3);
 });
 
+test("a miscased proposal that meets a busy store is 503 and not stored, so its retry gets the refusal", async () => {
+  let busy = true;
+  const h = setup(() => {
+    if (busy) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+  }, undefined, undefined, () => "Acme/Web");
+  const send = () => h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", ticket: "#12" }, "p1");
+  expect(await send()).toMatchObject({ status: 503, body: { error: "busy" } });
+  busy = false;
+  expect(await send()).toMatchObject({ status: 400, body: { error: "bad_request" } });
+});
+
 test("a proposal stored under an Idempotency-Key replays after its repo is configured in another case", async () => {
   let name: string | undefined;
   const h = setup(undefined, undefined, undefined, () => name);
