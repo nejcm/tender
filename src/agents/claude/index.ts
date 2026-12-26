@@ -68,7 +68,7 @@ export const INBOX_WAITER = "^[^ ]*sh -c head -c 1048576 .*inbox\\.pid";
 // Claude drops its credential env from the shells it starts but keeps other names: nono's phantom equals NONO_PROXY_TOKEN, and an unsandboxed launch script copies the credential to SHELL_CREDENTIAL, so a nested `claude` gets it back by name, never by value.
 const SHELL_CREDENTIAL = "TENDER_CLAUDE_CREDENTIAL";
 const credentialHook = (env: string, from: string) => `head -c 1048576 >/dev/null; [ -n "$${from}" ] && [ -n "$CLAUDE_ENV_FILE" ] && echo 'if [ -n "\${${from}:-}" ]; then export ${env}="$${from}"; fi' >> "$CLAUDE_ENV_FILE"; exit 0`;
-const sessionSettings = (start: string, attribution = false) => JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, ...(!attribution && { attribution: { commit: "", pr: "" } }), permissions: { denyInsteadOfPrompting: true }, hooks: { SessionStart: [{ hooks: [{ type: "command", command: start }] }], Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
+const sessionSettings = (start: string, attribution = false) => JSON.stringify({ skipDangerousModePermissionPrompt: true, promptSuggestionEnabled: false, enableArtifact: false, ...(!attribution && { attribution: { commit: "", pr: "" } }), permissions: { denyInsteadOfPrompting: true }, hooks: { SessionStart: [{ hooks: [{ type: "command", command: start }] }], Stop: [{ hooks: [{ type: "command", command: INBOX_HOOK, asyncRewake: true, timeout: 2147483 }] }] } });
 
 const API_KEY_FILE = ".claude-tender/api-key";
 // Claude's interactive key approval records the last 20 characters of the phantom.
