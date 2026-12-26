@@ -1,5 +1,5 @@
 import { closeSync, constants as C, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { Spec } from "../intake-protocol";
 import type { Deliverer } from "../node/deliver";
 import type { Failure } from "./failure";
@@ -7,7 +7,7 @@ import type { HubLoginState, LoginBroker } from "../protocol";
 import type { Live, ToolCall } from "../session/state";
 import type { Io, McpServer, Repo } from "../types";
 import { CURATED, DENY } from "../config/network";
-import { clean, fdPath, mtime, readRun, save } from "../util";
+import { clean, fdPath, mtime, readRun, save, saveIn } from "../util";
 
 export type ToolEvent =
   | { kind: "open"; id: string; name: string; at: number | null; msgId?: string }
@@ -48,6 +48,8 @@ export type AuthResolution = {
   shellEnv?: string;
   sandboxSetup?: string;
   files?: (root?: string) => Record<string, string>;
+  /** Set with `files`: the agent-writable dir, under which none is written through a link. */
+  dir?: string;
   /** The tokens its written files hold now, which a judge's output must not carry. */
   tokens?: () => string[];
 };
@@ -117,7 +119,12 @@ export function netProfile<T extends { network?: { allow_domain?: AllowDomain[];
 }
 
 export function writeAuthFiles(auth: AuthResolution, root?: string) {
-  for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) save(path, data);
+  for (const [path, data] of Object.entries(auth.files?.(root) ?? {})) {
+    const rel = relative(auth.dir!, path);
+    // A file beside the dir is the host's own, whose parents may be links.
+    if (rel.startsWith("../")) save(path, data);
+    else saveIn(auth.dir!, rel, data);
+  }
 }
 
 export function authCommand(auth: AuthResolution[], argv: string[], quote = (s: string) => s, exportEnv = false) {

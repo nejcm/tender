@@ -78,6 +78,24 @@ export const answerOf = (db: Database, t: Task): JudgeResult => {
   return stored ? JSON.parse(stored.body) : { error: `T-${t.id} ended with no verdict` };
 };
 
+export const runOf = (t: Task) => JSON.parse(t.body) as JudgeRun;
+
+/** `invalid` finished with the runner's error, no verdict or a reply `parse` refuses. Whether an answer was applied is the ticket's, PR's or finding's own record. */
+export type AskState<T> = { state: "unasked" } | { state: "waiting" } | { state: "invalid" | "failed" | "canceled" | "timed out"; task: Task; why: string } | { state: "answered"; task: Task; answer: T };
+
+/** Decodes what `lastAsk` and `answerOf` read: each caller reads them itself, so a store error stops only what it should. */
+export function askState<T>(task: Task | undefined, got: JudgeResult | undefined, parse: (reply: unknown, task: Task) => T): AskState<T> {
+  if (!task || !got) return { state: "unasked" };
+  if (!CLOSED.includes(task.state)) return { state: "waiting" };
+  try {
+    if ("error" in got) throw new Error(got.error);
+    return { state: "answered", task, answer: parse(got.reply, task) };
+  } catch (e) {
+    const state = "timeout" in got && got.timeout ? "timed out" : task.state === "failed" || task.state === "canceled" ? task.state : "invalid";
+    return { state, task, why: (e as Error).message };
+  }
+}
+
 export function ask(cfg: Config, db: Database, now: number, repo: string, title: string, key: string, run: Omit<JudgeRun, "agent" | "model">) {
   const body: JudgeRun = { ...run, agent: cfg.judge!.agent, model: cfg.judge!.model };
   return propose(db, now, adapterIdentity(db, now, "intake"), { repo, title, body: JSON.stringify(body), kind: INTAKE_KIND, dedupeKey: `${key}${new Date(now).toISOString()}` }).task;
@@ -99,24 +117,15 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
     if (!full) io.log(`judge: maxPerRun ${cfg.judge!.maxPerRun} reached, ${id} waits for the next run`);
     return (full = true);
   };
-  const verdictOf = (last: Task, t: Ticket) => {
-    const got = answerOf(db, last);
-    try {
-      if ("error" in got) throw new Error(`${got.timeout ? "timed out: " : ""}${got.error}`);
-      const run = JSON.parse(last.body) as JudgeRun;
-      return { run, v: parseVerdict(got.reply, run.candidates!.map((c) => c.ref)) };
-    } catch (e) {
-      io.log(`judge ${id} ${t.id}: failed, retried next run: ${(e as Error).message}`);
-    }
-  };
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;
     const key = `${ASKS[0]}${filingKey(id, row.key, row.seq)}@`;
-    const last = lastAsk(db, key);
-    if (last && !CLOSED.includes(last.state)) continue;
+    const prior = lastAsk(db, key);
+    const last = askState(prior, prior && answerOf(db, prior), (reply, t) => parseVerdict(reply, runOf(t).candidates!.map((c) => c.ref)));
+    if (last.state === "waiting") continue;
+    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, retried next run: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
     // Before any tracker read: with no verdict to file, a ticket past the budget costs nothing.
-    const answer = last && verdictOf(last, t);
-    if (!answer && spent()) continue;
+    if (last.state !== "answered" && spent()) continue;
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
@@ -125,8 +134,9 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         io.event?.("judge", r.key, t.id, { rule: id, fromComment: true }, "verdict");
         continue;
       }
-      if (answer) {
-        const { run, v } = answer;
+      if (last.state === "answered") {
+        const run = runOf(last.task);
+        const v = last.answer;
         const { labels, why } = decide(rule, v, facts, ready);
         const dup = v.duplicateOf ? `\n\nPossible duplicate of ${run.candidates!.find((c) => c.ref === v.duplicateOf)!.url}; nothing was closed.` : "";
         // A failed write leaves the answer to file again next run, never a new ask.
