@@ -138,7 +138,7 @@ test("stats: shadow agrees when would-merge was merged at that head, or not-merg
 test("stats: judge verdicts against what happened next, for repo and operator rules, and recheck reopens", async () => {
   const s = setup([], (ev, db) => {
     const rule = "acme/web:errs";
-    for (const [n, state] of [[1, "open"], [2, "closed"], [3, "done"], [4, "open"], [5, "closed"], [7, "reopened"], [8, "reopening"]] as const)
+    for (const [n, state] of [[1, "open"], [2, "closed"], [3, "done"], [4, "open"], [5, "closed"], [7, "reopened"], [8, "rechecking"]] as const)
       db.run("INSERT INTO intake_seen (rule, key, ticket_url, state) VALUES (?, ?, ?, ?)", [rule, `k${n}`, `https://github.com/acme/web/issues/${n}`, state]);
     ev("start", "gh-4", {}, ago(3));
     ev("judge", "gh-1", { rule, labels: ["agent"] }, ago(2));

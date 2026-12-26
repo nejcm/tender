@@ -413,7 +413,7 @@ test("recheck: a failed comment or reopen is retried next run, never doubled; no
     await s.go(T0 + 27 * HOUR);
     expect(s.logs.some((l) => l.includes(`${what} failed`))).toBe(true);
     expect(s.calls.some((c) => c.startsWith("reopen "))).toBe(false);
-    expect(seen()[0]!.state).toBe("reopening");
+    expect(seen()[0]!.state).toBe("rechecking");
     expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
     await s.go(T0 + 29 * HOUR);
     await s.go(T0 + 31 * HOUR);
@@ -451,7 +451,7 @@ test("recheck: a verified reopen that reported failure is not repeated after a h
   expect(seen()[0]!.state).toBe("closed");
 });
 
-test("recheck: a failed reopen whose verify read fails stays reopening for the next run", async () => {
+test("recheck: a failed reopen whose verify read fails stays rechecking for the next run", async () => {
   const s = setup(STILL, { done: ["gh-101"] });
   await s.go();
   await s.go(T0 + 2 * HOUR);
@@ -461,7 +461,7 @@ test("recheck: a failed reopen whose verify read fails stays reopening for the n
   s.tr.closed = async (id, repo) => (verify ? ((verify = false), Promise.reject(new Error("read failed"))) : closed(id, repo));
   s.fail.add("reopen-landed");
   await s.go(T0 + 27 * HOUR);
-  expect(seen()[0]!.state).toBe("reopening");
+  expect(seen()[0]!.state).toBe("rechecking");
   expect(s.events.some((e) => e[0] === "recheck")).toBe(false);
 });
 
@@ -472,10 +472,10 @@ test("recheck: a reopen that keeps failing does not stop the rule's other findin
   await s.go(T0 + 2 * HOUR);
   s.tr.reopen = async () => Promise.reject(new Error("no transition from Done"));
   await s.go(T0 + 27 * HOUR);
-  expect(seen()[0]!.state).toBe("reopening");
+  expect(seen()[0]!.state).toBe("rechecking");
   found = [line("a"), line("b")].join("\n");
   await s.go(T0 + 29 * HOUR);
-  expect(seen()).toMatchObject([{ key: "a", state: "reopening" }, { key: "b", state: "open" }]);
+  expect(seen()).toMatchObject([{ key: "a", state: "rechecking" }, { key: "b", state: "open" }]);
   expect(s.logs).toContain("intake acme/web:errs: recheck a failed: no transition from Done");
   expect(sideCalls(s)).toEqual([RECHECKED]);
 });
@@ -486,7 +486,7 @@ test("recheck: a human reopen after a failed comment is not counted as tender's"
   await s.go(T0 + 2 * HOUR);
   s.fail.add("comment");
   await s.go(T0 + 27 * HOUR);
-  expect(seen()[0]!.state).toBe("reopening");
+  expect(seen()[0]!.state).toBe("rechecking");
   s.done.length = 0;
   await s.go(T0 + 29 * HOUR);
   expect(seen()[0]!.state).toBe("reopened");
@@ -1288,7 +1288,7 @@ test("return: a failed comment or reopen, and a reopen that landed but reported 
     s.box.out = [back("a", 27), line("b")].join("\n");
     await s.go(T0 + 28 * HOUR);
     const failed = what !== "reopen-landed";
-    expect(filings()).toMatchObject([{ key: "a", state: failed ? "reopening" : "reopened" }, { key: "b", state: "open" }]);
+    expect(filings()).toMatchObject([{ key: "a", state: failed ? "returning" : "reopened" }, { key: "b", state: "open" }]);
     expect(select<{ error: string | null }>("SELECT error FROM intake_runs")).toEqual([{ error: failed ? "return of a failed" : null }]);
     expect(s.logs.includes(`intake acme/web:errs: return of a failed: ${what} failed`)).toBe(failed);
     await s.go(T0 + 30 * HOUR);
@@ -1310,7 +1310,7 @@ test("return: a reopen that landed unseen is recorded by the next sweep, and one
     if (!lands) s.fail.add("comment");
     s.box.out = back("a", 27);
     await s.go(T0 + 28 * HOUR);
-    expect(filings()[0]!.state).toBe("reopening");
+    expect(filings()[0]!.state).toBe("returning");
     down = false;
     s.done.length = 0;
     await s.go(T0 + 30 * HOUR);
@@ -1459,7 +1459,7 @@ test("return: a reopen that keeps failing does not stop the rule's other finding
   await s.go(T0 + 28 * HOUR);
   s.box.out = [back("a", 27), line("b")].join("\n");
   await s.go(T0 + 30 * HOUR);
-  expect(filings()).toMatchObject([{ key: "a", state: "reopening" }, { key: "b", state: "open" }]);
+  expect(filings()).toMatchObject([{ key: "a", state: "returning" }, { key: "b", state: "open" }]);
   expect(s.logs.filter((l) => l === "intake acme/web:errs: return of a failed: no transition from Done")).toHaveLength(2);
   expect(sideCalls(s)).toEqual([RETURNED(at(27), at(2))]);
 });
