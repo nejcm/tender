@@ -250,6 +250,13 @@ export function inDir<T>(dir: string, fn: (dir: string) => T): T {
   }
 }
 
+/** `save` to `rel` under agent-writable `dir`, pinned at each level. */
+export function saveIn(dir: string, rel: string, text: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const [head, ...rest] = rel.split("/");
+  inDir(dir, (d) => (rest.length ? saveIn(`${d}/${head}`, rest.join("/"), text) : save(`${d}/${head}`, text)));
+}
+
 // Both levels pinned: the agent could swap .tender itself for a symlink too.
 export const inRun = <T>(wt: string, fn: (dir: string) => T) => inDir(join(wt, ".tender"), (t) => inDir(`${t}/run`, fn));
 

@@ -200,6 +200,55 @@ test("the same Idempotency-Key replays the first answer; a different payload und
   expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Other" }, "p1")).status).toBe(200);
 });
 
+test("a replay under a token that no longer covers the repo is refused as a new request is; one that still does replays", async () => {
+  const h = setup();
+  const rejoin = (repos: string[]) => join(h.db, T0, newAgent(h.db, T0, "claude", undefined, { force: true, repos })).token;
+  await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Held", refs: [{ system: "github", external_id: "acme/web#1" }] });
+  const { attempt_id, fence } = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const hold = { task: "T-1", attempt_id, fence };
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Never claimed", refs: [{ system: "github", external_id: "acme/web#2" }] });
+  const uncovered = { status: 403, body: { error: "scope_denied", message: "this token does not cover repo acme/web" } };
+  const claimed = { status: 403, body: { error: "scope_denied", message: "this token does not cover T-1" } };
+  const writes: [string, string, object, object][] = [
+    ["own", "/v1/tasks/propose", { repo: "acme/web", title: "Secret title" }, uncovered],
+    ["matched", "/v1/tasks/propose", { repo: "acme/api", title: "x", refs: [{ system: "github", external_id: "acme/web#2" }] }, { status: 404, body: { error: "not_found", message: "no task to return for this proposal" } }],
+    ["event", "/v1/events", { kind: "stall", repo: "acme/web", ticket: "1" }, uncovered],
+    ["renew", "/v1/renew", { holds: [hold] }, claimed],
+    ["stale", "/v1/renew", { holds: [{ ...hold, fence: 99 }] }, claimed],
+    ["ask", "/v1/asks", { ...hold, question: "Which?" }, claimed],
+    ["answer", "/v1/asks/1/answer", { answer: "x" }, claimed],
+  ];
+  const send = (token: string) => Promise.all(writes.map(([key, url, body]) => h.call(token, "POST", url, body, key)));
+  const first = [];
+  for (const [key, url, body] of writes) first.push(await h.call(h.agent, "POST", url, body, key));
+  expect(first.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200, 403]);
+  const tables = () => ["tasks", "asks", "idempotency"].map(h.count);
+
+  const covering = rejoin(["acme/web", "acme/api"]);
+  const before = tables();
+  expect(await send(covering)).toEqual(first);
+  const narrow = rejoin(["acme/api"]);
+  const events = h.count("events");
+  expect(await send(narrow)).toMatchObject(writes.map(([, , , refusal]) => refusal));
+  expect([tables(), h.count("events")]).toEqual([before, events]);
+
+  const mixed = { holds: [hold, { task: "T-99", attempt_id: 1, fence: 1 }] };
+  const partial = await h.call(narrow, "POST", "/v1/renew", mixed, "partial");
+  expect(partial.body.leases.map((l: { error?: string }) => l.error)).toEqual(["scope_denied", "not_found"]);
+  expect(await h.call(narrow, "POST", "/v1/renew", mixed, "partial")).toEqual(partial);
+  expect(await send(rejoin(["acme/web", "acme/api"]))).toEqual(first);
+});
+
+test("a session's proposal replays after its lease lapsed", async () => {
+  const h = await sessionSetup();
+  const send = () => h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Child" }, "child");
+  const first = await send();
+  expect(first.status).toBe(200);
+  h.step(LEASE);
+  expect(await send()).toEqual(first);
+  expect((await h.call(h.s, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Child" })).body.error).toBe("fence_stale");
+});
+
 test("over the write or open-claim limit the answer is 429 with Retry-After, and it is not replayed", async () => {
   const h = setup();
   h.step(15_000);

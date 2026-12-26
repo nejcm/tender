@@ -448,6 +448,29 @@ test("the token copy never passes through a link in the sidecar: a linked .gemin
   expect(readdirSync(host, { recursive: true }).sort()).toEqual(["antigravity-cli", "antigravity-cli/antigravity-oauth-token-unified"]);
 });
 
+test("the token copy never follows a link swapped in after its link check, at any level", async () => {
+  const { io } = fakeIo();
+  fakeAgyLogin();
+  const dir = antigravityHome(join(root, "w"));
+  const host = join(root, "host");
+  const r = await login.resolve(io, { dir, nono: true, purpose: "primary" });
+  for (const level of [dir, join(dir, ".gemini"), dirname(join(dir, TOKEN_FILE))]) {
+    mkdirSync(dirname(join(dir, TOKEN_FILE)), { recursive: true });
+    mkdirSync(host);
+    const files = () => {
+      const checked = r.files!();
+      renameSync(level, `${level}-moved`);
+      symlinkSync(host, level);
+      return checked;
+    };
+    expect(() => writeAuthFiles({ ...r, files })).toThrow(/ELOOP|ENOTDIR/);
+    expect(readdirSync(host)).toEqual([]);
+    for (const p of [dir, `${dir}-moved`, host]) rmSync(p, { recursive: true, force: true });
+  }
+  writeAuthFiles(r);
+  expect([dir, join(dir, ".gemini"), dirname(join(dir, TOKEN_FILE))].map((d) => statSync(d).mode & 0o777)).toEqual([0o700, 0o700, 0o700]);
+});
+
 test("dropLogin removes only the sidecar's token file, never through a link, and keeps the transcripts", () => {
   const wt = join(root, "w");
   const copy = join(antigravityHome(wt), TOKEN_FILE);
