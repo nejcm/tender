@@ -468,7 +468,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
-      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, `feedback-cap:${id}:${rep.attempt}`, about());
+      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, undefined, about());
       else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());
       else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
