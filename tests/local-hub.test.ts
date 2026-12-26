@@ -236,6 +236,12 @@ test("a local hub's stop ends its feed, so a later message waits in the hub; one
   expect(logs.filter((m) => m.startsWith("feed"))).toEqual([]);
 });
 
+test("a local hub refuses a proposal for a configured repo in another case", async () => {
+  const h = single();
+  await expect(h.cli("new", ["ACME/web", "Native work"])).rejects.toThrow("this hub's config spells repo ACME/web as acme/web");
+  expect(h.local.db.query("SELECT 1 FROM repos").all()).toEqual([]);
+});
+
 test("a crash mid-session: the lease lapses, the sweeper orphans the task, and the restarted run takes it again", async () => {
   const h = single();
   await h.cli("new", ["acme/web", "Native work"]);

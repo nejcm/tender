@@ -3,7 +3,7 @@ import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig } from "./src/config/config";
+import { allowedRepo, attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
 import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
@@ -386,7 +386,7 @@ async function hubServe(cfg: Config, hubDb: string, path: string) {
   const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
   const logins = hubLogins(hubDb, brokers, io, lockFd);
   const version = tenderVersion();
-  const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, app, io, logins, judge: judgeOf(cfg), attribution, version });
+  const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, spelled: (r) => allowedRepo(cfg, r), app, io, logins, judge: judgeOf(cfg), attribution, version });
   let asked = false;
   // A second signal does not wait for the loops' running work.
   const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
@@ -557,6 +557,8 @@ async function main(argv: string[]) {
     }
   }
   if (cmd === "hub" || cmd === "agent" || cmd === "pool") {
+    // A scope is compared exactly, so it takes the config's spelling.
+    if (opts["--repos"]) opts["--repos"] = [...new Set(opts["--repos"].split(",").map((r) => allowedRepo(cfg, r) ?? r))].join(",");
     let user = rest[2];
     let note = "";
     try {

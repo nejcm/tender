@@ -155,6 +155,17 @@ test("loops and serve forward attribution to drain when filing findings", async 
   }
 });
 
+test("a served hub refuses a proposal for a configured repo in another case", async () => {
+  const db = memoryDb();
+  const token = ownerToken(db, Date.now(), "nejc");
+  const s = serve(db, "127.0.0.1", 0, () => {}, { spelled: () => "Acme/Web" });
+  try {
+    await expect(call({ fetch }, { hub: s.url.origin, tokenFile: "" }, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x" }, { bearer: token })).rejects.toThrow("hub: bad_request: this hub's config spells repo acme/web as Acme/Web");
+  } finally {
+    await s.stop();
+  }
+});
+
 test("a served hub names its version in health and refuses a machine on another minor", async () => {
   const db = memoryDb();
   const token = ownerToken(db, Date.now(), "nejc");

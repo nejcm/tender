@@ -408,6 +408,8 @@ export type HubOptions = {
   areasOf?: (repo: string) => Promise<Record<string, string[]> | undefined>;
   hopLimit?: number;
   pace?: (repo: string) => Pace;
+  /** The config's spelling of a repo it names in any case. */
+  spelled?: (repo: string) => string | undefined;
   route?: TicketRoute;
   app?: GithubApp;
   nodeCap?: { claims: number; is: (identityId: number) => boolean };
@@ -417,7 +419,7 @@ export type HubOptions = {
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -610,6 +612,20 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!ok || otherRepoPr(r, repo)) throw foreignRef(r, repo);
     return r;
   };
+  // Per-repo config is looked up by exact name, so a task made under another spelling would skip it; one stored already still answers.
+  const asSpelled = <T extends { result: string }>(run: (c: Ctx, repo: string) => T) => (c: Ctx) => {
+    const repo = repoIn(c.body);
+    inScope(c.caller, repo);
+    const name = spelled(repo);
+    if (name === undefined || name === repo) return run(c, repo);
+    try {
+      const out = run(c, repo);
+      if (out.result === "existing") return out;
+    } catch (e) {
+      if (!(e instanceof HubError)) throw e;
+    }
+    throw bad(`this hub's config spells repo ${repo} as ${name}; propose it under that name`);
+  };
   const found = (ref: string) => {
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
@@ -652,9 +668,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       method: "POST",
       path: "/v1/tasks/propose",
       action: "tasks:propose",
-      run: (c) => {
-        const repo = repoIn(c.body);
-        inScope(c.caller, repo);
+      run: asSpelled((c, repo) => {
         const ticket = optStr(c.body, "ticket");
         const native = ticket !== undefined && /^T-\d+$/.test(ticket);
         const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
@@ -674,7 +688,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         taskInScope(c.caller, task, "task to return for this proposal");
         if (result !== "existing") unread(db, task.id, true);
         return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && !parent && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
-      },
+      }),
     },
     {
       method: "GET",
