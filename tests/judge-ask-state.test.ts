@@ -66,7 +66,6 @@ function rig(kind: Kind) {
     },
     cancel: (id: number) => cancel(db, now, adapterIdentity(db, now, "intake"), id, true),
     stall: () => tx(db, () => requeue(db, now, null, findTask(db, `T-${take().task.id}`)!, "stalled")),
-    /** One pass: what it logged, wrote on the tracker and recorded, and the budget it spent. */
     async pass(left = 5) {
       now += 60_000;
       const from = { logs: logs.length, calls: calls.length, events: db.query<{ n: number }, []>("SELECT ifnull(max(id), 0) AS n FROM events").get()!.n };
@@ -141,6 +140,8 @@ const ENDED: { how: string; to: (s: Rig) => void; state: string; ended: string; 
   { how: "the runner's error", to: (s) => s.say({ error: "claude exited 1" }), state: "done", ended: "failed", why: () => "claude exited 1", detail: true },
   { how: "a reply of another shape", to: (s) => s.say({ reply: { nope: 1 } }), state: "done", ended: "failed", why: (k) => SHAPE[k], detail: true },
   { how: "no verdict stored", to: (s) => s.db.run("UPDATE tasks SET state = 'done' WHERE id = ?", [s.last()]), state: "done", ended: "failed", why: () => "ask 1 ended with no verdict", detail: true },
+  // The hub requeues a timeout before it stores a verdict, so only the store can hold this one.
+  { how: "a timeout stored as the verdict", to: (s) => (s.say({ error: "slow" }), s.db.run(`UPDATE artifacts SET body = '{"error":"slow","timeout":true}' WHERE kind = 'verdict'`)), state: "done", ended: "timed out", why: (k) => (k === "triage" ? "slow" : "timed out: slow"), detail: true },
   { how: "canceled", to: (s) => s.cancel(s.last()), state: "canceled", ended: "canceled", why: () => "ask 1 canceled" },
   { how: "stalled twice", to: (s) => (s.stall(), s.stall()), state: "failed", ended: "failed", why: () => "ask 1 failed" },
   { how: "timed out twice", to: (s) => (s.say({ error: "slow", timeout: true }), s.say({ error: "slow", timeout: true })), state: "failed", ended: "timed out", why: () => "timed out: ask 1 failed" },
@@ -169,4 +170,29 @@ test("an ask that ended with no valid answer is asked again by the judge and gua
     expect(await s.pass(), `triage ${how}`).toEqual({ logs: [], did: [], spent: 0, asks: [state], held: 0 });
     s.db.close();
   }
+});
+
+test("a store that cannot be read stops each reader where it did, and an ask's body is read only where it is needed", async () => {
+  const body = (s: Rig) => s.db.run("UPDATE tasks SET body = '{' WHERE id = ?", [s.last()]);
+  const verdict = (s: Rig) => s.db.run("UPDATE artifacts SET body = '{' WHERE kind = 'verdict'");
+  const start = async (kind: Kind, reply: object | null, ...broken: ((s: Rig) => void)[]) => {
+    const s = rig(kind);
+    await s.pass();
+    if (reply) s.say({ reply });
+    else s.cancel(s.last());
+    for (const f of broken) f(s);
+    return s;
+  };
+  for (const kind of ["judge", "guardrail"] as const)
+    expect(await (await start(kind, null, body)).pass(), kind).toMatchObject({ logs: [`${NAME[kind]}: failed, retried next run: ask 1 canceled`, asked(kind, 2)], asks: ["canceled", "open"] });
+  expect(await (await start("guardrail", { ...REPLY.guardrail, propose: false }, body)).pass(0)).toMatchObject({ logs: [`${NAME.guardrail}: none filed, declined`], did: ["event guardrail"] });
+  expect(await (await start("triage", null, body)).pass()).toMatchObject({ logs: [expect.stringContaining("failed, retried next run: JSON Parse error")], asks: ["canceled"], held: 1 });
+
+  await expect((await start("judge", REPLY.judge, verdict)).pass()).rejects.toThrow("JSON Parse error");
+  expect(await (await start("guardrail", REPLY.guardrail, verdict)).pass()).toMatchObject({ logs: [expect.stringContaining("failed, retried next run: JSON Parse error")], did: [], asks: ["done"] });
+  expect(await (await start("triage", REPLY.triage, verdict)).pass()).toMatchObject({ logs: [expect.stringContaining("ask 1 failed, 1 finding(s) filed as new: JSON Parse error")], asks: ["done"], held: 0 });
+
+  const lookup = (s: Rig) => s.db.run("ALTER TABLE tasks RENAME COLUMN dedupe_key TO gone");
+  for (const kind of ["judge", "guardrail"] as const) await expect((await start(kind, REPLY[kind], lookup)).pass(), kind).rejects.toThrow("dedupe_key");
+  expect(await (await start("triage", REPLY.triage, lookup)).pass()).toMatchObject({ logs: [expect.stringContaining("failed, retried next run: no such column: dedupe_key")], held: 1 });
 });

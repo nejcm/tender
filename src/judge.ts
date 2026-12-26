@@ -67,35 +67,32 @@ export function decide(rule: IntakeRule, v: Verdict, facts: Record<string, unkno
 
 type Row = { key: string; ticket_url: string; facts: string | null; seq: number };
 
+export const lastAsk = (db: Database, key: string) => {
+  const id = db.query<{ id: number }, [string, number, string]>("SELECT id FROM tasks WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? ORDER BY id DESC LIMIT 1").get(INTAKE_KIND, key.length, key)?.id;
+  return id === undefined ? undefined : findTask(db, `T-${id}`);
+};
+
 export const answerOf = (db: Database, t: Task): JudgeResult => {
   if (t.state !== "done") return { error: `T-${t.id} ${t.state}`, ...(t.state === "failed" && db.query<{ end_reason: string | null }, [number]>("SELECT end_reason FROM attempts WHERE task_id = ? ORDER BY id DESC LIMIT 1").get(t.id)?.end_reason === "timed_out" && { timeout: true as const }) };
   const stored = db.query<{ body: string }, [number]>("SELECT body FROM artifacts WHERE task_id = ? AND kind = 'verdict' ORDER BY id DESC LIMIT 1").get(t.id);
   return stored ? JSON.parse(stored.body) : { error: `T-${t.id} ended with no verdict` };
 };
 
-/** `invalid` finished with the runner's error, no verdict or a reply `parse` refuses; `why` says how an ask ended without an answer. */
-export type AskState<T> =
-  | { state: "unasked" }
-  | { state: "waiting" }
-  | { state: "invalid" | "failed" | "canceled" | "timed out"; id: number; run: JudgeRun; why: string }
-  | { state: "answered"; id: number; run: JudgeRun; answer: T };
+export const runOf = (t: Task) => JSON.parse(t.body) as JudgeRun;
 
-/** The newest ask under `key`. Whether its answer was applied is the ticket's, PR's or finding's own record, which may hold with no ask at all. */
-export function askState<T>(db: Database, key: string, parse: (reply: unknown, run: JudgeRun) => T): AskState<T> {
-  const id = db.query<{ id: number }, [string, number, string]>("SELECT id FROM tasks WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? ORDER BY id DESC LIMIT 1").get(INTAKE_KIND, key.length, key)?.id;
-  if (id === undefined) return { state: "unasked" };
-  const task = findTask(db, `T-${id}`)!;
+/** `invalid` finished with the runner's error, no verdict or a reply `parse` refuses. Whether an answer was applied is the ticket's, PR's or finding's own record. */
+export type AskState<T> = { state: "unasked" } | { state: "waiting" } | { state: "invalid" | "failed" | "canceled" | "timed out"; task: Task; why: string } | { state: "answered"; task: Task; answer: T };
+
+/** Decodes what `lastAsk` and `answerOf` read: each caller reads them itself, so a store error stops only what it should. */
+export function askState<T>(task: Task | undefined, got: JudgeResult | undefined, parse: (reply: unknown, task: Task) => T): AskState<T> {
+  if (!task || !got) return { state: "unasked" };
   if (!CLOSED.includes(task.state)) return { state: "waiting" };
-  const run = JSON.parse(task.body) as JudgeRun;
-  const got = answerOf(db, task);
-  if ("error" in got) {
-    if (got.timeout) return { state: "timed out", id, run, why: `timed out: ${got.error}` };
-    return { state: task.state === "failed" || task.state === "canceled" ? task.state : "invalid", id, run, why: got.error };
-  }
   try {
-    return { state: "answered", id, run, answer: parse(got.reply, run) };
+    if ("error" in got) throw new Error(got.error);
+    return { state: "answered", task, answer: parse(got.reply, task) };
   } catch (e) {
-    return { state: "invalid", id, run, why: (e as Error).message };
+    const state = "timeout" in got && got.timeout ? "timed out" : task.state === "failed" || task.state === "canceled" ? task.state : "invalid";
+    return { state, task, why: (e as Error).message };
   }
 }
 
@@ -123,9 +120,10 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
   for (const { row, t, facts } of open) {
     if (judged.get(r.key, t.id)) continue;
     const key = `${ASKS[0]}${filingKey(id, row.key, row.seq)}@`;
-    const last = askState(db, key, (reply, run) => parseVerdict(reply, run.candidates!.map((c) => c.ref)));
+    const prior = lastAsk(db, key);
+    const last = askState(prior, prior && answerOf(db, prior), (reply, t) => parseVerdict(reply, runOf(t).candidates!.map((c) => c.ref)));
     if (last.state === "waiting") continue;
-    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, retried next run: ${last.why}`);
+    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, retried next run: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
     // Before any tracker read: with no verdict to file, a ticket past the budget costs nothing.
     if (last.state !== "answered" && spent()) continue;
     try {
@@ -137,7 +135,8 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         continue;
       }
       if (last.state === "answered") {
-        const { run, answer: v } = last;
+        const run = runOf(last.task);
+        const v = last.answer;
         const { labels, why } = decide(rule, v, facts, ready);
         const dup = v.duplicateOf ? `\n\nPossible duplicate of ${run.candidates!.find((c) => c.ref === v.duplicateOf)!.url}; nothing was closed.` : "";
         // A failed write leaves the answer to file again next run, never a new ask.

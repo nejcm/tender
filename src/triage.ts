@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { tx } from "./db";
 import { sanitized } from "./review/findings";
-import { ask, ASKS, type AskState, askState } from "./judge";
-import type { JudgeRun } from "./protocol";
+import { answerOf, ask, ASKS, type AskState, askState, lastAsk, runOf } from "./judge";
+import type { JudgeResult, JudgeRun } from "./protocol";
 import { type Decision, filing, heldFindings, release, type Route, settle } from "./hub/outbox";
 import type { Config, Io, Tracker } from "./types";
 import { clean } from "./util";
@@ -77,13 +77,21 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
   for (const [taskId, rows] of tasks) {
     const name = `triage T-${taskId}`;
     try {
-      const last = askState(db, askKey(taskId), (reply, run) => parseTriage(reply, run.rows!.length, run.candidates ?? []));
+      const prior = lastAsk(db, askKey(taskId));
+      let got: JudgeResult | undefined;
+      try {
+        got = prior && answerOf(db, prior);
+      } catch (e) {
+        got = { error: (e as Error).message };
+      }
+      const last = askState(prior, got, (reply, t) => parseTriage(reply, runOf(t).rows!.length, runOf(t).candidates ?? []));
       if (last.state === "waiting") {
         busy.add(rows[0]!.repo);
         continue;
       }
-      const asked = last.state === "unasked" ? [] : rows.filter((r) => last.run.rows?.includes(r.id));
-      if (last.state !== "unasked" && asked.length) apply(io, db, now, name, last, asked, route);
+      const run = "task" in last ? runOf(last.task) : undefined;
+      const asked = rows.filter((r) => run?.rows?.includes(r.id));
+      if ("task" in last && asked.length) apply(io, db, now, name, last, run!, asked, route);
       const held = rows.filter((r) => !asked.includes(r));
       if (held.length) waiting.set(taskId, held);
     } catch (e) {
@@ -154,18 +162,18 @@ export async function triage(cfg: Config, io: Io, db: Database, budget: { left: 
 }
 
 // Each row's link comes from the ask's own candidates, never from the reply, which only picks one by ref.
-function apply(io: Io, db: Database, now: number, name: string, last: Exclude<AskState<Triaged[]>, { state: "unasked" | "waiting" }>, asked: ReturnType<typeof heldFindings>, route: Route) {
+function apply(io: Io, db: Database, now: number, name: string, last: Exclude<AskState<Triaged[]>, { state: "unasked" | "waiting" }>, run: JudgeRun, asked: ReturnType<typeof heldFindings>, route: Route) {
   const ids = asked.map((r) => r.id);
   if (last.state !== "answered") {
     tx(db, () => release(db, now, ids));
-    io.log(`${name}: T-${last.id} ${last.state === "invalid" ? "failed" : last.state}, ${ids.length} finding(s) filed as new${last.state === "invalid" ? `: ${last.why}` : ""}`);
+    io.log(`${name}: T-${last.task.id} ${last.state === "invalid" ? "failed" : last.state}, ${ids.length} finding(s) filed as new${last.task.state === "done" ? `: ${last.why}` : ""}`);
     return;
   }
-  const decided = last.answer.map((t) => ({ ...t, row: last.run.rows![t.finding - 1]! })).filter((t) => ids.includes(t.row));
+  const decided = last.answer.map((t) => ({ ...t, row: run.rows![t.finding - 1]! })).filter((t) => ids.includes(t.row));
   const decisions = decided.map((t): Decision => (t.candidate ? { row: t.row, action: t.action as "update" | "skip", externalId: t.candidate.externalId!, url: t.candidate.url } : { row: t.row, action: "new" }));
   const p = JSON.parse(asked[0]!.payload);
   const ticket = route(asked[0]!.adapter_id, p.external_id)?.ticket.id ?? p.external_id;
-  const settled = tx(db, () => settle(db, now, last.id, decisions));
+  const settled = tx(db, () => settle(db, now, last.task.id, decisions));
   for (const t of decided.filter((t) => settled.includes(t.row))) {
     const reason = clean(t.reason, 300);
     io.event?.("triage", asked[0]!.repo, ticket, { action: t.action, ref: t.candidate?.ref ?? null, reason, row: t.row }, `row ${t.row}`);
