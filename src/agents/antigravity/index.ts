@@ -5,7 +5,7 @@ import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
 import type { Io } from "../../types";
-import { clean, quote } from "../../util";
+import { clean, inDir, quote } from "../../util";
 
 const API_KEY_FILE = ".antigravity-tender/api-key";
 const API_HOST = "generativelanguage.googleapis.com";
@@ -277,12 +277,20 @@ export const antigravity: Agent = {
   dropLogin: (wt) => {
     const home = antigravityHome(wt);
     linkFree(home, TOKEN_FILE);
-    const rmFile = (f: string) => lstatSync(f, { throwIfNoEntry: false })?.isFile() && rmSync(f);
-    // The known files first: a dir without read permission still unlinks them but cannot be listed.
-    for (const f of [TOKEN_FILE, SESSION_FILE]) rmFile(join(home, f));
-    const dir = join(home, dirname(TOKEN_FILE));
-    // agy leaves a few of these; the session can add any number, and this runs on the runner's event loop.
-    if (existsSync(dir)) for (const f of readdirSync(dir).filter((f) => f.startsWith(`${basename(TOKEN_FILE)}.tmp-`)).slice(0, 1000)) rmFile(join(dir, f));
+    if (!lstatSync(join(home, dirname(TOKEN_FILE)), { throwIfNoEntry: false })) return;
+    // Pinned at each level: a session child that outlived its window can still swap one for a link.
+    inDir(home, (h) =>
+      inDir(`${h}/.gemini`, (g) =>
+        inDir(`${g}/antigravity-cli`, (d) => {
+          const rmFile = (f: string) => lstatSync(`${d}/${f}`, { throwIfNoEntry: false })?.isFile() && rmSync(`${d}/${f}`);
+          const token = basename(TOKEN_FILE);
+          // The known files first: a dir without read permission still unlinks them but cannot be listed.
+          for (const f of [token, basename(SESSION_FILE)]) rmFile(f);
+          // agy leaves a few of these; the session can add any number, and this runs on the runner's event loop.
+          for (const f of readdirSync(d).filter((f) => f.startsWith(`${token}.tmp-`)).slice(0, 1000)) rmFile(f);
+        }),
+      ),
+    );
   },
   auth: {
     "api-key": {
