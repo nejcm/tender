@@ -16,7 +16,7 @@ import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
 import { historyFrame } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
-import { dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, setAside, stopScope, waitingFile, windows, winName } from "./windows";
+import { cloneState, dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, stopScope, waitingFile, windows, winName } from "./windows";
 import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
 import { cloneSession, ensureClone, fetchBranch } from "./clone";
 
@@ -207,11 +207,13 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const dir = repoDir(cfg, key);
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
-  if (!handedOff(dir, id)) throw new Error(setAside(dir, id) ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
-  if (existsSync(join(dir, `${id}.ended`))) throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
+  const marked = cloneState(dir, id, false);
+  if (!handedOff(dir, id)) throw new Error(marked === "awaiting" || marked === "answered" ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
   const wins = await windows(cfg, io);
+  const state = cloneState(dir, id, wins.has(winName(key, id)));
+  if (state === "ended") throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
   if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
-  if (wins.has(winName(key, id))) throw new Error(`${key}/${id} already has a tmux window`);
+  if (state === "running") throw new Error(`${key}/${id} already has a tmux window`);
   if (await reviewing?.()) return remove(io, join(dir, `${id}.handoff`));
   if (!hasRoom(cfg, wins, key)) throw new Error(`${key}/${id}: no free session slot (runner.maxConcurrent, or the repo's maxConcurrent); not resumed`);
   await again(cfg, io, host, id, CONTINUE, tenderDir, held, mint);

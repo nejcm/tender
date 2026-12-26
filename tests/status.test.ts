@@ -29,7 +29,7 @@ test("running, ended and orphan rows with runtime, idle, phases and PR", () => {
   utimesSync(s, T - 30, T - 30);
   writePhases("PER-1", [phase("a", "done", { title: "Fix ‮ bidi" }), phase("b", "in-progress"), phase("c", "todo")]);
 
-  const rs = rows(config(), wins("PER-1", "PER-2"), root, T * 1000);
+  const rs = rows(config(), wins("PER-1"), root, T * 1000);
   expect(rs.map((r) => [r.id, r.session, r.state])).toEqual([["PER-1", "running", "unknown"], ["PER-2", "ended", "ended"], ["PER-3", "orphan", "ended"]]);
   const [a, b, c] = rs;
   expect(a).toMatchObject({ repo: "acme/web", agent: "claude", startedAt: (T - 3600) * 1000, runtimeMs: 3_600_000, idleMs: 30_000, phases: { done: 1, total: 3, items: [{ key: "a", title: "Fix bidi", status: "done" }, { key: "b", title: "Do b", status: "in-progress" }, { key: "c", title: "Do c", status: "todo" }] }, pr: "https://github.com/acme/web/pull/4", merge: null, window: "@0" });
@@ -159,7 +159,7 @@ test("an open question shows over idle only, and not once the ticket has a PR", 
   at(join(dir(), "PER-7.ended"), T);
   writeFileSync(join(dir(), "PER-8.pr"), "https://github.com/acme/web/pull/8");
   const feed = (wt: string) => ({ state: states[wt.slice(wt.lastIndexOf("/") + 1)]!, since: null, waitingFor: null });
-  const rs = rows(config(), wins(...Object.keys(states).filter((id) => id !== "PER-9")), root, T * 1000, { claude: feed });
+  const rs = rows(config(), wins(...Object.keys(states).filter((id) => id !== "PER-7" && id !== "PER-9")), root, T * 1000, { claude: feed });
   expect(rs.map((r) => `${r.id}:${r.state}`)).toEqual(["PER-1:question", "PER-2:unknown", "PER-3:working", "PER-4:waiting", "PER-5:idle", "PER-6:idle", "PER-7:ended", "PER-8:idle", "PER-9:ended"]);
   expect(table(rs, { all: true }).split("\n").at(-1)).toMatch(/^PER-9\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
 });
@@ -222,7 +222,7 @@ test("rows cleans and caps tool names from the feed and applies the tool feed on
     if (id === "PER-6") return { state: "idle" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 60) * 1000 } };
     return { state: "working" as const, since: (T - 60) * 1000, waitingFor: null, tool: { name: "Bash", since: (T - 60) * 1000 } };
   };
-  const rs = rows(config(), wins("PER-1", "PER-2", "PER-3", "PER-6"), root, T * 1000, { claude: feed });
+  const rs = rows(config(), wins("PER-1", "PER-2", "PER-6"), root, T * 1000, { claude: feed });
   expect(called).toEqual(["PER-1", "PER-2", "PER-6"]);
   expect(rs.map((r) => [r.id, r.session, r.state, r.tool?.name ?? null])).toEqual([
     ["PER-1", "running", "working", ("Bash " + "x".repeat(50)).slice(0, 40)],

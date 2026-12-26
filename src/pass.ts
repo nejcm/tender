@@ -11,7 +11,7 @@ import { forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
 import { claim, restart, start } from "./session/launcher";
 import { secretNames, withoutSessionSecrets } from "./session/grants";
-import { dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
+import { cloneState, dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -246,7 +246,8 @@ const waitingClaims = (cfg: Config, worker: Worker) =>
 async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, worker: Worker, state: ReturnType<typeof liveStates>) {
   const after = cfg.releaseWaitingAfter;
   const full = () => waitingClaims(cfg, worker).filter((x) => x.key !== t.repo || x.id !== t.id).length >= cfg.maxConcurrent;
-  if (after === undefined || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return;
+  // Beside a stale `<ID>.ended`, which wins once the window is gone, the answer would never restart the session.
+  if (after === undefined || existsSync(join(dir, `${t.id}.ended`)) || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return;
   put(io, waitingFile(dir, t.id), new Date().toISOString());
   await stopSession(cfg, io, t.repo, t.id, wins);
   io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
@@ -325,7 +326,6 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
           return io.event?.("review", key, t.id, { pr });
         }
-        const ended = join(dir, `${t.id}.ended`);
         const live = !parked && wins.has(winName(key, t.id)) ? failureOf(dir, t.id) : undefined;
         const about = { title: t.title, url: t.url, ...(pr && { pr }) };
         const failure = live && stopped(cfg, io, w, live, about);
@@ -344,11 +344,12 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (pr || pending || held || handedOff(dir, t.id)) return;
           return step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
         }
-        if (pending || handedOff(dir, t.id)) return;
-        if (existsSync(waitingFile(dir, t.id))) return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker)));
+        const clone = cloneState(dir, t.id, false);
+        if (pending || clone === "handoff" || clone === "ended") return;
+        if (clone === "awaiting" || clone === "answered") return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker)));
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked) return;
-        if (existsSync(ended) || (await tr.closed(t.id, key))) return;
+        if (await tr.closed(t.id, key)) return;
         await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
         const dead = failure ? undefined : failureOf(dir, t.id);
         const ending = failure || (dead && stopped(cfg, io, w, dead, about));
@@ -363,7 +364,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
-        put(io, ended, new Date().toISOString());
+        put(io, join(dir, `${t.id}.ended`), new Date().toISOString());
         launchValues.delete(join(dir, t.id));
       });
   });

@@ -5,6 +5,8 @@ import { AGENT_NAMES, AGENTS, authSource } from "../agents";
 import { repoDir, validRepo } from "../config/config";
 import { type Config, type Io } from "../types";
 import { read, SAFE_ID, subdirs, SYSTEMD, write } from "../util";
+import { openQuestion } from "./question";
+import type { CloneState } from "./state";
 
 export function dropLogins(io: Io, wt: string) {
   if (io.dry) return;
@@ -107,6 +109,16 @@ export const winName = (key: string, id: string) => `${key}/${id}`;
 export const handedOff = (dir: string, id: string) => existsSync(join(dir, `${id}.handoff`));
 export const waitingFile = (dir: string, id: string) => join(dir, `${id}.waiting`);
 export const setAside = (dir: string, id: string) => handedOff(dir, id) || existsSync(waitingFile(dir, id));
+
+/** `live` is whether the clone has a tmux window: list the windows before this reads the markers, as `<ID>.handoff` and `<ID>.waiting` are written before the window closes. */
+export function cloneState(dir: string, id: string, live: boolean): CloneState {
+  if (live) return "running";
+  if (existsSync(join(dir, `${id}.ended`))) return "ended";
+  // A hand-off removes `<ID>.waiting` after it writes its own marker, so a crash can leave both.
+  if (handedOff(dir, id)) return "handoff";
+  if (existsSync(waitingFile(dir, id))) return openQuestion(dir, id) ? "awaiting" : "answered";
+  return "orphan";
+}
 
 export const sourceOf = (dir: string, id: string) => {
   const f = join(dir, `${id}.source`);
