@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, authSource } from "../agents";
 import { repoDir } from "../config/config";
 import { forgeOf } from "../forges";
+import { HOST_LOGIN, tokenIn } from "../forges/forge";
 import { hubTokenFile } from "../session/launcher";
 import { winName } from "../session/windows";
 import type { Config, Io } from "../types";
@@ -31,12 +32,12 @@ export function claimFiles(
   const emptyApp = (r: Pick<Row, "repo" | "ticket">) =>
     clearing(io, "app", r.repo, r.ticket, () => {
       if (!existsSync(appFile(r))) return;
-      const token = readFileSync(appFile(r), "utf8");
+      const token = tokenIn(readFileSync(appFile(r), "utf8"));
       save(appFile(r), "");
       // Revoked too, so neither a running push nor nono's capture cache can use it for the rest of its hour.
-      if (token) revoke(r, token);
+      if (token && token !== HOST_LOGIN) revoke(r, token);
     });
-  // The App token goes with the claim, whether or not its session stopped.
+  // The App token, or the host's login, goes with the claim, whether or not its session stopped.
   const unmint = (r: Pick<Row, "repo" | "ticket">) => {
     try {
       emptyApp(r);
@@ -53,11 +54,13 @@ export function claimFiles(
     const now = row(r.repo, r.ticket);
     return now?.state !== r.state || now.attempt_id !== r.attempt_id;
   };
-  // A hub with no App starts a session on the host's gh login, but never moves a running one onto it; a refusal empties the file, so nono's capture fails instead.
+  const usesHost = (r: Row) => existsSync(appFile(r)) && tokenIn(readFileSync(appFile(r), "utf8")) === HOST_LOGIN;
+  // Only the hub's explicit `not_configured` starts a session on the host's gh login, and never moves a running one onto it; a refusal empties the file, so nono's capture fails instead.
   const mint = async (r: Row, start = true, revived = false): Promise<string | undefined> => {
     const k = winName(r.repo, r.ticket);
     try {
       const got = await post(at(r, "github-token"), hold(r));
+      if (typeof got.token !== "string" || got.token === HOST_LOGIN || tokenIn(got.token) !== got.token) throw new Error("the hub's answer holds no GitHub token");
       if (gone(r)) return revoke(r, got.token), undefined;
       save(appFile(r), got.token);
       expiry.set(k, Date.parse(got.expires_at));
@@ -67,8 +70,10 @@ export function claimFiles(
       expiry.delete(k);
       if ((e as { code?: string }).code === "not_configured") {
         if (!start) throw new Error("the hub has no GitHub App any more, so this session's pushes fail once its token expires");
-        return void rmSync(appFile(r), { force: true });
+        return void save(appFile(r), HOST_LOGIN);
       }
+      // The hub may have an App by now, so a failed start leaves no `host` from an earlier one.
+      if (start && usesHost(r)) emptyApp(r);
       if (!refused(e)) throw e;
       if (!revived && (await revive(r))) return mint(r, start, true);
       if (gone(r)) return;
@@ -141,11 +146,12 @@ export function claimFiles(
       io.log(`session token ${r.task}: not minted, so its session uses the run files: ${(e as Error).message}`);
     }
   };
+  // Any content: an ended claim's file that still lets its session push, by either login.
   const minted = (r: Row) => (statSync(appFile(r), { throwIfNoEntry: false })?.size ?? 0) > 0;
   const fresh = async (repo: string, ticket: string) => {
     const r = row(repo, ticket);
     if (r?.state !== "held" || due(r)) throw new Error(`${repo}/${ticket}: no live claim of this node to push with`);
-    if (!minted(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
+    if (!minted(r) || usesHost(r) || (expiry.get(winName(repo, ticket)) ?? 0) - Date.now() > APP_REFRESH_MS) return;
     await mint(r, false).catch((e) => once(io, `github token ${r.task}: not refreshed: ${(e as Error).message}`));
   };
   return { appFile, emptyApp, expiry, fresh, logins, mint, minted, revoked: () => Promise.all(revoking), seat, unlogin, unloginLater, unmint, unseat };

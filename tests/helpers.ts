@@ -4,12 +4,13 @@ import type { Database } from "bun:sqlite";
 import { cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, type Stats, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { CLAUDE_TOKEN, CREDENTIALS } from "../src/agents/claude/auth";
 import type { AgentName } from "../src/agents";
 import { parseConfig } from "../src/config/config";
 import { forgeOf } from "../src/forges";
+import { HOST_LOGIN } from "../src/forges/forge";
 import { canonCache, labelCache, lookupFailed } from "../src/forges/github";
 import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
@@ -28,6 +29,7 @@ import { intake, intakeState, reportResult } from "../src/hub/intake-rules";
 import { parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { type BoardTask, INTAKE_KIND } from "../src/protocol";
 import { runTask } from "../src/session/intake";
+import { launcher } from "../src/session/launcher";
 import { judgeRule } from "../src/judge";
 import { guardrails } from "../src/guardrail";
 import { triage } from "../src/triage";
@@ -378,6 +380,18 @@ export const worktree = (id: string, source = "tender", repo = "acme/web") => {
   if (!existsSync(join(root, repo, id, ".git"))) mkdirSync(join(root, repo, id, ".git"));
   writeFileSync(join(root, repo, `${id}.source`), source);
   if (!existsSync(join(root, repo, `${id}.agent`))) writeFileSync(join(root, repo, `${id}.agent`), "claude");
+  hostLogin(join(root, repo, id));
+};
+/** The token file a start leaves beside clone `wt` when the hub has no GitHub App. */
+export const hostLogin = (wt: string) => {
+  mkdirSync(dirname(wt), { recursive: true });
+  if (!existsSync(`${wt}.ghtoken`)) writeFileSync(`${wt}.ghtoken`, HOST_LOGIN, { mode: 0o600 });
+};
+/** `launcher` on the host's gh login, for a clone path that exists only in the script. */
+export const hostLauncher = (...[l, wt, ...rest]: Parameters<typeof launcher>) => {
+  const at = mkdtempSync(join(root, "launcher-"));
+  hostLogin(join(at, wt));
+  return launcher(l, join(at, wt), ...rest).replaceAll(at, "");
 };
 export const claudeFile = (wt: string, name: string, ...lines: string[]) => {
   const cd = claudeDir(wt);

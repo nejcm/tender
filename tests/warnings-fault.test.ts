@@ -303,6 +303,20 @@ test("a claim's App, login and session token files that stay are each recorded, 
   ]);
 });
 
+test("emptying a claim's `host` token file records nothing and sends nothing to GitHub", async () => {
+  const cfg = config({ workspaceRoot: root, runner: { hub: "http://hub", token: "file:/dev/null" } });
+  const { io, logs } = fakeIo();
+  const sent: string[] = [];
+  io.fetch = (async (r: Request) => (sent.push(r.url), new Response(null, { status: 204 }))) as never;
+  const w = capture(io);
+  const files = claimFiles({ ...cfg, node: cfg.node! }, io, { post: async () => ({}), row: () => held, at: () => "", hold: () => ({}), refused: () => true, revive: async () => false, due: () => false, unstopped: new Set() });
+  mkdirSync(dirname(files.appFile(held)), { recursive: true });
+  writeFileSync(files.appFile(held), "host");
+  files.unmint(held);
+  await files.revoked();
+  expect([readFileSync(files.appFile(held), "utf8"), w, sent, logs]).toEqual(["", [], [], []]);
+});
+
 test("an intake result the hub refuses as malformed is recorded; a verdict, the agent's own reply, and a lost lease are not", async () => {
   const run = async (answer: { result: object } | { verdict: object }, status: number, code: string, error = new Error("no")) => {
     const { io } = fakeIo();

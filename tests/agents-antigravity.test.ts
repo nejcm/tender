@@ -15,7 +15,7 @@ import { launcher, resume, start } from "../src/session/launcher";
 import { hostCli, isolated, nonoAuthProfile, PTY_BOX, refuseLoginGrants } from "../src/session/grants";
 import { dropLogins, scopeUnit } from "../src/session/windows";
 import { TENDER_DIR } from "../src/util";
-import { agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, withEnv, worktree } from "./helpers";
+import { agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, withEnv, worktree, hostLauncher } from "./helpers";
 
 useTempRoot();
 
@@ -133,7 +133,7 @@ test("a nono launcher runs env HOME=<sidecar> agy inside the sandbox, after the 
 
 test("an isolated session gets a pty namespace and the grants for it together, or neither", () => {
   const c = config();
-  const script = (o: { agent: AgentName; agentClis?: string[]; sandbox?: "nono" | "none" }) => launcher({ ...web(c), ...o }, "/ws/a", "/p", scopeUnit(c, "acme/web", "a"), "/tender", "/b/bun");
+  const script = (o: { agent: AgentName; agentClis?: string[]; sandbox?: "nono" | "none" }) => hostLauncher({ ...web(c), ...o }, "/ws/a", "/p", scopeUnit(c, "acme/web", "a"), "/tender", "/b/bun");
   expect(script({ agent: "claude" })).not.toContain("/dev/pts");
   expect(script({ agent: "antigravity", sandbox: "none" })).not.toContain("/dev/pts");
   expect(script({ agent: "claude", agentClis: ["agy"] })).toContain("/dev/pts");

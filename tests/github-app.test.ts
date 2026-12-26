@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { createVerify, generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
+import { forgeOf } from "../src/forges";
 import { appTokenFile } from "../src/forges/github";
 import { openPr } from "../src/session/publish";
 import { hub } from "../src/hub/api";
@@ -176,16 +177,16 @@ test("a live session's App token is minted again before it expires, and not whil
   expect(readFileSync(late.file, "utf8")).toBe("ghs_2");
 });
 
-test("a remote hub with no App grants a runner's claim, whose session starts on the host's gh login: no token file, one left by an earlier claim removed", async () => {
+test("a remote hub with no App grants a runner's claim, whose session starts on the host's gh login: its token file says `host`, over one left by an earlier claim", async () => {
   const n = node();
   mkdirSync(n.dir, { recursive: true });
   writeFileSync(n.file, "");
   await n.run();
   expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(1);
-  expect(existsSync(n.file)).toBe(false);
+  expect([readFileSync(n.file, "utf8"), statSync(n.file).mode & 0o777]).toEqual(["host", 0o600]);
   n.live.wins = ["acme/web/gh-1"];
   await n.w.tick();
-  expect(existsSync(n.file)).toBe(false);
+  expect(readFileSync(n.file, "utf8")).toBe("host");
   expect(n.db.query("SELECT state, claimed_by FROM tasks WHERE id = 1").get()).toMatchObject({ claimed_by: n.agentId });
 });
 
@@ -229,7 +230,7 @@ test("a resume mints one App token, a lapsed lease revived on the way, and one w
   }
 });
 
-test("a resume on sandbox none settles the App token before it builds the session's script: an emptied file is minted again, and one from a hub that lost its App is dropped", async () => {
+test("a resume on sandbox none settles the App token before it builds the session's script: an emptied file is minted again, and one from a hub that lost its App becomes `host`", async () => {
   for (const [name, lost] of [["emptied", false], ["lost", true]] as const) {
     const n = node({ fetch: fakeGithub().fetch }, name, "host", "none");
     await n.run();
@@ -238,7 +239,7 @@ test("a resume on sandbox none settles the App token before it builds the sessio
     else writeFileSync(n.file, "");
     await resuming(n);
     expect(n.cmds.filter((c) => c.startsWith("tmux new-window"))).toHaveLength(2);
-    expect([existsSync(n.file), readFileSync(join(n.dir, "gh-1.sh"), "utf8").includes("GIT_CONFIG_COUNT")]).toEqual([!lost, !lost]);
+    expect([readFileSync(n.file, "utf8"), readFileSync(join(n.dir, "gh-1.sh"), "utf8").includes("GIT_CONFIG_COUNT")]).toEqual([lost ? "host" : "ghs_2", !lost]);
   }
 });
 
@@ -261,7 +262,7 @@ const prIo = () => {
   return { ...f, envs };
 };
 
-test("tender opens the PR with GH_TOKEN set to the claim's App token, the shared login without one, and refuses an emptied one", async () => {
+test("tender opens the PR with GH_TOKEN set to the claim's App token, the shared login when its file says `host`, and refuses an emptied or missing one", async () => {
   const dir = join(root, "acme/web");
   mkdirSync(join(dir, "gh-1", ".tender/run"), { recursive: true });
   const t = { ...ticket(1), repo: "acme/web" };
@@ -274,18 +275,53 @@ test("tender opens the PR with GH_TOKEN set to the claim's App token, the shared
   writeFileSync(join(dir, "gh-1", ".tender/run/pr.md"), "feat: two\n");
   writeFileSync(appTokenFile(dir, "gh-1"), "");
   await expect(openPr(web(c), t, prIo().io, dir)).rejects.toThrow("refused this claim a GitHub token");
-  Bun.spawnSync(["rm", appTokenFile(dir, "gh-1")]);
+  rmSync(appTokenFile(dir, "gh-1"));
+  await expect(openPr(web(c), t, prIo().io, dir)).rejects.toThrow(/gh-1\.ghtoken is missing.*`tender runner open gh-1` and then `tender runner resume gh-1`/);
+  writeFileSync(appTokenFile(dir, "gh-1"), "host");
   const b = prIo();
   await openPr(web(c), t, b.io, dir);
   expect(b.envs).toEqual([undefined]);
 });
 
-test("every capture profile reads the App token file when present and falls back to the host gh login otherwise", () => {
+// What the claim's token file makes each reader use: the seven nono captures, the PR open and a none lane's git.
+const readers = async (content: string | undefined) => {
+  const dir = mkdtempSync(join(root, "file-"));
+  const wt = join(dir, "gh-1");
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin", "gh"), "#!/bin/sh\necho HOSTLOGIN\n", { mode: 0o755 });
+  if (content !== undefined) writeFileSync(appTokenFile(dir, "gh-1"), content);
+  const env = { ...forgeOf().sessionEnv(wt, true), PATH: `${join(dir, "bin")}:/usr/bin:/bin` };
+  const used: Record<string, string> = {};
+  for (const a of ["claude", "codex", "antigravity", "push"])
+    for (const [k, c] of Object.entries<{ command: string[] }>(JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture)) {
+      const r = Bun.spawnSync(c.command, { env, stderr: "ignore" });
+      used[`${a} ${k}`] = r.exitCode ? "refused" : r.stdout.toString().trim().replace(/^x-access-token:/, "");
+    }
+  const f = prIo();
+  used.pr = await forgeOf().openPr(f.io, dir, { repo: "acme/web", id: "gh-1", base: "main", title: "t", body: "b" }).then(() => f.envs[0] ?? "HOSTLOGIN", () => "refused");
+  try {
+    const none = forgeOf().sessionEnv(wt, false);
+    const p = Bun.spawnSync(["git", "-c", "credential.helper=!echo username=x; echo password=HOSTLOGIN; true", "credential", "fill"], { env: { PATH: process.env.PATH!, HOME: dir, GIT_TERMINAL_PROMPT: "0", ...none }, stdin: Buffer.from("protocol=https\nhost=github.com\n\n"), stderr: "ignore" });
+    used.none = /^password=(.*)$/m.exec(p.stdout.toString())?.[1] ?? "refused";
+  } catch {
+    used.none = "refused";
+  }
+  return used;
+};
+
+test("every reader of a claim's token file takes the same meaning from it, and only `host` means the host's login", async () => {
+  for (const [content, want] of [["ghs_app", "ghs_app"], ["ghs_app\n", "ghs_app"], ["host", "HOSTLOGIN"], ["host\n", "HOSTLOGIN"], ["", "refused"], [undefined, "refused"], ["\n", "refused"], ["  ", "refused"], ["host ", "refused"], ["ghs_a b", "refused"]] as const) {
+    const used = await readers(content);
+    expect([content, Object.keys(used).length, [...new Set(Object.values(used))]]).toEqual([content, 9, [want]]);
+  }
+});
+
+test("every capture profile reads the claim's token file, and caches it for less than a refresh", () => {
   for (const [a, keys] of [["claude", ["github", "github_git"]], ["codex", ["github", "github_git"]], ["antigravity", ["github", "github_git"]], ["push", ["github_git"]]] as const) {
     const p = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture;
     for (const k of keys) {
       expect(p[k].cache_ttl_secs).toBeLessThan(APP_REFRESH_MS / 1000);
-      expect(p[k].command.join(" ")).toContain('"${GH_CONFIG_DIR}token"');
+      expect(p[k].command.join(" ")).toContain('"${GH_CONFIG_DIR:?}token"');
       expect(p[k].command.join(" ")).toContain("env -u GH_CONFIG_DIR gh auth token");
     }
   }
@@ -305,11 +341,12 @@ test("the capture reads the file the worker writes, under the GH_CONFIG_DIR the 
   expect(run().exitCode).not.toBe(0);
 });
 
-test("with no App file the capture runs gh without the session's GH_CONFIG_DIR, so a plaintext hosts.yml login is found", () => {
+test("with a `host` file the capture runs gh without the session's GH_CONFIG_DIR, so a plaintext hosts.yml login is found", () => {
   const dir = join(root, "plaintext");
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf %s "${GH_CONFIG_DIR-unset}"\n', { mode: 0o755 });
+  writeFileSync(appTokenFile(dir, "gh-1"), "host");
   const env = { GH_CONFIG_DIR: `${join(dir, "gh-1")}.gh`, PATH: `${bin}:/usr/bin:/bin` };
   for (const [a, k, want] of [["claude", "github", "unset"], ["claude", "github_git", "x-access-token:unset"], ["codex", "github", "unset"], ["codex", "github_git", "x-access-token:unset"], ["antigravity", "github", "unset"], ["antigravity", "github_git", "x-access-token:unset"], ["push", "github_git", "x-access-token:unset"]]) {
     const capture = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture[k].command;
@@ -322,9 +359,10 @@ test("every capture leaves the directory nono was started from before it looks u
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "gh"), "#!/bin/sh\npwd\n", { mode: 0o755 });
+  writeFileSync(appTokenFile(dir, "gh-1"), "host");
   for (const a of ["claude", "codex", "antigravity", "push"]) {
     const captures = JSON.parse(readFileSync(join(import.meta.dir, "..", "nono", `tender-${a}.json`), "utf8")).credential_capture;
-    for (const c of Object.values<{ command: string[] }>(captures)) expect(Bun.spawnSync(c.command, { cwd: dir, env: { PATH: `${bin}:/usr/bin:/bin` } }).stdout.toString().trim()).toMatch(/^(x-access-token:)?\/$/);
+    for (const c of Object.values<{ command: string[] }>(captures)) expect(Bun.spawnSync(c.command, { cwd: dir, env: { GH_CONFIG_DIR: `${join(dir, "gh-1")}.gh`, PATH: `${bin}:/usr/bin:/bin` } }).stdout.toString().trim()).toMatch(/^(x-access-token:)?\/$/);
   }
 });
 

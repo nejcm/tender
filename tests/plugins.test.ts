@@ -13,12 +13,11 @@ import { hub } from "../src/hub/api";
 import { poll } from "../src/hub/intake";
 import { serve } from "../src/hub/serve";
 import { task } from "../src/node/cli";
-import { launcher } from "../src/session/launcher";
 import { adapter, makeTracker, refRouter, secretEnv, watches } from "../src/trackers";
 import { loadPlugins, plugins } from "../src/trackers/plugins";
 import type { Ticket } from "../src/types";
 import { parseArgs } from "../src/args";
-import { checkoutCopy, CLI_TIMEOUT, fakeIo, flockFree, raw, root, ROOT_UNMAPPED, src, useTempRoot, unitArgs } from "./helpers";
+import { checkoutCopy, CLI_TIMEOUT, fakeIo, flockFree, raw, root, ROOT_UNMAPPED, src, useTempRoot, unitArgs, hostLauncher } from "./helpers";
 
 useTempRoot();
 afterEach(() => loadPlugins(undefined, []));
@@ -357,7 +356,7 @@ trusting("a plugin's secretEnv is reserved for intake rules, unset in session la
   expect(secretEnv()).toContain("FIXTURE_TOKEN");
   const text = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    secrets: [FIXTURE_TOKEN]\n";
   expect(() => parseRepoConfig([{ name: "config.yaml", regular: true, size: text.length, text }])).toThrow("intake[0] (errs).secrets: env var names");
-  const script = launcher({ agent: "claude", sandbox: "none", path: "/r", model: undefined, effort: undefined } as any, "/ws/w", "/ws/w.prompt.md", "u.scope", "/tender", "/b/bun");
+  const script = hostLauncher({ agent: "claude", sandbox: "none", path: "/r", model: undefined, effort: undefined } as any, "/ws/w", "/ws/w.prompt.md", "u.scope", "/tender", "/b/bun");
   expect(script).toMatch(/\nunset [^\n]* FIXTURE_TOKEN\n/);
   expect(checks(root, "/tmp/x", [], "claude", []).map((c) => c.what)).toContain("FIXTURE_TOKEN");
   await loadPlugins(undefined, []);

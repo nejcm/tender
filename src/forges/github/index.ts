@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { BadPr, type Forge, type OpenPr, type Pr, type PrFeed, type SeenPr, type SincePr } from "../forge";
+import { basename, join } from "node:path";
+import { BadPr, type Forge, HOST_LOGIN, type OpenPr, type Pr, type PrFeed, type SeenPr, type SincePr, tokenIn } from "../forge";
 import { API, GITHUB_MS, repoToken } from "./app";
 import { checkName, checkState, toFile, toPr } from "./pr";
 import type { Io } from "../../types";
@@ -58,7 +58,7 @@ export async function findPr(repo: string, id: string, io: Io, dir: string): Pro
 
 export const labelCache = new Set<string>();
 
-/** Where a worker host keeps its claim's GitHub App token; nono's capture reads it as `${GH_CONFIG_DIR}token`. */
+/** Where a worker host keeps its claim's GitHub App token, or `HOST_LOGIN`; nono's capture reads it as `${GH_CONFIG_DIR}token`. */
 export const appTokenFile = (dir: string, id: string) => join(dir, `${id}.ghtoken`);
 
 // A 401 means the token is already expired or revoked.
@@ -67,13 +67,19 @@ async function revokeToken(io: Io, token: string) {
   if (!res.ok && res.status !== 401) throw new Error(`HTTP ${res.status}`);
 }
 
-// GH_TOKEN for the claim's App token; none (the shared gh login) when the hub minted none.
+// Undefined for the host's gh login.
+function claimToken(file: string) {
+  const text = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  const token = tokenIn(text ?? "");
+  if (token) return token === HOST_LOGIN ? undefined : token;
+  const why = text === undefined ? "is missing: it was deleted, or an older tender started the session" : text ? "holds no usable token" : "is empty: the hub refused this claim a GitHub token, or the claim ended";
+  const id = basename(file, ".ghtoken");
+  throw new Error(`${file} ${why}. tender does not use your gh login instead; while this host holds the claim, \`tender runner open ${id}\` and then \`tender runner resume ${id}\` write the file again, otherwise only a new start of the ticket does`);
+}
+
 function appEnv(dir: string, id: string) {
-  const file = appTokenFile(dir, id);
-  if (!existsSync(file)) return;
-  const token = readFileSync(file, "utf8");
-  if (!token) throw new Error("the hub refused this claim a GitHub token");
-  return { env: { ...(process.env as Record<string, string>), GH_TOKEN: token } };
+  const token = claimToken(appTokenFile(dir, id));
+  return token === undefined ? undefined : { env: { ...(process.env as Record<string, string>), GH_TOKEN: token } };
 }
 
 async function openPr(io: Io, dir: string, p: { repo: string; id: string; base: string; title: string; body: string }) {
@@ -208,15 +214,14 @@ const failedLog = (io: Io, repo: string, run: string, lines: number) => read(io,
 const clone = (io: Io, repo: string, dest: string) => write(io, ["gh", "repo", "clone", repo, dest], undefined, SLOW_SECS);
 
 // gh exits if it cannot read its config dir; <ID>.gh is never created, so gh runs on defaults plus nono's GH_TOKEN.
-// nono's capture reads the App token at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
+// nono's capture reads the claim's token file at `${GH_CONFIG_DIR}token` (`appTokenFile`): keep the two in step.
 const INSTEAD_OF = ["git@github.com:", "ssh://git@github.com/"];
 // A none lane's git reads the claim's App token file at each use, so a refreshed one is picked up; the empty helper drops the host's own.
 function sessionEnv(wt: string, nono: boolean): Record<string, string> {
   if (nono) return { GH_CONFIG_DIR: `${wt}.gh` };
   const file = `${wt}.ghtoken`;
-  if (!existsSync(file)) return {};
-  if (!readFileSync(file, "utf8")) throw new Error("the hub refused this claim a GitHub token");
-  const helper = `!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$(cat ${quote(file)})"; }; f`;
+  if (claimToken(file) === undefined) return {};
+  const helper = `!f() { test "$1" = get && printf 'username=x-access-token\\npassword=%s\\n' "$(cat ${quote(file)} | grep -vx ${HOST_LOGIN})"; }; f`;
   const entries = [["credential.https://github.com.helper", ""], ["credential.https://github.com.helper", helper], ...INSTEAD_OF.map((v) => ["url.https://github.com/.insteadOf", v])];
   return { GIT_CONFIG_COUNT: String(entries.length), ...Object.fromEntries(entries.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) };
 }

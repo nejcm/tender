@@ -4,6 +4,11 @@ import type { Changes, Io } from "../types";
 import { Kept } from "../util";
 import type { GithubApp } from "./github/app";
 
+/** Written to a claim's token file when the host's own login is meant, so a missing or empty file never means it. */
+export const HOST_LOGIN = "host";
+/** The token or `HOST_LOGIN` a claim's token file holds; the capture commands in `nono/` follow the same rules. */
+export const tokenIn = (text: string) => (/^\S+\n*$/.test(text) ? text.trimEnd() : undefined);
+
 /** A problem with the agent's PR file or branch, so no PR will come of it until the agent acts. */
 export class BadPr extends Kept {}
 

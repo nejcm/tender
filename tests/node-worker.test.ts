@@ -1438,6 +1438,31 @@ test("a claim that is canceled, runs out its lease or is dropped revokes its App
   }
 });
 
+test("a claim on the host's gh login that is canceled, dropped or whose emptying was missed ends with an empty token file and no revoke", async () => {
+  for (const how of ["cancel", "drop", "tick"]) {
+    const h = setup();
+    const a = h.node("a");
+    const seen = appRevokes(a);
+    await a.run(fakeTracker({ ready: [t1()] }).tr);
+    a.live.wins = ["acme/web/gh-1"];
+    const file = join(root, "a/acme/web/gh-1.ghtoken");
+    writeFileSync(file, "host");
+    if (how === "cancel") await h.send(h.owner, "/v1/tasks/T-1/cancel");
+    if (how === "tick") {
+      a.live.pr = "https://pr/1";
+      await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+      expect([a.hold().state, readFileSync(file, "utf8")]).toEqual(["ended", ""]);
+      a.live.wins = [];
+      writeFileSync(file, "host");
+    }
+    if (how === "drop") a.w.drop("acme/web", "gh-1");
+    else await a.w.tick();
+    expect([how, readFileSync(file, "utf8"), seen]).toEqual([how, "", []]);
+    a.w.close();
+    rmSync(join(root, "a"), { recursive: true });
+  }
+});
+
 test("a refused token's halt ends only once the App tokens of its held and ended claims are revoked, or the revoke failed", async () => {
   for (const [state, fails] of [["held", false], ["ended", false], ["held", true]] as const) {
     const h = setup();
