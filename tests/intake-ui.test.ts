@@ -66,7 +66,7 @@ test("info: a rule's pending run shows as waiting, blocked or filing in place of
   db((d) => {
     const run = (state: string) => {
       const id = propose(d, NOW, 1, { repo: "acme/web", title: "intake", kind: INTAKE_KIND, dedupeKey: `intake:${state}` }).task.id;
-      d.run("UPDATE tasks SET state = ? WHERE id = ?", [state, id]);
+      d.run("UPDATE tasks SET state = ?1, block_cause = iif(?1 = 'blocked', 'agent_model', NULL) WHERE id = ?2", [state, id]);
       return id;
     };
     d.run("INSERT INTO intake_runs (rule, ran_at, task_id) VALUES ('acme/web:errs', ?, ?), ('acme/web:deps', ?, ?)", [at(NOW - 5 * MIN), run("blocked"), at(NOW - 5 * MIN), run("open")]);

@@ -276,7 +276,7 @@ export function reportResult(db: Database, at: number, actor: number, h: Hold & 
 
 function finish(db: Database, at: number, actor: number, h: Hold, t: Task, a: { kind: "result" | "verdict"; body: Record<string, unknown> }) {
   const { artifact_id } = attach(db, at, actor, { ...h, ...a });
-  db.run("UPDATE tasks SET state = 'done', lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
+  db.run("UPDATE tasks SET state = 'done', block_cause = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, h.attemptId, "completed");
   freeAreas(db, at, t.id);
   append(db, { at, actorId: actor, kind: "task.result", subjectType: "task", subjectId: t.id, payload: { attempt_id: h.attemptId, fence: h.fence, [a.kind]: artifact_id } });

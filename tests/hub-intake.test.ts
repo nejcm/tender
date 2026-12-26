@@ -327,7 +327,7 @@ test("a task back to claimable from blocked, closed, released or a dead session 
   const d = claim(db, T0, agent, held);
   report(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence, outcome: "working" });
   exited(db, T0, agent, { taskId: held, attemptId: d.attemptId, fence: d.fence });
-  expect(findTask(db, `T-${held}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, blocked: UNREAD });
+  expect(findTask(db, `T-${held}`)).toMatchObject({ state: "requeued", blocked: UNREAD });
 });
 
 test("a ticket made not ready before any claim blocks its task until it is ready again; a claimed one keeps its claim", async () => {

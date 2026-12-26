@@ -97,11 +97,11 @@ test("a runner's startup leaves its intake claims to the sweep, which takes them
   const c = claimNext(db, T0, node, { repos: ["*"], intake: true, tokenId: token })!;
   report(db, T0, node, { taskId: run, attemptId: c.attemptId, fence: c.fence, outcome: "working" });
   expect(startup(db, T0 + 1, node, [], token)).toEqual([]);
-  const state = () => db.query<{ state: string; requeue_ok: number }, [number]>("SELECT state, requeue_ok FROM tasks WHERE id = ?").get(run)!;
+  const state = () => db.query<{ state: string }, [number]>("SELECT state FROM tasks WHERE id = ?").get(run)!;
   expect(state().state).toBe("working");
   // The restarted runner keeps calling under the same token, which must not hold the old run's claim.
   for (let at = T0; at <= T0 + LEASE + ORPHAN_GRACE; at += RENEW_MS) db.run("UPDATE tokens SET last_used_at = ? WHERE id = ?", [at, token]), sweep(db, at);
-  expect(state()).toEqual({ state: "orphaned", requeue_ok: 1 });
+  expect(state()).toEqual({ state: "requeued" });
   // A runner renewing on time is never closer than this to its claim's requeue, so a run stopped INTAKE_CMD_MS before it always outlasts a healthy lease.
   expect(INTAKE_CMD_MS).toBeLessThan(LEASE + ORPHAN_GRACE - 2 * RENEW_MS);
 });
@@ -134,7 +134,7 @@ test("a judge task reports only a bounded verdict, alone; a typed timeout requeu
   expect(await report({ outcome: "working", verdict: { reply: 1 } })).toBe(400);
   expect(await report({ verdict: { error: "" } })).toBe(400);
   expect(await report({ verdict: { error: "slow", timeout: true } })).toBe(200);
-  expect(state(slow)).toBe("orphaned");
+  expect(state(slow)).toBe("requeued");
   await take();
   expect(await report({ verdict: { error: "slow", timeout: true } })).toBe(200);
   expect(state(slow)).toBe("failed");

@@ -379,7 +379,7 @@ test("feedback: a round claimed once and given back or requeued is still dropped
     await d.round();
     const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
     if (back === "released") release(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, reason: "test" });
-    else d.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1");
+    else d.db.run("UPDATE tasks SET state = 'requeued'");
     expect(follow(d.db, d.clock.now, d.runner, 1, "closed")).toBe(false);
     d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() });
     await d.round();
@@ -394,7 +394,7 @@ test("feedback: a round running, blocked or orphaned whose PR merged is dropped,
     d.gh.pr = prView({ statusCheckRollup: [fail] });
     await d.round();
     const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
-    if (at !== "claimed") d.db.run("UPDATE tasks SET state = ?", [at]);
+    if (at !== "claimed") d.db.run("UPDATE tasks SET state = ?1, block_cause = iif(?1 = 'blocked', 'awaiting_human', NULL)", [at]);
     d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() });
     await d.round();
     expect([at, d.task().state, d.task().attempt_id]).toEqual([at, "done", first]);
@@ -427,7 +427,7 @@ test("feedback: an orphaned round's PR files are still read, so it orders newer 
   d.gh.pr = prView({ statusCheckRollup: [fail] });
   await d.round();
   claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] });
-  d.db.run("UPDATE tasks SET state = 'orphaned', requeue_ok = 1");
+  d.db.run("UPDATE tasks SET state = 'requeued'");
   d.cmds.length = 0;
   await d.round();
   expect(d.cmds.filter((c) => c.includes("/files"))).toHaveLength(1);

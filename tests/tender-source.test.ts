@@ -51,6 +51,9 @@ test("the tender source lists in-progress and in-review hub tasks with no ticket
   const pausedWorking = h.task("paused while working");
   claim(h.db, T0, h.agent, pausedWorking);
   park(h.db, T0, 1, pausedWorking);
+  const failed = h.task("failed once");
+  const f = claim(h.db, T0, h.agent, failed);
+  report(h.db, T0, h.agent, { taskId: failed, attemptId: f.attemptId, fence: f.fence, outcome: "failed" });
   const reviewed = h.task("in review");
   const r = claim(h.db, T0, h.agent, reviewed);
   report(h.db, T0, h.agent, { taskId: reviewed, attemptId: r.attemptId, fence: r.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/9" });
@@ -64,7 +67,7 @@ test("the tender source lists in-progress and in-review hub tasks with no ticket
   const kinded = h.task("kinded", { kind: "docs" });
 
   const tr = h.tracker();
-  expect(ids(await tr.listInProgress())).toEqual([`T-${requeued} task`, `T-${working} task`, `T-${pausedWorking} task,needs-human`]);
+  expect(ids(await tr.listInProgress())).toEqual([`T-${requeued} task`, `T-${working} task`, `T-${pausedWorking} task,needs-human`, `T-${failed} task`]);
   expect(ids(await tr.listInReview())).toEqual([`T-${reviewed} task`]);
   expect(h.gets.filter((p) => p === "/v1/tasks")).toHaveLength(1);
   expect(await h.ticketOf(ready)).toMatchObject({ id: "T-1", ref: "T-1", externalId: "T-1", url: "", repo: "acme/web", title: "ready" });

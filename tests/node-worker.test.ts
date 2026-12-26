@@ -174,6 +174,16 @@ test("a dead session's report requeues its task at once and only once", async ()
   expect([a.starts(), h.count("task.requeued")]).toEqual([1, 1]);
 });
 
+test("a check of an ended attempt whose task was requeued owes no second proof of exit", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect([a.hold().state, h.state()]).toEqual(["ended", "requeued"]);
+  await a.w.check({ ...t1(), repo: "acme/web" });
+  expect(a.hold().state).toBe("ended");
+});
+
 test("a killed worker's task is requeued once after the grace period, and its old attempt's PR report and tracker write are refused", async () => {
   const h = setup();
   const a = h.node("a");
@@ -211,7 +221,7 @@ test("a requeued task restarts from in progress; its fourth dead session blocks 
   const progress = () => fakeTracker({ inProgress: [t1()] });
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   await a.run(progress().tr);
-  expect([h.state(), h.count("task.requeued")]).toEqual(["orphaned", 1]);
+  expect([h.state(), h.count("task.requeued")]).toEqual(["requeued", 1]);
   for (const n of [b, a, b]) {
     await n.run(progress().tr);
     await n.run(progress().tr);
@@ -227,7 +237,7 @@ test("a requeued task restarts from in progress; its fourth dead session blocks 
   await a.run(progress().tr);
   expect(a.starts()).toBe(3);
   await a.run(progress().tr);
-  expect([h.state(), h.count("task.requeued"), h.count("alert.retries_exhausted")]).toEqual(["orphaned", 4, 1]);
+  expect([h.state(), h.count("task.requeued"), h.count("alert.retries_exhausted")]).toEqual(["requeued", 4, 1]);
 });
 
 test("a reported attempt stays its node's only while the hub task is in review: a canceled or blocked one is stopped", async () => {
@@ -316,10 +326,10 @@ test("a parked in-progress ticket whose task was requeued is not restarted", asy
   const [a, b] = [h.node("a"), h.node("b")];
   await a.run(fakeTracker({ ready: [t1()] }).tr);
   await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-  expect(h.state()).toBe("orphaned");
+  expect(h.state()).toBe("requeued");
   h.db.run(`UPDATE tasks SET labels = '["needs-human"]' WHERE id = 1`);
   await b.run(fakeTracker({ inProgress: [{ ...t1(), labels: ["needs-human"] }] }).tr);
-  expect([b.starts(), h.state()]).toEqual([0, "orphaned"]);
+  expect([b.starts(), h.state()]).toEqual([0, "requeued"]);
 });
 
 test("a claim lost on renew drops <ID>.parked with the session, though no listing shows the ticket", async () => {
@@ -606,7 +616,7 @@ test("an orphaned task's holder revives it with its next renew; once the hub req
   h.step(3 * LEASE);
   h.sweep();
   await a.w.tick();
-  expect([a.hold().state, h.state(), h.count("task.requeued"), a.cmds.filter((c) => /kill-window/.test(c))]).toEqual(["lost", "orphaned", 1, ["tmux kill-window -t @0"]]);
+  expect([a.hold().state, h.state(), h.count("task.requeued"), a.cmds.filter((c) => /kill-window/.test(c))]).toEqual(["lost", "requeued", 1, ["tmux kill-window -t @0"]]);
 });
 
 test("a check whose read of an orphan is answered after the renew timer revived it keeps the claim", async () => {
@@ -866,7 +876,7 @@ test("a replayed grant whose lease lapsed is renewed while the hub has not reque
     a.live.drop = "";
     h.step(LEASE + 1);
     if (swept) h.sweep();
-    expect([(await a.w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id), h.state(), h.count("alert.session_dead")]).toEqual([swept ? [] : ["T-1"], swept ? "orphaned" : "claimed", 0]);
+    expect([(await a.w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id), h.state(), h.count("alert.session_dead")]).toEqual([swept ? [] : ["T-1"], swept ? "requeued" : "claimed", 0]);
   }
 });
 
@@ -892,7 +902,7 @@ test("a session whose claim went unrenewed (hub down) is stopped before the hub 
     h.step(LEASE);
     h.sweep();
     await a.run(fakeTracker({ inProgress: [t1()] }).tr);
-    expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
+    expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "requeued", 1]);
   } finally {
     setSystemTime();
   }
@@ -1062,7 +1072,7 @@ test("a held working claim whose clone is gone is stopped with proof of exit, no
   expect([h.state(), existsSync(join(root, "a", "acme/web/gh-1"))]).toEqual(["working", true]);
   rmSync(join(root, "a", "acme/web/gh-1"), { recursive: true, force: true });
   await expect(a.w.check({ ...t1(), repo: "acme/web" })).resolves.toBeUndefined();
-  expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "orphaned", 1]);
+  expect([a.hold().state, h.state(), h.count("task.requeued")]).toEqual(["lost", "requeued", 1]);
 });
 
 test("a repo whose forge lookup fails is left out of the pull for a minute, so a forge outage gives nothing back", async () => {
@@ -1215,7 +1225,7 @@ test("a claim on its start lease outlives one renew that timed out, but not two"
     } finally {
       setSystemTime();
     }
-    expect([a.hold().state, h.state()]).toEqual(misses === 1 ? ["held", "claimed"] : ["lost", "orphaned"]);
+    expect([a.hold().state, h.state()]).toEqual(misses === 1 ? ["held", "claimed"] : ["lost", "requeued"]);
   }
 });
 
@@ -2746,7 +2756,7 @@ test("an intake run stopped at its deadline is renewed no more, and once its wor
   expect([h.renews(), state(), typeof end]).toEqual([renewed, "working", "function"]);
   end();
   await until(() => state() !== "working");
-  expect([h.db.query("SELECT state, requeue_ok FROM tasks WHERE id = ?").get(id), a.w.intakeRuns(), verdictOf(h, id)]).toEqual([{ state: "orphaned", requeue_ok: 1 }, 0, undefined]);
+  expect([h.db.query("SELECT state FROM tasks WHERE id = ?").get(id), a.w.intakeRuns(), verdictOf(h, id)]).toEqual([{ state: "requeued" }, 0, undefined]);
 });
 
 test("a pass runs an intake task's commands under its run's stop signal, each with a timeout its run capped", async () => {

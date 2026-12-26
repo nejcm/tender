@@ -202,7 +202,7 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const state = t?.attempt_id === attemptId ? t.state : "";
     const kind = step === "back" ? "task.bounced" : `task.${step}`;
     const moves = (from as readonly string[]).includes(state);
-    if (moves) db.run("UPDATE tasks SET state = ?1, updated_at = ?2, merging = iif(?1 IN ('done', 'canceled'), NULL, merging) WHERE id = ?3", [to, at, taskId]);
+    if (moves) db.run("UPDATE tasks SET state = ?1, block_cause = NULL, updated_at = ?2, merging = iif(?1 IN ('done', 'canceled'), NULL, merging) WHERE id = ?3", [to, at, taskId]);
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
@@ -321,7 +321,7 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
     const t = db.query<{ attempt_id: number | null }, [number]>(`SELECT attempt_id FROM tasks WHERE id = ? AND feedback IS NOT NULL AND state NOT IN ${inSet(CLOSED)}`).get(id);
     if (!t) return false;
     if (t.attempt_id !== attempt) endAttempt(db, at, t.attempt_id, "canceled"), freeAreas(db, at, id);
-    db.run("UPDATE tasks SET state = 'in_review', attempt_id = ?2, claimed_by = (SELECT agent_id FROM attempts WHERE id = ?2), fence = iif(attempt_id = ?2, fence, fence + 1), feedback = NULL, requeue_ok = 0, lease_expires_at = NULL, updated_at = ?1 WHERE id = ?3", [at, attempt, id]);
+    db.run("UPDATE tasks SET state = 'in_review', attempt_id = ?2, claimed_by = (SELECT agent_id FROM attempts WHERE id = ?2), fence = iif(attempt_id = ?2, fence, fence + 1), feedback = NULL, block_cause = NULL, lease_expires_at = NULL, updated_at = ?1 WHERE id = ?3", [at, attempt, id]);
     append(db, { at, actorId: null, kind: "task.round_dropped", subjectType: "task", subjectId: id, payload: { attempt_id: attempt, pr: url, pr_state: pr.state } });
     return true;
   });

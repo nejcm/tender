@@ -104,7 +104,7 @@ test("a live T-1 binds only for its holder and in its own repo, and a blocked ta
   await h.claim();
   await h.warn({ task: "T-1" }, h.scoped);
   await h.warn({ task: "T-1", repo: "acme/api" });
-  h.db.run("UPDATE tasks SET state = 'blocked' WHERE id = 1");
+  h.db.run("UPDATE tasks SET state = 'blocked', block_cause = 'awaiting_human' WHERE id = 1");
   h.step(HOUR);
   await h.warn({ task: "T-1" });
   expect(h.rows().map((r) => [r.ticket, r.data.attempt_id, r.host])).toEqual([

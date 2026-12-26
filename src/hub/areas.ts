@@ -77,14 +77,14 @@ export function observedBy(db: Database, at: number, repoId: number, paths: stri
 export const holdArea = (db: Database, repoId: number, taskId: number, attemptId: number, fence: number, a: Area) =>
   void db.run("INSERT INTO areas (repo_id, holder_type, holder_id, task_id, paths, mode, source, fence) VALUES (?, 'attempt', ?, ?, ?, ?, 'declared', ?)", [repoId, attemptId, taskId, JSON.stringify(a.paths), a.mode, fence]);
 
-export const SCOPE_WAITING = "SELECT t.id FROM tasks t JOIN events e ON e.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.blocked') WHERE t.state = 'blocked' AND json_extract(e.data, '$.cause') = 'scope' AND ?1 IN (SELECT value FROM json_each(e.data, '$.held_by'))";
+export const SCOPE_WAITING = "SELECT t.id FROM tasks t JOIN events e ON e.id = (SELECT max(id) FROM events WHERE subject_type = 'task' AND subject_id = t.id AND kind = 'task.blocked') WHERE t.state = 'blocked' AND t.block_cause = 'scope' AND ?1 IN (SELECT value FROM json_each(e.data, '$.held_by'))";
 
 /** The next claim of each task it opens checks its area again. */
 export function freeAreas(db: Database, at: number, taskId: number) {
   if (!db.run("UPDATE areas SET released_at = ? WHERE task_id = ? AND released_at IS NULL", [at, taskId]).changes) return;
   const waiting = db.query<{ id: number }, [number]>(SCOPE_WAITING).all(taskId);
   for (const { id } of waiting) {
-    db.run("UPDATE tasks SET state = 'open', updated_at = ? WHERE id = ?", [at, id]);
+    db.run("UPDATE tasks SET state = 'open', block_cause = NULL, updated_at = ? WHERE id = ?", [at, id]);
     append(db, { at, actorId: null, kind: "task.unblocked", subjectType: "task", subjectId: id, payload: { by: "hub", cause: "scope", released_by: taskId } });
   }
 }

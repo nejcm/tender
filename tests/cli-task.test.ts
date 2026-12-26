@@ -99,7 +99,7 @@ test("an interactive token claims what task ls --open lists, open or requeued, a
   const held = await vps("claim", ["T-2"]);
   await vps("report", ["T-2", "working"], { "--attempt": String(held.attempt_id), "--fence": String(held.fence) });
   exited(db, Date.now(), db.query<{ claimed_by: number }, []>("SELECT claimed_by FROM tasks WHERE id = 2").get()!.claimed_by, { taskId: 2, attemptId: held.attempt_id, fence: held.fence });
-  expect(await laptop("ls", [], { "--open": "" })).toBe("T-1\topen\tacme/web\tOpen\nT-2\torphaned\tacme/web\tRequeued");
+  expect(await laptop("ls", [], { "--open": "" })).toBe("T-1\topen\tacme/web\tOpen\nT-2\trequeued\tacme/web\tRequeued");
   for (const id of ["T-1", "T-2"]) expect((await laptop("claim", [id])).task).toMatchObject({ id, state: "claimed", reserved_for: 1 });
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
   await expect(vps("claim", ["T-1"])).rejects.toThrow("hub: reserved");

@@ -247,7 +247,7 @@ test("a crash mid-session: the lease lapses, the sweeper orphans the task, and t
   // Down for good: with no heartbeat the sweeper requeues it after two more leases.
   h.clock.at += 2 * LEASE;
   h.tick();
-  expect(h.row().state).toBe("orphaned");
+  expect(h.row().state).toBe("requeued");
   h.restart();
   await h.once();
   expect([h.row().state, h.starts()]).toEqual(["working", ["acme/web/T-1", "acme/web/T-1"]]);

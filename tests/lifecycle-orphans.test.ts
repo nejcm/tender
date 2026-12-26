@@ -17,7 +17,7 @@ function setup() {
   return { db, orphan };
 }
 
-const budget = Array(RETRIES.infra).fill("orphaned");
+const budget = Array(RETRIES.infra).fill("requeued");
 
 test("a tracker taken and ready does not reset the retry budget: the orphaning past it blocks the task", () => {
   const { db, orphan } = setup();
@@ -45,5 +45,5 @@ test("task ls --state open lists a requeued orphan, which is claimable, but not 
   db.run("UPDATE tasks SET state = 'orphaned' WHERE id = 2");
   const api = hub(db, () => T0, [], () => {});
   const res = await api.fetch(new Request("http://hub/v1/tasks?state=open", { headers: { authorization: `Bearer ${owner}` } }));
-  expect(((await res.json()).tasks as { id: string; state: string }[]).map((t) => [t.id, t.state])).toEqual([["T-1", "orphaned"]]);
+  expect(((await res.json()).tasks as { id: string; state: string }[]).map((t) => [t.id, t.state])).toEqual([["T-1", "requeued"]]);
 });

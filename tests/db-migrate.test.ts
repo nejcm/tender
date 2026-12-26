@@ -29,7 +29,7 @@ test("the tender store has one migration for each version since its floor", () =
   expect(SCHEMA.migrations!.length).toBe(SCHEMA.version - SCHEMA.floor!);
 });
 
-test.each([20, 21, 22, 23, 24, 25])("a store upgraded from schema %d has the schema of a new one", (from) => {
+test.each([20, 21, 22, 23, 24, 25, 26])("a store upgraded from schema %d has the schema of a new one", (from) => {
   const db = storeAt(from);
   expect(version(db)).toBe(from);
   expect(migrate(db)).toBe(from);
@@ -45,7 +45,7 @@ test("an upgrade keeps every row of every table and leaves the new columns null"
   expect(rows(db)).toEqual({
     ...before,
     identities: before.identities!.map((r) => ({ ...r, accept: null })),
-    tasks: before.tasks!.map((r) => ({ ...r, author_tracker: null, author_id: null })),
+    tasks: before.tasks!.map(({ requeue_ok: _, ...r }) => ({ ...r, block_cause: null, author_tracker: null, author_id: null })),
     external_refs: before.external_refs!.map((r) => ({ ...r, completed: null })),
     intake_seen: before.intake_seen!.map((r) => ({ ...r, seq: 1 })),
     intake_runs: before.intake_runs!.map(({ pending_state: _, ...r }) => ({ ...r, next_state: null, unfiled: null })),
@@ -78,6 +78,54 @@ test.each([20, 25])("from schema %d, an intake run's pending state is the rule's
     { ...kept, rule: "host:x", unfiled: '{"result":{}}' },
     { ...kept, rule: "idle" },
   ]);
+});
+
+test.each([20, 25, 26])("from schema %d, a task in every old state keeps its row: a blocked one gains its cause, and a requeued orphan its own state", (from) => {
+  const db = storeAt(from);
+  db.run("DELETE FROM tasks");
+  const cases: [state: string, blocks: (object | null)[], want: { state?: string; block_cause?: string }, over?: Row][] = [
+    ...["open", "claimed", "working", "in_review", "verifying", "done", "failed", "canceled"].map((s): (typeof cases)[number] => [s, [], {}]),
+    ["orphaned", [], {}],
+    ["orphaned", [], { state: "requeued" }, { requeue_ok: 1 }],
+    // Left by a cancel of a requeued orphan.
+    ["canceled", [], {}, { requeue_ok: 1 }],
+    ["working", [{ by: "hub", cause: "awaiting_human" }], {}],
+    ...["awaiting_human", "scope", "retries_exhausted", "agent_model", "possible_duplicate", "pr_unmergeable"].map((c): (typeof cases)[number] => ["blocked", [{ by: "hub", cause: c }], { block_cause: c }]),
+    ["blocked", [{ by: "tracker", seen: "taken" }], { block_cause: "tracker" }],
+    ["blocked", [{ by: "tracker", seen: "open" }, { by: "hub", cause: "possible_duplicate" }], { block_cause: "possible_duplicate" }],
+    ["blocked", [{ by: "hub", cause: "scope" }, { by: "tracker", seen: "taken" }], { block_cause: "tracker" }],
+    ["blocked", [null], { block_cause: "tracker" }],
+    ["blocked", [], { block_cause: "tracker" }],
+  ];
+  cases.forEach(([state, blocks, , over], i) => {
+    const id = 100 + i;
+    insert(db, "tasks", { id, repo_id: 1, title: `t${id}`, body: "b", kind: "task", state, parent_id: 1, dedupe_key: `k${id}`, claimed_by: 3, attempt_id: id, fence: i, lease_expires_at: T0, created_at: T0, updated_at: T0, paths: '["src/**"]', blocked: "blocked by #3", blocked_at: T0, feedback: "f", feedback_cursor: "{}", ...over });
+    for (const data of blocks) insert(db, "events", { at: "t", host: "", repo: "", ticket: "", kind: "task.blocked", ...(data && { data: JSON.stringify(data) }), subject_type: "task", subject_id: id });
+  });
+  // Another subject's event of the same id is not the task's.
+  insert(db, "events", { at: "t", host: "", repo: "", ticket: "", kind: "task.blocked", data: '{"cause":"scope"}', subject_type: "run", subject_id: 100 + cases.length - 1 });
+  const before = rows(db);
+  expect(before.tasks!.length).toBe(cases.length);
+  migrate(db);
+  const after = rows(db);
+  expect(after.tasks).toEqual(before.tasks!.map(({ requeue_ok: _, ...r }, i) => ({ author_tracker: null, author_id: null, ...r, block_cause: null, ...cases[i]![2] })));
+  for (const t of ["events", "attempts", "external_refs", "task_needs"]) expect(after[t]!.length).toBe(before[t]!.length);
+});
+
+test("an upgraded store still marks a ticket's task unread once claimable again, and drops the round of a failed one", () => {
+  const db = storeV20();
+  migrate(db);
+  const task = (id: number, over: Row) => insert(db, "tasks", { id, repo_id: 1, title: "t", body: "", kind: "task", created_at: T0, updated_at: T0, ...over });
+  task(100, { state: "orphaned" });
+  insert(db, "external_refs", { task_id: 100, system: "github", kind: "ticket", external_id: "acme/web#100", role: "origin", linked_at: T0 });
+  db.run("UPDATE tasks SET state = 'requeued' WHERE id = 100");
+  expect(db.query("SELECT blocked FROM tasks WHERE id = 100").get()).toEqual({ blocked: "blockers not read yet" });
+  db.run("UPDATE tasks SET blocked = NULL WHERE id = 100");
+  db.run("UPDATE tasks SET state = 'open' WHERE id = 100");
+  expect(db.query("SELECT blocked FROM tasks WHERE id = 100").get()).toEqual({ blocked: null });
+  task(101, { state: "working", feedback: "f" });
+  db.run("UPDATE tasks SET state = 'failed' WHERE id = 101");
+  expect(db.query("SELECT feedback FROM tasks WHERE id = 101").get()).toEqual({ feedback: null });
 });
 
 test("an upgraded store refuses a case-variant runner name and takes a task from proposal to review", async () => {

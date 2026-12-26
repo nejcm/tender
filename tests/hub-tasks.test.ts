@@ -408,7 +408,7 @@ test("a paused task is refused by claim and skipped by claimNext, and stays paus
   report(db, T0, agent, { taskId: first, ...c, outcome: "working" });
   trackerWrite(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence, op: "park" });
   exited(db, T0, agent, { taskId: first, attemptId: c.attemptId, fence: c.fence });
-  expect(findTask(db, `T-${first}`)).toMatchObject({ state: "orphaned", requeue_ok: 1, paused: 1 });
+  expect(findTask(db, `T-${first}`)).toMatchObject({ state: "requeued", paused: 1 });
   expect(refusal(() => claim(db, T0, other, first))).toBe("409 paused");
   expect(claimNext(db, T0, other, { repos: ["*"] })).toBeUndefined();
   unpark(db, T0, owner, first);
@@ -519,7 +519,7 @@ test("a runner's claim holds a start lease until it reports working; one never s
   expect(renew(db, T0 + 60_000, agent, { taskId: id, ...c })).toEqual({ lease_expires_at: T0 + 60_000 + START_LEASE, requeue_ms: START_LEASE, state: "claimed" });
   heartbeat(db, T0 + 60_000 + START_LEASE, agent);
   expect(sweep(db, T0 + 60_000 + START_LEASE)).toEqual({ orphaned: [], requeued: [id], blocked: [] });
-  expect([state(db, id), ends(db)]).toEqual(["orphaned", ["never_started"]]);
+  expect([state(db, id), ends(db)]).toEqual(["requeued", ["never_started"]]);
   expect(db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.fault') AS fault FROM events WHERE kind = 'task.requeued'").get()).toEqual({ cause: "never_started", fault: "infra" });
 
   const started = task(db, owner, "Started");
@@ -551,9 +551,9 @@ test("infrastructure ends requeue a task 3 times and agent faults once, then it 
   run(T0 + 3 * LEASE);
   sweep(db, T0 + 4 * LEASE);
   sweep(db, T0 + 6 * LEASE);
-  expect([state(db, id), ends(db)]).toEqual(["orphaned", ["session_dead", "never_started", "lease_lost"]]);
+  expect([state(db, id), ends(db)]).toEqual(["requeued", ["session_dead", "never_started", "lease_lost"]]);
   report(db, T0 + 7 * LEASE, agent, { ...run(T0 + 7 * LEASE), outcome: "failed" });
-  expect([state(db, id), ends(db).at(-1)]).toEqual(["orphaned", "failed"]);
+  expect([state(db, id), ends(db).at(-1)]).toEqual(["requeued", "failed"]);
   exited(db, T0 + 8 * LEASE, agent, run(T0 + 8 * LEASE));
   expect([state(db, id), ends(db).at(-1), alerts(db, "retries_exhausted")]).toEqual(["blocked", "session_dead", 1]);
   expect(db.query("SELECT json_extract(data, '$.cause') AS cause, json_extract(data, '$.end_reason') AS end_reason FROM events WHERE kind = 'task.blocked'").get()).toEqual({ cause: "retries_exhausted", end_reason: "session_dead" });
@@ -562,7 +562,7 @@ test("infrastructure ends requeue a task 3 times and agent faults once, then it 
   reopen(db, T0 + 9 * LEASE, owner, id);
   expect(refusal(() => reopen(db, T0 + 9 * LEASE, owner, id))).toBe("409 not_blocked");
   report(db, T0 + 9 * LEASE, agent, { ...run(T0 + 9 * LEASE), outcome: "failed" });
-  expect(state(db, id)).toBe("orphaned");
+  expect(state(db, id)).toBe("requeued");
   report(db, T0 + 9 * LEASE, agent, { ...run(T0 + 9 * LEASE), outcome: "failed" });
   expect([state(db, id), alerts(db, "retries_exhausted")]).toEqual(["blocked", 2]);
 
@@ -608,20 +608,20 @@ test("an exit's cause ends the attempt agent_<cause> on its class's budget: prov
 
   const provider = task(db, owner, "Provider");
   exits(provider, ["quota", "rate_limit", "network", "quota", "network"]);
-  expect(state(db, provider)).toBe("orphaned");
+  expect(state(db, provider)).toBe("requeued");
   exits(provider, ["rate_limit"]);
   expect([state(db, provider), blocked(provider)]).toEqual(["blocked", { cause: "retries_exhausted", end_reason: "agent_rate_limit" }]);
   expect(ended(provider)).toEqual(["agent_quota", "agent_rate_limit", "agent_network", "agent_quota", "agent_network", "agent_rate_limit"]);
 
   const faults = task(db, owner, "Agent fault");
   exits(faults, ["context"]);
-  expect(state(db, faults)).toBe("orphaned");
+  expect(state(db, faults)).toBe("requeued");
   exits(faults, ["refused"]);
   expect([state(db, faults), blocked(faults)]).toEqual(["blocked", { cause: "retries_exhausted", end_reason: "agent_refused" }]);
 
   const login = task(db, owner, "Login");
   exits(login, ["auth", undefined, "auth"]);
-  expect(state(db, login)).toBe("orphaned");
+  expect(state(db, login)).toBe("requeued");
   exits(login, ["auth"]);
   expect([state(db, login), ended(login)]).toEqual(["blocked", ["agent_auth", "session_dead", "agent_auth", "agent_auth"]]);
 
@@ -759,7 +759,8 @@ test("a runner's startup requeues at once every claim of its own it does not lis
   report(db, T0, agent, { taskId: started!, ...s, outcome: "working" });
   claim(db, T0, other, theirs!);
   expect(startup(db, T0 + 1, agent, [{ taskId: kept!, attemptId: k.attemptId, fence: k.fence }, { taskId: started!, attemptId: s.attemptId, fence: s.fence + 1 }])).toEqual([lost!, started!]);
-  expect([kept, lost, started, theirs].map((t) => state(db, t!))).toEqual(["claimed", "open", "orphaned", "claimed"]);
+  expect(startup(db, T0 + 1, agent, [{ taskId: kept!, attemptId: k.attemptId, fence: k.fence }])).toEqual([]);
+  expect([kept, lost, started, theirs].map((t) => state(db, t!))).toEqual(["claimed", "open", "requeued", "claimed"]);
   expect(ends(db)).toEqual([null, "given_back", "session_dead", null]);
   expect(claim(db, T0 + 2, other, started!).fence).toBe(s.fence + 1);
 });

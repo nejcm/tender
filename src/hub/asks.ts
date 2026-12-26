@@ -31,7 +31,7 @@ export function ask(db: Database, at: number, actor: number, h: Hold & { questio
     const prior = db.query<{ from_state: State }, [number]>("SELECT from_state FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open'").get(t.id);
     db.run("UPDATE asks SET state = 'dismissed' WHERE task_id = ? AND kind = 'question' AND state = 'open'", [t.id]);
     const id = insert(db, at, { task_id: t.id, kind: "question", from_id: actor, to_owner_id: ownerOf(db, actor), attempt_id: h.attemptId, session: null, question: h.question, from_state: t.state === "blocked" ? prior!.from_state : t.state === "claimed" ? "working" : t.state });
-    db.run("UPDATE tasks SET state = 'blocked', updated_at = ? WHERE id = ?", [at, t.id]);
+    db.run("UPDATE tasks SET state = 'blocked', block_cause = 'awaiting_human', updated_at = ? WHERE id = ?", [at, t.id]);
     append(db, { at, actorId: actor, kind: "task.blocked", subjectType: "task", subjectId: t.id, payload: { by: "hub", cause: "awaiting_human", ask_id: id, attempt_id: h.attemptId, fence: h.fence } });
     const ref = ticketRef(db, t.id);
     if (ref) enqueue(db, at, actor, t.id, { op: "comment", body: `question from agent:\n\n${unmention(h.question, ref.system)}` }, `ask:${id}`);
@@ -57,7 +57,7 @@ export function answer(db: Database, at: number, actor: number, askId: number, t
     }
     append(db, { at, actorId: actor, kind: "ask.answered", subjectType: "task", subjectId: a.task_id, payload: { ask_id: askId, answer: text, via } });
     // A lease that ran out while it waited orphans the task, as the sweep would have.
-    const t = db.query<{ state: string; fence: number }, [string | null, number, number, number | null]>("UPDATE tasks SET state = iif(lease_expires_at > ?2, ?1, 'orphaned'), updated_at = ?2 WHERE id = ?3 AND state = 'blocked' AND attempt_id = ?4 RETURNING state, fence").get(a.from_state, at, a.task_id, a.attempt_id);
+    const t = db.query<{ state: string; fence: number }, [string | null, number, number, number | null]>("UPDATE tasks SET state = iif(lease_expires_at > ?2, ?1, 'orphaned'), block_cause = NULL, updated_at = ?2 WHERE id = ?3 AND state = 'blocked' AND attempt_id = ?4 RETURNING state, fence").get(a.from_state, at, a.task_id, a.attempt_id);
     if (t) append(db, { at, actorId: actor, kind: "task.unblocked", subjectType: "task", subjectId: a.task_id, payload: { by: "owner", ask_id: askId, state: t.state } });
     if (t?.state === "orphaned") append(db, { at, actorId: null, kind: "task.orphaned", subjectType: "task", subjectId: a.task_id, payload: { attempt_id: a.attempt_id, fence: t.fence } });
   });

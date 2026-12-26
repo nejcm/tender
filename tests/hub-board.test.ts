@@ -20,7 +20,7 @@ const setup = (route?: Route) => {
   };
   const add = (title: string, over: { repo?: string; state?: State; at?: number; priority?: number; ref?: string } = {}) => {
     const id = propose(db, T0, agent.agentId, { repo: over.repo ?? "acme/web", title, refs: over.ref ? [{ system: "github", externalId: over.ref, kind: "ticket" }] : [] }).task.id;
-    db.run("UPDATE tasks SET state = ?, updated_at = ?, priority = ? WHERE id = ?", [over.state ?? "open", over.at ?? T0, over.priority ?? null, id]);
+    db.run("UPDATE tasks SET state = ?1, block_cause = iif(?1 = 'blocked', 'awaiting_human', NULL), updated_at = ?2, priority = ?3 WHERE id = ?4", [over.state ?? "open", over.at ?? T0, over.priority ?? null, id]);
     return id;
   };
   return { db, api, agent, get, add };
@@ -32,7 +32,7 @@ test("queued tasks come by priority then ID, blocked and requeued ones too, and 
   h.add("no priority");
   h.add("urgent", { priority: 1 });
   h.add("waits for a human", { state: "blocked", priority: 2 });
-  h.db.run("UPDATE tasks SET requeue_ok = 1 WHERE id = ?", [h.add("requeued", { state: "orphaned" })]);
+  h.add("requeued", { state: "requeued" });
   h.add("lost", { state: "orphaned" });
   h.add("running", { state: "working" });
   h.db.run("UPDATE tasks SET paused = 1 WHERE id = ?", [h.add("later", { priority: 9 })]);
