@@ -976,6 +976,7 @@ test("message: a session that cannot take a message does not hold its PR back: s
   for (const { state = "idle", open, panes } of cases) {
     const d = deliver({ open, respond: (a) => opens(a) ?? (panes && a[1] === "list-panes" ? { out: panes } : undefined) });
     rmSync(join(root, "acme/web/gh-1.prfile"), { force: true });
+    writeFileSync(join(root, "acme/web/gh-1.ghtoken"), "host");
     steer(0);
     listed(d, [c("m1", iso(at), "op", "do A")]);
     writeFileSync(prFile(), "feat: export\n");

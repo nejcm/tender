@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { claimFiles } from "../src/node/claim-files";
 import type { Row } from "../src/node/worker";
@@ -9,7 +9,7 @@ useTempRoot();
 
 const held: Row = { repo: "acme/web", ticket: "gh-1", task: "T-1", attempt_id: 1, fence: 1, state: "held", lease_until: null };
 
-const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io, revive = async () => false) => {
+const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io, revive = async () => false, refused = true) => {
   const parsed = config({ workspaceRoot: root, runner: { hub: "http://hub", token: "file:/dev/null" } });
   const cfg = { ...parsed, node: parsed.node! };
   let now: Row | undefined = held;
@@ -18,7 +18,7 @@ const setup = (answer: (path: string) => Promise<object>, io = fakeIo().io, revi
     row: () => now,
     at: (r, op) => `/v1/tasks/${r.task}/${op}`,
     hold: (r) => ({ attempt_id: r.attempt_id, fence: r.fence }),
-    refused: () => true,
+    refused: () => refused,
     revive,
     due: () => false,
     unstopped: new Set(),
@@ -112,4 +112,64 @@ test("a refusal whose renew ends after the next round took the claim leaves that
   writeFileSync(late.files.appFile(held), "ghs_7");
   expect(await late.files.mint(held)).toBeUndefined();
   expect([readFileSync(late.files.appFile(held), "utf8"), seen]).toEqual(["ghs_7", []]);
+});
+
+const not = (code: string) => Object.assign(new Error(code), { code });
+
+test("a start on a hub that answers `not_configured` writes `host`, which no refresh replaces and the claim's end empties without a revoke", async () => {
+  const { io, seen } = revokes();
+  const asked: string[] = [];
+  const live = setup(async (path) => (asked.push(path), Promise.reject(not("not_configured"))), io);
+  expect(await live.files.mint(held)).toBeUndefined();
+  const file = live.files.appFile(held);
+  expect([readFileSync(file, "utf8"), statSync(file).mode & 0o777, live.files.minted(held)]).toEqual(["host", 0o600, true]);
+  await live.files.fresh("acme/web", "gh-1");
+  expect([asked.length, readFileSync(file, "utf8")]).toEqual([1, "host"]);
+  live.files.unmint(held);
+  await live.files.revoked();
+  expect([readFileSync(file, "utf8"), live.files.minted(held), seen]).toEqual(["", false, []]);
+});
+
+test("a `not_configured` answered after the claim ended writes no `host`, so the ended session stays off the host's login", async () => {
+  const late = setup(async () => (late.end(), Promise.reject(not("not_configured"))));
+  const file = late.files.appFile(held);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "");
+  expect(await late.files.mint(held)).toBeUndefined();
+  expect(readFileSync(file, "utf8")).toBe("");
+});
+
+test("a start that gets no token and no `not_configured` fails and leaves no `host`, not even one from an earlier start", async () => {
+  const good = { expires_at: new Date(Date.now() + 3_600_000).toISOString() };
+  const answers: [string, () => Promise<object>][] = [
+    ["old hub", () => Promise.reject(not("not_found"))],
+    ["refused", () => Promise.reject(not("fence_stale"))],
+    ["bad gateway", () => Promise.reject(not("HTTP 502"))],
+    ["no route", () => Promise.reject(new Error("no route"))],
+    ["no token", async () => good],
+    ["empty token", async () => ({ ...good, token: "" })],
+    ["host as a token", async () => ({ ...good, token: "host" })],
+    ["two lines", async () => ({ ...good, token: "ghs_1\nhost" })],
+  ];
+  for (const refused of [true, false])
+    for (const [name, answer] of answers)
+      for (const before of [undefined, "host"]) {
+        const { io, seen } = revokes();
+        const live = setup(answer, io, async () => false, refused);
+        const file = live.files.appFile(held);
+        mkdirSync(dirname(file), { recursive: true });
+        rmSync(file, { force: true });
+        if (before) writeFileSync(file, before);
+        await expect(live.files.mint(held)).rejects.toThrow();
+        expect([name, refused, before, existsSync(file) ? readFileSync(file, "utf8") : undefined, seen]).toEqual([name, refused, before, refused || before ? "" : undefined, []]);
+      }
+});
+
+test("a refresh answered `not_configured` keeps the App token instead of moving the session to the host's login", async () => {
+  let gone = false;
+  const live = setup(async () => (gone ? Promise.reject(not("not_configured")) : minted("ghs_8")));
+  await live.files.mint(held);
+  gone = true;
+  await expect(live.files.mint(held, false)).rejects.toThrow("no GitHub App any more");
+  expect(readFileSync(live.files.appFile(held), "utf8")).toBe("ghs_8");
 });

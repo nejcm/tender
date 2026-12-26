@@ -4,9 +4,8 @@ import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { claim, LEASE, propose, report } from "../src/hub/tasks";
 import { idle } from "../src/pass";
-import { launcher } from "../src/session/launcher";
 import { INTAKE_KIND } from "../src/protocol";
-import { BARE, config, FAKE_TOKEN, fakeIo, fakeTracker, hubPass, hubTracker, noPr, root, ticket, useTempRoot, tenderFixture, web } from "./helpers";
+import { BARE, config, FAKE_TOKEN, fakeIo, fakeTracker, hubPass, hubTracker, noPr, root, ticket, useTempRoot, tenderFixture, web, hostLauncher } from "./helpers";
 import { nodeSetup, T0, t1 } from "./lifecycle";
 
 useTempRoot();
@@ -402,7 +401,7 @@ test("an intake run holds a host slot: a window opened before the lock gives bac
 });
 
 test("commitAuthor host exports the host's git identity as author and committer, tender's when the host has none; agent keeps tender's author", () => {
-  const script = (commitAuthor: string) => launcher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none", commitAuthor }], ...BARE })), agent: "claude", model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun");
+  const script = (commitAuthor: string) => hostLauncher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none", commitAuthor }], ...BARE })), agent: "claude", model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun");
   const exported = (commitAuthor: string) => script(commitAuthor).split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
   expect(exported("agent")).toStartWith("export GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME=");
   const line = exported("host");

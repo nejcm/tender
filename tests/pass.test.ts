@@ -30,7 +30,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice } from "./helpers";
+import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
 
 useTempRoot();
 
@@ -182,7 +182,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
 
 test("launcher: codex without sandbox keeps the daemon", () => {
   const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
-  const s = launcher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
+  const s = hostLauncher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
   expect(s).toContain("export CODEX_HOME='/ws/web/gh-2'.codex");
   expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
   expect(launcher(ses(config(), "codex"), "/w", "/p", "tender-acme:web:w.scope", "/tender", "/b/bun")).toContain("-- codex --no-daemon ");
@@ -211,7 +211,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
   const codex = (d: string) => String.raw`codex ${d}--dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/it'\''s' "$(cat '/ws/p.md')"
 `;
   const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
-  const s = (agent: AgentName, sandbox: string) => launcher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", { systemd: SYSTEMD, auth: agent === "claude" && sandbox === "none" ? bare : undefined });
+  const s = (agent: AgentName, sandbox: string) => hostLauncher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", { systemd: SYSTEMD, auth: agent === "claude" && sandbox === "none" ? bare : undefined });
   const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
 export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
@@ -233,7 +233,7 @@ export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/
 
 test("launcher: without systemd the agent runs under the exit-writing bash, with no scope and no expand probe", () => {
   const cfg = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE });
-  const s = launcher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", { systemd: false });
+  const s = hostLauncher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", { systemd: false });
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
   expect(s).toContain("\nexec bash -c ");
@@ -245,7 +245,7 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(root, "p.md"), "a$$b ${HOME}");
   writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n[ "$1" = --help ] && { [ -n "$FAIL" ] && exit 1; [ -n "$NEW" ] && echo "  --expand-environment=BOOL"; exit 0; }\nprintf '%s\\n' "$@"\n`, { mode: 0o755 });
-  const script = launcher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
+  const script = hostLauncher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
   const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().replace(/^\n/, "").split("\n");
   const now = run({ NEW: "1" });
   expect(now.slice(0, 6)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--unit"]);
@@ -960,6 +960,7 @@ test("codexRepoMcp: the clone's own .codex/config.toml servers are turned off, t
   const [, argv] = AGENTS.codex.launch(`'${wt}'`, "P", true, { clone: wt });
   expect(argv.slice(-5)).toEqual(["-c", `'${off}'`, "-C", `'${wt}'`, "P"]);
   expect(AGENTS.codex.launch(`'${wt}'`, "P", true)[1]).not.toContain("-c");
+  hostLogin(wt);
   const script = launcher({ ...web(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none" }], ...BARE })), agent: "codex" }, wt, "/p", "u.scope", "/tender", "/b/bun");
   expect(script).toContain(` -c '${off}' -C '${wt}' `);
   for (const bad of ['[mcp_servers.picked]\ncwd = "/tmp"\n', '[mcp_servers.picked.env]\nLD_PRELOAD = "x"\n']) {
@@ -3043,14 +3044,14 @@ test("a fresh start drops the last run's PR file and its record", async () => {
 test("launcher: session commits are authored as tender with the agent and model, in both sandbox modes", () => {
   for (const sandbox of ["nono", "none"]) {
     const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE });
-    expect(launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
-    expect(launcher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
+    expect(hostLauncher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Claude (claude-opus-5-5)' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
+    expect(hostLauncher(ses(c, "codex"), "/w", "/p", "u.scope", "/tender", "/b/bun")).toContain("\nexport GIT_AUTHOR_NAME='Tender Codex' GIT_AUTHOR_EMAIL=tender@tender.invalid ");
   }
 });
 
 test("launcher: a session commits with the host's git identity as committer, or as tender when the host has none", () => {
   const c = config({ repos: [{ name: "acme/web", path: "/src/web", sandbox: "none", commitAuthor: "agent" }], ...BARE });
-  const line = launcher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun").split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
+  const line = hostLauncher({ ...ses(c), model: "claude-opus-5-5" }, "/w", "/p", "u.scope", "/tender", "/b/bun").split("\n").find((l) => l.startsWith("export GIT_AUTHOR_NAME="))!;
   const home = join(root, "ident");
   const repo = join(home, "r");
   const commit = () => {
@@ -3272,7 +3273,7 @@ test("wip push: a fresh clone forgets the keys pushed and the phases sent for an
   expect(existsSync(join(root, "acme/web/gh-1.phases.json"))).toBe(false);
 });
 
-test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory; on a none lane uses the claim's App token file", async () => {
+test("wip push: refreshes the claim's token only when a push is due; refuses a clone whose .git is not a directory, and a missing token file on either lane; on a none lane uses the claim's App token file", async () => {
   const dir = join(root, "acme/web");
   const t = { ...ticket(1), repo: "acme/web" };
   const r = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }).repos["acme/web"]!;
@@ -3299,10 +3300,14 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
   expect(envs[0]).toMatchObject({ GIT_CONFIG_COUNT: "4", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "", GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:" });
   expect(envs[0]!.GIT_CONFIG_VALUE_1).toContain(`cat '${dir}/gh-1.ghtoken'`);
-  rmSync(join(dir, "gh-1.ghtoken"));
+  writeFileSync(join(dir, "gh-1.ghtoken"), "host");
   writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(envs[1]).not.toHaveProperty("GIT_CONFIG_VALUE_1");
+  rmSync(join(dir, "gh-1.ghtoken"));
+  rmSync(join(dir, "gh-1.pushed"));
+  for (const lane of [r, config().repos["acme/web"]!]) await expect(pushPhases(lane, t, io, dir, "/tender", worker, [])).rejects.toThrow(`${dir}/gh-1.ghtoken is missing`);
+  expect(envs).toHaveLength(2);
 });
 
 test("wip push: rev-list and push run in the C locale, with no LC_* the runner inherited", async () => {
@@ -3389,10 +3394,12 @@ test("wip push: a stale origin/agent/<ID> in the clone does not hide commits bey
   expect(sh("git", "-C", origin, "rev-parse", "agent/gh-1").stdout.toString().trim()).toBe(sh("git", "-C", wt, "rev-parse", "agent/gh-1").stdout.toString().trim());
 });
 
-test("a none lane's session script gives git the claim's App token file as its only github.com credential; no file keeps the host's, an empty one fails the start", () => {
+test("a none lane's session script gives git the claim's App token file as its only github.com credential; `host` keeps the host's, an empty or missing one fails the start", () => {
   const none = ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }));
   const wt = join(root, "it's");
   const script = () => launcher(none, wt, join(root, "p.md"), "u.scope", "/tender", "", { systemd: false });
+  expect(script).toThrow(`${wt}.ghtoken is missing`);
+  writeFileSync(`${wt}.ghtoken`, "host");
   expect(script()).not.toContain("GIT_CONFIG");
   writeFileSync(`${wt}.ghtoken`, "ghs_x");
   const env = script().split("\n").find((l) => l.startsWith("export GIT_CONFIG_COUNT='4'"))!;

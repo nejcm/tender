@@ -80,7 +80,10 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
     const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
-    const env = { ...hostEnv, ...forgeOf(t.repo).sessionEnv(wt, nono) };
+    const forge = forgeOf(t.repo);
+    // On nono too: a missing or empty token file is refused here by name, where nono would answer git with a bare 503.
+    const none = forge.sessionEnv(wt, false);
+    const env = { ...hostEnv, ...(nono ? forge.sessionEnv(wt, true) : none) };
     await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
   }
   for (const p of due) pushed.add(p.key);

@@ -6,7 +6,7 @@ import { canonCache, canonical, prFeed } from "../src/forges/github";
 import { toFile, toPr as mapPr } from "../src/forges/github/pr";
 import { forgeOf } from "../src/forges";
 import { prItems } from "../src/hub/feedback";
-import { FAKE_TOKEN, fakeIo } from "./helpers";
+import { FAKE_TOKEN, fakeIo, hostLogin } from "./helpers";
 
 const toPr = (raw: unknown) => mapPr(raw)!;
 const states = (rollup: unknown) => toPr({ statusCheckRollup: rollup }).checks!.map((c) => c.state);
@@ -183,6 +183,7 @@ test("every forge write redacts its text: PR open, PR comment, PR close comment 
   const { io, cmds } = fakeIo((a) => (a[1] === "api" && a[2] === "-X" ? { out: JSON.stringify({ html_url: "https://github.com/acme/web/pull/7" }) } : undefined));
   try {
     const f = forgeOf();
+    hostLogin(join(dir, "gh-1"));
     await f.openPr(io, dir, { repo: "acme/web", id: "gh-1", base: "main", title: text, body: text });
     await f.comment(io, "acme/web", "7", text);
     await f.closePr(io, "acme/web", 7, text, 60);

@@ -7,7 +7,7 @@ import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, prBranch, prRows } from "./helpers";
+import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, prBranch, prRows, hostLogin } from "./helpers";
 
 useTempRoot();
 
@@ -318,6 +318,7 @@ test("findPr asks for the repo's own branch and skips fork PRs, closed PRs and P
 const prMd = (text: string, id = "gh-1") => {
   mkdirSync(join(root, "acme/web", id, ".tender/run"), { recursive: true });
   writeFileSync(join(root, "acme/web", id, ".tender/run/pr.md"), text);
+  hostLogin(join(root, "acme/web", id));
 };
 const PULL = "https://github.com/acme/web/pull/7";
 const prIo = (over: (a: string[]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) =>
