@@ -42,7 +42,7 @@ test("a park queued under fence 1 is not delivered once a fence 2 claim holds th
   expect(f.calls.some((c) => c.startsWith("comment gh-1 mine"))).toBe(true);
   expect(db.query<{ op: string; outcome: string | null }, []>("SELECT op, outcome FROM outbox ORDER BY id").all()).toEqual([
     { op: "park", outcome: "superseded" },
-    { op: "comment", outcome: null },
+    { op: "comment", outcome: "sent" },
   ]);
 });
 
@@ -67,7 +67,7 @@ test("a park or claim queued before its lease ran out still goes while the orpha
     sweep(db, T0 + LEASE);
     if (requeued) sweep(db, T0 + 4 * LEASE);
     await drain(db, () => T0 + 4 * LEASE, () => ({ tracker: f.tr, ticket: t1() }), () => {});
-    expect([db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state, outcomes(db)]).toEqual(requeued ? ["requeued", ["park:superseded", "claim:superseded"]] : ["orphaned", ["park:null", "claim:null"]]);
+    expect([db.query<{ state: string }, []>("SELECT state FROM tasks").get()!.state, outcomes(db)]).toEqual(requeued ? ["requeued", ["park:superseded", "claim:superseded"]] : ["orphaned", ["park:sent", "claim:sent"]]);
   }
 });
 
@@ -79,7 +79,7 @@ test("a park and to_review queued before the same attempt reported its PR are st
   trackerWrite(db, T0, 1, { ...h, op: "park" });
   report(db, T0, 1, { ...h, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
   await flush();
-  expect([f.calls.length, outcomes(db)]).toEqual([2, ["to_review:null", "park:null"]]);
+  expect([f.calls.length, outcomes(db)]).toEqual([2, ["to_review:sent", "park:sent"]]);
 });
 
 test("each holder write dropped as superseded is logged", async () => {

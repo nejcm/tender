@@ -83,7 +83,7 @@ test("a session's findings get one ask per batch: new files, update comments on 
   ]);
   expect(s.f.calls.every((c) => /^(recent|view|comment|file) /.test(c))).toBe(true);
   expect(s.f.calls.some((c) => c.includes("REASON"))).toBe(false);
-  expect(s.files().map((r) => r.outcome)).toEqual([null, "triaged", "skipped"]);
+  expect(s.files().map((r) => r.outcome)).toEqual(["sent", "triaged", "skipped"]);
 });
 
 test("a ref that is not a candidate, or an update of a closed one, files as new; no link or text from the reply reaches a comment", async () => {
@@ -151,7 +151,7 @@ test("an update whose issue closed by send time, or that is in another repo, fil
     `comment gh-12 ${SUMMARY}\n- filed https://x/acme/web/issues/2: A\n- filed https://x/acme/web/issues/3: B`,
   ]);
   expect(s.f.calls.filter((c) => c.startsWith("file")).every((c) => /\ntender-hub: T-1 finding:T-1:[0-9a-f]+$/.test(c))).toBe(true);
-  expect(s.files().map((r) => r.outcome)).toEqual([null, null]);
+  expect(s.files().map((r) => r.outcome)).toEqual(["sent", "sent"]);
 });
 
 test("a dropped update records a triage event for its refile, and one that already landed before its route changed is never refiled", async () => {

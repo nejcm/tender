@@ -22,6 +22,12 @@ const SKEW = 10 * 60_000;
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
+/** Set with `done_at`, and cleared with it when a dropped update files its finding after all. */
+export type Outcome = "sent" | "superseded" | "unsupported" | "unconfirmed" | "triaged" | "skipped";
+export const QUEUED = "done_at IS NULL";
+const HELD = `op = 'file' AND ${QUEUED} AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL`;
+// A create may have been sent, first by try `maybe_try`, and no ref of it is known.
+const MAYBE_SENT = "maybe_try IS NOT NULL AND result IS NULL";
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; readyLabel?: string; site?: string } | undefined) & { sources?: Source[] };
 type Row = { id: number; adapter_id: string; task_id: number; op: Op["op"]; payload: string; idempotency_key: string; requested_by: number | null; attempts: number; created_at: number; attempt_id: number | null; fence: number | null; result: string | null; maybe_try: number | null };
 
@@ -61,7 +67,7 @@ export function enqueue(db: Database, at: number, actor: number | null, taskId: 
   const payload = JSON.stringify({ external_id: ref.external_id, ...args });
   // A Ready to merge flip matches only with no move queued after it, or the repeat would be lost behind that move.
   const flip = op.op === "to_ready" || (op.op === "to_review" && op.ready === true);
-  const queued = by && db.query<{ id: number }, [number, number, string, string]>(`SELECT id FROM outbox o WHERE task_id = ?1 AND attempt_id = ?2 AND op = ?3 AND payload = ?4 AND done_at IS NULL${flip ? ` AND NOT EXISTS (SELECT 1 FROM outbox m WHERE m.task_id = ?1 AND m.op IN ${MOVES} AND m.id > o.id)` : ""}`).get(taskId, by.attemptId, name, payload);
+  const queued = by && db.query<{ id: number }, [number, number, string, string]>(`SELECT id FROM outbox o WHERE task_id = ?1 AND attempt_id = ?2 AND op = ?3 AND payload = ?4 AND ${QUEUED}${flip ? ` AND NOT EXISTS (SELECT 1 FROM outbox m WHERE m.task_id = ?1 AND m.op IN ${MOVES} AND m.id > o.id)` : ""}`).get(taskId, by.attemptId, name, payload);
   if (queued) return queued.id;
   const row = db
     .query<{ id: number }, [string, number, string, string, string, number | null, number, number, number | null, number | null]>(
@@ -111,10 +117,10 @@ const superseded = (db: Database, at: number, r: Row) => {
 
 /** An undelivered park holds the PR as the label would. */
 export const parkQueued = (db: Database, taskId: number) =>
-  !!db.query("SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND o.done_at IS NULL AND o.attempt_id = t.attempt_id AND o.fence = t.fence").get(taskId);
+  !!db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND ${QUEUED} AND o.attempt_id = t.attempt_id AND o.fence = t.fence`).get(taskId);
 
 class Superseded extends Error {
-  constructor(message?: string, readonly outcome = "superseded") {
+  constructor(message?: string, readonly outcome: "superseded" | "unsupported" = "superseded") {
     super(message);
   }
 }
@@ -169,21 +175,22 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   else if (r.op === "link_pr" && tr.linkPr) await tr.linkPr(t, p.url);
   else if (r.op === "phase") {
     const mark = PHASE_MARK + p.key;
-    const prior = db.query<{ result: string }, [number, string]>("SELECT result FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') = ? AND result IS NOT NULL ORDER BY id DESC LIMIT 1").get(r.task_id, p.key)?.result;
+    const prior = db.query<{ result: string | null }, [number, string]>(`SELECT result FROM outbox WHERE task_id = ? AND op = 'phase' AND json_extract(payload, '$.key') = ? AND (result IS NOT NULL OR ${MAYBE_SENT}) ORDER BY id DESC LIMIT 1`).get(r.task_id, p.key);
+    const uncertain = prior?.result === null;
     // The row inherits its phase's uncertain create, so its own failures end it as the first row's do.
-    if (prior === "") keep(db, r, "");
-    if (prior === "" && !has(tr, ...PHASES)) throw new Unconfirmed(`an earlier try may have created phase ${p.key} and ${r.adapter_id} has no ${PHASES.join(", ")} here`);
+    if (uncertain) creating(db, r);
+    if (uncertain && !has(tr, ...PHASES)) throw new Unconfirmed(`an earlier try may have created phase ${p.key} and ${r.adapter_id} has no ${PHASES.join(", ")} here`);
     if (!has(tr, ...PHASES)) throw new Superseded(skipped(r, `${r.adapter_id} has no ${PHASES.join(", ")} here`), "unsupported");
-    let ref = prior || (await tr.listPhases(t)).find((x) => x.ref && footer(x.body) === mark)?.ref;
-    if (!ref && prior === "") throw new Unconfirmed(`an earlier try may have created phase ${p.key} and its sub-ticket was not found`);
+    let ref = prior?.result ?? (await tr.listPhases(t)).find((x) => x.ref && footer(x.body) === mark)?.ref;
+    if (!ref && uncertain) throw new Unconfirmed(`an earlier try may have created phase ${p.key} and its sub-ticket was not found`);
     ref ||= await created(db, r, "createPhase", (go) => tr.createPhase(t, `${t.id}: ${defang(p.title)}`, p.body ? `${defang(p.body)}\n\n${mark}` : mark, go));
     keep(db, r, ref);
     if (p.status !== "todo") await tr.setPhase(t, ref, p.status);
   } else if (r.op === "file") {
     if (r.result) return;
     // A create that may have landed is never sent again: a finding left to the owner beats a duplicate.
-    if (r.result === "") {
-      const found = has(tr, "findMarker") && (await markerLookup(tr, { repo: t.repo ?? repo! }, marker)).find((x) => x.own !== false);
+    if (maybeSent(r)) {
+      const found = has(tr, "findMarker") && (await markerLookup(tr, { repo: t.repo ?? repo! }, marker)).find((x) => x.url && x.own !== false);
       if (found) return void keep(db, r, found.url);
       // A miss may be the search lagging the create, so it is tried again until `drain` ends it unconfirmed `ALERT_AFTER` tries after the create.
       if (tr.findMarker) throw new Error("an earlier try may have filed it and its marker was not found");
@@ -196,7 +203,7 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   } else if (r.op === "unlabel") {
     if (!tr.removeLabels) throw new Superseded(skipped(r, `${r.adapter_id} has no removeLabels here`), "unsupported");
     const fresh = await tr.view(t);
-    if (fresh.open || db.query(`SELECT 1 FROM outbox o JOIN tasks k ON k.id = o.task_id WHERE o.id = ? AND (o.done_at IS NOT NULL OR k.state NOT IN ${inSet(CLOSED)})`).get(r.id))
+    if (fresh.open || db.query(`SELECT 1 FROM outbox o JOIN tasks k ON k.id = o.task_id WHERE o.id = ? AND (NOT (${QUEUED}) OR k.state NOT IN ${inSet(CLOSED)})`).get(r.id))
       throw new Superseded(`outbox ${r.id} (T-${r.task_id} unlabel) dropped: the ticket or its task came back`);
     const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
     if (stale.length) await tr.removeLabels(t, stale);
@@ -213,20 +220,22 @@ function updateNote(db: Database, r: Row, route: Route, p: { title: string; body
   if (!from) throw new Error(`no configured tracker for T-${r.task_id}'s ticket`);
   return [`Another agent session on ${from.id}${from.url ? ` (${from.url})` : ""} met this problem again:`, p.title, p.body, `---\n${signed(from, repo, attribution)}`].filter(Boolean).join("\n\n");
 }
-// `result` is "" once a create may have been sent (the adapter's `go`, after its own reads), then the ref it returned.
-const keep = (db: Database, r: Row, result: string) => {
-  db.run("UPDATE outbox SET result = ?1, maybe_try = iif(?1 = '' AND result IS NOT '', attempts, maybe_try) WHERE id = ?2", [result, r.id]);
-  // A ref settles this try too: a later failure in it (a `setPhase`) is retried, not ended unconfirmed.
-  if (result) r.result = result;
+const maybeSent = (r: Row) => r.maybe_try !== null && r.result === null;
+// From here on the create may have been sent; its tries count from the first that may have, or anew after a ref.
+const creating = (db: Database, r: Row) => db.run(`UPDATE outbox SET maybe_try = iif(${MAYBE_SENT}, maybe_try, attempts), result = NULL WHERE id = ?`, [r.id]);
+// A ref settles this try too: a later failure in it (a `setPhase`) is retried, not ended unconfirmed.
+const keep = (db: Database, r: Row, ref: string) => {
+  db.run("UPDATE outbox SET result = ? WHERE id = ?", [ref, r.id]);
+  r.result = ref;
 };
 /** Whether `system`'s adapter is an operator's plugin, whose own bugs are not tender's. */
 export const viaPlugin = (system: string | undefined) => plugins().some((p) => p.system === system);
 async function created(db: Database, r: Row, name: string, create: (go: () => void) => Promise<string>) {
   // A plugin may never call `go`, so its create counts as maybe sent from the call on.
-  if (viaPlugin(r.adapter_id)) keep(db, r, "");
-  const ref: unknown = await create(() => keep(db, r, ""));
+  if (viaPlugin(r.adapter_id)) creating(db, r);
+  const ref: unknown = await create(() => creating(db, r));
   if (typeof ref !== "string" || !ref) {
-    keep(db, r, "");
+    creating(db, r);
     throw new Error(`${name} answered no ref`);
   }
   keep(db, r, ref);
@@ -267,20 +276,18 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
   return out;
 }
 
-const HELD = "op = 'file' AND done_at IS NULL AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL";
-
 export const heldFindings = (db: Database, at: number) =>
   db.query<{ id: number; task_id: number; adapter_id: string; payload: string; repo: string }, [number]>(`SELECT id, task_id, adapter_id, payload, (SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = outbox.task_id) AS repo FROM outbox WHERE ${HELD} AND next_try_at > ? ORDER BY id`).all(at);
 
 export const filing = (db: Database, at: number, repo: string) =>
-  db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ? AND o.op = 'file' AND o.done_at IS NULL AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?)`).get(repo, at) !== null;
+  db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ? AND o.op = 'file' AND ${QUEUED} AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?)`).get(repo, at) !== null;
 
 export const release = (db: Database, at: number, ids: number[]) => {
   for (const id of ids) db.run(`UPDATE outbox SET next_try_at = ?1 WHERE id = ?2 AND ${HELD} AND next_try_at > ?1`, [at, id]);
 };
 
 export type Decision = { row: number } & ({ action: "new" } | { action: "update" | "skip"; externalId: string; url: string });
-const SETTLED = { new: null, update: "triaged", skip: "skipped" } as const;
+const SETTLED = { new: null, update: "triaged", skip: "skipped" } as const satisfies Record<string, Outcome | null>;
 
 export function settle(db: Database, at: number, batch: number, decisions: Decision[]) {
   const tasks = new Set<number>();
@@ -300,17 +307,18 @@ export function settle(db: Database, at: number, batch: number, decisions: Decis
 }
 
 function summarize(db: Database, at: number, taskId: number, batch: number) {
-  const rows = db.query<Row & { done_at: number | null; outcome: string | null }, [number, number]>("SELECT * FROM outbox WHERE task_id = ? AND json_extract(payload, '$.batch') = ? ORDER BY id").all(taskId, batch);
+  const rows = db.query<Row & { done_at: number | null; outcome: Outcome | null }, [number, number]>("SELECT * FROM outbox WHERE task_id = ? AND json_extract(payload, '$.batch') = ? ORDER BY id").all(taskId, batch);
   if (rows.some((r) => r.done_at === null)) return;
   const lines = rows.filter((r) => r.op === "file").map((f) => {
     const p = JSON.parse(f.payload);
     const update = rows.find((u) => u.idempotency_key === `${f.idempotency_key}:update`);
-    const what = f.outcome === null && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === null ? `added to ${p.url}` : unsent(f.outcome);
+    const what = f.outcome === "sent" && f.result ? `filed ${f.result}` : f.outcome === "skipped" ? `already covered by ${p.url}` : f.outcome === "triaged" && update?.outcome === "sent" ? `added to ${p.url}` : unsent(f.outcome);
     return `- ${what}: ${p.title}`;
   });
   if (lines.length) enqueue(db, at, null, taskId, { op: "comment", body: [TRIAGED, ...lines].join("\n") }, `triage:T-${batch}:summary`);
 }
-const unsent = (outcome: string | null) => (outcome === "unconfirmed" ? "maybe filed (unconfirmed, check the tracker)" : `not filed (${outcome ?? "error"})`);
+// A store from before schema 28 may hold a finding sent with no ref.
+const unsent = (outcome: Outcome | null) => (outcome === "unconfirmed" ? "maybe filed (unconfirmed, check the tracker)" : `not filed (${outcome === "sent" ? "error" : outcome})`);
 const batchOf = (r: Row): number | undefined => JSON.parse(r.payload).batch;
 
 function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {
@@ -411,7 +419,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE done_at IS NULL AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND p.done_at IS NULL AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND p.done_at IS NULL AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
           .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
@@ -422,7 +430,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       }
     });
     if (!r) return tried;
-    let outcome: string | null = null;
+    let outcome: Outcome = "sent";
     let why = "";
     const report = (e: unknown) => {
       const repo = repoOf(db, r.task_id);
@@ -432,7 +440,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       await send(db, now, r, route, io, attribution);
     } catch (e) {
       // A create that may have landed before this try and still cannot be looked up by the 5th try from the one that sent it ends there, so later writes of its phase go on.
-      if (e instanceof Unconfirmed || (!(e instanceof Superseded) && r.attempts + 1 - (r.maybe_try ?? 1) >= ALERT_AFTER - 1 && r.result === "")) {
+      if (e instanceof Unconfirmed || (!(e instanceof Superseded) && maybeSent(r) && r.attempts + 1 - r.maybe_try! >= ALERT_AFTER - 1)) {
         log(`outbox ${r.id} (T-${r.task_id} ${r.op}) unconfirmed: ${(e as Error).message}`);
         failed(db, now(), r, (e as Error).message, "unconfirmed");
         report(e);
@@ -451,10 +459,10 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     let refiled: number | undefined;
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
-      if (r.op === "update" && outcome) refiled = db.query<{ id: number }, [number, string]>("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ? WHERE idempotency_key = ? AND op = 'file' AND outcome = 'triaged' RETURNING id").get(now(), r.idempotency_key.slice(0, -":update".length))?.id;
+      if (r.op === "update" && outcome !== "sent") refiled = db.query<{ id: number }, [number, string]>("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ? WHERE idempotency_key = ? AND op = 'file' AND outcome = 'triaged' RETURNING id").get(now(), r.idempotency_key.slice(0, -":update".length))?.id;
       const batch = batchOf(r);
       if (batch !== undefined) summarize(db, now(), r.task_id, batch);
-      if (outcome) return;
+      if (outcome !== "sent") return;
       if (r.op === "file" && r.result && batch === undefined) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });

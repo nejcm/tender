@@ -215,7 +215,7 @@ test("a delivery read before a park went out keeps the park's label", async () =
   const t = findTask(db, "github:acme/web#12")!;
   db.run(`UPDATE tasks SET labels = '["agent","needs-human"]' WHERE id = ?`, [t.id]);
   onRead = () => {
-    db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, done_at) VALUES ('web', ?, 'park', '{}', 'k', 0, 0, ?)", [t.id, T0 + 5]);
+    db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, done_at, outcome) VALUES ('web', ?, 'park', '{}', 'k', 0, 0, ?, 'sent')", [t.id, T0 + 5]);
     clock = T0 + 10;
   };
   await send("d1");

@@ -3,8 +3,9 @@ import { expect, test } from "bun:test";
 import { memoryDb, SCHEMA, tx, upgrade } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
+import { drain, hubMarker } from "../src/hub/outbox";
 import { insert, type Row, storeV20 } from "./fixtures/store-v20";
-import { refusal } from "./helpers";
+import { fakeTracker, refusal, ticket } from "./helpers";
 import { T0 } from "./lifecycle";
 
 const migrate = (db: Database, schema = SCHEMA) => tx(db, () => upgrade(db, schema, "hub.db"));
@@ -29,7 +30,7 @@ test("the tender store has one migration for each version since its floor", () =
   expect(SCHEMA.migrations!.length).toBe(SCHEMA.version - SCHEMA.floor!);
 });
 
-test.each([20, 21, 22, 23, 24, 25, 26])("a store upgraded from schema %d has the schema of a new one", (from) => {
+test.each([20, 21, 22, 23, 24, 25, 26, 27])("a store upgraded from schema %d has the schema of a new one", (from) => {
   const db = storeAt(from);
   expect(version(db)).toBe(from);
   expect(migrate(db)).toBe(from);
@@ -110,6 +111,60 @@ test.each([20, 25, 26])("from schema %d, a task in every old state keeps its row
   const after = rows(db);
   expect(after.tasks).toEqual(before.tasks!.map(({ requeue_ok: _, ...r }, i) => ({ author_tracker: null, author_id: null, ...r, block_cause: null, ...cases[i]![2] })));
   for (const t of ["events", "attempts", "external_refs", "task_needs"]) expect(after[t]!.length).toBe(before[t]!.length);
+});
+
+test.each([20, 25, 27])("from schema %d, a tracker write in every old state keeps its row: a sent one says so, and one that may have landed keeps its first try", (from) => {
+  const db = storeAt(from);
+  db.run("DELETE FROM outbox");
+  const cases: [old: Row, want?: Record<string, unknown>][] = [
+    [{}],
+    [{ attempts: 3, error: "HTTP 502" }],
+    [{ op: "file", payload: '{"triage":true}' }],
+    [{ attempts: 6, result: "", maybe_try: 2 }, { result: null }],
+    // No release wrote these two: the first counted as maybe sent, the second as never sent.
+    [{ attempts: 4, result: "" }, { result: null, maybe_try: 4 }],
+    [{ attempts: 4, maybe_try: 2 }, { maybe_try: null }],
+    [{ attempts: 2, result: "u/1", maybe_try: 1 }],
+    [{ attempts: 1, done_at: T0 }, { outcome: "sent" }],
+    [{ attempts: 1, done_at: T0, result: "u/2", maybe_try: 1 }, { outcome: "sent" }],
+    [{ attempts: 1, done_at: T0, result: "u/3" }, { outcome: "sent" }],
+    [{ attempts: 5, done_at: T0, result: "", maybe_try: 1, outcome: "unconfirmed" }, { result: null }],
+    ...["superseded", "unsupported", "triaged", "skipped"].map((outcome): (typeof cases)[number] => [{ done_at: T0, outcome }]),
+  ];
+  cases.forEach(([old], i) => insert(db, "outbox", { adapter_id: "gh", task_id: 1, op: "phase", payload: "{}", idempotency_key: `k${i}`, next_try_at: T0, created_at: T0, ...old }));
+  const before = rows(db).outbox!;
+  migrate(db);
+  expect(rows(db).outbox).toEqual(before.map((r, i) => ({ ...r, ...cases[i]![1] })));
+  expect(db.query("SELECT id FROM outbox WHERE (done_at IS NULL) <> (outcome IS NULL)").all()).toEqual([]);
+});
+
+test("a finding that may have been filed before the upgrade is only looked up after it; one that was not is filed once", async () => {
+  const db = storeAt(27);
+  db.run("DELETE FROM outbox");
+  const write = (key: string, over: Row) => insert(db, "outbox", { adapter_id: "gh", task_id: 1, op: "file", payload: JSON.stringify({ external_id: "acme/web#1", title: key, body: "" }), idempotency_key: key, next_try_at: T0, created_at: T0, ...over });
+  write("maybe", { attempts: 1, result: "", maybe_try: 1 });
+  write("unsent", { attempts: 2 });
+  write("stored", { attempts: 1, result: "https://x/acme/web/issues/9", maybe_try: 1 });
+  migrate(db);
+  const f = fakeTracker({});
+  const looked: string[] = [];
+  f.tr.markerTickets = async (_t, m) => (looked.push(m), []);
+  await drain(db, () => T0, () => ({ tracker: f.tr, ticket: ticket(1) }), () => {});
+  expect(looked).toEqual([hubMarker(1, "maybe")]);
+  expect(f.calls.filter((c) => c.startsWith("file ")).map((c) => c.split(" ")[2])).toEqual(["unsent"]);
+  expect(db.query("SELECT outcome FROM outbox WHERE op = 'file' ORDER BY id").all()).toEqual([{ outcome: null }, { outcome: "sent" }, { outcome: "sent" }]);
+});
+
+test("a triage summary after the upgrade does not say a finding was filed when it was sent with no ref", async () => {
+  const db = storeAt(27);
+  db.run("DELETE FROM outbox");
+  const write = (title: string, over: Row) => insert(db, "outbox", { adapter_id: "gh", task_id: 1, op: "file", payload: JSON.stringify({ external_id: "acme/web#1", title, body: "", batch: 9 }), idempotency_key: title, next_try_at: T0, created_at: T0, ...over });
+  write("no ref", { attempts: 2, done_at: T0, result: "", maybe_try: 1 });
+  write("stored", { attempts: 1, result: "https://x/acme/web/issues/9", maybe_try: 1 });
+  migrate(db);
+  await drain(db, () => T0, () => ({ tracker: fakeTracker({}).tr, ticket: ticket(1) }), () => {});
+  const { body } = db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE idempotency_key = 'triage:T-9:summary'").get()!;
+  expect(body.split("\n").slice(1)).toEqual(["- not filed (error): no ref", "- filed https://x/acme/web/issues/9: stored"]);
 });
 
 test("an upgraded store still marks a ticket's task unread once claimable again, and drops the round of a failed one", () => {

@@ -463,7 +463,7 @@ test("an unlabel waits until its task is closed and drops as superseded if the t
   s.f.tr.view = async () => ({ title: "t", body: "", labels: ["needs-human", "in-review"], open: false });
   await drain(s.db, () => T0, s.route, () => {});
   expect(s.f.calls).toEqual(["unlabel gh-12 [needs-human,in-review]"]);
-  expect(s.rows()[2]).toMatchObject({ done_at: T0, outcome: null });
+  expect(s.rows()[2]).toMatchObject({ done_at: T0, outcome: "sent" });
 });
 
 // A code host whose PR views answer with `pr` and the comments posted so far; `lose` posts the first comment but loses its answer.
@@ -504,7 +504,7 @@ test("with no ticket, an owner alert goes once on the PR its attempt reported wh
   expect(await drain(s.db, () => T0, () => undefined, () => {}, h.io)).toBe(1);
   const id = s.db.query<{ id: number }, []>("SELECT id FROM events WHERE kind = 'alert.gate_failed'").get()!.id;
   expect(h.comments()).toEqual([`gh pr comment 5 --repo acme/web --body tender: @nejc T-1: the gate refused https://github.com/acme/web/pull/5: @​team red\n\n${hubMarker(1, `alert:${id}`)}`]);
-  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: null, done_at: T0 });
+  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: "sent", done_at: T0 });
 });
 
 test("a PR alert whose post landed though its answer was lost is not posted again on the retry", async () => {
@@ -517,7 +517,7 @@ test("a PR alert whose post landed though its answer was lost is not posted agai
   expect(s.db.query("SELECT done_at FROM outbox").get()).toEqual({ done_at: null });
   await drain(s.db, () => T0 + BACKOFF, () => undefined, () => {}, h.io);
   expect(h.comments()).toHaveLength(1);
-  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: null, done_at: T0 + BACKOFF });
+  expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: "sent", done_at: T0 + BACKOFF });
 });
 
 test("a retried PR alert is posted though someone else's comment or review carries its marker", async () => {
@@ -560,8 +560,8 @@ test("a PR alert goes only on the task's own PR: its agent branch or the branch 
     await drain(s.db, () => T0, () => undefined, (m) => logs.push(m), h.io);
     return { posted: h.comments().length, outcome: s.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox").get()!.outcome, logs };
   };
-  expect(await run({})).toMatchObject({ posted: 1, outcome: null });
-  expect(await run({ headRefName: "nejc/fix" }, "nejc/fix")).toMatchObject({ posted: 1, outcome: null });
+  expect(await run({})).toMatchObject({ posted: 1, outcome: "sent" });
+  expect(await run({ headRefName: "nejc/fix" }, "nejc/fix")).toMatchObject({ posted: 1, outcome: "sent" });
   expect(await run({ headRefName: "someone/else" }, "nejc/fix")).toMatchObject({ posted: 0, outcome: "superseded" });
   expect(await run({ headRefName: "someone/else" })).toEqual({ posted: 0, outcome: "superseded", logs: ["outbox 1 (T-1 comment) dropped: https://github.com/acme/web/pull/5 is not T-1's own PR"] });
   expect(await run({ isCrossRepository: true })).toMatchObject({ posted: 0, outcome: "superseded" });
@@ -773,7 +773,7 @@ test("a finding artifact files one ticket with the hub marker; the same finding 
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   const key = s.db.query<{ idempotency_key: string }, []>("SELECT idempotency_key FROM outbox").get()!.idempotency_key;
   expect(writes(s.f.calls)).toEqual([`file gh-12 Flaky @​alice test | see tender_hub: T-9 x\ntender_Intake-fixes: WEB-1\n\n---\nFrom gh-12\n\n${hubMarker(1, key)}`]);
-  expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: null, error: null }]);
+  expect(outcomes(s.db)).toEqual([{ op: "file", attempts: 2, done_at: T0 + BACKOFF, outcome: "sent", error: null }]);
   for (let i = 0; i < 4; i++) expect((await post("finding", { title: `Other ${i}` }))[0]).toBe(200);
   expect((await post("finding", { title: "Sixth" }))[1]).toMatchObject({ error: "bad_request", message: "T-1 files at most 5 findings" });
   for (const bad of [{ body: "no title" }, { title: " " }, { title: "x", extra: 1 }, { title: 1 }]) expect((await post("finding", bad))[1]).toMatchObject({ error: "bad_request" });
@@ -870,7 +870,7 @@ test("a finding whose marker search lags its create is found by a later try, not
   await drain(s.db, () => T0, s.route, () => {});
   for (let i = 0; i < 3; i++) await drain(s.db, nextTry(s), s.route, () => {});
   expect(searches).toBe(3);
-  expect(s.db.query("SELECT outcome, result, attempts FROM outbox WHERE op = 'file'").get()).toEqual({ outcome: null, result: "https://x/acme/web/issues/9", attempts: 4 });
+  expect(s.db.query("SELECT outcome, result, attempts FROM outbox WHERE op = 'file'").get()).toEqual({ outcome: "sent", result: "https://x/acme/web/issues/9", attempts: 4 });
 });
 
 test("a finding whose create may have landed is not taken from a ticket with its marker that tender did not file", async () => {
@@ -884,7 +884,7 @@ test("a finding whose create may have landed is not taken from a ticket with its
   await drain(s.db, () => T0, s.route, () => {});
   await drain(s.db, nextTry(s), s.route, () => {});
   const row = () => s.db.query("SELECT result, attempts FROM outbox WHERE op = 'file'").get();
-  expect(row()).toEqual({ result: "", attempts: 2 });
+  expect(row()).toEqual({ result: null, attempts: 2 });
   hits.push({ url: "https://x/acme/web/issues/9", body: "", own: true });
   await drain(s.db, nextTry(s), s.route, () => {});
   expect(row()).toEqual({ result: "https://x/acme/web/issues/9", attempts: 3 });
@@ -931,7 +931,7 @@ test("a try that failed before reaching the tracker counts as no create: the nex
   expect(await drain(s.db, () => T0, () => undefined, () => {})).toBe(2);
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   expect(writes(s.f.calls).map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual(["file gh-12", "create gh-12"]);
-  expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
+  expect(outcomes(s.db).map((o) => o.outcome)).toEqual(["sent", "sent"]);
 });
 
 test("a create that fails in the adapter's own reads, before it reaches its write, counts as no create: the next try creates once", async () => {
@@ -947,7 +947,7 @@ test("a create that fails in the adapter's own reads, before it reaches its writ
   [s.f.tr.createPhase, s.f.tr.createTicket] = [phase, file];
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   expect(writes(s.f.calls).map((c) => c.split(" ")[0])).toEqual(["create", "file"]);
-  expect(outcomes(s.db).map((o) => o.outcome)).toEqual([null, null]);
+  expect(outcomes(s.db).map((o) => o.outcome)).toEqual(["sent", "sent"]);
 });
 
 test("a create that answers no ref is a failed try that may have landed: no second create", async () => {
@@ -972,18 +972,18 @@ test("a finding whose create ref was saved completes with no search; one found b
   s.db.run("UPDATE outbox SET result = 'https://x/acme/web/issues/7', attempts = 1");
   await drain(s.db, () => T0, s.route, () => {});
   await post("finding", { title: "Found" });
-  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE op = 'file' AND id > 1");
+  s.db.run("UPDATE outbox SET maybe_try = 1, attempts = 1 WHERE op = 'file' AND id > 1");
   s.f.tr.findMarker = async () => "https://x/acme/web/issues/8";
   await drain(s.db, () => T0, s.route, () => {});
   expect(writes(s.f.calls)).toEqual([]);
-  expect(s.db.query("SELECT outcome, result FROM outbox WHERE op = 'file' ORDER BY id").all()).toEqual([{ outcome: null, result: "https://x/acme/web/issues/7" }, { outcome: null, result: "https://x/acme/web/issues/8" }]);
+  expect(s.db.query("SELECT outcome, result FROM outbox WHERE op = 'file' ORDER BY id").all()).toEqual([{ outcome: "sent", result: "https://x/acme/web/issues/7" }, { outcome: "sent", result: "https://x/acme/web/issues/8" }]);
 });
 
 test("a phase whose create may have landed ends unconfirmed, not unsupported, when its tracker can no longer list phases or its listing keeps failing", async () => {
   const s = setup();
   const post = artifactPost(s);
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }, { key: "build", title: "Build", status: "todo" }] });
-  s.db.run("UPDATE outbox SET result = '', attempts = 1");
+  s.db.run("UPDATE outbox SET maybe_try = 1, attempts = 1");
   delete (s.f.tr as Partial<typeof s.f.tr>).listPhases;
   s.db.run("UPDATE outbox SET next_try_at = ? WHERE id = 2", [T0 + 1]);
   await drain(s.db, () => T0, s.route, () => {});
@@ -1026,7 +1026,7 @@ test("every status row of a phase whose create is uncertain ends unconfirmed by 
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }] });
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "done" }], final: true });
-  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 1");
+  s.db.run("UPDATE outbox SET maybe_try = 1, attempts = 1 WHERE id = 1");
   s.f.tr.listPhases = async () => Promise.reject(new Error("over 100 subtasks"));
   let at = T0;
   for (let i = 0; i < 40 && s.db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").get(); i++) {
@@ -1065,7 +1065,7 @@ test("a phase whose create may have landed ends unconfirmed when its tracker lis
   const s = setup();
   const post = artifactPost(s);
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "todo" }, { key: "build", title: "Build", status: "todo" }] });
-  s.db.run("UPDATE outbox SET result = '', attempts = 1 WHERE id = 1");
+  s.db.run("UPDATE outbox SET maybe_try = 1, attempts = 1 WHERE id = 1");
   s.f.tr.listPhases = async () => [{ ref: "", title: "", body: "tender-phase: build" }];
   const create = s.f.tr.createPhase!;
   delete (s.f.tr as Partial<typeof s.f.tr>).createPhase;
@@ -1082,14 +1082,14 @@ test("an uncertain phase found by its listing on the 5th try retries a failed se
   const s = setup();
   const post = artifactPost(s);
   await post("phases", { phases: [{ key: "plan", title: "Plan", status: "in-progress" }] });
-  s.db.run("UPDATE outbox SET result = '', attempts = ?", [ALERT_AFTER - 1]);
+  s.db.run("UPDATE outbox SET maybe_try = 1, attempts = ?", [ALERT_AFTER - 1]);
   s.f.tr.listPhases = async () => [{ ref: "sub-9", title: "", body: "tender-phase: plan" }];
   const set = s.f.tr.setPhase!;
   s.f.tr.setPhase = async () => ((s.f.tr.setPhase = set), Promise.reject(new Error("HTTP 503")));
   await drain(s.db, () => T0, s.route, () => {});
   expect(outcomes(s.db)[0]).toMatchObject({ attempts: ALERT_AFTER, done_at: null, outcome: null, error: "HTTP 503" });
   await drain(s.db, () => T0 + 100 * BACKOFF, s.route, () => {});
-  expect(outcomes(s.db)[0]).toMatchObject({ outcome: null, error: null });
+  expect(outcomes(s.db)[0]).toMatchObject({ outcome: "sent", error: null });
   expect(s.f.calls).toEqual(["set sub-9 in-progress"]);
 });
 
@@ -1104,7 +1104,7 @@ test("a filed finding gets one link comment on its parent ticket, also when foun
   report(s.db, T0, 2, { ...s.hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
   s.f.tr.findMarker = async () => "https://x/acme/web/issues/9";
   expect((await post("finding", { title: "Later" }))[0]).toBe(200);
-  s.db.run("UPDATE outbox SET result = '' WHERE op = 'file' AND done_at IS NULL");
+  s.db.run("UPDATE outbox SET maybe_try = 1 WHERE op = 'file' AND done_at IS NULL");
   await drain(s.db, () => T0, s.route, () => {});
   expect(s.f.calls.slice(2).map((c) => c.split("\n\ntender-hub")[0])).toEqual([link("https://x/acme/web/issues/9", "Later")]);
 });
@@ -1184,14 +1184,14 @@ test("a settled batch files its new finding, comments its update once on the ope
   tx(s.db, () => settle(s.db, T0 + 1, 99, [{ row: a!.id, action: "new" }, { row: b!.id, action: "update", externalId: "acme/web#5", url: "https://x/acme/web/issues/5" }, { row: c!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }, { row: d!.id, action: "skip", externalId: "acme/web#6", url: "https://x/acme/web/issues/6" }]));
   expect(s.db.query("SELECT 1 FROM outbox WHERE idempotency_key = 'triage:T-99:summary'").get()).toBeNull();
   expect(await drain(s.db, () => T0 + 1, t.route, () => {})).toBe(3);
-  expect(s.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'file' ORDER BY id").all().map((r) => r.outcome)).toEqual([null, "triaged", "skipped", null]);
+  expect(s.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'file' ORDER BY id").all().map((r) => r.outcome)).toEqual(["sent", "triaged", "skipped", null]);
   expect(s.f.calls.map((c) => c.split("\n\ntender-hub")[0])).toEqual([
     "file gh-12 A | about A\n\n---\nFrom gh-12",
     "comment gh-5 Another agent session on gh-12 met this problem again:\n\nB\n\nabout B\n\n---\nFrom gh-12",
     "comment gh-12 out-of-scope findings from this session, checked against the repo's open and recently closed issues (none is picked up automatically):\n- filed https://x/acme/web/issues/1: A\n- added to https://x/acme/web/issues/5: B\n- already covered by https://x/acme/web/issues/6: C",
   ]);
   expect(s.f.calls[1]).toEndWith(`\n\n${hubMarker(1, `${b!.idempotency_key}:update`)}`);
-  s.db.run("UPDATE outbox SET done_at = NULL, attempts = 1 WHERE idempotency_key = ?", [`${b!.idempotency_key}:update`]);
+  s.db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, attempts = 1 WHERE idempotency_key = ?", [`${b!.idempotency_key}:update`]);
   await drain(s.db, () => T0 + 10 * BACKOFF, t.route, () => {});
   expect(s.f.calls.length).toBe(3);
 });

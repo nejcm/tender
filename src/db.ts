@@ -22,7 +22,7 @@ function refuseNameClashes(db: Database) {
 export const SCHEMA: Schema = {
   name: "tender store",
   id: 0x74656e64,
-  version: 27,
+  version: 28,
   floor: 20,
   // A released step never changes, even when `sql` does: existing stores have already run it.
   migrations: [
@@ -59,6 +59,11 @@ export const SCHEMA: Schema = {
       db.run("DROP TABLE tasks_26");
       for (const { sql } of kept) db.run(sql);
       db.run("CREATE TRIGGER tasks_unread AFTER UPDATE OF state ON tasks WHEN NEW.state IN ('open', 'requeued') AND OLD.state NOT IN ('open', 'requeued') AND NEW.feedback IS NULL AND EXISTS (SELECT 1 FROM external_refs WHERE task_id = NEW.id AND kind = 'ticket') BEGIN UPDATE tasks SET blocked = 'blockers not read yet', blocked_at = NULL WHERE id = NEW.id; END");
+    },
+    (db) => {
+      db.run("UPDATE outbox SET outcome = 'sent' WHERE done_at IS NOT NULL AND outcome IS NULL");
+      // Only '' meant a create that may have landed: a `maybe_try` alone did not, so it goes.
+      db.run("UPDATE outbox SET maybe_try = iif(result = '', ifnull(maybe_try, attempts), NULL), result = NULL WHERE result = '' OR (result IS NULL AND maybe_try IS NOT NULL)");
     },
   ],
   sql: [
