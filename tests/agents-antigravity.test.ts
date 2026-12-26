@@ -471,6 +471,34 @@ test("dropLogin removes only the sidecar's token file, never through a link, and
   expect(logs).toEqual([`${wt}: login copy not removed: ${join(antigravityHome(wt), ".gemini")} is not a directory`]);
 });
 
+test("dropLogin never follows a link swapped in after its link check", () => {
+  const wt = join(root, "w");
+  const gemini = join(antigravityHome(wt), ".gemini");
+  const host = join(root, "host-gemini");
+  for (const d of [gemini, host]) {
+    mkdirSync(join(d, "antigravity-cli"), { recursive: true });
+    for (const f of ["", "-session", ".tmp-1"]) writeFileSync(join(d, `antigravity-cli/antigravity-oauth-token-unified${f}`), "{}");
+  }
+  const lstat = fs.lstatSync;
+  let swapped = false;
+  const spy = spyOn(fs, "lstatSync").mockImplementation(((p: string, o: object) => {
+    if (!swapped && p.endsWith("/antigravity-oauth-token-unified")) {
+      swapped = true;
+      fs.renameSync(gemini, `${gemini}-moved`);
+      symlinkSync(host, gemini);
+    }
+    return lstat(p, o);
+  }) as unknown as typeof fs.lstatSync);
+  try {
+    agy.dropLogin!(wt);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(swapped).toBe(true);
+  expect(readdirSync(join(host, "antigravity-cli"))).toHaveLength(3);
+  expect(readdirSync(join(`${gemini}-moved`, "antigravity-cli"))).toEqual([]);
+});
+
 test("dropLogin removes tmp files an agy refresh left beside the copy, but no link named like one nor anything through a linked dir", () => {
   const wt = join(root, "w");
   const copy = join(antigravityHome(wt), TOKEN_FILE);

@@ -237,9 +237,12 @@ export const psStat = (pid: number) => {
 };
 export const procStat = existsSync("/proc/self/stat") ? linuxStat : psStat;
 
+// Linux O_PATH, which node:fs does not name: opens a dir its owner cannot read, too.
+const PIN = process.platform === "linux" ? 0o10000000 : C.O_RDONLY;
+
 // An agent-writable dir: pin it by fd (no symlink) so a swap can't redirect tender elsewhere.
 export function inDir<T>(dir: string, fn: (dir: string) => T): T {
-  const d = openSync(dir, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW);
+  const d = openSync(dir, PIN | C.O_DIRECTORY | C.O_NOFOLLOW);
   try {
     return fn(fdPath(d));
   } finally {
