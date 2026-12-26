@@ -472,6 +472,29 @@ test("the Codex login records the account, user and token hash beside the sessio
   expect(existsSync(`${dir}-account`)).toBe(false);
 });
 
+test("the Codex login copy never follows a link swapped in for the session's Codex dir, but its account record may sit under a linked workspace", async () => {
+  loginAs(Date.now() + 5 * DAY, "u1", "acct");
+  const io = fakeIo().io;
+  const linked = join(root, "linked-ws");
+  mkdirSync(join(root, "real-ws"));
+  symlinkSync(join(root, "real-ws"), linked);
+  const dir = join(linked, "gh-1.codex");
+  const host = join(root, "host");
+  mkdirSync(host);
+  writeFileSync(`${dir}-hub`, readFileSync(join(io.home, ".codex-tender/auth.json")));
+  for (const source of ["login", "hub"]) {
+    const r = await AGENTS.codex.auth[source]!.resolve(io, { dir, nono: true, purpose: "primary" });
+    symlinkSync(host, dir);
+    expect(() => writeAuthFiles(r)).toThrow(/ELOOP|ENOTDIR/);
+    expect(readdirSync(host)).toEqual([]);
+    rmSync(dir);
+    writeAuthFiles(r);
+    expect(readdirSync(join(root, "real-ws")).sort()).toEqual(["gh-1.codex", "gh-1.codex-account", "gh-1.codex-hub"]);
+    expect([statSync(dir).mode & 0o777, statSync(join(dir, "auth.json")).mode & 0o777]).toEqual([0o700, 0o600]);
+    for (const p of [dir, `${dir}-account`]) rmSync(p, { recursive: true });
+  }
+});
+
 test("a session seeded from the hub keeps its copy from the hub, not the host login, after its claim ends", async () => {
   loginAs(Date.now() + 5 * DAY);
   const live = sessionAuth("gh-1", OLD, { account: "a", user: "u1", token: hash("fake-old-at"), source: "hub" });
