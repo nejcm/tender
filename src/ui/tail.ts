@@ -90,7 +90,7 @@ export function transcript(wt: string, agent?: AgentName, home = homedir(), sinc
   return newest((agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => ownedTranscript(a, wt, home, since) ?? []));
 }
 
-/** Last write (ms) to any transcript `transcript()` could pick, or under its same-named dir, where an agent may keep that session's subagent transcripts. */
+/** Last write (ms) to any transcript recorded for `wt`, a nested run's included, or under its same-named dir, where an agent may keep that session's subagent transcripts. */
 export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0) {
   const files = (agent ? [AGENTS[agent]] : Object.values(AGENTS)).flatMap((a) => {
     const listed = new Set(a.transcripts(wt, home));

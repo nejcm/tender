@@ -31,6 +31,8 @@ export const codex: Agent = {
   store: (wt) => [codexHome(wt), "sessions"],
   transcripts: (wt) => jsonl(join(codexHome(wt), "sessions"), true),
   cwd: (o) => o?.type === "session_meta" && o.payload?.cwd,
+  // `exec`, or an object for a subagent; tender's own sessions are `cli`.
+  nested: (o) => o?.type === "session_meta" && (o.payload?.source ?? "cli") !== "cli",
   live: async () => (wt, since, now) => withOpenTool(codex, codexState(wt, since, now), wt, since),
   efforts: ["minimal", "low", "medium", "high", "xhigh"],
   home: codexHome,

@@ -84,6 +84,7 @@ export const claude: Agent = {
   store: (wt) => [claudeHome(wt), "projects"],
   transcripts: (wt) => jsonl(claudeDir(wt)),
   cwd: (o) => o?.cwd,
+  nested: (o) => typeof o?.entrypoint === "string" && o.entrypoint.startsWith("sdk-"),
   live: async (_home, wts) => {
     const ms = wts.map((wt) => parseAgents(claudeSessions(claudeHome(wt))));
     return (wt, since) => {
