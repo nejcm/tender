@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { hub } from "../src/hub/api";
+import { enroll } from "../src/hub/pools";
 import { hubFile, memoryDb, openHubDb } from "../src/db";
 import { ALL, authenticate, createIdentity, issue, join, JOIN_TTL, linkExternal, linkHuman, mintJoinCode, newAgent, OWNER_LIFE, ownerToken, revokeToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { claim, propose, renew } from "../src/hub/tasks";
@@ -323,6 +324,20 @@ test("agent new --force that names no limit warns that the token has none; one t
   expect(await warned()).toEqual([]);
   expect(await warned("--force")).toEqual(["WARN this code's token has no limits: if agent laptop was made with --interactive, --repos, --kinds or --labels, do not use it; run this again with those flags"]);
   for (const limit of [["--interactive"], ["--repos", "acme/web"], ["--kinds", "work"], ["--labels", "gpu"]]) expect(await warned("--force", ...limit)).toEqual([]);
+}, CLI_TIMEOUT);
+
+test("agent new and pool new save a --repos name in the config's spelling, merge the duplicates that makes, and keep an unconfigured one as typed", async () => {
+  writeFileSync(path(root, "tender.json"), JSON.stringify(raw({ repos: ["Acme/Web", "acme/Kit"] })));
+  await tenderCli("hub", "owner-token", "alice");
+  const typed = "acme/web,ACME/WEB,ACME/kit,Other/Repo,other/repo";
+  const code = await tenderCli("agent", "new", "laptop", "--repos", typed);
+  const secret = await tenderCli("pool", "new", "pods", "--max", "1", "--repos", typed);
+  const db = openHubDb(hubFile(await loadConfig(path(root, "tender.json"))));
+  const tokens = [join(db, Date.now(), code.out), enroll(db, Date.now(), secret.out, "pod-a")];
+  for (const { token } of tokens) expect(authenticate(db, Date.now(), token).scopes.repos).toEqual(["Acme/Web", "acme/Kit", "Other/Repo", "other/repo"]);
+  db.close();
+  // U+212A lowercases to an ASCII k.
+  expect(await tenderCli("agent", "new", "kelvin", "--repos", "acme/\u212Ait")).toMatchObject({ code: 2, err: expect.stringContaining("--repos must be owner/repo") });
 }, CLI_TIMEOUT);
 
 test("agent revoke ends an agent's token, its claims' session tokens and its unused join code, and nobody else's; agent new lets it back in", () => {

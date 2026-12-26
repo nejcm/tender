@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, tx } from "../src/db";
+import { allowedRepo } from "../src/config/config";
 import { hub, MAX_HOLDS, OPEN_CLAIMS, WRITES_PER_MINUTE } from "../src/hub/api";
 import { ask, hold } from "../src/hub/asks";
 import { MAX_CHILDREN } from "../src/hub/planner";
@@ -10,16 +11,17 @@ import { authenticate, join, linkExternal, newAgent, ownerToken, revokeToken, ty
 import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
 import { COMMENTS_PAGE, INTAKE_KIND, MAX_AREA_PATHS, MAX_REQUEST, START_LEASE } from "../src/protocol";
+import type { Config } from "../src/types";
 import { FAKE_TOKEN, fakeTracker, fast, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
-const setup = (route?: Route, openClaims?: number, version?: string) => {
+const setup = (route?: Route, openClaims?: number, version?: string, spelled?: (repo: string) => string | undefined) => {
   let clock = T0;
   const db = memoryDb();
   const owner = ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
-  const api = hub(db, () => clock, [], undefined, { route, nodeCap: openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, version });
+  const api = hub(db, () => clock, [], undefined, { route, nodeCap: openClaims === undefined ? undefined : { claims: openClaims, is: () => true }, version, spelled });
   let n = 0;
   const call = async (token: string | undefined, method: string, url: string, body?: object, key: string | null = `k${++n}`, tender?: string) => {
     const headers: Record<string, string> = {};
@@ -342,6 +344,51 @@ test("propose never returns a task outside the caller's repos, and auth comes be
   const garbled = (token?: string) => h.api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { ...(token && { authorization: `Bearer ${token}` }), "idempotency-key": "x" }, body: "{" })).then((r) => r.status);
   expect(await garbled()).toBe(401);
   expect(await garbled(h.owner)).toBe(400);
+});
+
+test("propose refuses a configured repo in another case by its configured name, only to a token that covers the name sent, and still answers a stored task", async () => {
+  const cfg = { repos: { "Acme/Web": {}, "acme/Kit": {} } } as unknown as Config;
+  const h = setup(undefined, undefined, undefined, (r) => allowedRepo(cfg, r));
+  const add = (token: string, body: object, key?: string) => h.call(token, "POST", "/v1/tasks/propose", { title: "x", ...body }, key);
+  const spelling = { status: 400, body: { error: "bad_request", message: "this hub's config spells repo ACME/WEB as Acme/Web; propose it under that name" } };
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["ACME/WEB"], actions: ["*"] });
+  for (const token of [h.owner, narrow]) for (const body of [{}, { ticket: "#12" }, { ticket: "T-1" }, { dedupe_key: "k" }, { refs: [{ system: "github", external_id: "ACME/WEB#12", kind: "ticket" }] }]) expect(await add(token, { repo: "ACME/WEB", ...body })).toMatchObject(spelling);
+  expect([h.count("repos"), h.count("tasks")]).toEqual([0, 0]);
+
+  h.scoped(narrow, { repos: ["acme/Kit"], actions: ["*"] });
+  expect((await add(narrow, { repo: "ACME/WEB" })).body).toEqual({ error: "scope_denied", message: "this token does not cover repo ACME/WEB" });
+
+  for (const repo of ["Acme/Web", "other/repo"]) expect(await add(h.owner, { repo })).toMatchObject({ status: 200, body: { result: "created", task: { repo } } });
+  expect((await add(h.owner, { repo: "acme/\u212Ait" })).body).toEqual({ error: "bad_request", message: "repo must be owner/name" });
+
+  // A repo row in the other spelling, as a tracker plugin can store it.
+  propose(h.db, T0, 1, { repo: "ACME/WEB", title: "Stored", dedupeKey: "k", refs: [{ system: "linear", externalId: "ENG-5", kind: "ticket" }] });
+  for (const body of [{ dedupe_key: "k" }, { ticket: "T-3" }, { refs: [{ system: "linear", external_id: "ENG-5" }] }]) expect(await add(h.owner, { repo: "ACME/WEB", ...body })).toMatchObject({ status: 200, body: { result: "existing", task: { id: "T-3" } } });
+  expect(await add(h.owner, { repo: "ACME/WEB" })).toMatchObject(spelling);
+  expect(h.count("tasks")).toBe(3);
+});
+
+test("a miscased proposal that meets a busy store is 503 and not stored, so its retry gets the refusal", async () => {
+  let busy = true;
+  const h = setup(() => {
+    if (busy) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+  }, undefined, undefined, () => "Acme/Web");
+  const send = () => h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x", ticket: "#12" }, "p1");
+  expect(await send()).toMatchObject({ status: 503, body: { error: "busy" } });
+  busy = false;
+  expect(await send()).toMatchObject({ status: 400, body: { error: "bad_request" } });
+});
+
+test("a proposal stored under an Idempotency-Key replays after its repo is configured in another case", async () => {
+  let name: string | undefined;
+  const h = setup(undefined, undefined, undefined, () => name);
+  const send = (key: string) => h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "x" }, key);
+  const first = await send("p1");
+  name = "Acme/Web";
+  expect(first).toMatchObject({ status: 200, body: { result: "created" } });
+  expect(await send("p1")).toEqual(first);
+  expect((await send("p2")).status).toBe(400);
 });
 
 test("propose, refs and report take only the task's own repo's tickets and PRs, with one refusal whether or not another task has them", async () => {

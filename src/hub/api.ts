@@ -410,6 +410,8 @@ export type HubOptions = {
   areasOf?: (repo: string) => Promise<Record<string, string[]> | undefined>;
   hopLimit?: number;
   pace?: (repo: string) => Pace;
+  /** The config's spelling of a repo it names in any case. */
+  spelled?: (repo: string) => string | undefined;
   route?: TicketRoute;
   app?: GithubApp;
   nodeCap?: { claims: number; is: (identityId: number) => boolean };
@@ -419,7 +421,7 @@ export type HubOptions = {
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -661,25 +663,34 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       },
       run: (c) => {
         const repo = repoIn(c.body);
-        const ticket = optStr(c.body, "ticket");
-        const native = ticket !== undefined && /^T-\d+$/.test(ticket);
-        const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
-        if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
-        if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
-        if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-        const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
-        for (const n of p.needs) taskInScope(c.caller, found(`T-${n}`), `task T-${n}`);
-        if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
-        if (native) {
-          checkProposal(p);
-          const named = findTask(db, ticket);
-          if (!named || slug(named.repo_id) !== repo) throw new HubError("ticket_unknown", 404, `no task ${ticket} in ${repo}`);
-          return { task: wire(named), result: "existing" };
+        const name = spelled(repo);
+        // Per-repo config is looked up by exact name, so a task made under another spelling would skip it; one stored already still answers.
+        const misspelled = name !== undefined && name !== repo ? bad(`this hub's config spells repo ${repo} as ${name}; propose it under that name`) : undefined;
+        try {
+          const ticket = optStr(c.body, "ticket");
+          const native = ticket !== undefined && /^T-\d+$/.test(ticket);
+          const parent = c.caller.bound && found(`T-${c.caller.bound.taskId}`);
+          if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
+          if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
+          if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
+          const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+          for (const n of p.needs) taskInScope(c.caller, found(`T-${n}`), `task T-${n}`);
+          if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
+          if (native) {
+            checkProposal(p);
+            const named = findTask(db, ticket);
+            if (!named || slug(named.repo_id) !== repo) throw new HubError("ticket_unknown", 404, `no task ${ticket} in ${repo}`);
+            return { task: wire(named), result: "existing" };
+          }
+          const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
+          taskInScope(c.caller, task, "task to return for this proposal");
+          // Thrown after the task is made: the write rolls back what its run did.
+          if (misspelled && result !== "existing") throw misspelled;
+          if (result !== "existing") unread(db, task.id, true);
+          return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && !parent && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
+        } catch (e) {
+          throw misspelled && e instanceof HubError ? misspelled : e;
         }
-        const { task, result, duplicateOf } = propose(db, c.at, c.caller.identityId, p);
-        taskInScope(c.caller, task, "task to return for this proposal");
-        if (result !== "existing") unread(db, task.id, true);
-        return { task: wire(found(`T-${task.id}`)), result, ...(duplicateOf?.length && !parent && { duplicate_of: duplicateOf.map((id) => `T-${id}`), duplicate_owners: duplicateOf.map((id) => ownerName(db, found(`T-${id}`))) }) };
       },
     },
     {

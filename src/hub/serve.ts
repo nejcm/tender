@@ -23,8 +23,8 @@ export type LoopOptions = {
 };
 
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now">> & Omit<HubOptions, "nodeCap"> = {}) {
-  const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, app, io, logins, judge, attribution, version } = o;
-  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, route, app, logins, judge, version });
+  const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, attribution, version } = o;
+  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version });
   // Bun closes a connection idle for 10 s by default, which would cut every long poll short.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: MAX_WAIT + 10, maxRequestBodySize: MAX_REQUEST });
   const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution });

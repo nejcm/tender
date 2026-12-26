@@ -519,7 +519,7 @@ From any directory but tender's checkout, run `bun --no-env-file --config=/dev/n
 | `--force` | `agent new` | the join code replaces the agent's live session instead of being refused; repeat the agent's limits, which are not kept |
 | `--interactive` | `agent new` | the session token claims only tasks reserved for the agent's owner (a laptop's node) |
 | `--max` | `pool new`, integer ≥ 1 | the most live instances the [pool](hub-api.md#runner-pools) enrolls at once |
-| `--repos` | `agent new`, `pool new`, comma-separated | limit the session token to these repos (default all); its actions stay the same |
+| `--repos` | `agent new`, `pool new`, comma-separated | limit the token to these repos (default all); its actions stay the same. A repo in `repos` may be typed in any case and is saved as `repos` spells it; any other is saved as typed, and the hub compares it exactly |
 | `--kinds`, `--labels` | `agent new`, `pool new`, comma-separated | the session token claims only tasks of one of these kinds, carrying one of these labels (any case); default any. Narrows what a machine takes, e.g. `--labels gpu`; to send a ticket to one runner, label it `runner:<name>` ([routing](hub-api.md#routing)) |
 | `--hub` | `join` | the hub's URL; with no `tender.json` at `--config`, join writes a dev-only one there, with the token in `node.token` beside it |
 | `--pool` | `join` | enroll with the [pool](hub-api.md#runner-pools) secret in `TENDER_POOL_SECRET`, or on stdin when unset, instead of a join code |
