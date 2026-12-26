@@ -8,9 +8,9 @@ import { createIdentity, HubError, join as redeem, newAgent, ownerToken } from "
 import type { Route } from "../src/hub/outbox";
 import { cancel, claim, findTask, LEASE, park, propose, release, report, reserve, sweep, unpark } from "../src/hub/tasks";
 import { NODE_DB, openNodeDb } from "../src/node/client";
-import { bindClaim, repoShare, tend } from "../src/node/link";
+import { bindClaim, linkState, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
-import { hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
+import { bind, hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
@@ -714,4 +714,99 @@ test("tend reads a live checkout with no tracker, agent or repo secret, and leav
   await withEnv(SESSION_SECRETS, () => tend(io, h.node, h.d, cfg));
   expect(envs.length).toBeGreaterThan(3);
   for (const e of envs) liveCheckoutEnv(e);
+});
+
+const HEAD = "eng-123-foo";
+const PENDING = { branch: HEAD, repo: "acme/web", key: "k", paths: [] };
+
+test("one pass over every combination of a session's life, task, claim, ticket, branch and link columns", async () => {
+  const d = nodeStore(join(root, NODE_DB));
+  writeFileSync(join(root, "token"), "t");
+  const { io, cmds, logs } = fakeIo((argv) => (argv.includes("rev-parse") ? { out: `${root}\nrefs/heads/${HEAD}\n` } : undefined));
+  let sent: string[] = [];
+  // T-1 is claimed by attempt 5, so a pass links it, and tells its holder unless that attempt was this session's.
+  io.fetch = (async (r: Request) => {
+    const what = new URL(r.url).pathname.split("/").at(-1)!;
+    sent.push(what === "propose" && r.headers.get("idempotency-key") === "k:propose" ? "replay" : what);
+    return Response.json(what === "propose" ? { result: "existing", task: { id: "T-1", state: "claimed", attempt_id: 5, claimed_by: 9 } } : what === "renew" ? { leases: [{}] } : {});
+  }) as unknown as typeof fetch;
+  const columns = "task, attempt_id, ticket, branch, link, head";
+  const unbound = { task: null, attempt_id: null, ticket: null, branch: null, link: null };
+  const links = [null, {}, { mine: 5 }, PENDING, { ...PENDING, mine: 5 }, { ...PENDING, branch: "eng-9", mine: 5 }, { ...PENDING, repo: "acme/api" }];
+  const holds = [[null, null, null], ...[null, 7].flatMap((attempt) => [null, "ENG-123", "ENG-9"].map((ticket) => ["T-7", attempt, ticket] as const))] as const;
+  for (const life of ["live", "dead", "private"])
+    for (const [task, attempt_id, ticket] of holds)
+      for (const branch of [null, HEAD, "eng-9"])
+        for (const link of links) {
+          const row = { task, attempt_id, ticket, branch, link: link && JSON.stringify(link) };
+          d.run("DELETE FROM sessions");
+          register(d, T0, { cli: "claude", id: "s", address: null, repo: "acme/web", mode: "default", cwd: root }, self);
+          d.run("UPDATE sessions SET dead_at = ?, share = ?, task = ?, attempt_id = ?, fence = ?, ticket = ?, branch = ?, link = ?", [life === "dead" ? T0 : null, life === "private" ? life : null, task, attempt_id, attempt_id && 1, ticket, branch, row.link]);
+          sent = [];
+          cmds.length = 0;
+          await tend(io, { hub: "http://hub", tokenFile: join(root, "token") }, d);
+          const left = ticket === "ENG-9";
+          const release = attempt_id !== null ? ["release"] : [];
+          const linked = { task: "T-1", attempt_id: null, ticket: "ENG-123", branch: HEAD, link: null };
+          const notice = (mine?: number) => (mine === 5 ? [] : ["messages"]);
+          const [calls, after] =
+            life !== "live" ? (task ? [release, unbound] : [[], row])
+            : left ? [[...release, "propose", "messages"], linked]
+            : task ? [attempt_id !== null ? ["renew"] : [], row]
+            : branch === HEAD ? [[], row]
+            : [[link && "key" in link && link.branch === HEAD && link.repo === "acme/web" ? "replay" : "propose", ...notice(link && "mine" in link ? link.mine : undefined)], linked];
+          // A dead or private session's checkout is not read, and its changed paths are only for a new proposal.
+          const git = life !== "live" ? [] : ["rev-parse", "remote", ...(calls.includes("propose") ? ["status", "diff"] : [])];
+          expect({ life, row, calls: sent, git: cmds.map((c) => c.split(` -C ${root} `)[1]!.split(" ")[0]!), after: d.query(`SELECT ${columns} FROM sessions`).get() }).toEqual({ life, row, calls, git, after: { ...after, head: life === "live" ? HEAD : null } });
+        }
+  expect(logs).toEqual([]);
+});
+
+test("linkState names what each write of the link columns leaves", async () => {
+  type Row = Parameters<typeof linkState>[0];
+  const state = (h: ReturnType<typeof setup>) => linkState(h.d.query<Row, []>("SELECT * FROM sessions").get()!);
+  const answer = (h: ReturnType<typeof setup>, path: string, status: number, error: string) => {
+    const real = h.io.fetch;
+    h.io.fetch = (async (r: Request) => (r.url.endsWith(path) ? Response.json({ error, message: "no" }, { status }) : real(r))) as unknown as typeof fetch;
+    return () => void (h.io.fetch = real);
+  };
+  const h = setup();
+  expect(state(h)).toEqual({ state: "unlinked" });
+  const back = answer(h, "/propose", 503, "busy");
+  await h.run();
+  expect(state(h)).toEqual({ state: "pending", sent: { branch: HEAD, repo: "acme/web", key: expect.any(String), paths: [] } });
+  back();
+  const unpark = answer(h, "/claim", 409, "paused");
+  await h.run();
+  expect(state(h)).toEqual({ state: "unlinked" });
+  unpark();
+  await h.run();
+  expect(state(h)).toEqual({ state: "claimed" });
+  const attempt = h.row().attempt_id!;
+  cancel(h.hubDb, h.now(), 1, 1);
+  await h.run();
+  expect(state(h)).toEqual({ state: "lost", mine: attempt });
+  await h.run();
+  expect(state(h)).toEqual({ state: "skipped" });
+
+  const g = setup();
+  claim(g.hubDb, T0, g.cloud, propose(g.hubDb, T0, 1, { repo: "acme/web", title: "Login loops", refs: [ref] }).task.id);
+  await g.run();
+  expect(state(g)).toEqual({ state: "linked" });
+  bind(g.d, "T-2", self, { attempt_id: 7, fence: 1 });
+  expect(state(g)).toEqual({ state: "claimed" });
+  bind(g.d, "T-2", self);
+  expect(state(g)).toEqual({ state: "linked" });
+  setShare(g.d, "private", self);
+  expect(state(g)).toEqual({ state: "releasing" });
+  await g.run();
+  expect(state(g)).toEqual({ state: "inactive" });
+  setShare(g.d, "ticket-branch", self);
+  expect(state(g)).toEqual({ state: "unlinked" });
+
+  const left = setup();
+  await left.run();
+  git(left.project, "switch", "-q", "main");
+  await left.run();
+  expect(state(left)).toEqual({ state: "unlinked" });
 });
