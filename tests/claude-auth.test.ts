@@ -57,7 +57,13 @@ test("a sandboxed session gets the token only through nono's file route, never i
   file(join(t, CLAUDE_TOKEN), `${TOKEN}\n`, 0o600);
   for (const purpose of ["primary", "helper", "judge", "probe"] as const) {
     const auth = await claudeToken.resolve(io(), { dir: join(t, "w.claude"), nono: true, purpose });
-    expect(auth).toEqual({ domains: ["api.anthropic.com"], routes: { anthropic_oauth: { upstream: "https://api.anthropic.com", credential_key: `file://${join(t, CLAUDE_TOKEN)}`, env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}" } } });
+    expect(auth).toEqual({ domains: ["api.anthropic.com"], routes: { anthropic_oauth: { upstream: "https://api.anthropic.com", credential_key: `file://${join(t, CLAUDE_TOKEN)}`, env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}", endpoint_rules: [
+      { method: "POST", path: "/v1/messages" },
+      { method: "POST", path: "/v1/messages/count_tokens" },
+      { method: "GET", path: "/api/claude_code/policy_limits" },
+      { method: "GET", path: "/api/claude_code/settings" },
+      { method: "GET", path: "/api/web/domain_info" },
+    ] } } });
   }
   const auth = await claudeToken.resolve(io(), { dir: t, nono: true, purpose: "helper" });
   for (const name of ["tender-claude", "tender-codex", "tender-antigravity"]) {
