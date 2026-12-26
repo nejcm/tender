@@ -5,6 +5,7 @@ import { hasLabel } from "../util";
 import { asks } from "./asks";
 import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import { printable } from "./intake";
+import { QUEUED } from "./outbox";
 import { GONE, listed } from "./pools";
 import { shown } from "./status";
 import { authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf, type Routing } from "./routing";
@@ -136,7 +137,7 @@ export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDe
     : HOLDING.includes(t.state) ? holding(db, t)
     : REVIEWING.includes(t.state) ? reviewing(db, t)
     : stopped(db, t, repo, deps.viewer, ticketed);
-  const unsent = db.query<{ op: string; attempts: number; error: string | null }, [number]>("SELECT op, attempts, error FROM outbox WHERE task_id = ? AND done_at IS NULL ORDER BY id").all(t.id);
+  const unsent = db.query<{ op: string; attempts: number; error: string | null }, [number]>(`SELECT op, attempts, error FROM outbox WHERE task_id = ? AND ${QUEUED} ORDER BY id`).all(t.id);
   const outbox = unsent.map((o) => ({ code: "outbox", text: `tracker write ${o.op} not sent yet after ${o.attempts} tries${o.error ? `: ${redact(o.error)}` : ""}` }));
   const rs = open ? runners(db, at, t, repo, deps.viewer) : [];
   const able = rs.filter((r) => !r.reasons.length);

@@ -724,7 +724,7 @@ test("a claimed ticket closed outside the gate loses only the lifecycle labels, 
   thirteen.state = "open";
   await drain(db, () => T0 + 5 * 60_000, route, () => {});
   expect(cmds.filter((c) => c.startsWith("gh issue edit"))).toEqual(["gh issue edit 12 --repo acme/web --remove-label in-progress"]);
-  expect(db.query("SELECT task_id, outcome FROM outbox WHERE done_at IS NOT NULL ORDER BY task_id").all()).toEqual([{ task_id: id(12), outcome: null }, { task_id: id(13), outcome: "superseded" }]);
+  expect(db.query("SELECT task_id, outcome FROM outbox WHERE done_at IS NOT NULL ORDER BY task_id").all()).toEqual([{ task_id: id(12), outcome: "sent" }, { task_id: id(13), outcome: "superseded" }]);
 });
 
 test("the hub never writes a state the tracker did not show", async () => {

@@ -5,7 +5,7 @@ import type { Forge, Pr } from "../forges/forge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
 import { attr, INVISIBLE, once } from "../util";
-import { enqueue, readyHead, ticketRef } from "./outbox";
+import { enqueue, type Outcome, readyHead, ticketRef } from "./outbox";
 import { pause } from "./tasks";
 
 const DEBOUNCE_MS = 2 * 60_000;
@@ -89,7 +89,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   const saved = cursorOf(db, t.id);
   const was = JSON.stringify(saved);
   // Called only for an unparked task, so a capped cursor here means a human removed the park or a new attempt is in review, unless this attempt's park never went out.
-  const park = (kind: string) => db.query<{ outcome: string | null }, [number, number, string]>("SELECT outcome FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = 'park' AND idempotency_key LIKE ? ORDER BY id DESC LIMIT 1").get(t.id, t.attempt, `${kind}:%`);
+  const park = (kind: string) => db.query<{ outcome: Outcome | null }, [number, number, string]>("SELECT outcome FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = 'park' AND idempotency_key LIKE ? ORDER BY id DESC LIMIT 1").get(t.id, t.attempt, `${kind}:%`);
   if (saved.capped && park("feedback-cap")?.outcome === "superseded") return "pending";
   // No session pushes while its attempt is in review, so the head seen after its report is tender's own; a lifted hold takes the head the human left.
   // A foreign-head park that never went out holds nothing: the head is judged again.

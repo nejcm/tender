@@ -6,7 +6,7 @@ import { branchTicket, ticketRefs, userKey } from "../trackers";
 import type { Changes, Tracker } from "../types";
 import { trackerAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
-import { enqueue, fromHub, type Route, safeRouted, ticketRef } from "./outbox";
+import { enqueue, fromHub, QUEUED, type Route, safeRouted, ticketRef } from "./outbox";
 import { alive } from "./pools";
 import { STALE_MS } from "./presence";
 import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
@@ -61,7 +61,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
           if (stored !== task.labels) changed++;
           author(db, task.id, w.system, t.authorId);
           if (to === "closed") unlabel(db, at, task.id, own, labels, w.stateLabels);
-          else db.run("UPDATE outbox SET done_at = ?1, outcome = 'superseded' WHERE task_id = ?2 AND op = 'unlabel' AND done_at IS NULL AND created_at <= ?3", [at, task.id, readAt]);
+          else db.run(`UPDATE outbox SET done_at = ?1, outcome = 'superseded' WHERE task_id = ?2 AND op = 'unlabel' AND ${QUEUED} AND created_at <= ?3`, [at, task.id, readAt]);
         }
       } else if (to === "ready" && !t.repo) {
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
@@ -108,7 +108,7 @@ function author(db: Database, id: number, system: string, authorId: unknown) {
 
 // A ticket closed by hand or by a merge the gate did not make keeps the state labels tender set; the outbox waits for the task to close and reads the ticket fresh before removing them, so a write still queued that adds one is covered too.
 function unlabel(db: Database, at: number, taskId: number, ref: { system: string; external_id: string }, labels: string[] = [], state: string[] = []) {
-  if (!labels.some((l) => hasLabel(state, l)) || !db.query("SELECT 1 FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(taskId) || db.query("SELECT 1 FROM outbox WHERE task_id = ? AND op = 'unlabel' AND done_at IS NULL").get(taskId)) return;
+  if (!labels.some((l) => hasLabel(state, l)) || !db.query("SELECT 1 FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(taskId) || db.query(`SELECT 1 FROM outbox WHERE task_id = ? AND op = 'unlabel' AND ${QUEUED}`).get(taskId)) return;
   enqueue(db, at, null, taskId, { op: "unlabel", labels: state }, `unlabel:T-${taskId}:${crypto.randomUUID()}`, undefined, ref);
 }
 

@@ -290,7 +290,7 @@ test("feedback: the round limit raises a park event; a park the outbox supersede
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
   await d.round();
   expect(d.events).toContain("park acme/web gh-1");
-  d.db.run("UPDATE outbox SET outcome = 'superseded' WHERE op = 'park'");
+  d.db.run("UPDATE outbox SET done_at = 0, outcome = 'superseded' WHERE op = 'park'");
   d.t.labels = [];
   await d.round();
   expect(d.task().state).toBe("in_review");
@@ -538,7 +538,7 @@ test("feedback: closing and reopening a feedback-parked ticket before the gate r
   await foreign.round();
   expect(foreign.task().state).toBe("canceled");
   expect(foreign.t.labels).toEqual(["agent", "needs-human"]);
-  expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel' ORDER BY id").all()).toEqual([{ outcome: "superseded" }, { outcome: null }]);
+  expect(foreign.db.query("SELECT outcome FROM outbox WHERE op = 'unlabel' ORDER BY id").all()).toEqual([{ outcome: "superseded" }, { outcome: "sent" }]);
 });
 
 const say = (d: ReturnType<typeof gateRig>, id: string, body: string, author?: string, createdAt?: number) => ticketComment(d.db, d.clock.now, id, body, author, createdAt);

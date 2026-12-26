@@ -38,7 +38,7 @@ function hubWithWork() {
   observe(db, T0, agentId, [{ repoId: 1, paths: ["docs/a.md"] }]);
   ask(db, T0 + MIN, agentId, { taskId: web, attemptId: c.attemptId, fence: c.fence, question: `Which way?${" x".repeat(300)}` });
   trackerWrite(db, T0, agentId, { taskId: web, attemptId: c.attemptId, fence: c.fence, op: "park" });
-  db.run("UPDATE outbox SET done_at = ? WHERE id = ?", [T0, trackerWrite(db, T0, agentId, { taskId: api, attemptId: d.attemptId, fence: d.fence, op: "park" })]);
+  db.run("UPDATE outbox SET done_at = ?, outcome = 'sent' WHERE id = ?", [T0, trackerWrite(db, T0, agentId, { taskId: api, attemptId: d.attemptId, fence: d.fence, op: "park" })]);
   report(db, T0, agentId, [{ ref: "claude:s1", state: "working" }]);
   return { db, owner, ownerId, agent, agentId };
 }
