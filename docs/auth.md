@@ -141,7 +141,7 @@ Checked with `agy` 1.5.31 outside nono, with a fake key and a local listener: in
 
 ## Adding a provider
 
-A key provider is one `apiKey(...)` line in its agent's `auth`: the source name, the key file under home, and the nono route (upstream, env var, header format). A login provider is either a static token behind a nono route (as Claude's `token`), a rotating login, which sessions get as a `files()` copy and which exactly one process refreshes, since a rotating refresh token breaks when two use it (as Codex's `login` and `hub`), or a login each session refreshes in its own copy, which works only while its refresh token does not rotate (as Antigravity's `login`). A source with an env path in `store()` works with `tender auth --env`.
+A key provider is one `apiKey(...)` line in its agent's `auth`: the source name, the key file under home, and the nono route (upstream, env var, header format). A login provider is either a static token behind a nono route (as Claude's `token`), a rotating login, which sessions get as a `files()` copy and which exactly one process refreshes, since a rotating refresh token breaks when two use it (as Codex's `login` and `hub`), or a login each session refreshes in its own copy, which works only while its refresh token does not rotate (as Antigravity's `login`). A source that returns `files()` also returns `dir`, the agent-writable directory where tender writes login files without following links. Host-only files such as Codex's `<ID>.codex-account` go beside it. A source with an env path in `store()` works with `tender auth --env`.
 
 ## Health on the hub
 
