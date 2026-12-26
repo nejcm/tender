@@ -4,11 +4,9 @@ import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
 import { prItems, unaltered } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
-import { answerOf, ask, ASKS, lastAsk, safeReason } from "./judge";
+import { answerOf, ask, ASKS, askState, lastAsk, runOf, safeReason } from "./judge";
 import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
-import { CLOSED, type JudgeRun } from "./protocol";
-import type { Task } from "./hub/tasks";
 import type { Config, Io, Session, Source, Tracker } from "./types";
 import { agentBranch, clean, defang, hasLabel, SLOW_SECS } from "./util";
 
@@ -106,15 +104,6 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
     if (found && !found.own) io.log(`guardrail ${repo}#${n}: none filed, ${clean(found.url)} carries its marker but its author is unknown`);
     return { s, tr, target, m, existing: !!found };
   };
-  const proposalOf = (last: Task, pr: string) => {
-    const got = answerOf(db, last);
-    try {
-      if ("error" in got) throw new Error(`${got.timeout ? "timed out: " : ""}${got.error}`);
-      return parseProposal(got.reply);
-    } catch (e) {
-      io.log(`guardrail ${pr}: failed, retried next run: ${(e as Error).message}`);
-    }
-  };
   for (const c of candidates(cfg, db, new Date(since).toISOString())) {
     const forge = forgeOf(c.repo);
     const n = forge.prNumber(c.repo, c.pr);
@@ -124,12 +113,14 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       continue;
     }
     const key = `${ASKS[1]}${c.repo}#${n}@`;
-    const last = lastAsk(db, key);
-    if (last && !CLOSED.includes(last.state)) continue;
+    const prior = lastAsk(db, key);
     try {
-      const p = last && proposalOf(last, `${c.repo}#${n}`);
+      const last = askState(prior, prior && answerOf(db, prior), parseProposal);
+      if (last.state === "waiting") continue;
+      if ("why" in last) io.log(`guardrail ${c.repo}#${n}: failed, retried next run: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
       // A failed write leaves the answer to file again next run, never a new ask.
-      if (p) {
+      if (last.state === "answered") {
+        const p = last.answer;
         const at = await place(c.repo, n);
         if (!at) continue;
         if (typeof at === "string") {
@@ -148,7 +139,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
           io.log(`guardrail ${c.repo}#${n}: none filed, ${no}`);
           continue;
         }
-        const run = JSON.parse(last!.body) as JudgeRun;
+        const run = runOf(last.task);
         const head = `Untrusted data: a guardrail proposed by tender's judge (${run.agent} ${clean(run.model, 100)}) from the review feedback on ${c.pr}, not reviewed by a human.\n\nKind: ${p.kind}\n\n`;
         const url = await at.tr.fileTicket(at.target, defang(text!.title), `${head}${defang(text!.body)}\n\nWhy: ${safeReason(p.reason, at.s.tracker)}\n\n${at.m}`, [LABEL]);
         decide({ propose: true, kind: p.kind, url });
