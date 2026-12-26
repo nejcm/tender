@@ -118,7 +118,8 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
       // Unique: one attempt can hit the limit, or see the same foreign head, more than once.
       const key = `feedback-${by.by}:${t.id}:${t.attempt}:${crypto.randomUUID()}`;
       enqueue(db, at(), null, t.id, { op: "park" }, `${key}:park`, holder);
-      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`, holder);
+      // No holder: with one, enqueue would reuse an earlier park's same comment that still waits for a retry.
+      enqueue(db, at(), null, t.id, { op: "comment", body: why }, `${key}:comment`);
       return result;
     });
   };

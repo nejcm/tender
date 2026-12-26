@@ -394,6 +394,38 @@ test("feedback: the round limit parks again on an attempt that got its review ba
   expect(d.task().state).toBe("in_review");
 });
 
+test("feedback: a second round-limit park gets its own comment while the first one's still waits for its retry", async () => {
+  const d = gateRig({ maxRounds: 1 });
+  const red = (sha: string) => prView({ statusCheckRollup: [fail], headRefOid: sha });
+  const posted: string[] = [];
+  d.f.tr.comment = async (_t, body) => {
+    if (posted.push(body) === 1) throw new Error("answer lost");
+  };
+  d.f.tr.ownComments = async () => posted.map((body, i) => ({ id: String(i), body, createdAt: ago(1) }));
+  const tick = async (pr: ReturnType<typeof prView>) => {
+    d.gh.pr = pr;
+    d.clock.now += 3000;
+    await d.round();
+  };
+  await tick(red("a"));
+  reported(d);
+  await tick(red("b"));
+  d.t.labels = [];
+  await tick(red("b"));
+  expect(d.task().state).toBe("open");
+  await tick(prView({ state: "CLOSED" }));
+  await tick(prView({ state: "CLOSED" }));
+  await tick(red("b"));
+  expect(d.task().state).toBe("in_review");
+  await tick(prView({ headRefOid: "b", mergeStateStatus: "DIRTY" }));
+  expect(d.f.calls.filter((c) => c === "park gh-1")).toHaveLength(2);
+  expect(posted).toHaveLength(2);
+  d.clock.now += 60_000;
+  await d.round();
+  expect(posted).toHaveLength(2);
+  expect(d.db.query("SELECT 1 FROM outbox WHERE done_at IS NULL").all()).toEqual([]);
+});
+
 test("feedback: a round claimed once and given back or requeued is still dropped when its PR merges", async () => {
   for (const back of ["released", "requeued"]) {
     const d = gateRig();
