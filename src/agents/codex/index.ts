@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { codexHooksWarning, codexHubSource, codexSource, seedCodex } from "./login";
 import { codexRepoMcp, codexTemplateMcp } from "./mcp";
 import { apiKey } from "../api-key";
+import { retryAt } from "../failure";
 import type { Deliverer } from "../../node/deliver";
 import type { FailureCause } from "../../protocol";
 import type { Session } from "../../node/registry";
@@ -73,8 +74,12 @@ export const codex: Agent = {
     const info = o?.type === "event_msg" && o.payload?.type === "task_complete" ? o.payload.error?.codex_error_info : undefined;
     const tag = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
     const cause = tag !== undefined && Object.hasOwn(CODEX_ERRORS, tag) ? CODEX_ERRORS[tag]! : undefined;
-    if (!cause || !(Date.parse(o.timestamp) >= since)) return undefined;
-    return cause === "quota" ? { cause, until: rateLimitReset(earlier()) } : { cause };
+    if (!cause) return undefined;
+    const at = Date.parse(o.timestamp);
+    if (!(at >= since)) return undefined;
+    if (cause !== "quota") return { cause };
+    const { message } = o.payload.error;
+    return { cause, until: rateLimitReset(earlier()) ?? (typeof message === "string" ? retryAt(message, at) : undefined) };
   },
   transcriptId: new RegExp(`^\\d{4}/\\d{2}/\\d{2}/rollout-[\\dT-]+-(${UUID})\\.jsonl$`),
   resume: (session, prompt) => (session ? ["codex", "resume", session] : ["codex", prompt]),

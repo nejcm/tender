@@ -38,12 +38,15 @@ test("plain assistant text that names a limit is no failure, nor is a line older
   expect(codex({ type: "response_item", timestamp: E.codexQuota.timestamp, payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "usage_limit_exceeded" }] } })).toBeUndefined();
 });
 
+const codexLimit = (retry: string) => ({ ...E.codexQuota, payload: { ...E.codexQuota.payload, error: { ...E.codexQuota.payload.error, message: `You’ve hit your usage limit. Upgrade to Pro, or ${retry}.` } } });
+
 test("Codex keys on codex_error_info alone: a usage limit resets when the turn's last token_count says", () => {
   const resets = Date.parse("2026-12-15T09:00:00Z") / 1000;
   expect(codex(E.codexQuota, [E.codexTokens(resets)])).toEqual({ cause: "quota", until: resets * 1000 });
   expect(codex(E.codexQuota, [E.codexTokens(resets, 60)])).toEqual({ cause: "quota", until: (resets + 86_400) * 1000 });
-  expect(codex(E.codexQuota, [E.live.codexNetwork, E.codexTokens(resets)])).toEqual({ cause: "quota", until: undefined });
-  expect(codex(E.codexQuota)).toEqual({ cause: "quota", until: undefined });
+  expect(codex(codexLimit("try again later"), [E.live.codexNetwork, E.codexTokens(resets)])).toEqual({ cause: "quota", until: undefined });
+  expect(codex(codexLimit("try again later"))).toEqual({ cause: "quota", until: undefined });
+  expect(codex(JSON.parse("null"))).toBeUndefined();
   expect(codex(E.codexRateLimit)).toEqual({ cause: "rate_limit" });
   expect(codex(E.codexContext)).toEqual({ cause: "context" });
   expect(codex(E.codexStream)).toBeUndefined();
@@ -51,6 +54,19 @@ test("Codex keys on codex_error_info alone: a usage limit resets when the turn's
   expect(codex({ ...E.live.codexNetwork, payload: { ...E.live.codexNetwork.payload, error: { message: "usage_limit_exceeded: Connection failed", codex_error_info: "other" } } })).toBeUndefined();
   expect(codex({ ...E.live.codexNetwork, payload: { ...E.live.codexNetwork.payload, error: null } })).toBeUndefined();
   expect(codex({ ...E.codexStream, payload: { ...E.codexStream.payload, error: { message: "x", codex_error_info: "constructor" } } })).toBeUndefined();
+});
+
+test.each([
+  ["Asia/Singapore", "try again at 3:04 PM", "2026-12-15T07:05:00.000Z"],
+  ["America/New_York", "try again at 1:09 AM", "2026-12-15T06:11:00.000Z"],
+  ["Asia/Singapore", "try again at Dec 22nd, 2026 9:30 AM", "2026-12-22T01:31:00.000Z"],
+  ["UTC", "try again at Jan 3rd, 2027 12:00 AM", "2027-01-03T00:01:00.000Z"],
+  ["UTC", "try again later", undefined],
+  ["UTC", "try again at Foo 3rd, 2027 1:00 AM", undefined],
+])("a Codex usage limit whose token_count names no window resets when its message says, in the host's zone: %s %s", async (zone, retry, until) => {
+  const none = E.codexTokens(0);
+  const tokens = { ...none, payload: { ...none.payload, rate_limits: { primary: null, secondary: null } } };
+  expect(await withEnv({ TZ: zone }, async () => codex(codexLimit(retry), [tokens]))).toEqual({ cause: "quota", until: until === undefined ? undefined : Date.parse(until) });
 });
 
 test("resetAt reads a wall time in the named zone: the next one, a dateless one past by under 10 minutes as now, December's January in the next year", () => {
