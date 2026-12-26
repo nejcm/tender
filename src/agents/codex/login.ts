@@ -289,6 +289,7 @@ export function codexSource(home: (wt: string) => string): AuthSource {
       const id = purpose === "judge" ? undefined : codexIdentity(copy);
       return {
         ...(purpose === "judge" && { domains: ["chatgpt.com"] }),
+        dir,
         files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token) }) }),
         ...(purpose === "judge" && { tokens: () => loginTokens(dir) }),
       };
@@ -413,7 +414,7 @@ export function codexHubSource(home: (wt: string) => string): AuthSource {
       }
       const copy = JSON.parse(login);
       const id = codexIdentity(copy);
-      return { files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token, undefined, "hub") }) }) };
+      return { dir, files: () => ({ [join(dir, "auth.json")]: login, ...(id && { [codexAccount(dir)]: accountRecord(id, copy.tokens.access_token, undefined, "hub") }) }) };
     },
     passRefresh: async (io, live) => {
       for (const s of live()) {
