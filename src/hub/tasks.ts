@@ -593,7 +593,7 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     }
     if (!exit && t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage && "login_outage");
     const reason: Fault = exit ? (`agent_${exit.cause}` as CauseEnd) : stalled(db, t) ? "stalled" : "session_dead";
-    if (requeue(db, at, actor, t, reason, exit && said)) alert(db, at, actor, t.id, "session_dead", dead, once);
+    if (requeue(db, at, actor, t, reason, said)) alert(db, at, actor, t.id, "session_dead", dead, once);
   });
 }
 
