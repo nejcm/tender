@@ -846,6 +846,23 @@ test("call retries 429 and 503 with the same idempotency key up to 3 tries and 3
   expect(calls).toBe(1);
 });
 
+test("a refusal worth retrying whose body stalls past the deadline keeps its status and Retry-After; any other cut-off answer fails as the deadline", async () => {
+  const node = { hub: "http://hub.test", tokenFile: "", token: "t" };
+  const stalled = (status: number) => {
+    const ac = new AbortController();
+    const body = new ReadableStream({ start: (c) => void setTimeout(() => (ac.abort(new Error("no answer")), c.error(ac.signal.reason)), 5) });
+    const io = { fetch: (async () => new Response(body, { status, statusText: "Slow", headers: { "retry-after": "7" } })) as unknown as typeof fetch };
+    return call(io, node, "GET", "/v1/feed", undefined, { signal: ac.signal }).catch((e) => [e.message, e.status, e.retryAfter]);
+  };
+  expect(await Promise.all([429, 503, 502, 401, 200].map(stalled))).toEqual([
+    ["hub: 429: Slow, retry in 7s", 429, 7],
+    ["hub: 503: Slow, retry in 7s", 503, 7],
+    ["hub: 502: Slow", 502, 7],
+    ["no answer", undefined, undefined],
+    ["no answer", undefined, undefined],
+  ]);
+});
+
 test("sleep resolves at once on an already-aborted signal and removes its abort listener when the timer fires", async () => {
   const already = new AbortController();
   already.abort();

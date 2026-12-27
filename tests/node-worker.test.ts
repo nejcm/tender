@@ -909,6 +909,46 @@ test("a pull refused before the hub ran it (429) leaves nothing to resend: the n
   expect(h.count("task.claimed")).toBe(1);
 });
 
+for (const path of ["/claim-next", "/startup"])
+  test(`no pull goes out before the Retry-After of a refused ${path} has passed; one that can wait longer sleeps it out and then pulls`, async () => {
+    const h = setup();
+    const a = h.node("a");
+    const sent: string[] = [];
+    const fetch0 = a.io.fetch;
+    let limited = true;
+    a.io.fetch = (async (r: Request) => {
+      const url = new URL(r.url);
+      sent.push(url.pathname);
+      if (!limited || !url.pathname.endsWith(path)) return fetch0(r);
+      limited = false;
+      return Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "1" } });
+    }) as typeof fetch;
+    const at = performance.now();
+    expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+    const before = sent.length;
+    expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+    expect(await a.w.next({ max: 1, repos: ["acme/web"], wait: 0.2 })).toEqual([]);
+    expect(sent.length).toBe(before);
+    expect((await a.w.next({ max: 1, repos: ["acme/web"], wait: 5 })).map((g) => g.task.id)).toEqual(["T-1"]);
+    expect(performance.now() - at).toBeGreaterThan(950);
+  });
+
+test("a token refused while a pull sleeps out its Retry-After ends the sleep, so the shutdown does not wait for it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  a.io.fetch = (async (r: Request) => {
+    if (new URL(r.url).pathname.endsWith("/startup")) return Response.json({ requeued: [] });
+    if (new URL(r.url).pathname.endsWith("/claim-next")) return Response.json({ error: "busy", message: "busy" }, { status: 503, headers: { "retry-after": "20" } });
+    return Response.json({ error: "token_revoked", message: "revoked" }, { status: 401 });
+  }) as typeof fetch;
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  const at = performance.now();
+  const pull = a.w.next({ max: 1, repos: ["acme/web"], wait: 25 });
+  await a.w.tick();
+  expect([await pull, a.w.refusedToken()]).toEqual([[], "token_revoked"]);
+  expect(performance.now() - at).toBeLessThan(5000);
+});
+
 test("a give-back that never reached the hub is sent again before the next pull; one refused for a lapsed lease falls back to proof of exit, which gives it back", async () => {
   const h = setup();
   const a = h.node("a");

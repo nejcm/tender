@@ -17,7 +17,7 @@ import { intakeRunner } from "./intake-run";
 import type { Grant } from "./tender";
 import { redact } from "../redact";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, renewed, type Sent, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
+import { call, renewed, type Sent, sleep, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 import { remove } from "../util";
 
@@ -101,6 +101,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const opening = new Set<string>();
   // A claim-next whose answer was lost, sent again unchanged so the hub replays a grant it made.
   let unanswered: { key: string; body: object } | undefined;
+  // When the hub's last Retry-After to a pull or startup call runs out; no pull goes out before.
+  let pullAt = 0;
+  const holdOff = (e: Wire) => void (pullAt = performance.now() + (e.retryAfter ?? 0) * 1000);
   // Tasks this host gave back or failed to start since the last pass began.
   const passed = new Set<string>();
   let countLogged = false;
@@ -433,7 +436,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       : (announcing ??= startup()
           .then(
             (moved) => (moved.length && io.log(`hub requeued ${moved.join(", ")}: not held here at startup`), true),
-            (e: Error) => (io.log(`startup call failed: ${e.message}`), false),
+            (e: Error) => (holdOff(e), io.log(`startup call failed: ${e.message}`), false),
           )
           .finally(() => (announcing = undefined)));
   const giveBackAgain = async () => {
@@ -486,18 +489,25 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
 
   return {
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; review_full?: string[]; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
+      let wait = o.wait ?? 0;
+      const early = pullAt - performance.now();
+      if (early > 0) {
+        if (early >= wait * 1000) return [];
+        await sleep(early, refusal.signal);
+        wait -= early / 1000;
+      }
       if (!(await announce())) return [];
       await giveBackAgain();
       // The hub leaves out judge tasks by the logins it last heard.
       if (o.intake && auth && JSON.stringify(auth) !== told) await tell();
       const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), ...accept, skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
-      const wait = o.wait ?? 0;
       const sent = Date.now();
       const mono = performance.now();
       let got: Wire;
       try {
         got = await hubCall("POST", `/v1/claim-next${wait ? `?wait=${wait}` : ""}`, req.body, AbortSignal.timeout(callMs + wait * 1000), req.key);
       } catch (e) {
+        holdOff(e as Wire);
         // A 401, 404 or 429 came before the hub ran the request, so one still unanswered stays; any other answer ends it.
         const status = (e as Wire).status as number | undefined;
         if (unknown(e as Wire)) unanswered = req;

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, stamped, tenderVersion, writeRun } from "../src/util";
+import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, retryAfter, stamped, tenderVersion, writeRun } from "../src/util";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -69,6 +69,15 @@ test("defang breaks a marker whose hyphen is Markdown-escaped", () => {
 
 test("defang breaks each of tender's marker prefixes in any case, and nothing else", () => {
   expect(defang("tender-hub: T-1 k\nTENDER-Intake-fixes: A-1\ntender-guardrail: x\ntender-phase: p")).toBe("tender_hub: T-1 k\ntender_Intake-fixes: A-1\ntender_guardrail: x\ntender-phase: p");
+});
+
+test("retryAfter reads seconds or an HTTP date, counted from the server's Date when it sends one, and falls back to x-ratelimit-reset", () => {
+  const now = Date.parse("Sun, 06 Nov 1994 08:49:07 GMT");
+  const ms = (h: Record<string, string>) => retryAfter(new Response(null, { headers: h }), now);
+  expect(["7", " 7 ", "0", "Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun, 06 Nov 1994 08:00:00 GMT"].map((v) => ms({ "retry-after": v }))).toEqual([7000, 7000, 0, 30_000, 30_000, 0]);
+  expect(["", "-5", "1.5", "soon", "x, y GMT"].map((v) => ms({ "retry-after": v }))).toEqual(Array(5).fill(undefined));
+  expect(ms({ "retry-after": "Sun, 06 Nov 1994 08:49:37 GMT", date: "Sun, 06 Nov 1994 08:49:27 GMT" })).toBe(10_000);
+  expect(ms({ "retry-after": "soon", "x-ratelimit-reset": String(now / 1000 + 5) })).toBe(5000);
 });
 
 test("dur", () => {
