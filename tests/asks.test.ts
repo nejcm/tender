@@ -447,6 +447,18 @@ test("runners taking turns on full disks are each named once", async () => {
   expect(comments(h).map((c) => /stopped: (\w+)'s disk/.exec(c)?.[1])).toEqual(["worker", "peer"]);
 });
 
+test("a full disk told before the task had a ticket is told on the ticket linked since", async () => {
+  const h = setup();
+  const ref = h.db.query("SELECT * FROM external_refs WHERE task_id = 1").all() as Record<string, string | number | null>[];
+  h.db.run("DELETE FROM external_refs WHERE task_id = 1");
+  await dying(h)(h.agent, { disk_full: true });
+  expect(comments(h)).toEqual([]);
+  for (const r of ref) h.db.run(`INSERT INTO external_refs (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`, Object.values(r));
+  await dying(h)(h.agent, { disk_full: true });
+  await dying(h)(h.agent, { disk_full: true });
+  expect(comments(h)).toHaveLength(1);
+});
+
 test("a repeated full disk is told again when the kernel also killed a process for memory, once", async () => {
   const h = setup();
   const dies = dying(h);

@@ -406,10 +406,10 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
       if (kind === "session_dead" && p.disk_full) {
         const before = db
-          .query<{ data: string }, [number, string, number]>(
-            "SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ?1 AND json_extract(data, '$.task') = ?2 AND id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?3 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review'))",
+          .query<{ data: string }, [number, number, string, string]>(
+            "SELECT e.data FROM outbox o JOIN events e ON o.idempotency_key = 'alert:' || e.id WHERE o.task_id = ?2 AND o.adapter_id = ?3 AND json_extract(o.payload, '$.external_id') = ?4 AND e.kind = 'alert.session_dead' AND e.id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?2 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review'))",
           )
-          .all(e.id, p.task, taskId)
+          .all(e.id, taskId, ref.system, ref.external_id)
           .map((r) => JSON.parse(r.data) as Alert);
         if (before.some((was) => clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
       }
