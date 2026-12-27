@@ -13,6 +13,7 @@ import { gate } from "../src/hub/gate";
 import { cancel, claim, exited, findTask, follow, LEASE, propose, release, report, sweep } from "../src/hub/tasks";
 import { globRe } from "../src/review/merge";
 import type { Ticket } from "../src/types";
+import { pushedHead } from "../src/session/dispose";
 import { pushPhases } from "../src/session/publish";
 import type { Io } from "../src/types";
 import { agentBranch } from "../src/util";
@@ -397,4 +398,5 @@ test("pre-push: the WIP push, run by real git, runs the clone's pre-push area ho
   writeFileSync(join(wt, ".git/hooks/pre-push"), prePush("main", { area: ["src/**"], taken: [] }), { mode: 0o755 });
   await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(sh(root, "git", "--git-dir", remote, "rev-parse", agentBranch("gh-1"))).toBe(sh(wt, "git", "rev-parse", "HEAD"));
+  expect(await pushedHead(io, r, wt, agentBranch("gh-1"), "/tender", [])).toBe(sh(wt, "git", "rev-parse", "HEAD").trim());
 });

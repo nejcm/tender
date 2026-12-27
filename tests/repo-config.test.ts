@@ -16,7 +16,7 @@ import type { Io, Tracker } from "../src/types";
 import { check } from "../tender";
 import { parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
-import { config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
+import { alertComments, config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -479,7 +479,7 @@ const reviewing = (tr: Tracker, n: number[]) => {
     report(db, 0, 1, { taskId: i, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: `https://github.com/acme/web/pull/${i}` });
   }
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "intelligent" }] });
-  return (io: Io) => gate(db, Date.now, cfg, io, (system, id) => (system === "github" && n.some((i) => id === `acme/web#${i}`) ? { tracker: tr, ticket: { ...ticket(Number(id.split("#")[1])), labels: [] } } : undefined));
+  return async (io: Io) => (await gate(db, Date.now, cfg, io, (system, id) => (system === "github" && n.some((i) => id === `acme/web#${i}`) ? { tracker: tr, ticket: { ...ticket(Number(id.split("#")[1])), labels: [] } } : undefined)), alertComments(db, Date.now()));
 };
 
 test("in review: each gate round fetches the base once, so a policy tightened there holds back a PR already in review", async () => {
@@ -491,8 +491,8 @@ test("in review: each gate round fetches the base once, so a policy tightened th
       a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(pr(Number(a[3]!.split("/").at(-1)))) }
       : listsFiles(a) ? { out: files.map((f) => JSON.stringify(f)).join("\n") }
       : a[1] === "api" && a[2] === "graphql" ? { out: "[]" } : undefined);
-    await reviewing(tr, [1, 2])(io);
-    return { calls, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin +refs/heads/main:refs/remotes/origin/main")).length };
+    const alerts = await reviewing(tr, [1, 2])(io);
+    return { calls, alerts, cmds, fetches: cmds.filter((x) => x.endsWith(" fetch origin +refs/heads/main:refs/remotes/origin/main")).length };
   };
   repoFiles["config.yaml"] = "autoMerge: intelligent\n";
   const before = await run();
@@ -503,7 +503,7 @@ test("in review: each gate round fetches the base once, so a policy tightened th
   const after = await run();
   expect(after.fetches).toBe(1);
   expect(after.cmds.some((x) => x.startsWith("gh pr merge"))).toBe(false);
-  expect(after.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""))).toEqual(["gh-1", "gh-2"].map((id) => `comment ${id} not auto-merged: touches critical path src/billing/pay.ts`));
+  expect([after.calls, after.alerts]).toEqual([[], [1, 2].map((n) => `T-${n}: https://github.com/acme/web/pull/${n} was not auto-merged: touches critical path src/billing/pay.ts`)]);
 });
 
 test("the settings follow the base branch when the remote also has a tag of its name", async () => {

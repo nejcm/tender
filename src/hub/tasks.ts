@@ -194,8 +194,8 @@ export function standing(db: Database, at: number, actor: number | null, h: Hold
   return { ...base, as: "review", of: "work", pr: () => reportedPr(db, h) };
 }
 
-export const LAST_REVIEW = "SELECT json_extract(data, '$.pr') AS pr, json_extract(data, '$.branch') AS branch FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.in_review' AND (?2 IS NULL OR json_extract(data, '$.attempt_id') = ?2) ORDER BY id DESC LIMIT 1";
-const lastReview = (db: Database, taskId: number, attemptId: number | null = null) => db.query<{ pr: string | null; branch: string | null }, [number, number | null]>(LAST_REVIEW).get(taskId, attemptId);
+export const LAST_REVIEW = "SELECT json_extract(data, '$.pr') AS pr, json_extract(data, '$.branch') AS branch, json_extract(data, '$.head') AS head FROM events WHERE subject_type = 'task' AND subject_id = ?1 AND kind = 'task.in_review' AND (?2 IS NULL OR json_extract(data, '$.attempt_id') = ?2) ORDER BY id DESC LIMIT 1";
+const lastReview = (db: Database, taskId: number, attemptId: number | null = null) => db.query<{ pr: string | null; branch: string | null; head: string | null }, [number, number | null]>(LAST_REVIEW).get(taskId, attemptId);
 
 export const reportedPr = (db: Database, h: Hold) => lastReview(db, h.taskId, h.attemptId)?.pr ?? null;
 
@@ -224,13 +224,15 @@ const thread = (db: Database, taskId: number) =>
     )
     .get(taskId);
 
+/** Whether it raised one. */
 export function alert(db: Database, at: number, who: number | null, taskId: number | null, cause: string, payload: object, once: string) {
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
-  if (owner === undefined || told(db, kind, once)) return;
+  if (owner === undefined || told(db, kind, once)) return false;
   // `no_runner` is about the runners, not the task's PR.
   const on = taskId === null || cause === "no_runner" ? null : thread(db, taskId);
   append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
+  return true;
 }
 
 const EXPIRY_ALERT_DAYS = [3, 14];
@@ -518,8 +520,12 @@ function grace(db: Database, t: Task) {
   return a?.session || (!a?.free && t.state === "claimed") ? 0 : ORPHAN_GRACE;
 }
 
-/** `branch` is the PR head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. `comments` is the hub event id of the newest ticket comment its session was given; a later one is PR feedback. */
-export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string; comments?: number }) {
+// `Cursor`'s `head` and `wait` in feedback.ts; without a head, both go and the gate takes the first one it sees.
+const expectHead = (db: Database, taskId: number, head?: string) =>
+  db.run("UPDATE tasks SET feedback_cursor = json_patch(ifnull(feedback_cursor, '{\"seenAt\":0,\"rounds\":0}'), ?) WHERE id = ?", [JSON.stringify(head ? { head, wait: 0 } : { head: null, wait: null }), taskId]);
+
+/** `branch` is the PR head the gate accepts besides `agent/<ticket>`; only the hub's own PR linking sets it. `comments` is the hub event id of the newest ticket comment its session was given; a later one is PR feedback. `head` is the commit its session last pushed to the PR branch. */
+export function report(db: Database, at: number, actor: number, h: Hold & { outcome: string; pr?: string; merge?: string; branch?: string; comments?: number; head?: string }) {
   if (h.pr) h = { ...h, pr: forgeOf().prKey(h.pr) };
   if (!Object.hasOwn(OUTCOMES, h.outcome)) throw new HubError("bad_outcome", 400, `outcome ${JSON.stringify(h.outcome)} is not one of ${Object.keys(OUTCOMES).join(", ")}`);
   const ends = OUTCOMES[h.outcome as keyof typeof OUTCOMES];
@@ -528,9 +534,11 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.outcome === "in_review" && s.as === "review" && s.of === "work" && s.mine) {
       const pr = s.pr();
       if (h.pr && h.pr !== pr) throw new HubError("pr_changed", 409, `T-${h.taskId} is in review on ${pr}, not ${h.pr}`);
-      // Keeps the branch the hub linked, which the gate reads from the latest report.
-      const branch = lastReview(db, h.taskId, h.attemptId)?.branch;
-      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }), ...(h.comments !== undefined && { comments: h.comments }) });
+      // Keeps the branch the hub linked, which the gate reads from the latest report, and the head.
+      const { branch, head: was } = lastReview(db, h.taskId, h.attemptId)!;
+      const head = h.head ?? was;
+      if (head && head !== was) expectHead(db, h.taskId, head);
+      return event(db, at, actor, "task.in_review", h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr, ...(branch && { branch }), ...(h.merge !== undefined && { merge: h.merge }), ...(h.comments !== undefined && { comments: h.comments }), ...(head && { head }) });
     }
     const t = accepted(s, actor, h, s.as === "holder" && s.live);
     if (h.outcome === "in_review" && t.kind === PLANNER) throw new HubError("plan_expected", 409, `T-${h.taskId} is a planner: it reports its plan, not a PR`);
@@ -542,8 +550,9 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
     if (h.outcome === "failed" && !free(db, h.attemptId)) return void requeue(db, at, actor, t, "failed");
     if (h.pr) addRef(db, at, h.taskId, { system: "pr", externalId: h.pr, kind: "pr", url: h.pr }, "link");
     db.run(`UPDATE tasks SET state = ?, block_cause = NULL, updated_at = ?${ends ? ", lease_expires_at = NULL" : h.outcome === "working" ? `, lease_expires_at = ${at + LEASE}` : ""}${h.outcome === "failed" ? ", merging = NULL" : ""}${h.outcome === "in_review" ? ", feedback = NULL" : ""} WHERE id = ?`, [h.outcome, at, h.taskId]);
+    if (h.outcome === "in_review") expectHead(db, h.taskId, h.head);
     if (ends) endAttempt(db, at, h.attemptId, ends);
-    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }), ...(h.comments !== undefined && { comments: h.comments }) });
+    event(db, at, actor, `task.${h.outcome}`, h.taskId, { attempt_id: h.attemptId, fence: h.fence, pr: h.pr ?? null, ...(h.merge !== undefined && { merge: h.merge }), ...(h.branch !== undefined && { branch: h.branch }), ...(h.comments !== undefined && { comments: h.comments }), ...(h.head !== undefined && { head: h.head }) });
     if (h.outcome === "failed") freeAreas(db, at, h.taskId);
   });
 }

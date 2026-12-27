@@ -11,7 +11,7 @@ import { markerLookup, ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, LAST_REVIEW, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -19,7 +19,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** Set with `done_at`, and cleared with it when a dropped update files its finding after all. */
@@ -119,6 +119,10 @@ const superseded = (db: Database, at: number, r: Row) => {
 export const resumeReview = (db: Database, at: number, h: Hold) =>
   db.run(`UPDATE outbox SET attempt_id = ?1, fence = ?2, next_try_at = ?3, done_at = NULL, outcome = NULL WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?4 AND op = 'to_review' AND json_extract(payload, '$.ready') IS NULL) AND (outcome = 'superseded' OR (${QUEUED} AND fence IS NOT ?2))`, [h.attemptId, h.fence, at, h.taskId]);
 
+/** Whether the attempt's own first move to review was dropped. */
+export const droppedReview = (db: Database, taskId: number, attemptId: number) =>
+  db.query<{ outcome: Outcome | null }, [number, number]>("SELECT outcome FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = 'to_review' AND json_extract(payload, '$.ready') IS NULL ORDER BY id DESC LIMIT 1").get(taskId, attemptId)?.outcome === "superseded";
+
 /** An undelivered park holds the PR as the label would. */
 export const parkQueued = (db: Database, taskId: number) =>
   !!db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND ${QUEUED} AND o.attempt_id = t.attempt_id AND o.fence = t.fence`).get(taskId);
@@ -141,6 +145,16 @@ async function onPr(db: Database, r: Row, p: { external_id: string; body: string
   const marker = hubMarker(r.task_id, r.idempotency_key);
   if (r.attempts > 0 && (await landed(thread, undefined, r.created_at - SKEW, marker))) return;
   await thread.comment(undefined, `${defang(p.body)}\n\n${marker}`);
+}
+
+// A PR that cannot be read says nothing, so its move is sent. `closed` marks a move back from Ready to merge queued because the PR closed.
+async function shut(db: Database, r: Row, closed: boolean | undefined, io: Io) {
+  const repo = repoOf(db, r.task_id)!;
+  const url = db.query<{ pr: string | null }, [number, number | null]>(LAST_REVIEW).get(r.task_id, r.attempt_id)?.pr;
+  const forge = forgeOf(repo);
+  const n = url && forge.prNumber(repo, url);
+  const pr = n ? await forge.prState(io, repo, n).catch((e) => void io.log(`outbox ${r.id} (T-${r.task_id} ${r.op}): ${url} unread, so sent unchecked: ${e.message}`)) : undefined;
+  return pr?.state === "merged" || (pr?.state === "closed" && !closed) ? `${url} is ${pr.state}` : undefined;
 }
 
 async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io, attribution?: (repo: string) => boolean) {
@@ -171,7 +185,12 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     // The runner reads the label from the task, before intake would see it.
     if (hit.label) db.run("UPDATE tasks SET labels = json_insert(labels, '$[#]', ?1) WHERE id = ?2 AND labels IS NOT NULL AND NOT EXISTS (SELECT 1 FROM json_each(labels) WHERE lower(value) = lower(?1))", [hit.label, r.task_id]);
   } else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
-  else if (r.op === "to_review") await tr.toReview({ ...t, readyToMerge: p.ready }, text, go);
+  else if (r.op === "to_review")
+    await tr.toReview({ ...t, readyToMerge: p.ready }, text, async () => {
+      const over = io && (await shut(db, r, p.closed, io));
+      if (over) throw new Superseded(`outbox ${r.id} (T-${r.task_id} to_review) dropped: ${over}`);
+      go();
+    });
   else if (r.op === "to_ready") {
     if (!tr.toReadyToMerge) throw new Superseded(skipped(r, `${r.adapter_id} has no Ready to merge status here`), "unsupported");
     await tr.toReadyToMerge(t, text, go);
@@ -358,7 +377,7 @@ const stopped = (p: Alert) =>
   [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
-  gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
+  gate_failed: (p) => `${p.pr} was not auto-merged: ${p.reason}`,
   retries_exhausted: (p) => {
     const why = stopped({ ...p, cause: String(p.end_reason).replace(/^agent_/, "") });
     return `it ran out of retries (last end: ${p.end_reason}${why ? `, ${why}` : ""}), so it stays blocked until \`tender task reopen ${p.task}\``;

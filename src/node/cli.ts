@@ -90,9 +90,9 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
       signal?.throwIfAborted();
       continue;
     }
-    // A body cut off by the deadline is a failed call, not an empty answer.
+    // A body cut off by the deadline is a failed call, not an empty answer; a refusal worth retrying keeps its status and Retry-After.
     const json = (await res.json().catch((e) => {
-      if (signal?.aborted) throw e;
+      if (signal?.aborted && (res.ok || fatal({ status: res.status }))) throw e;
       if (strict && res.ok && res.status !== 204) throw new Error(`hub: ${res.status}: unreadable answer: ${(e as Error).message}`);
       return {};
     })) as Wire;

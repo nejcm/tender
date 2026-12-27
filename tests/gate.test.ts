@@ -16,7 +16,7 @@ import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import type { Ticket } from "../src/types";
-import { config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
+import { alertComments, config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -26,6 +26,7 @@ const red = { __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE"
 const facts = (over: object = {}) => ({ number: 7, url: PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a".repeat(40), headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 10, deletions: 5, changedFiles: 1, statusCheckRollup: [greenCheck], labels: [], ...over });
 // The hub marker on a gate comment, so intake never reads it back as a human's.
 const MARK = "\n\ntender-hub: T-1 gate:1";
+const refusal = (why: string) => `T-1: ${PR} was not auto-merged: ${why}`;
 const t1 = (labels: string[] = []): Ticket => ({ ...ticket(1), externalId: "acme/web#1", labels });
 const assessment = JSON.stringify({ confidence: "high", critical: false, reviewed: true, reviewer: "gpt-5", reason: "small fix, tests pass" });
 
@@ -55,7 +56,12 @@ const setup = (autoMerge = "all", merge?: string, labels: string[] = [], area?: 
     const g = claim(db, T0, 1, 1);
     report(db, T0, 1, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: PR, merge });
   };
-  return { db, gh, f, io, cmds, logs, round, state, steps, rereport, merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
+  return { db, gh, f, io, cmds, logs, round, state, steps, rereport, alerts: () => alertComments(db, T0), merges: () => cmds.filter((x) => x.startsWith("gh pr merge")) };
+};
+
+const drainAlerts = async (h: ReturnType<typeof setup>) => {
+  notifyOwners(h.db, T0);
+  await drain(h.db, () => T0, () => ({ tracker: h.f.tr, ticket: t1() }), () => {});
 };
 
 test("green checks and a passing merge decision move a task in_review → verifying → done, through the one tracker done", async () => {
@@ -83,7 +89,7 @@ test("the merge gate judges the files of the head it judged, not what the PR's n
   answer(h, (a) => (a[2] === "--paginate" ? { out: JSON.stringify({ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }) } : undefined));
   await h.round();
   expect([h.state(), h.merges()]).toEqual(["in_review", []]);
-  expect(h.f.calls[0]).toContain("not auto-merged: touches critical path package.json");
+  expect([h.f.calls, h.alerts()]).toEqual([[], [refusal("touches critical path package.json")]]);
   expect(h.cmds.filter((c) => c.includes("/compare/") && c.includes("--jq"))).toEqual([expect.stringContaining(`gh api repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)} --jq .files[]`)]);
 });
 
@@ -93,7 +99,7 @@ test("a PR with more files than the compare lists is held, in every mode", async
   h.gh.files = Array.from({ length: 300 }, (_, i) => ({ filename: `src/${i}.ts`, status: "modified", additions: 1, deletions: 0 }));
   await h.round();
   expect([h.state(), h.merges()]).toEqual(["in_review", []]);
-  expect(h.f.calls[0]).toContain("not auto-merged: file list has 300 of 301 files");
+  expect(h.alerts()[0]).toContain("not auto-merged: file list has 300 of 301 files");
 });
 
 test("the ticket is read again right before the merge: a new hold label, a closed ticket or a failed read stops it", async () => {
@@ -200,7 +206,7 @@ test("a failing decision bounces the task once per head with a reason its sessio
   await h.round();
   expect(h.state()).toBe("in_review");
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"]]);
-  expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: 1 check(s) failed${MARK}`]);
+  expect([h.f.calls, h.alerts()]).toEqual([[], [refusal("1 check(s) failed")]]);
   expect(h.merges()).toEqual([]);
 
   const agent = authenticate(h.db, T0, redeem(h.db, T0, newAgent(h.db, T0, "worker")).token);
@@ -236,6 +242,28 @@ test("base noise holds a medium change on a protected branch whose only check is
   expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: base noise: test also failed on main${MARK}`]);
 });
 
+test("an attempt's first refusal is one ticket comment, the owner's alert, even with the tracker down; a later one is a verdict comment", async () => {
+  const h = setup();
+  h.gh.files = [{ filename: "package.json", status: "modified", additions: 10, deletions: 5 }];
+  h.f.tr.comment = async () => Promise.reject(new Error("tracker down"));
+  await h.round();
+  await h.round();
+  expect(h.alerts()).toEqual([refusal("touches critical path package.json")]);
+  expect(h.logs.filter((l) => l.includes("tracker down"))).toEqual([]);
+  h.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  h.f.tr.comment = async (_t, body) => void h.f.calls.push(body);
+  await h.round();
+  expect([h.alerts().length, h.f.calls]).toEqual([1, [`not auto-merged: touches critical path package.json${MARK}`]]);
+});
+
+test("a refusal with no owner to alert is still commented on the ticket", async () => {
+  const h = setup();
+  h.db.run("UPDATE tasks SET claimed_by = NULL WHERE id = 1");
+  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
+  await h.round();
+  expect([h.f.calls, h.alerts()]).toEqual([[`comment gh-1 not auto-merged: 1 check(s) failed${MARK}`], []]);
+});
+
 test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-id decides again", async () => {
   const h = setup();
   const rebased = (head: string) => facts({ statusCheckRollup: [greenCheck, red], headRefOid: head.repeat(40), baseRefOid: "e".repeat(40) });
@@ -247,13 +275,13 @@ test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-
   await h.round();
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"]]);
-  expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: 1 check(s) failed${MARK}`]);
+  expect(h.alerts()).toHaveLength(1);
   h.gh.pid = "p2";
   h.gh.pr = rebased("c");
   h.rereport();
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"], ["task.bounced", "1 check(s) failed"]]);
-  expect(h.f.calls).toHaveLength(2);
+  expect([h.f.calls, h.alerts()]).toEqual([[], Array(2).fill(refusal("1 check(s) failed"))]);
   expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual(Array(2).fill({ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }));
   const ranges = h.cmds.filter((c) => c.includes("patch-id")).map((c) => c.split(" ").find((w) => w.includes("/compare/")));
   expect(ranges).toEqual([`repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)}`, ...["b", "c"].map((x) => `repos/acme/web/compare/${"e".repeat(40)}...${x.repeat(40)}`)]);
@@ -273,7 +301,11 @@ test("a merge that fails leaves the task verifying; the next round's refusal sen
 test("a verdict comment that quotes the agent's reason pings no one and carries no marker or bidi control", async () => {
   const h = setup("intelligent", JSON.stringify({ confidence: "low", critical: false, reason: "ask @acme/ops \u202eabout tender-intake: errs:a" }));
   await h.round();
-  expect(h.f.calls).toEqual([`comment gh-1 not auto-merged: agent confidence is low: ask @\u200bacme/ops about tender_intake: errs:a${MARK}`]);
+  await drainAlerts(h);
+  expect(h.f.calls).toEqual([expect.stringMatching(/^comment gh-1 T-1: \S+ was not auto-merged: agent confidence is low: ask @\u200bacme\/ops about tender_intake: errs:a\n\ntender-hub: T-1 alert:\d+$/)]);
+  h.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  await h.round();
+  expect(h.f.calls.slice(1)).toEqual([`comment gh-1 not auto-merged: agent confidence is low: ask @\u200bacme/ops about tender_intake: errs:a${MARK}`]);
 });
 
 test("the merge file reported with the PR is what the gate judges a medium change by", async () => {
@@ -477,8 +509,7 @@ test("a merge file whose reason holds a token reaches the bounce and its tracker
   expect(res.status).toBe(200);
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "agent marked it critical: uses [redacted]"]]);
-  expect(h.f.calls.some((c) => c.includes("uses [redacted]"))).toBe(true);
-  expect(h.f.calls.join("\n")).not.toContain(FAKE_TOKEN);
+  expect([h.f.calls, h.alerts()]).toEqual([[], [refusal("agent marked it critical: uses [redacted]")]]);
 });
 
 test("a merge file over its reason cap stays unusable however much redaction would shorten it, so a medium change does not merge", async () => {
@@ -505,13 +536,13 @@ test("checks or labels the forge left unread, or a state it does not name, never
     rmSync(join(root, "acme/web/gh-1.merge"), { force: true });
     h.gh.pr = raw as any;
     await h.round();
-    return [h.state(), h.merges(), h.f.calls, h.logs.filter((l) => l.startsWith("gate T-1 failed")).length];
+    return [h.state(), h.merges(), [...h.f.calls, ...h.alerts()], h.logs.filter((l) => l.startsWith("gate T-1 failed")).length];
   };
   const { statusCheckRollup: _c, ...noChecks } = facts();
   const { labels: _l, ...noLabels } = facts();
   for (const raw of [facts({ statusCheckRollup: null }), noChecks, facts({ labels: null }), noLabels, null]) expect(await unread(raw)).toEqual(["in_review", [], [], 1]);
   const { state: _s, ...noState } = facts();
-  for (const raw of [facts({ state: "open" }), facts({ state: null }), noState]) expect(await unread(raw)).toEqual(["in_review", [], [`comment gh-1 not auto-merged: PR is UNKNOWN${MARK}`], 0]);
+  for (const raw of [facts({ state: "open" }), facts({ state: null }), noState]) expect(await unread(raw)).toEqual(["in_review", [], [refusal("PR is UNKNOWN")], 0]);
 });
 
 test("a verifying task stays verifying while its checks are pending or its .tender/ fails to load", async () => {
@@ -529,13 +560,15 @@ test("a verifying task stays verifying while its checks are pending or its .tend
 
 test("a refusal bounces once even when its tracker comment fails and is retried, and never moves a task claimed again mid-round", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
+  h.gh.pr = facts({ labels: [{ name: "no-automerge" }] });
+  await h.round();
+  h.gh.pr = facts({ mergeable: "CONFLICTING" });
   const comment = h.f.tr.comment;
   h.f.tr.comment = async () => Promise.reject(new Error("tracker down"));
   await h.round();
   h.f.tr.comment = comment;
   await h.round();
-  expect([h.steps(), h.f.calls]).toEqual([[["task.bounced", "1 check(s) failed"]], [`comment gh-1 not auto-merged: 1 check(s) failed${MARK}`]]);
+  expect([h.steps().slice(1), h.f.calls, h.alerts()]).toEqual([[["task.bounced", "PR has merge conflicts"]], [`comment gh-1 not auto-merged: PR has merge conflicts${MARK}`], [refusal(h.steps()[0]![1])]]);
 
   const r = setup();
   r.f.tr.parked = async () => (r.db.run("UPDATE tasks SET attempt_id = attempt_id + 1"), false);
@@ -560,7 +593,7 @@ test("a PR touching paths outside its declared area is bounced with those paths,
   h.gh.files = [file("src/api/x.ts"), file("docs/a.md"), file("src/api/y.ts", "lib/y.ts")];
   expect(await h.round()).toBe(1);
   const why = "outside its declared area: docs/a.md, lib/y.ts";
-  expect([h.state(), h.steps(), h.f.calls, h.merges()]).toEqual(["in_review", [["task.bounced", why]], [`comment gh-1 not auto-merged: ${why}${MARK}`], []]);
+  expect([h.state(), h.steps(), h.f.calls, h.alerts(), h.merges()]).toEqual(["in_review", [["task.bounced", why]], [], [refusal(why)], []]);
   h.gh.pr = facts({ headRefOid: "b".repeat(40), changedFiles: 2 });
   h.gh.files = [file("src/api/x.ts"), file("src/api/z.ts")];
   await h.round();
@@ -961,6 +994,22 @@ test("a reported PR must be an https URL", async () => {
   expect(await send("/v1/tasks/T-1/report", { attempt_id: held.attempt_id, fence: held.fence, outcome: "in_review", pr: `${PR}\nforged log line` })).toMatchObject({ error: "bad_request", message: "pr must be an https URL" });
 });
 
+test("a reported head must be a commit SHA, and is kept on the report's event", async () => {
+  const db = memoryDb();
+  const api = hub(db, () => T0);
+  const token = ownerToken(db, T0, "nejc");
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix" });
+  const send = async (path: string, body: object) => (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).json();
+  const held = await send("/v1/tasks/T-1/claim", {});
+  const done = { attempt_id: held.attempt_id, fence: held.fence, outcome: "in_review", pr: PR };
+  for (const head of ["main", "a".repeat(39), "A".repeat(40), `${"a".repeat(40)}\n`]) expect([head, await send("/v1/tasks/T-1/report", { ...done, head })]).toEqual([head, expect.objectContaining({ error: "bad_request", message: "head must be a commit SHA" })]);
+  const heads = () => db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => JSON.parse(e.data).head);
+  await send("/v1/tasks/T-1/report", { ...done, head: "a".repeat(40) });
+  await send("/v1/tasks/T-1/report", { ...done, head: "b".repeat(40) });
+  await send("/v1/tasks/T-1/report", done);
+  expect(heads()).toEqual(["a".repeat(40), "b".repeat(40), "b".repeat(40)]);
+});
+
 test("Tracker.done has one call site outside the adapters: the gate's", () => {
   const top = join(import.meta.dir, "..");
   const files = ["tender.ts", ...readdirSync(join(top, "src"), { recursive: true, encoding: "utf8" }).map((f) => join("src", f))].filter((f) => f.endsWith(".ts") && !f.startsWith("src/trackers/"));
@@ -971,7 +1020,8 @@ test("Tracker.done has one call site outside the adapters: the gate's", () => {
 
 test("a gate comment carries the hub marker, so intake never reads it back as a tracker comment", async () => {
   const h = setup();
-  h.gh.pr = facts({ statusCheckRollup: [greenCheck, red] });
+  h.gh.pr = facts({ statusCheckRollup: [{ ...red, name: "test" }] });
+  h.gh.base = [{ ...red, name: "test" }];
   await h.round();
   const body = h.f.calls[0]!.slice("comment gh-1 ".length);
   expect(fromHub(body)).toBe(true);

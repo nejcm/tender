@@ -68,6 +68,15 @@ test.each(SWEPT)("sweep: a %s row under %j, its ticket marked %s, ends %s when o
 const run = (s: ReturnType<typeof box>, rechecks: IntakeResult["rechecks"], happened?: string) =>
   settle({ cfg: config(), io: s.io, db: s.db, save: s.save, id: ID, r: s.r, rule: s.rule, now: NOW, tracker: () => s.tr as Tracker }, { label: "T-1", result: { findings: happened ? [{ key: "a", title: "t", body: "b", facts: {}, happened }] : [], rechecks } }, new Map());
 
+test("a failed recheck is on the rule's error, also beside a failed collect, but not in the errors a run in the same pass repeats", async () => {
+  const s = box("done", "recheck", "done");
+  const error = () => s.db.query<{ error: string | null }, []>("SELECT error FROM intake_runs").get()!.error;
+  expect([await run(s, [{ key: "a", error: "HTTP 403" }]), error()]).toEqual([[], "recheck of a failed"]);
+  const c = { cfg: config(), io: s.io, db: s.db, save: s.save, id: ID, r: s.r, rule: s.rule, now: NOW, tracker: () => s.tr as Tracker };
+  expect([await settle(c, { label: "T-1", result: { error: "boom", rechecks: [{ key: "a", error: "HTTP 403" }] } }, new Map()), error()]).toEqual([false, "boom; recheck of a failed"]);
+  expect([await run(s, [{ key: "a", state: "gone", detail: "" }]), error(), s.row().state]).toEqual([[], null, "closed"]);
+});
+
 test("filing: a recheck's answer moves only a row still Done, and a return only a closed one; every other state stays", async () => {
   for (const state of STATES)
     for (const ticket of ["open", "done", "canceled"] as const) {
@@ -118,7 +127,7 @@ test("a recheck or return whose row was changed by hand meanwhile comments on an
     s.tr.closed = async (...a) => (s.db.run("UPDATE intake_seen SET state = 'reopened'"), closed(...a));
     await run(s, happened ? [] : [{ key: "a", state: "still", detail: "" }], happened);
     expect(s.outcome()).toBe("reopened");
-    expect(s.db.query("SELECT filed, error FROM intake_runs").get()).toEqual({ filed: 0, error: happened ? "return of a failed" : null });
+    expect(s.db.query("SELECT filed, error FROM intake_runs").get()).toEqual({ filed: 0, error: `${happened ? "return" : "recheck"} of a failed` });
   }
 });
 

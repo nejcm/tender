@@ -360,6 +360,8 @@ test("intakeInfo and intakeScreen: unresolved and quarantined filings for every 
     row("host:custom", "k.1", "quarantined");
     row("acme/web:errs", "bad key \x1b[31m", "filing");
     row("not a rule", "ok-key", "filing");
+    row("acme/web:errs", "re-1", "rechecking");
+    row("acme/web:errs", "re-2", "returning");
     row("acme/web:errs", "open-key", "open");
     row("acme/web:errs", "closed-key", "closed");
   });
@@ -369,12 +371,16 @@ test("intakeInfo and intakeScreen: unresolved and quarantined filings for every 
     { rule: "acme/web:errs", key: "sentry:123", state: "filing", since: "2025-12-30" },
     { rule: "acme/web:deps", key: "pkg/foo", state: "quarantined" },
     { rule: "host:custom", key: "k.1", state: "quarantined" },
+    { rule: "acme/web:errs", key: "re-1", state: "reopening" },
+    { rule: "acme/web:errs", key: "re-2", state: "reopening" },
   ]);
   const screen = shown(got, 100).join("\n");
   expect(screen).toContain("unresolved: acme/web:errs:sentry:123 · since 2025-12-30");
   expect(screen).toContain("unresolved: acme/web:errs:bad-date");
   expect(screen).toContain("quarantined: acme/web:deps:pkg/foo");
   expect(screen).toContain("quarantined: host:custom:k.1");
+  expect(screen).toContain("reopen not finished: acme/web:errs:re-1");
+  expect(intakeScreen(got, 0, "", NOW, 100, 11, palette({})).lines.flat().map((x) => x.t).join("")).toContain("filings: 2 unresolved, 2 quarantined, 2 not reopened (⏎ to view)");
   expect(screen).not.toMatch(/URL-LEAK|FACT-LEAK|DATE-LEAK|bad key|not a rule|open-key|closed-key|\x1b/);
   for (const w of [40, 80, 120]) for (const l of shown(got, w)) expect(Bun.stringWidth(l)).toBe(w);
 });

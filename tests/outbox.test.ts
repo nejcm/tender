@@ -330,7 +330,7 @@ test("an owner alert is escaped by the tracker of the ticket it is posted to, an
     }
     expect(notifyOwners(db, T0)).toBe(2);
     await drain(db, () => T0, (system) => ({ tracker: tr, ticket: system === "odd" ? { ...TICKET, id: "odd-7", repo: "acme/web" } : TICKET }), () => {});
-    expect(calls.map((c) => c.split("\n")[0])).toEqual(["comment odd-7 T-1: the gate refused p: [odd escaped]", "comment gh-12 T-2: the gate refused p: NEEDLE"]);
+    expect(calls.map((c) => c.split("\n")[0])).toEqual(["comment odd-7 T-1: p was not auto-merged: [odd escaped]", "comment gh-12 T-2: p was not auto-merged: NEEDLE"]);
   }, tr);
 });
 
@@ -381,7 +381,7 @@ test("an alert's until past Date's range or before 1970 prints no time and stall
   expect(db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox ORDER BY id").all().map((r) => r.body)).toEqual([
     "T-1: its session stopped: the agent hit its usage limit, so its runner starts no session until it resets; it was requeued for another try",
     "T-2: its session stopped: the agent hit its usage limit, so its runner starts no session until it resets; it was requeued for another try",
-    "T-3: the gate refused p: red",
+    "T-3: p was not auto-merged: red",
   ]);
 });
 
@@ -503,7 +503,7 @@ test("with no ticket, an owner alert goes once on the PR its attempt reported wh
   const h = prHost({ url: "https://github.com/acme/web/pull/5" });
   expect(await drain(s.db, () => T0, () => undefined, () => {}, h.io)).toBe(1);
   const id = s.db.query<{ id: number }, []>("SELECT id FROM events WHERE kind = 'alert.gate_failed'").get()!.id;
-  expect(h.comments()).toEqual([`gh pr comment 5 --repo acme/web --body tender: @nejc T-1: the gate refused https://github.com/acme/web/pull/5: @​team red\n\n${hubMarker(1, `alert:${id}`)}`]);
+  expect(h.comments()).toEqual([`gh pr comment 5 --repo acme/web --body tender: @nejc T-1: https://github.com/acme/web/pull/5 was not auto-merged: @​team red\n\n${hubMarker(1, `alert:${id}`)}`]);
   expect(s.db.query("SELECT outcome, done_at FROM outbox").get()).toEqual({ outcome: "sent", done_at: T0 });
 });
 

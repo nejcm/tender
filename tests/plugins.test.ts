@@ -503,6 +503,14 @@ trusting("the example plugin, copied beside a --config file, takes a ticket read
   }
 });
 
+trusting("missingLabels gets its own source, so two sources of one plugin are each checked with their own settings", async () => {
+  const over = ', parse: (raw) => ({ site: raw.site }), missingLabels: async (s, _io, repo, labels) => [`${s.site} ${repo} ${labels.includes("agent")}`]';
+  const path = setup({ "plug.ts": plugin("plug", over) }, ["a", "b"].map((site) => ({ name: site, tracker: "plug", site })));
+  const said: string[] = [];
+  await preflight(await loadConfig(path, true), fakeIo().io, probeSources, (m) => said.push(m));
+  expect(said.filter((m) => m.endsWith(" true"))).toEqual(["WARN source a: a acme/web true", "WARN source b: b acme/web true"]);
+});
+
 test("docs/tracker-plugins.md names every member of the published Adapter contract", () => {
   const src = readFileSync(resolve(import.meta.dir, "../src/trackers/adapter.ts"), "utf8");
   const block = src.slice(src.indexOf("export type Adapter<"));

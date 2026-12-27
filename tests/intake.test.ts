@@ -23,6 +23,14 @@ const RULE = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    maxP
 const HOUR = 3_600_000;
 const T0 = Date.parse("2026-01-01T00:00:00Z");
 const line = (key: string, facts: object = {}) => JSON.stringify({ key, title: `Err ${key} @alice`, body: "boom\x1b[31m red", facts });
+const ruleError = () => {
+  const db = new Database(join(root, "tender.db"), { readonly: true });
+  try {
+    return db.query<{ error: string | null }, []>("SELECT error FROM intake_runs").get()!.error;
+  } finally {
+    db.close();
+  }
+};
 const seen = () => {
   const db = new Database(join(root, "tender.db"));
   try {
@@ -589,11 +597,13 @@ test("recheck: a failing or malformed --recheck changes nothing, is retried next
   expect(s.logs.filter((l) => l.includes("recheck a failed") && l.includes("cannot decide"))).toHaveLength(2);
   expect(s.logs.filter((l) => l.includes("recheck m failed") && l.includes("not one JSON line"))).toHaveLength(2);
   expect(seen().map((r) => [r.key, r.state])).toEqual([["a", "done"], ["b", "closed"], ["c", "open"], ["m", "done"]]);
+  expect(ruleError()).toBe("recheck of a failed; recheck of m failed");
   expect(s.calls.filter((c) => c.startsWith("intake ")).map((c) => c.split(" | ")[0]!.split(" ").slice(2, 4).join(" "))).toEqual(["Err a", "Err b", "Err m", "Err c"]);
   expect(s.calls.filter((c) => /^(comment|reopen) /.test(c))).toEqual([]);
   undecided = false;
   await s.go(T0 + 34 * HOUR);
   expect(seen().map((r) => r.state)).toEqual(["closed", "closed", "open", "closed"]);
+  expect(ruleError()).toBeNull();
 });
 
 test("a disabled rule does not run", async () => {

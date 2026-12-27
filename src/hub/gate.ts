@@ -15,13 +15,13 @@ import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { human as humanOf } from "./messages";
 import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
-import { enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
+import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 import { fault } from "../warnings";
 
-type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; refuse: (reason: string, once: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -174,14 +174,15 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
   if ((await hub.parked()) || hub.held()) return hub.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
-  if (!d.merge && !noisy) hub.step("bounced", d.reason, `${pr.headSha}:${line}`);
+  const alerted = !d.merge && !noisy && hub.refuse(d.reason, `${pr.headSha}:${line}`);
   put(io, f, [...before, line].join("\n"));
   // Shadow's last verdict on the PR, kept across heads, so a push alone does not repeat it.
   const said = join(dir, `${t.id}.said`);
   const verdict = `${pr.url} ${line}`;
   if (mode === "shadow" && existsSync(said) && readFileSync(said, "utf8") === verdict) return gate(), pr;
   try {
-    await tr.comment(t, signed(d.merge ? "would auto-merge" : "not auto-merged", d.reason));
+    // The owner's alert says the same on the ticket.
+    if (!alerted) await tr.comment(t, signed(d.merge ? "would auto-merge" : "not auto-merged", d.reason));
   } catch (e) {
     if (held) put(io, f, before.join("\n"));
     else remove(io, f);
@@ -206,9 +207,9 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
-    if (told && kind === "task.bounced") alert(db, at, t!.claimed_by, taskId, "gate_failed", { attempt_id: attemptId, pr: payload.pr, reason: payload.reason }, `T-${taskId}@${attemptId}`);
+    const alerted = told && kind === "task.bounced" && alert(db, at, t!.claimed_by, taskId, "gate_failed", { attempt_id: attemptId, pr: payload.pr, reason: payload.reason }, `T-${taskId}@${attemptId}`);
     if (moves && (to === "done" || to === "canceled")) freeAreas(db, at, taskId);
-    return { ok: moves || state === to, told };
+    return { ok: moves || state === to, told, alerted };
   });
 }
 
@@ -235,7 +236,7 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
     });
   if (head) {
     const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
-    return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true }) ? (["review", { pr: pr.url, why }] as const) : undefined;
+    return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true, ...(pr.state === "closed" && { closed: true as const }) }) ? (["review", { pr: pr.url, why }] as const) : undefined;
   }
   if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.waits ? `; auto-merge ${pr.waits}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
 }
@@ -413,11 +414,12 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       if (!(await dropRound(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
       steps++;
     }
-    const step = (to: keyof typeof NEXT, reason: string, once?: string) => {
+    const moved = (to: keyof typeof NEXT, reason: string, once?: string) => {
       const m = move(db, now(), id, rep.attempt, to, { pr: url, reason, ...(to === "canceled" && { by: "tracker" as const }) }, once && `T-${id}@${rep.attempt}:${once}`);
       if (m.told) steps++;
-      return m.ok;
+      return m;
     };
+    const step = (to: keyof typeof NEXT, reason: string, once?: string) => moved(to, reason, once).ok;
     const read = now();
     try {
       const v = await hit.tracker.view(hit.ticket);
@@ -428,7 +430,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // Every park or pause this pass reads is recorded here, as it may be lifted before the next pass.
       const seen = (found: boolean) => {
         if (found) parked = true;
-        if (found && v.open && !parkQueued(db, id) && REVIEWING.includes(stateNow()!)) humanHeld(db, id);
+        if (found && v.open && !parkQueued(db, id) && REVIEWING.includes(stateNow()!)) humanHeld(db, id, rep.attempt);
         return found;
       };
       const held = () => seen(paused(db, id)) || parkQueued(db, id);
@@ -469,12 +471,15 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), refuse: (reason, once) => moved("bounced", reason, once).alerted, scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
       // A round dropped by a PR closed and then reopened never reports, so the move to review it cut off is sent from here.
-      if (pr?.state === "open" && v.open && rounds)
+      // A session's PR has no rounds, so only its own attempt's dropped move comes back; one on the session's own branch may not have been read above.
+      const n = !rounds && droppedReview(db, id, rep.attempt) && forgeOf(slug).prNumber(slug, url);
+      const its = pr ?? (n ? await forgeOf(slug).prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined);
+      if (its?.state === "open" && v.open && (rounds || n))
         tx(db, () => {
           const t = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(id, rep.attempt);
           if (t && readyHead(db, id) === null) resumeReview(db, now(), { taskId: id, attemptId: rep.attempt, fence: t.fence });
