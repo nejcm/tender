@@ -171,7 +171,7 @@ export interface Config {
   /** `tender prs`; `digestIssue` is `owner/name#<n>` in a repo in `repos`. */
   prs: { staleDays: number; digestIssue?: string };
   /** Used by `hub serve` and a runner's in-process hub; `mention[tracker]` starts an owner alert on a ticket. */
-  hub?: { hostname: string; port: number; db: string; gateMs: number; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
+  hub?: { hostname: string; port: number; db: string; gateMs: number; heartbeat?: string; hopLimit?: number; staggerMs?: number; mention?: Record<string, string>; githubApp?: { id: number; keyFile: string } };
   /** The config has a `runner` section, so `run`, `open` and `resume` work here. */
   runner?: true;
   /** `runner.accept`, set only when it narrows what this runner takes: `routedOnly` takes only tickets routed to it, `from: "owner"` only tickets its owner wrote, and either takes no intake work. */
@@ -295,8 +295,8 @@ export interface Tracker {
   verifyWebhook?(req: Request): Promise<boolean>;
   /** Links a PR in the tracker's own field, where it has one; linking the same URL again changes nothing. */
   linkPr?(t: Ticket, url: string): Promise<void>;
-  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), and the cursor for the next call; a source that failed keeps its old place. */
-  changes?(cursor?: string, at?: number): Promise<Changes & { cursor: string }>;
+  /** Tickets and comments changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), and the cursor for the next call; a source that failed keeps its old place, and `failed` says that nothing could be read. */
+  changes?(cursor?: string, at?: number): Promise<Changes & { cursor: string; failed?: boolean }>;
   /** A verified webhook request's delivery id, and a read of the changes it names: tickets read fresh, new comments from the body. */
   webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Changes> }>;
 }

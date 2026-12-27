@@ -6,6 +6,7 @@ import type { Io } from "../types";
 import { drain, notifyOwners, type Route } from "./outbox";
 import { sweep } from "./tasks";
 import type { HubLogins } from "./logins";
+import { hubHealth } from "./health";
 
 export const SWEEP_MS = 10_000;
 export const DRAIN_MS = 5_000;
@@ -20,14 +21,16 @@ export type LoopOptions = {
   io?: Io;
   logins?: HubLogins;
   attribution?: (repo: string) => boolean;
+  health?: Pick<ReturnType<typeof hubHealth>, "tick" | "read">;
 };
 
-export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now">> & Omit<HubOptions, "nodeCap"> = {}) {
-  const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, attribution, version } = o;
-  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version });
+export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now" | "health">> & Omit<HubOptions, "nodeCap" | "health" | "crashed"> & { heartbeat?: string } = {}) {
+  const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, attribution, version, heartbeat } = o;
+  const health = hubHealth(db, watches, log, heartbeat === undefined ? undefined : { url: heartbeat, fetch: io?.fetch ?? fetch });
+  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version, health: health.report, crashed: (e) => log(Bun.inspect(e)) });
   // Bun's maximum: its 10 s default cuts long polls short, and a proxy that keeps idle connections longer than this answers 502 when it reuses one just closed.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: 255, maxRequestBodySize: MAX_REQUEST });
-  const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution });
+  const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution, health });
   let stopping: Promise<void> | undefined;
   return {
     url: server.url,
@@ -35,6 +38,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
     stop: () =>
       (stopping ??= (async () => {
         api.close();
+        health.close();
         const loopsDone = stop();
         let timer: Timer | undefined;
         await Promise.race([server.stop(), new Promise((resolve) => (timer = setTimeout(resolve, DRAIN_MS)))]);
@@ -46,7 +50,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
 }
 
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, o: LoopOptions) {
-  const { route, watches, gate, gateMs, mention = {}, now = Date.now, io, logins, attribution } = o;
+  const { route, watches, gate, gateMs, mention = {}, now = Date.now, io, logins, attribution, health } = o;
   const busy = new Set<Promise<unknown>>();
   const track = (p: Promise<unknown>) => (busy.add(p), void p.finally(() => busy.delete(p)));
   // Once stopped, work already running finishes its current item and starts no other.
@@ -54,6 +58,15 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   const isStopped = () => stopped;
   let draining = false;
   const tick = () => {
+    // Queued, so it runs whatever throws below, and at start after `hub serve` printed its start lines but before any request.
+    if (health)
+      queueMicrotask(() => {
+        try {
+          if (!stopped) health.tick();
+        } catch (e) {
+          log(`health failed: ${printable(e)}`);
+        }
+      });
     try {
       const r = sweep(db, now());
       if (r.orphaned.length || r.requeued.length || r.blocked.length) api.notify();
@@ -89,7 +102,7 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   const pollAll = async () => {
     if (polling) return;
     polling = true;
-    for (const w of watches) if (w.tracker.changes && !stopped) await poll(db, now, w, log).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
+    for (const w of watches) if (w.tracker.changes && !stopped) await poll(db, now, w, log, () => health?.read(w)).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
     if (!stopped) {
       readAll();
       try {

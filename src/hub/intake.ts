@@ -20,7 +20,7 @@ type Intake = Changes & { prs?: SeenPr[] };
 export type Watch = {
   adapter: string;
   system: string;
-  tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
+  tracker: Pick<Tracker, "verifyWebhook"> & Partial<Pick<PrFeed, "pr">> & { changes?(cursor?: string, at?: number): Promise<Intake & { cursor: string; failed?: boolean }>; webhook?(req: Request): Promise<{ delivery: string; changes(): Promise<Intake> }> };
   forge?: boolean;
   /** Set only for a tracker whose comment `author` is a handle no one else can take. */
   authors?: (repo: string) => string[];
@@ -262,16 +262,18 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   await Promise.all(reads);
 }
 
-export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void) =>
+export const poll = (db: Database, now: () => number, w: Watch, log: (m: string) => void, good?: () => void) =>
   serial(w, async () => {
     const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;
     const readAt = now();
     const seen = await w.tracker.changes!(cursor, readAt);
     // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
-    return tx(db, () => {
+    const changed = tx(db, () => {
       const at = now();
       const changed = apply(db, at, w, seen, log, readAt);
       db.run("INSERT INTO tracker_cursors (adapter_id, cursor, updated_at) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at", [w.adapter, seen.cursor, at]);
       return changed;
     });
+    if (!seen.failed) good?.();
+    return changed;
   });

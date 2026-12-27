@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
+import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, stamped, tenderVersion, writeRun } from "../src/util";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -129,6 +129,10 @@ test("a failed command's error keeps the last 4096 characters it printed", async
   const { io } = fakeIo(() => ({ code: 1, err: `${"x".repeat(1e6)}error: failed to push\n` }));
   const said = await read(io, ["gh", "api", "x"]).catch((e: Error) => e.message);
   expect([(said as string).length, (said as string).endsWith("xerror: failed to push")]).toEqual(["gh api x: ".length + 4096, true]);
+});
+
+test("stamped starts every line, a stack's included, with the same ISO time", () => {
+  expect(stamped("Error: x\r\n  at y\n", new Date(0))).toBe("1970-01-01T00:00:00.000Z Error: x\r\n1970-01-01T00:00:00.000Z   at y\n1970-01-01T00:00:00.000Z ");
 });
 
 test("printable strips each line's control, bidi and invisible characters and keeps the line breaks", () => {

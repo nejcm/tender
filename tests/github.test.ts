@@ -4,7 +4,7 @@ import { linear, linearTicket } from "../src/trackers/linear";
 import { Kept, labelPriority } from "../src/util";
 import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/session/publish";
 import { BadPr } from "../src/forges/forge";
-import { findPr, githubForge } from "../src/forges/github";
+import { findPr, githubForge, prFeed } from "../src/forges/github";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, prBranch, prRows, hostLogin } from "./helpers";
@@ -504,4 +504,19 @@ test("phases are the parent's sub-issues in its own repo only", async () => {
   const sub = (number: number, repo: string) => ({ number, title: `T${number}`, body: "", repository_url: `https://api.github.com/repos/${repo}` });
   const { io } = fakeIo((a) => (a[1] === "api" ? { out: JSON.stringify([sub(4, "other/repo"), sub(5, "Acme/Web")]) } : undefined));
   expect(await github(gh(), io, ["acme/web"]).listPhases({ ...ticket(1), repo: "acme/web" })).toEqual([{ ref: "5", title: "T5", body: "" }]);
+});
+
+test("github changes: failed only when no repo could be read, for the tracker and the PR feed alike", async () => {
+  const down = new Set<string>();
+  const l = gh();
+  const { io } = fakeIo((a) => (a[1] === "api" && [...down].some((r) => a.join(" ").includes(`repos/${r}/`)) ? { code: 1, err: "HTTP 502" } : undefined));
+  const repos = ["acme/web", "acme/api"];
+  for (const read of [() => github(l, io, repos).changes!(), () => prFeed(io, repos).changes!()]) {
+    down.clear();
+    expect(await read()).not.toHaveProperty("failed");
+    down.add("acme/web");
+    expect(await read()).not.toHaveProperty("failed");
+    down.add("acme/api");
+    expect(await read()).toMatchObject({ cursor: "", failed: true });
+  }
 });

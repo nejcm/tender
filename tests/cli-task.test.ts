@@ -1104,3 +1104,17 @@ test("call sends this tender's version, and no header when it is unknown", async
   // No git on PATH, so no tag either.
   expect(sent({ HOME: root, PATH: root })).toBeNull();
 }, CLI_TIMEOUT);
+
+test("hub.heartbeat takes an https URL only, and a refusal never shows the value", () => {
+  expect(config({ hub: { heartbeat: "https://ping.example/uuid" } }).hub?.heartbeat).toBe("https://ping.example/uuid");
+  for (const bad of ["http://ping.example/uuid", "https://ping.example/uu id", "https://:uuid", "uuid", "", null, ["https://ping.example/uuid"]]) {
+    let said = "";
+    try {
+      config({ hub: { heartbeat: bad } });
+    } catch (e) {
+      said = (e as Error).message;
+    }
+    expect(said).toContain("hub.heartbeat: an https:// URL");
+    expect(said).not.toContain("uuid");
+  }
+});

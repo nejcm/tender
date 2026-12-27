@@ -220,7 +220,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     async changes(cursor, at = Date.now()) {
       const { tickets, comments, prs }: Changes & { prs: SeenPr[] } = { tickets: [], comments: [], prs: [] };
       // The first poll lists open tickets only; comments start with the second.
-      const next = await pollIssues(io, repos, cursor, at, async (repo, issues, from, page) => {
+      const polled = await pollIssues(io, repos, cursor, at, async (repo, issues, from, page) => {
         const notes = from ? await page(`issues/comments?since=${from}`, COMMENT) : [];
         const hold = await feed.rows(repo, issues, prs, async (i) => void tickets.push(await seen(repo, i)));
         for (const c of notes) {
@@ -231,7 +231,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         }
         return hold ?? [...issues, ...notes].map((x) => String(x.updated_at ?? "")).sort().at(-1);
       });
-      return { tickets, comments, prs, cursor: next };
+      return { tickets, comments, prs, ...polled };
     },
     pr: feed.pr,
     verifyWebhook: feed.verifyWebhook,

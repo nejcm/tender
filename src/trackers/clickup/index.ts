@@ -322,7 +322,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       } catch (e) {
         const msg = (e as Error).message;
         io.log(`clickup space ${l.space}: changes skipped: ${msg}${/^clickup 429/.test(msg) ? "; the poll needs more requests than ClickUp allows a minute (100 below Business Plus), so it replays on the next one" : ""}`);
-        return { tickets: [], comments: [], cursor: cursor ?? "" };
+        return { tickets: [], comments: [], cursor: cursor ?? "", failed: true };
       }
     },
     // ClickUp sends no delivery id; its history item id stands in, and a deletion, which has none, goes by its task.

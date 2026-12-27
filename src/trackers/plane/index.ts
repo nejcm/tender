@@ -325,7 +325,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       } catch (e) {
         const msg = (e as Error).message;
         io.log(`plane ${l.project}: changes skipped: ${msg}${/^plane 429/.test(msg) ? "; the poll needs more requests than Plane allows a minute, so raise API_KEY_RATE_LIMIT on its api service" : ""}`);
-        return { tickets: [], comments: [], cursor: cursor ?? "" };
+        return { tickets: [], comments: [], cursor: cursor ?? "", failed: true };
       }
     },
     async webhook(req) {

@@ -154,11 +154,11 @@ export function sqliteCheck(version: string, platform: string, warn: (line: stri
   const old = Bun.semver.order(version, MIN_SQLITE) < 0;
   const bug = `SQLite ${version} has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug)`;
   let warned = false;
-  return () => {
+  return (say = warn) => {
     if (!old || warned) return;
     if (platform !== "darwin") throw new Error(`${bug}; tender needs ${MIN_SQLITE} or later: update bun to 1.3.14 or later`);
     warned = true;
-    warn(`WARN ${bug}; ${MIN_SQLITE} fixes it: bun uses the one macOS ships, so update macOS`);
+    say(`WARN ${bug}; ${MIN_SQLITE} fixes it: bun uses the one macOS ships, so update macOS`);
   };
 }
 
@@ -171,7 +171,7 @@ function sqliteVersion() {
   }
 }
 
-const checkSqlite = sqliteCheck(sqliteVersion(), process.platform);
+export const checkSqlite = sqliteCheck(sqliteVersion(), process.platform);
 
 // Reading the schema or switching to WAL fails at once, without the busy timeout, while another process opens the same new file.
 function retryBusy<T>(f: () => T): T {

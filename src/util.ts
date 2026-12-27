@@ -112,6 +112,9 @@ export const strip = (s: string) =>
 
 export const printable = (s: string) => s.split("\n").map(strip).join("\n");
 
+/** `s` with `at` before each of its lines. */
+export const stamped = (s: string, at = new Date()) => s.split("\n").map((l) => `${at.toISOString()} ${l}`).join("\n");
+
 /** `v` as JSON that parses to the same value, with the characters `strip` drops written as `\uXXXX`. */
 export const json = (v: unknown, indent?: number) =>
   JSON.stringify(v, null, indent).replace(new RegExp(`[\\x7f-\\x9f${BIDI}${INVISIBLE}]`, "gu"), (c) => c.split("").map((u) => `\\u${u.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));

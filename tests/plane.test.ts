@@ -532,3 +532,11 @@ test("plane removeLabels drops only the named labels' ids", async () => {
   expect(w.reqs.filter((r) => r.method !== "GET").map((r) => r.body)).toEqual([{ labels: ["lb-agent"] }]);
   expect(items[0]!.labels).toEqual(["agent"]);
 });
+
+test("plane changes: a failed read says so, a read that worked does not", async () => {
+  const w = planeWorld([{ seq: 1 }]);
+  const tr = plane(source(), w.io);
+  expect(await tr.changes!()).not.toHaveProperty("failed");
+  w.state.down = true;
+  expect(await tr.changes!("c")).toEqual({ tickets: [], comments: [], cursor: "c", failed: true });
+});

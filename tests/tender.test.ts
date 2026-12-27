@@ -875,11 +875,19 @@ test("agent new on an older store says how to migrate it and leaves the file as 
   expect(readFileSync(store)).toEqual(before);
 }, CLI_TIMEOUT);
 
+// Each line of `hub serve`'s log without its timestamp, which must be a valid one.
+const unstamped = (err: string) =>
+  err.replace(/^.+$/gm, (line) => {
+    const at = line.slice(0, 24);
+    expect([new Date(at).toISOString(), line[24]]).toEqual([at, " "]);
+    return line.slice(25);
+  });
+
 test("hub serve and a local run migrate an older store at start, and neither does while an admin command holds it", async () => {
   const t = localCli();
   const store = join(root, "tender.db");
   const log = `${store} migrated from schema 20 to ${SCHEMA.version}; the store as it was is ${store}.v20.bak\n`;
-  for (const argv of [["hub", "serve"], ["runner", "run"]]) {
+  for (const [argv, stamped] of [[["hub", "serve"], true], [["runner", "run"], false]] as const) {
     for (const f of ["", "-wal", "-shm", ".v20.bak"]) rmSync(store + f, { force: true });
     storeV20(store).close();
     const admin = lockFd(`${store}.admin.lock`, true)!;
@@ -891,7 +899,8 @@ test("hub serve and a local run migrate an older store at start, and neither doe
     }
     const p = t.tender(...argv);
     try {
-      expect(new TextDecoder().decode((await p.stderr.getReader().read()).value)).toStartWith(log);
+      const err = new TextDecoder().decode((await p.stderr.getReader().read()).value);
+      expect(stamped ? unstamped(err) : err).toStartWith(log);
     } finally {
       p.kill("SIGKILL");
       await p.exited;
@@ -911,7 +920,7 @@ test("hub serve starts on a store at the current schema while an admin command h
   const admin = lockFd(`${store}.admin.lock`, true)!;
   const p = t.tender("hub", "serve");
   try {
-    expect(new TextDecoder().decode((await p.stderr.getReader().read()).value)).toStartWith(`hub on http://${listen}`);
+    expect(unstamped(new TextDecoder().decode((await p.stderr.getReader().read()).value))).toStartWith(`hub on http://${listen}`);
   } finally {
     p.kill("SIGKILL");
     await p.exited;
@@ -944,17 +953,59 @@ test("hub serve checks machines against its tender version, or warns that it doe
       const join = await fetch(`http://${listen}/v1/join`, { method: "POST", body: JSON.stringify({ code: "nope" }) });
       p.kill("SIGKILL");
       await read;
-      return { err, health, join: ((await join.json()) as { error: string }).error };
+      return { err: unstamped(err), health, join: ((await join.json()) as { error: string }).error };
     } finally {
       p.kill("SIGKILL");
       await p.exited;
     }
   };
-  expect(await started("0.30.2", `${NO_APP}\n`)).toEqual({ err: `hub on http://${listen}/, store ${join(root, "tender.db")}, tender 0.30.2\n${NO_APP}\n`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
+  const store = join(root, "tender.db");
+  const noBackup = `health: backup failing: ENOENT: no such file or directory, stat '${store}.bak'\n`;
+  expect(await started("0.30.2", `${NO_APP}\n`)).toEqual({ err: `hub on http://${listen}/, store ${store}, tender 0.30.2\n${NO_APP}\n${noBackup}`, health: { ok: true, version: "0.30.2" }, join: "version_skew" });
   expect(await started("", "not refused\n")).toEqual({ err: expect.stringContaining("\nWARN tender version unknown "), health: { ok: true }, join: "join_code_invalid" });
   writeFileSync(join(root, "app.pem"), generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey);
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [], githubApp: { id: 1, key: "file:app.pem" } } })));
   expect((await started("", "not refused\n")).err).not.toContain("hub.githubApp");
+}, CLI_TIMEOUT);
+
+test("hub serve stamps every line of a message that has several", async () => {
+  const t = localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  writeFileSync(join(root, "bin", "gh"), "#!/bin/sh\nprintf 'first\\nsecond\\n' >&2\nexit 1\n", { mode: 0o755 });
+  const p = t.tender("hub", "serve");
+  try {
+    let err = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of p.stderr) if (/second.*\n/.test((err += decoder.decode(chunk, { stream: true })))) break;
+    expect(unstamped(err)).toMatch(/first\nsecond/);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
+}, CLI_TIMEOUT);
+
+test("hub serve stamps the line about a tender.json it ignores", async () => {
+  localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  const [user, project] = [join(root, ".config", "tender"), join(root, "project")];
+  for (const dir of [user, project]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(user, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  writeFileSync(join(project, "tender.json"), "{}");
+  const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), "hub", "serve"], { cwd: project, env: { ...process.env, HOME: root, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stderr: "pipe" });
+  try {
+    let err = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of p.stderr) if (/hub on .*\n/.test((err += decoder.decode(chunk, { stream: true })))) break;
+    expect(unstamped(err.slice(0, err.lastIndexOf("\n") + 1))).toStartWith(`./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one\nhub on http://${listen}`);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
 }, CLI_TIMEOUT);
 
 test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {

@@ -336,3 +336,11 @@ test("jira changes: a ticket with thousands of comments is read back to the curs
   expect((await tr.changes!(cursor)).comments.filter((c) => c.externalId === "ENG-1")).toHaveLength(2100);
   await expect(tr.comments({ id: "ENG-1", ref: "ENG-1" } as Ticket, 0)).rejects.toThrow("jira comments: more than 2000 on ENG-1");
 });
+
+test("jira changes: a failed read says so, a read that worked does not", async () => {
+  const w = world([{ key: "ENG-1" }]);
+  const tr = jira(source(), w.io, ["acme/web"]);
+  expect(await tr.changes!()).not.toHaveProperty("failed");
+  w.state.down = true;
+  expect(await tr.changes!("2026-11-28T10:00:00.000Z")).toEqual({ tickets: [], comments: [], cursor: "2026-11-28T10:00:00.000Z", failed: true });
+});
