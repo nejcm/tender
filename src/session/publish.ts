@@ -10,7 +10,7 @@ import { readPhases } from "../review/phases";
 import type { Worker } from "../node/worker";
 import type { Io, Repo, Ticket } from "../types";
 import { redact } from "../redact";
-import { agentBranch, clean, Kept, GIT, localGit, put, read, readRun, remove, strip, write } from "../util";
+import { agentBranch, clean, Kept, GIT, localGit, once, put, read, readRun, remove, strip, write } from "../util";
 
 export const PR_TITLE_MAX = 120;
 export const PR_BODY_MAX = 16_000;
@@ -27,15 +27,14 @@ const unlabeled = (dir: string, id: string) => join(dir, `${id}.unlabeled`);
 
 // GitHub drops outer blanks and may answer with CRLF.
 const textHash = (...text: string[]) => createHash("sha256").update(JSON.stringify(text.map((s) => s.replace(/\r\n/g, "\n").trim()))).digest("hex");
-const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).catch((e) => io.log(`${id}: tender label not added: ${(e as Error).message}`));
+const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).then(() => true, (e) => (once(io, `${id}: tender label not added: ${(e as Error).message}`), false));
 
-/** Labels the PR a killed runner left without its label, once its title and body show tender opened it. */
+/** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. */
 export async function labelPr(io: Io, dir: string, repo: string, id: string, url: string) {
   const file = unlabeled(dir, id);
   if (!existsSync(file)) return;
   const pr = await forgeOf(repo).prText(io, repo, url);
-  if (textHash(pr.title, pr.body) === readFileSync(file, "utf8")) await label(io, repo, id, url);
-  remove(io, file);
+  if (textHash(pr.title, pr.body) !== readFileSync(file, "utf8") || (await label(io, repo, id, url))) remove(io, file);
 }
 
 export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, fresh: () => Promise<unknown> = async () => {}): Promise<string | undefined> {
@@ -65,16 +64,16 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const base = await baseBranch(io, r);
     const pr = { title: redact(title), body: redact(body && footer ? `${body}\n\n${footer}` : body || footer) };
     put(io, unlabeled(dir, t.id), textHash(pr.title, pr.body));
-    let url: string | undefined;
+    let done = true;
     try {
-      url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base, ...pr });
+      const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base, ...pr });
       if (!url) return;
       put(io, mark, hash);
-      await label(io, t.repo, t.id, url);
+      done = await label(io, t.repo, t.id, url);
+      return url;
     } finally {
-      remove(io, unlabeled(dir, t.id));
+      if (done) remove(io, unlabeled(dir, t.id));
     }
-    return url;
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);
   }

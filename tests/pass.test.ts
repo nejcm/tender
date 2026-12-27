@@ -3183,6 +3183,34 @@ test("a runner killed while opening a PR or before labeling it adds the label on
   for (const n of [1, 2, 3]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
 });
 
+test("a label that failed is added on a later pass, logged once meanwhile, and never to a PR whose text is no longer tender's", async () => {
+  const text: Record<string, { title: string; body: string }> = {};
+  const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2)], inReview: [ticket(1), ticket(2)] });
+  for (const n of [1, 2]) opening(n);
+  let down = true;
+  const { io, cmds, logs } = fakeIo((a) => {
+    const n = /^agent\/gh-(\d)$/.exec(prBranch(a) ?? "")?.[1];
+    const read = /^repos\/acme\/web\/pulls\/(\d)$/.exec(a[2] ?? "")?.[1];
+    if (a[4] === "repos/acme/web/pulls") {
+      const field = (k: string) => a.find((x) => x.startsWith(`${k}=`))!.slice(k.length + 1);
+      const opened = field("head").slice(-1);
+      text[opened] = { title: field("title"), body: field("body") };
+      return { out: JSON.stringify({ number: Number(opened), html_url: `https://github.com/acme/web/pull/${opened}` }) };
+    }
+    if (a.at(-1) === "labels[]=tender" && down) return { code: 1, err: "gh: HTTP 502" };
+    return n ? (text[n] ? prRows(`https://github.com/acme/web/pull/${n}`) : prRows()) : read ? { out: JSON.stringify(text[read]) } : pushed(a);
+  });
+  const c = config({ repos: [{ name: "acme/web", path: "/src/web", baseBranch: "main" }] });
+  for (let i = 0; i < 3; i++) await pass(c, io, () => tr, tenderFixture());
+  expect(logs.filter((l) => l.includes("tender label not added"))).toHaveLength(2);
+  down = false;
+  text[2] = { title: "Mine", body: "" };
+  cmds.length = 0;
+  for (let i = 0; i < 2; i++) await pass(c, io, () => tr, tenderFixture());
+  expect(labelled(cmds)).toEqual(["gh api -X POST repos/acme/web/issues/1/labels -f labels[]=tender"]);
+  for (const n of [1, 2]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
+});
+
 test("a PR tender could not open leaves nothing that labels the next PR on its branch", async () => {
   const cases = [{ r: { ...web(config()), baseBranch: "main" }, error: "HTTP 502" }, { r: web(config()), error: "default branch unknown" }];
   for (const [i, { r, error }] of cases.entries()) {
