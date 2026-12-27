@@ -146,6 +146,46 @@ test("feedback: a round that pushed nothing and left checks red parks the ticket
   expect([d.task().state, d.f.calls.length]).toEqual(["in_review", 2]);
 });
 
+test("feedback: after a lifted park, a round of comments alone that pushes nothing does not park the ticket again", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d);
+  await d.round();
+  expect(d.f.calls).toHaveLength(2);
+  d.t.labels = [];
+  await d.round();
+  d.gh.pr = prView({ statusCheckRollup: [fail], comments: [{ id: "c1", author: { login: "op" }, body: "why this way?", createdAt: ago(200_000) }] });
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "open", feedback: expect.stringContaining("why this way?") });
+  reported(d);
+  await d.round();
+  expect([d.task().state, d.f.calls.length]).toEqual(["in_review", 2]);
+});
+
+test("feedback: a round that pushed, back to a head whose checks an earlier round was given, is not one that pushed nothing", async () => {
+  const d = gateRig();
+  for (const headRefOid of ["a", "b"]) {
+    d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid });
+    await d.round();
+    expect(d.task().state).toBe("open");
+    reported(d);
+  }
+  d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "a" });
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+});
+
+test("feedback: a round that pushed nothing but whose own checks now pass does not park for another check", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d);
+  d.gh.pr = prView({ statusCheckRollup: [{ ...fail, conclusion: "SUCCESS" }, { ...fail, name: "deploy" }] });
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+});
+
 test("feedback: a dropped round, whose checks nobody worked on, does not park its ticket", async () => {
   const d = gateRig();
   d.gh.pr = prView({ statusCheckRollup: [fail] });
