@@ -6,7 +6,7 @@ import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply } from "../src/hub/intake";
 import { drain, type Route } from "../src/hub/outbox";
 import { holdArea } from "../src/hub/areas";
-import { claimNext, follow, release, report, standing, unpark } from "../src/hub/tasks";
+import { claimNext, follow, release, reopen, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
 
 useTempRoot();
@@ -184,6 +184,42 @@ test("feedback: a round that pushed nothing but whose own checks now pass does n
   d.gh.pr = prView({ statusCheckRollup: [{ ...fail, conclusion: "SUCCESS" }, { ...fail, name: "deploy" }] });
   await d.round();
   expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+});
+
+test("feedback: a conflict round does not count a check that had passed as one it was given; one still failing it does", async () => {
+  for (const passed of [true, false]) {
+    const d = gateRig();
+    d.gh.pr = prView({ statusCheckRollup: [fail] });
+    await d.round();
+    reported(d);
+    d.gh.pr = prView({ statusCheckRollup: [passed ? { ...fail, conclusion: "SUCCESS" } : fail], mergeStateStatus: "DIRTY" });
+    await d.round();
+    expect(d.task().feedback).toContain("<conflict>");
+    reported(d);
+    d.gh.pr = prView({ statusCheckRollup: [fail] });
+    await d.round();
+    expect(d.f.calls.length).toBe(passed ? 0 : 2);
+  }
+});
+
+test("feedback: a new PR on the same head is not parked for the closed PR's round", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d);
+  await d.round();
+  d.t.labels = [];
+  await d.round();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  expect(d.task().state).toBe("blocked");
+  reopen(d.db, d.clock.now, 1, 1);
+  const url = "https://github.com/acme/web/pull/8";
+  reported({ ...d, url });
+  d.gh.pr = prView({ statusCheckRollup: [fail], url });
+  d.f.calls.length = 0;
+  await d.round();
+  expect([d.task().state, d.f.calls.filter((c) => c.startsWith("park"))]).toEqual(["in_review", []]);
 });
 
 test("feedback: a dropped round, whose checks nobody worked on, does not park its ticket", async () => {

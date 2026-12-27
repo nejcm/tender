@@ -406,7 +406,7 @@ test("a question ask on a ticketed task queues one comment on its ticket, keyed 
   expect(rows()).toHaveLength(1);
 });
 
-const dying = (h: ReturnType<typeof setup>) => async (token: string, end: { note?: string; disk_full?: boolean }) => {
+const dying = (h: ReturnType<typeof setup>) => async (token: string, end: { note?: string; disk_full?: boolean; cause?: string; agent?: string }) => {
   const { attempt_id, fence } = (await h.call(token, "/v1/tasks/T-1/claim", {})).body;
   expect((await h.call(token, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).status).toBe(200);
   expect((await h.call(token, "/v1/tasks/T-1/exited", { attempt_id, fence, ...end })).status).toBe(200);
@@ -431,6 +431,14 @@ test("a runner's full disk is named in the ticket's comment, once per runner unt
   await dies(h.peer, { disk_full: true });
   await dies(h.peer, { disk_full: true });
   expect(comments(h)).toEqual([...said, said[1]!]);
+});
+
+test("an exit with a provider error on a full disk names both, once", async () => {
+  const h = setup();
+  const end = { cause: "network", agent: "codex", disk_full: true };
+  await dying(h)(h.agent, end);
+  await dying(h)(h.agent, end);
+  expect(comments(h)).toEqual(["T-1: its session stopped: codex could not reach its provider, and worker's disk is full; free some space there; it was requeued for another try"]);
 });
 
 test("an agent's own words about a full disk are only its last message, and do not hide the runner's next full disk", async () => {

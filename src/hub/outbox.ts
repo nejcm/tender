@@ -350,7 +350,8 @@ const CAUSES: Record<string, (p: Alert) => string> = {
   refused: () => "the provider's safeguards refused the conversation",
   model: (p) => `model ${p.model ?? "(unnamed)"} was not found or is not available to this login; fix \`agent.model\`, then \`tender task reopen ${p.task}\``,
 };
-const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : p.disk_full ? `${p.runner ?? "its runner"}'s disk is full; free some space there` : undefined);
+const stopped = (p: Alert) =>
+  [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
@@ -401,7 +402,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const system = ticket ? ref.system : forgeOf().name;
       const kind = e.kind.slice("alert.".length);
       const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
-      if (kind === "session_dead" && p.disk_full && p.cause === undefined) {
+      if (kind === "session_dead" && p.disk_full) {
         const last = db
           .query<{ data: string }, [number, string, number]>(
             "SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ?1 AND json_extract(data, '$.task') = ?2 AND id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?3 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review')) ORDER BY id DESC LIMIT 1",
