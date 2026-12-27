@@ -72,9 +72,10 @@ One recorded run of `scripts/bench-hub.ts` on 2026-12-28, against the hub of com
 
 What it means for sizing:
 
-- **Tracker tickets: about 15 a minute per tracker.** The hub reads the blockers of 5 tickets every 20 seconds, and that was the first limit on new work: 200 workers had free slots all the while. A tracker that allows few requests lowers it further. To keep `S` slots busy with sessions of `M` minutes you need `S / M` new tickets a minute; when that is over 15, more workers only wait.
+- **New tracker tickets: about 15 a minute per tracker system.** The hub reads the blockers of 5 tickets every 20 seconds (4 new ones while others wait on open blockers), and that was the first limit on new work: 200 workers had free slots all the while. A tracker that allows few requests lowers it further. To keep `S` slots busy with sessions of `M` minutes you need `S / M` tasks a minute. New tickets of one tracker supply at most 15; feedback rounds and tasks made on the hub do not wait for that read.
 - **Tasks already on the hub: free slots limited the grants.** In `backlog` and `mixed`, grants grew with the workers, and a free slot got its task in under 0.8 seconds even with 200. That is not spare room on the hub.
-- **Host: with 200 busy workers the hub was nearly full.** Its one main thread does the work and waits for each commit to reach the disk, so about 60% CPU (of one core) can already be a full hub. In a repeat of `burst` with 200 workers (hub of commit `ed8c1660`), sampled each second, a hub at 55% or more was computing in 101 of 193 samples, waiting for the disk in 91 and idle in 1. The recorded `backlog` and `mixed` runs with 200 were at 55% or more over 80% of the time. No renewal was missed and grants kept coming; latency rises first (median grant in `backlog`: 12 ms with 50 workers, 337 ms with 200). Give the store a fast disk as well as a fast core. Memory peaked at 123 MB. Allow two connections per worker, and some spare, in the limits of the host and any proxy.
+- **Host: with 200 busy workers the hub was nearly full.** Its one main thread does the work and waits for each commit to reach the disk, so about 60% CPU (of one core) can already be a full hub: in a repeat of `burst` with 200 workers (commit `ed8c1660`), a hub at 55% or more was computing in 101 of 193 one-second samples, waiting for the disk in 91 and idle in 1. No renewal was missed; latency rises first (median grant in `backlog`: 12 ms with 50 workers, 337 ms with 200). Give the store a fast disk as well as a fast core.
+- **Memory and connections:** memory peaked at 123 MB. Each worker keeps two long polls open; its `node` and `runner run` also open connections for their other calls, which the simulated workers shared, so allow about four per worker in the limits of the host and any proxy.
 - **Order:** claims go by priority, then age, so later tasks wait however many workers there are. In `mixed` with 200 workers, the repo queued first got 510 of its 960 tasks granted, the one queued last 32 of 240.
 
 **Dispatch.** `idle`: 16 tasks over the run. `backlog`: more tasks than the slots can finish. `burst`: the hub is down for 60 seconds and comes back to two new tasks per worker. `mixed`: a backlog where half the workers may take only one repo or one label.
@@ -97,17 +98,17 @@ What it means for sizing:
 Three figures are p50 / p95 / max, two are mean / max. Grant latency counts from when a worker was asking and a task was free to claim. No task was granted twice, and no request failed on a busy store or a timeout.
 
 - **429** is the limit of 120 writes a minute per worker, met mostly by feed acknowledgements. The worker tries again later, and no lease was lost to it.
-- **Unanswered** requests were over a second late when the run ended. The 163 all began in the last 30 seconds, long after the outage, when answers took up to 5 seconds. The repeat, on a quieter machine, had 1 and no write over 0.9 seconds. The cause was not recorded.
-- **After the outage** in `burst` with 200 workers, tasks waited 21 / 172 / 186 seconds, mostly for a free slot. Hub events reached some workers up to 61 seconds late, because a worker that lost the hub waits longer between tries, up to a minute.
+- **Unanswered** requests were over a second late when the run ended. The 163 all began in the last 30 seconds, long after the outage, when writes took up to 5.2 seconds; the slowest read of the run took 7.7. The repeat had 1, and no write over 0.9 seconds. The cause was not recorded.
+- **After the outage** in `burst` with 200 workers, tasks waited 21 / 172 / 186 seconds, mostly for a free slot. Hub events reached some workers up to 61 seconds after the hub was back, because a worker that lost the hub waits longer between tries, up to a minute.
 
-**Tracker throughput.** 115 tickets become ready at once on a fake Plane, with 200 workers (400 slots); figures cover the 7 minutes after that.
+**Tracker throughput.** 115 tickets become ready at once on a fake Plane, with 200 workers (400 slots); figures cover the 7 minutes after that, hub CPU the whole 8-minute run.
 
 | Tracker answers in | Its limit | Granted of ready | Grants a minute | First ticket listed after | Waiting for a blocker read | Waiting for a worker | Outbox at the end | Refused by the tracker | Hub CPU, % |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 50 ms | none | 100 of 115 | 14.3 | 26 s | 60 / 105 / 110 | 0 / 0 / 0 | 77 | 0 of 1023 | 66 / 87 |
 | 200 ms | 60 a minute | 30 of 115 | 4.3 | 130 s | 90 / 110 / 115 | 0 / 0 / 0 | 35 | 29 of 449 | 62 / 100 |
 
-The two waiting columns count tickets, sampled every 5 seconds. The outbox holds the hub's own writes to the tracker, and it was still growing at the end of both runs. Hub CPU was about 20% until the tickets were listed, then averaged 75% and 89%, so waiting tickets and idle workers load it too.
+The two waiting columns count tickets, sampled every 5 seconds. The outbox holds the hub's own writes to the tracker, and it grew through both runs; these short sessions fill it faster than real ones. Hub CPU was about 20% until the tickets were listed, then averaged 75% and 89%, so waiting tickets and idle workers load it too.
 
 **Not measured:** more than 200 workers, runs over 8 minutes, a network or proxy between workers and hub, a real tracker, webhooks, or real sessions, git and GitHub. The numbers give no maximum worker count.
 
