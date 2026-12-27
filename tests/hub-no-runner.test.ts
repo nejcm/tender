@@ -216,9 +216,12 @@ test("the 24 hours count from the last call of any runner that may take the task
   h.heard();
   h.run(DAY / 2);
   h.heard(agentId);
-  h.run(DAY - MIN);
+  h.hold.on = true;
+  h.run(2 * DAY);
+  h.hold.on = false;
+  h.run(DAY - 2 * MIN);
   expect(h.alerts()).toEqual([]);
-  h.run(MIN);
+  h.run(2 * MIN);
   expect(h.alerts()).toHaveLength(1);
 });
 
