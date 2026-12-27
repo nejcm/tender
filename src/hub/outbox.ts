@@ -11,7 +11,7 @@ import { markerLookup, ownLabels } from "../intake";
 import { CLOSED } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, LAST_REVIEW, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -19,7 +19,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
+export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 const MOVES = "('claim', 'to_review', 'to_ready')";
 /** Set with `done_at`, and cleared with it when a dropped update files its finding after all. */
@@ -143,6 +143,16 @@ async function onPr(db: Database, r: Row, p: { external_id: string; body: string
   await thread.comment(undefined, `${defang(p.body)}\n\n${marker}`);
 }
 
+// A PR that cannot be read says nothing, so its move is sent. `closed` marks a move back from Ready to merge queued because the PR closed.
+async function shut(db: Database, r: Row, closed: boolean | undefined, io: Io) {
+  const repo = repoOf(db, r.task_id)!;
+  const url = db.query<{ pr: string | null }, [number, number | null]>(LAST_REVIEW).get(r.task_id, r.attempt_id)?.pr;
+  const forge = forgeOf(repo);
+  const n = url && forge.prNumber(repo, url);
+  const pr = n ? await forge.prState(io, repo, n).catch((e) => void io.log(`outbox ${r.id} (T-${r.task_id} ${r.op}): ${url} unread, so sent unchecked: ${e.message}`)) : undefined;
+  return pr?.state === "merged" || (pr?.state === "closed" && !closed) ? `${url} is ${pr.state}` : undefined;
+}
+
 async function send(db: Database, now: () => number, r: Row, route: Route, io?: Io, attribution?: (repo: string) => boolean) {
   const p = JSON.parse(r.payload);
   if (r.adapter_id === PR_THREAD) return onPr(db, r, p, io);
@@ -161,6 +171,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
   if (note !== undefined && r.attempts > 0 && (await landed(tr, t, r.created_at - SKEW, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
+  const over = r.op === "to_review" && io && (await shut(db, r, p.closed, io));
+  if (over) throw new Superseded(`outbox ${r.id} (T-${r.task_id} to_review) dropped: ${over}`);
   // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
   const go = () => {
     if (superseded(db, now(), r)) throw new Superseded();

@@ -163,6 +163,12 @@ test("replaced heads: what force-pushes took off a merged PR, without those GitH
   expect(await forgeOf().replacedHeads(io, "acme/web", "7")).toEqual([]);
 });
 
+test("pushes: the head and time of each push GitHub logged for a branch, newest first", async () => {
+  const { io, cmds } = fakeIo(() => ({ out: JSON.stringify([{ before: "a1", after: "b2", ref: "refs/heads/agent/gh-1", timestamp: "2026-12-27T10:00:00Z", activity_type: "force_push" }]) }));
+  expect(await forgeOf().pushes(io, "acme/web", "agent/gh-1")).toEqual([{ sha: "b2", at: Date.UTC(2026, 11, 27, 10) }]);
+  expect(cmds).toEqual(["gh api repos/acme/web/activity?ref=refs%2Fheads%2Fagent%2Fgh-1&direction=desc&per_page=100"]);
+});
+
 test("gitAuth: tender's own git drops a host credential helper and asks gh, which reads GH_TOKEN or the machine login", () => {
   const dir = mkdtempSync(join(tmpdir(), "tender-gitauth-"));
   try {

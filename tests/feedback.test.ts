@@ -5,7 +5,7 @@ import { editedByOther, lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply } from "../src/hub/intake";
-import { drain, enqueue, type Route } from "../src/hub/outbox";
+import { drain, enqueue, resumeReview, type Route } from "../src/hub/outbox";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent } from "../src/hub/auth";
 import { holdArea } from "../src/hub/areas";
@@ -519,6 +519,91 @@ test("feedback: on a head someone else pushed after tender's report it parks wit
   expect(d.task().state).toBe("open");
 });
 
+// A red head `a` gave a round, whose session pushed `b` a minute into its attempt and reported a minute later.
+const roundPushed = async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
+  const push = (after: string, ms: number) => ({ after, timestamp: new Date(d.clock.now + ms).toISOString() });
+  const a = push("a", -60_000);
+  const b = push("b", 60_000);
+  d.clock.now += 120_000;
+  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url });
+  d.gh.pushes = [b, a];
+  const red = (sha: string) => (d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: sha }));
+  return { ...d, a, b, push, red };
+};
+
+test("feedback: tender's own push that GitHub first left out of the PR gets its round, not a foreign park", async () => {
+  const d = await roundPushed();
+  await d.round();
+  expect(cursor(d).head).toBe("a");
+  d.red("b");
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["open", []]);
+  expect(cursor(d)).toMatchObject({ ciShas: ["a", "b"], head: "b" });
+});
+
+test("feedback: a PR GitHub keeps showing at the red head from before tender's push is not parked on it", async () => {
+  const d = await roundPushed();
+  for (let i = 0; i < 4; i++) {
+    await d.round();
+    d.clock.now += 60_000;
+  }
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+  d.red("b");
+  await d.round();
+  expect(d.task().state).toBe("open");
+});
+
+test("feedback: a PR that falls back to an older head of tender's own neither parks nor opens a round", async () => {
+  const d = await roundPushed();
+  d.gh.pr = prView({ headRefOid: "b" });
+  await d.round();
+  d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+});
+
+test("feedback: someone else's push parks at once when the first view was stale", async () => {
+  const d = await roundPushed();
+  await d.round();
+  d.gh.pushes = [d.push("c", 1000), d.b, d.a];
+  d.red("c");
+  await d.round();
+  expect([d.f.calls[0], cursor(d).hold]).toEqual(["park gh-1", { by: "foreign", head: "c" }]);
+});
+
+test("feedback: a new head whose push is not logged or not readable waits until two minutes after the report, then parks", async () => {
+  for (const unread of [false, true]) {
+    const d = await roundPushed();
+    await d.round();
+    d.gh.pushes = [d.a];
+    const run = d.io.run;
+    d.io.run = async (a, ...rest) => (unread && a[2]?.includes("/activity?") ? { code: 1, out: "", err: "HTTP 403" } : run(a, ...rest));
+    d.red("c");
+    d.clock.now += 119_000;
+    await d.round();
+    expect([unread, d.task().state, d.f.calls]).toEqual([unread, "in_review", []]);
+    d.clock.now += 1000;
+    await d.round();
+    expect([unread, d.f.calls[0], cursor(d).hold]).toEqual([unread, "park gh-1", { by: "foreign", head: "c" }]);
+  }
+});
+
+test("feedback: a red head whose session's push GitHub shows nowhere parks two minutes after the report", async () => {
+  const d = await roundPushed();
+  d.gh.pushes = [d.a];
+  await d.round();
+  d.clock.now += 119_000;
+  await d.round();
+  expect(d.f.calls).toEqual([]);
+  d.clock.now += 1000;
+  await d.round();
+  expect(d.f.calls).toEqual(redPark(d));
+});
+
 test("feedback: a park a human adds while pushing to the branch takes their head once removed", async () => {
   const d = gateRig();
   await d.round();
@@ -761,6 +846,78 @@ for (const isDraft of [false, true])
     await drain(d.db, () => at, d.route, () => {});
     expect([d.task().state, d.moves()]).toEqual(["canceled", []]);
   });
+
+const sendMoves = (d: ReturnType<typeof gateRig>) => drain(d.db, () => d.clock.now, d.route, () => {}, d.io);
+const moved = (d: ReturnType<typeof gateRig>) => d.f.calls.filter((c) => c.startsWith("review ")).map((c) => c.split("\n")[0]);
+
+for (const state of ["CLOSED", "MERGED"])
+  test(`feedback: a first move to review whose PR is ${state} by the time it is sent is dropped`, async () => {
+    const d = gateRig();
+    const { attempt_id: attemptId, fence } = d.task();
+    tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect([moved(d), d.db.query("SELECT outcome FROM outbox").all()]).toEqual([[], [{ outcome: "superseded" }]]);
+  });
+
+test("feedback: a first move dropped for its closed PR is sent once that PR is open again", async () => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  d.gh.pr = prView({ state: "CLOSED" });
+  await sendMoves(d);
+  await d.round(false);
+  expect(d.task().state).toBe("blocked");
+  d.gh.pr = prView();
+  for (let i = 0; i < 2; i++) {
+    await d.round(false);
+    await sendMoves(d);
+  }
+  expect([d.task().state, moved(d)]).toEqual(["in_review", ["review gh-1 PR: x"]]);
+});
+
+for (const state of ["CLOSED", "MERGED"])
+  test(`feedback: a feedback round's move out of Ready to merge is dropped when its PR is ${state} by the time it is sent`, async () => {
+    const d = gateRig({ readyToMerge: true });
+    await d.round();
+    d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
+    await d.round(false);
+    expect(d.task().state).toBe("open");
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect(moved(d)).toEqual([]);
+  });
+
+test("feedback: a round's report sends its cut-off first move only while the PR is open", async () => {
+  for (const [state, sent] of [["CLOSED", []], ["OPEN", ["review gh-1 PR: x"]]] as const) {
+    const d = await cutOff();
+    const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
+    const hold = { taskId: 1, attemptId: g.attemptId, fence: g.fence };
+    report(d.db, d.clock.now, d.runner, { ...hold, outcome: "in_review", pr: d.url });
+    resumeReview(d.db, d.clock.now, hold);
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect([state, moved(d)]).toEqual([state, [...sent]]);
+  }
+});
+
+test("feedback: a move to review is sent when its PR cannot be read", async () => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  d.io.run = async () => ({ code: 1, out: "", err: "HTTP 429" });
+  await sendMoves(d);
+  expect(moved(d)).toEqual(["review gh-1 PR: x"]);
+});
+
+test("feedback: a PR closed in Ready to merge still moves its ticket back to review", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round(false);
+  await sendMoves(d);
+  expect(moved(d)).toEqual([`review gh-1 back in review, PR is CLOSED: ${d.url}`]);
+});
 
 test("feedback: the gate's resend of a cut-off first move that fails waits for its retry", async () => {
   const d = await cutOff();

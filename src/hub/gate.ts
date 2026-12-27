@@ -235,7 +235,7 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
     });
   if (head) {
     const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
-    return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true }) ? (["review", { pr: pr.url, why }] as const) : undefined;
+    return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true, ...(pr.state === "closed" && { closed: true as const }) }) ? (["review", { pr: pr.url, why }] as const) : undefined;
   }
   if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.waits ? `; auto-merge ${pr.waits}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
 }

@@ -113,7 +113,19 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   const nothing = !items.length && !failed.length && !dirty;
   // On the first view GitHub may still show the head from before the attempt's push.
   const settling = first || running || pr.mergeable === "unknown" || at() - Date.parse(pr.updatedAt ?? "") < CI_GRACE_MS || (!!pr.noiseUnread && !conflict);
-  if (nothing && (settling || !(red.length || conflict))) return "clear";
+  // GitHub may answer with the PR from before its newest push. Its push log tells: a push from before the attempt's end is the session's.
+  // The log can lag too, so a push the attempt could have made is waited for, until `CI_GRACE_MS` past its end.
+  const headIs = async () => {
+    if (!pr.head) return "foreign";
+    const { started, ended } = db.query<{ started: number; ended: number }, [number]>("SELECT started_at AS started, ifnull(ended_at, 0) AS ended FROM attempts WHERE id = ?").get(t.attempt)!;
+    const pushes = await forge.pushes(io, t.slug, pr.head).catch((e) => (io.log(`gate T-${t.id}: pushes to ${pr.head} unread: ${e.message}`), []));
+    const i = pushes.findIndex((p) => p.sha === pr.headSha);
+    const pushed = pushes[i]?.at;
+    if ((pushed ?? 0) < started && at() - ended < CI_GRACE_MS) return "stale";
+    if (pushed === undefined || !(pushed <= ended)) return "foreign";
+    return i ? "stale" : "own";
+  };
+  if (nothing && (settling || !(red.length || conflict) || (await headIs()) === "stale")) return "clear";
   const hold = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt);
   if (!hold) return "pending";
   // A hand-off, park, pause or cancel may have landed while the feedback was read.
@@ -140,7 +152,10 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
     const what = [red.length && "checks fail", conflict && "it conflicts with its base"].filter(Boolean).join(" and ");
     return parkFor({ by: "red" }, "feedback red", `PR needs a human: ${what} at ${pr.headSha.slice(0, 12)} and no further feedback round is scheduled: ${pr.url}. Remove the park to start one`, "red");
   }
-  if (cur.head && pr.headSha !== cur.head) {
+  const head = cur.head && pr.headSha !== cur.head ? await headIs() : "own";
+  if (head === "stale") return "pending";
+  if (head === "own") cur = { ...cur, head: pr.headSha };
+  else {
     const why = `PR feedback waiting: ${pr.head ?? "its branch"} changed by someone else since tender's last push (now at ${pr.headSha.slice(0, 12)}) on ${pr.url}; no feedback round starts until a human removes the park`;
     return parkFor({ by: "foreign", head: pr.headSha }, "feedback foreign head", why, "foreign");
   }

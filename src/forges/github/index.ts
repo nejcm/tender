@@ -151,6 +151,9 @@ async function replacedHeads(io: Io, repo: string, n: string): Promise<string[]>
   return pr?.state === "MERGED" ? pr.timelineItems.nodes.flatMap((e: any) => e?.beforeCommit?.oid ?? []) : [];
 }
 
+const pushes = async (io: Io, repo: string, branch: string) =>
+  (JSON.parse(await read(io, ["gh", "api", `repos/${repo}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&direction=desc&per_page=100`])) as any[]).map((p) => ({ sha: p.after as string, at: Date.parse(p.timestamp) }));
+
 // gh refuses -d on a merge-queue branch (cli/cli pkg/cmd/pr/merge canMerge).
 const QUEUE_NO_DELETE = /^gh pr merge: \S+ Cannot use `-d` or `--delete-branch` when merge queue enabled$/;
 
@@ -360,6 +363,7 @@ export const githubForge: Forge = {
   prOwner: (io, repo, n) => view(io, repo, n, "url,state,isCrossRepository,headRefName"),
   prHistory: (io, repo, n) => view(io, repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"),
   replacedHeads,
+  pushes,
   prFiles,
   compareFiles,
   diff,

@@ -878,7 +878,7 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
   propose(db, clock.now, 1, { repo: "acme/web", title: "Fix thing 1", refs: o.noTicket ? [] : [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const c = claim(db, clock.now, runner, 1);
   report(db, clock.now, runner, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: GATE_PR });
-  const gh = { pr: prView(), lines: [] as object[], nodes: [] as CommentNode[], base: [] as object[] | undefined, log: "", fetchFails: false };
+  const gh = { pr: prView(), lines: [] as object[], nodes: [] as CommentNode[], base: [] as object[] | undefined, log: "", fetchFails: false, pushes: undefined as { after: string; timestamp: string }[] | undefined };
   const t = { ...ticket(1), externalId: "acme/web#1" };
   const views: Record<string, { open?: boolean }> = {};
   const f = fakeTracker({ inReview: [t], readyToMerge: o.readyToMerge, views });
@@ -886,6 +886,8 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
     a[0] === "git" && a.includes("fetch") && gh.fetchFails ? { code: 1, err: "network down" }
     : a[1] === "pr" && a[2] === "view" ? { out: JSON.stringify(gh.pr) }
     : a[1] === "pr" && a[2] === "merge" ? void (gh.pr = prView({ ...gh.pr, state: "MERGED", mergedAt: new Date(clock.now).toISOString() }))
+    // Unset, the PR's head is a push after the last report.
+    : a[1] === "api" && a[2]?.includes("/activity?") ? { out: JSON.stringify(gh.pushes ?? [{ after: gh.pr.headRefOid, timestamp: new Date(clock.now + 1000).toISOString() }]) }
     : a[1] === "api" && a[2]?.includes("/comments") ? { out: JSON.stringify(gh.lines) }
     : a[2] === "graphql" && a.includes("b=refs/heads/main") ? (gh.base ? { out: JSON.stringify(gh.base) } : { code: 1, err: "HTTP 503" })
     : a[2] === "graphql" ? commentNodes(a, gh.nodes)
