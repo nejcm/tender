@@ -10,7 +10,7 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
@@ -178,7 +178,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message; a round's start past those it carries, so one made while it waited still is.
   const seen = after ?? cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes });
+  const dropped = (n: number) => tr.comment(t, `PR feedback round: ${n} uncommitted file${n === 1 ? "" : "s"} in the last session's clone ${n === 1 ? "was" : "were"} dropped, as a round starts from the pushed branch; the runner's log names them`).catch((e) => io.log(`${t.id}: dropped files comment failed: ${e.message}`));
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes, dropped });
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
@@ -266,7 +267,7 @@ async function launch(...a: Parameters<typeof seedAndOpen>) {
   }
 }
 
-async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string }) {
+async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string; dropped: (n: number) => Promise<unknown> }) {
   const { type, history, feedback, bounds, notes } = fresh ?? {};
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
@@ -365,9 +366,12 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   let from: string | undefined;
   if (feedback !== undefined && existsSync(wt)) {
     from = await fetchBranch(io, r, branch);
-    await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
+    const dirty = await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
+    if (dirty.length) io.log(`${id}: the feedback round drops ${dirty.length} uncommitted file${dirty.length === 1 ? "" : "s"}: ${clean(dirty.slice(0, 20).join(", "), 1000)}${dirty.length > 20 ? ", …" : ""}`);
     io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
     if (!io.dry) await rm(wt, { recursive: true, force: true });
+    // Only once deleted: a retried launch then finds no clone, so it tells nothing twice.
+    if (dirty.length) await fresh?.dropped(dirty.length);
   }
   const newClone = !existsSync(wt);
   if (!newClone) io.log(`reuse ${wt}`);

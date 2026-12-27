@@ -29,12 +29,17 @@ const unlabeled = (dir: string, id: string) => join(dir, `${id}.unlabeled`);
 const textHash = (...text: string[]) => createHash("sha256").update(JSON.stringify(text.map((s) => s.replace(/\r\n/g, "\n").trim()))).digest("hex");
 const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).then(() => true, (e) => (once(io, `${repo}/${id}: tender label not added: ${(e as Error).message}`), false));
 
-/** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. */
+const LABEL_CAP = 30 * 60_000;
+const labelFails = new Map<string, { n: number; at: number }>();
+
+/** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. The first two retries wait for the next pass, later ones twice as long each time up to `LABEL_CAP`. */
 export async function labelPr(io: Io, dir: string, repo: string, id: string, url: string) {
   const file = unlabeled(dir, id);
-  if (!existsSync(file)) return;
+  if (!existsSync(file) || performance.now() < (labelFails.get(file)?.at ?? 0)) return;
+  const n = (labelFails.get(file)?.n ?? 0) + 1;
+  labelFails.set(file, { n, at: n < 3 ? 0 : performance.now() + Math.min(60_000 * 2 ** (n - 2), LABEL_CAP) });
   const pr = await forgeOf(repo).prText(io, repo, url);
-  if (textHash(pr.title, pr.body) !== readFileSync(file, "utf8") || (await label(io, repo, id, url))) remove(io, file);
+  if (textHash(pr.title, pr.body) !== readFileSync(file, "utf8") || (await label(io, repo, id, url))) remove(io, file), labelFails.delete(file);
 }
 
 export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, fresh: () => Promise<unknown> = async () => {}): Promise<string | undefined> {
@@ -64,6 +69,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const base = await baseBranch(io, r);
     const pr = { title: redact(title), body: redact(body && footer ? `${body}\n\n${footer}` : body || footer) };
     put(io, unlabeled(dir, t.id), textHash(pr.title, pr.body));
+    labelFails.delete(unlabeled(dir, t.id));
     let done = true;
     try {
       const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base, ...pr });

@@ -27,12 +27,13 @@ const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderD
   return (...c: string[]) => ours("git", write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) }));
 };
 
-/** So a feedback round parks instead of deleting commits that were never pushed. */
+/** So a feedback round parks instead of deleting commits that were never pushed; answers the uncommitted files it will delete, whose own check never parks. */
 export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, branch: string, tenderDir: string, secrets: string[], known: (string | undefined)[]) {
   if (!lstatSync(wt, { throwIfNoEntry: false })?.isDirectory() || !lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new KeptClone(wt, ".git is not a directory");
   if (["info/grafts", "commondir", "worktrees"].some((f) => existsSync(join(wt, ".git", f)))) throw new KeptClone(wt, "a graft file, commondir or linked worktree");
-  const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects"]);
+  const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects", "-c", "status.showUntrackedFiles=all"]);
   const tip = `refs/remotes/origin/${branch}`;
+  const failed = (e: unknown) => io.log(`${wt}: clone check failed: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
   try {
     const tracked = (await git("for-each-ref", "--format=%(objectname)", tip)).trim();
     const reflog = tracked ? (await git("log", "-g", "--no-show-signature", "-n", String(REFLOG_CAP), "--ignore-missing", "--format=%H", tip)).split("\n") : [];
@@ -45,9 +46,12 @@ export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path
     await git("refs", "verify");
   } catch (e) {
     if (e instanceof KeptClone) throw e;
-    io.log(`${wt}: clone check failed: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
+    failed(e);
     throw new KeptClone(wt, "a git check on the clone failed", e);
   }
+  // Excluded by path too, as a session can delete the `.gitignore` tender writes there.
+  const dirty = await git("status", "--porcelain", "--ignore-submodules=none", "--", ":(top,exclude).tender/run").catch((e) => (failed(e), ""));
+  return dirty.split("\n").filter(Boolean).map((l) => l.slice(3));
 }
 
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.
