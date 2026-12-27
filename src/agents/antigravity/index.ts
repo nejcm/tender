@@ -249,6 +249,7 @@ export const antigravity: Agent = {
   // SQLite with opaque blobs and no recorded cwd: tail, status and hand-off never pick one, so state comes from its hooks alone.
   transcripts,
   cwd: () => undefined,
+  nested: () => false,
   live: async () => (wt, since, now) => hookState(wt, STATE_FILE, since, now),
   noTranscript: "agy's format is not readable",
   stateFile: STATE_FILE,

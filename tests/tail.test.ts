@@ -107,6 +107,33 @@ test("transcript finds the newest claude file, or the codex session whose meta c
   expect(transcript(wt, undefined, root)).toBe(join(cd, "new.jsonl"));
 });
 
+test.each(["exec", { subagent: { thread_spawn: { depth: 1 } } }])("a newer Codex transcript the session's own run wrote (source %j) counts as activity only: the session's transcript, last message and failure stay its own", (source) => {
+  const wt = join(root, "acme/web/PER-1");
+  const sd = join(codexHome(wt), "sessions/2026/11/12");
+  mkdirSync(sd, { recursive: true });
+  const meta = (source: unknown) => JSON.stringify({ type: "session_meta", timestamp: ts, payload: { id: "01a1", cwd: wt, source } });
+  const failed = JSON.stringify({ type: "event_msg", timestamp: ts, payload: { type: "task_complete", error: { message: "x", codex_error_info: "model_not_found" } } });
+  const [own, helper] = [join(sd, "rollout-own.jsonl"), join(sd, "rollout-helper.jsonl")];
+  writeFileSync(own, `${meta("cli")}\n${codexSay}\n`);
+  writeFileSync(helper, `${meta(source)}\n${failed}\n`);
+  utimesSync(own, 1000, 1000);
+  utimesSync(helper, 2000, 2000);
+  expect([transcript(wt, "codex", root), lastSay(wt, "codex"), lastFailure(wt, "codex", 0), stamp(wt, "codex", root)]).toEqual([own, "rc=1\nrc2=0", undefined, 2_000_000]);
+  writeFileSync(own, `${meta("cli")}\n${failed}\n`);
+  expect(lastFailure(wt, "codex", 0)).toEqual({ cause: "model" });
+});
+
+test("a newer transcript of a nested `claude -p` counts as activity only", () => {
+  const wt = join(root, "acme/web/PER-1");
+  const line = (entrypoint: string, extra: object) => JSON.stringify({ type: "assistant", timestamp: ts, cwd: wt, entrypoint, ...extra });
+  mkdirSync(claudeDir(wt), { recursive: true });
+  writeFileSync(join(claudeDir(wt), "own.jsonl"), line("cli", { message: { content: [{ type: "text", text: "mine" }] } }));
+  writeFileSync(join(claudeDir(wt), "helper.jsonl"), line("sdk-cli", { isApiErrorMessage: true, error: "model_not_found", message: { content: [{ type: "text", text: "no such model" }] } }));
+  utimesSync(join(claudeDir(wt), "own.jsonl"), 1000, 1000);
+  utimesSync(join(claudeDir(wt), "helper.jsonl"), 2000, 2000);
+  expect([transcript(wt, "claude", root), lastSay(wt, "claude"), lastFailure(wt, "claude", 0), stamp(wt, "claude", root)]).toEqual([join(claudeDir(wt), "own.jsonl"), "mine", undefined, 2_000_000]);
+});
+
 test("stamp counts a Claude session's subagent files, but not a nested Codex rollout recorded for another worktree", () => {
   const wt = join(root, "acme/web/PER-1");
   const s = claudeFile(wt, "s.jsonl", claudeText);

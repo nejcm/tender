@@ -150,6 +150,8 @@ export interface Agent {
   /** Transcript files that may belong to `wt`; the caller matches them on the recorded cwd. */
   transcripts(wt: string, home: string): string[];
   cwd(entry: any): unknown;
+  /** A record of a CLI run the session itself started, such as a headless review, which writes to the same store. */
+  nested(entry: any): boolean;
   live(home: string, wts: string[]): Promise<Lookup>;
   noTranscript?: string;
   /** Its hooks' state file in `.tender/run`, whose writes count as activity where no transcript shows any. */
@@ -277,11 +279,13 @@ export function withFile<T>(path: string, fn: (fd: number, st: Stats) => T): T |
   }
 }
 
-export function fdCwd(fd: number, cwdOf: Agent["cwd"]) {
+export function fdCwd(fd: number, cwdOf: Agent["cwd"], nested?: Agent["nested"]) {
   const buf = Buffer.alloc(TAIL_CHUNK);
   for (const l of buf.toString("utf8", 0, readSync(fd, buf, 0, TAIL_CHUNK, 0)).split("\n", MAX_HEAD_LINES))
     try {
-      const c = cwdOf(JSON.parse(l));
+      const o = JSON.parse(l);
+      if (nested?.(o)) return;
+      const c = cwdOf(o);
       if (typeof c === "string") return c;
     } catch {}
 }
@@ -296,7 +300,7 @@ export const recent = (paths: string[], since: number) =>
 
 // A store's dir name can collide (a-b vs a.b) or hold every cwd, so transcripts are matched on the recorded cwd.
 export const ownedTranscript = (a: Agent, wt: string, home: string, since: number) =>
-  recent(a.transcripts(wt, home), since).find((p) => withFile(p, (fd) => fdCwd(fd, a.cwd)) === wt);
+  recent(a.transcripts(wt, home), since).find((p) => withFile(p, (fd) => fdCwd(fd, a.cwd, a.nested)) === wt);
 
 export function readTail(a: Agent, wt: string, since: number): { records: any[]; mtimeMs: number } | undefined {
   const p = ownedTranscript(a, wt, "", since);
@@ -310,7 +314,7 @@ export function readTail(a: Agent, wt: string, since: number): { records: any[];
   }
   // One open: where the fd really points and what it records, so a dir swapped in after the lookup is refused.
   return withFile(p, (fd, st) => {
-    if (!realpathSync(fdPath(fd)).startsWith(own) || fdCwd(fd, a.cwd) !== wt) return undefined;
+    if (!realpathSync(fdPath(fd)).startsWith(own) || fdCwd(fd, a.cwd, a.nested) !== wt) return undefined;
     const from = Math.max(0, st.size - TAIL_CHUNK - 1);
     const buf = Buffer.alloc(st.size - from);
     const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
