@@ -69,6 +69,7 @@ test("feedback: failing CI and conflicts once per head SHA, with the log tail", 
   reported(d);
   await d.round();
   expect(d.task().state).toBe("in_review");
+  d.t.labels = [];
   d.gh.pr = prView({ statusCheckRollup: [fail], mergeStateStatus: "DIRTY" });
   await d.round();
   expect(d.task().feedback).toContain("<conflict>The PR conflicts with origin/main");
@@ -111,6 +112,47 @@ test("feedback: the round limit parks the ticket with one comment; removing the 
   await d.round();
   expect(d.task().state).toBe("open");
   expect(cursor(d)).toEqual({ seenAt: 0, ciShas: ["a", "b"], rounds: 1, head: "b", attempt: 2 });
+});
+
+test("feedback: a round that pushed nothing and left checks red parks the ticket once, with why; a push after the park works as before", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d);
+  d.gh.pr = prView({ statusCheckRollup: [fail, { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS" }] });
+  await d.round();
+  expect(d.f.calls).toEqual([]);
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  await d.round();
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped: the last feedback round pushed no new commit and checks still fail (at a) on ${d.url}: a human is needed`]);
+  expect(d.task().state).toBe("in_review");
+  expect(d.abouts.park).toMatchObject({ pr: d.url });
+  expect(cursor(d)).toMatchObject({ rounds: 1, hold: { by: "red", head: "a" } });
+  d.t.labels = [];
+  await d.round();
+  await d.round();
+  expect([d.task().state, d.f.calls.length]).toEqual(["in_review", 2]);
+  d.t.labels = ["needs-human"];
+  await d.round();
+  d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
+  await d.round();
+  d.t.labels = [];
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "open", feedback: expect.stringContaining("failed-check") });
+  reported(d);
+  d.gh.pr = prView({ headRefOid: "c" });
+  await d.round();
+  expect([d.task().state, d.f.calls.length]).toEqual(["in_review", 2]);
+});
+
+test("feedback: a dropped round, whose checks nobody worked on, does not park its ticket", async () => {
+  const d = gateRig();
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  d.db.run("UPDATE tasks SET state = 'in_review', claimed_by = ?, feedback = NULL WHERE id = 1", [d.runner]);
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
 });
 
 test("feedback: a task with no ticket is paused at the round limit", async () => {

@@ -107,6 +107,7 @@ function reviewing(db: Database, t: Task) {
   if (back) out.push({ code: "gate", text: `the gate last sent it back at ${back.at}: ${(JSON.parse(back.data ?? "{}") as { reason?: string }).reason ?? "no reason"}` });
   const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as Cursor) : undefined;
   if (cur?.hold?.by === "foreign") out.push({ code: "feedback", text: `PR feedback waiting: its branch changed by someone else (now at ${cur.hold.head.slice(0, 12)}): a human is needed` });
+  else if (cur?.hold?.by === "red") out.push({ code: "feedback", text: `PR feedback stopped: the last round pushed no new commit and checks still fail (at ${cur.hold.head.slice(0, 12)}): a human is needed` });
   else if (cur?.hold?.by === "cap") out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds} rounds: a human is needed` });
   else if (cur?.rounds) out.push({ code: "feedback", text: `${cur.rounds} PR feedback rounds used; it waits for new feedback` });
   return out;

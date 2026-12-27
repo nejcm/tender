@@ -212,6 +212,8 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
   });
 }
 
+const PARKED = { capped: "feedback rounds", foreign: "branch changed by someone else", red: "checks still red after a feedback round" };
+
 const whyBack = (pr: Pr, at: string) =>
   pr.state !== "open" ? `PR is ${pr.state.toUpperCase()}`
   : pr.draft ? "PR is a draft"
@@ -468,8 +470,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // `clear` may have opened the round or hit the cap already.
       const got = asks ? await feedback(pr) : fb;
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
-      else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, undefined, about());
-      else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());
+      else if (got === "capped" || got === "foreign" || got === "red") steps++, io.event?.("park", slug, hit.ticket.id, { why: PARKED[got], pr: url }, undefined, about());
       else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
         if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined, about());
