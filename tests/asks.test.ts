@@ -7,7 +7,8 @@ import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from
 import { feed } from "../src/hub/feed";
 import { apply } from "../src/hub/intake";
 import { ALERT_AFTER, drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { alert, follow, LEASE, propose, sweep } from "../src/hub/tasks";
+import { alert, follow, LEASE, MAX_GIVEN_BACK, propose, sweep } from "../src/hub/tasks";
+import { FULL_DISK } from "../src/protocol";
 import { asks } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, hubHolder } from "../src/node/deliver";
@@ -404,4 +405,37 @@ test("a question ask on a ticketed task queues one comment on its ticket, keyed 
   const c = (await h.call(h.agent, "/v1/tasks/T-2/claim", {})).body;
   expect((await h.call(h.agent, "/v1/asks", { task: "T-2", question: "And here?", attempt_id: c.attempt_id, fence: c.fence })).status).toBe(200);
   expect(rows()).toHaveLength(1);
+});
+
+test("a runner's full disk is named in the ticket's comment, once per runner until the task blocks", async () => {
+  const h = setup();
+  const dies = async (token: string, note: string) => {
+    const { attempt_id, fence } = (await h.call(token, "/v1/tasks/T-1/claim", {})).body;
+    expect((await h.call(token, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).status).toBe(200);
+    expect((await h.call(token, "/v1/tasks/T-1/exited", { attempt_id, fence, note })).status).toBe(200);
+    notifyOwners(h.db, h.now());
+  };
+  await dies(h.agent, `Writing the tests.\n${FULL_DISK}`);
+  await dies(h.agent, `Still writing.\n${FULL_DISK}`);
+  await dies(h.peer, FULL_DISK);
+  await dies(h.peer, FULL_DISK);
+  const said = h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment' ORDER BY id").all().map((r) => r.body);
+  expect(said).toEqual([
+    "T-1: its session stopped: worker's disk is full; free some space there; it was requeued for another try. Last message:\n\n```\nWriting the tests.\n```",
+    "T-1: its session stopped: peer's disk is full; free some space there; it was requeued for another try",
+    "T-1: it ran out of retries (last end: session_dead, peer's disk is full; free some space there), so it stays blocked until `tender task reopen T-1`",
+  ]);
+});
+
+test("a task given back until it blocks because its runner's disk is full says so", async () => {
+  const h = setup();
+  for (let i = 0; i < MAX_GIVEN_BACK; i++) {
+    const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+    expect((await h.call(h.agent, "/v1/tasks/T-1/release", { attempt_id, fence, reason: FULL_DISK })).status).toBe(200);
+    h.step(15 * 60_000);
+  }
+  expect(notifyOwners(h.db, h.now())).toBe(1);
+  expect(h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment'").all().map((r) => r.body)).toEqual([
+    "T-1: it ran out of retries (last end: given_back, worker's disk is full; free some space there), so it stays blocked until `tender task reopen T-1`",
+  ]);
 });

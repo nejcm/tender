@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import { type Area, conflicts, fixed, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { HubError } from "./auth";
 import { AUTHOR, authorOf, IN_SCOPE, notOwnerText, ROUTED, ROUTED_HERE, routedText, routedTo, routeOf, whoIs } from "./routing";
-import { type AuthState, type BlockCause, CLOSED, type FailureCause, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
+import { type AuthState, type BlockCause, CLOSED, type FailureCause, FULL_DISK, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
@@ -266,6 +266,8 @@ function block(db: Database, at: number, actor: number | null, t: Task, cause: B
   return blocked;
 }
 
+const nameOf = (db: Database, id: number) => db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(id)?.name;
+
 function exhausted(db: Database, at: number, actor: number | null, t: Task, reason: string, last: object = {}) {
   alert(db, at, t.claimed_by, t.id, "retries_exhausted", { ...last, ...block(db, at, actor, t, "retries_exhausted", reason) }, `T-${t.id}@${t.attempt_id}`);
 }
@@ -288,7 +290,7 @@ function givenBack(db: Database, at: number, actor: number, t: Task, reason: str
   freeAreas(db, at, t.id);
   if (uncounted) return;
   const run = since(db, t.id, "task.released", "given_back", 1, "task.working");
-  if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back");
+  if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back", reason === FULL_DISK ? { runner: nameOf(db, actor), note: reason } : {});
 }
 
 export function findTask(db: Database, ref: string) {
@@ -584,7 +586,8 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     // An expired lease still counts here: this is the proof of exit the sweep waits for.
     const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
     if (s.as === "orphan" && s.ended) return;
-    const said = { ...exit, ...(exit && { runner: db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(actor)?.name }), ...(note && { note }) };
+    const known = exit !== undefined || note?.endsWith(FULL_DISK);
+    const said = { ...exit, ...(known && { runner: nameOf(db, actor) }), ...(note && { note }) };
     const dead = { attempt_id: t.attempt_id, fence: t.fence, ...said };
     if (exit?.cause === "model") {
       endAttempt(db, at, t.attempt_id, "agent_model");
@@ -593,7 +596,7 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     }
     if (!exit && t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage && "login_outage");
     const reason: Fault = exit ? (`agent_${exit.cause}` as CauseEnd) : stalled(db, t) ? "stalled" : "session_dead";
-    if (requeue(db, at, actor, t, reason, exit && said)) alert(db, at, actor, t.id, "session_dead", dead, once);
+    if (requeue(db, at, actor, t, reason, known ? said : {})) alert(db, at, actor, t.id, "session_dead", dead, once);
   });
 }
 

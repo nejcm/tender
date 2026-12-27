@@ -1744,6 +1744,17 @@ test("a failed start releases the task, which starts in its kept clone next poll
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
+test("a start or launch the full disk stopped tells the hub so; the runner's log keeps the error", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.exit"), "cut line\nmkdir: cannot create directory: No space left on device\nexit status 1\n");
+  const { tr, calls, db } = fakeTracker({ ready: [ticket(1)], inProgress: [ticket(2)] });
+  const { io, logs } = fakeIo((a) => (a[1] === "new-window" ? { code: 1, err: "write failed: No space left on device" } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toContainEqual({ reason: "the runner's disk is full" });
+  expect(logs.some((l) => /start gh-1 failed: .*No space left on device/.test(l))).toBe(true);
+  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toMatch(/^comment gh-2 T-\d+: its session stopped: \S+'s disk is full; free some space there; it was requeued for another try\. Last message:/);
+});
+
 test("a claim left unsent is retried while its node holds the task and the session lives, then not again", async () => {
   worktree("gh-7");
   writeFileSync(join(root, "acme/web/gh-7.claim"), "");

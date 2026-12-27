@@ -21,12 +21,12 @@ import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
 import { isOpen, nextChange } from "./start-window";
-import { INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
+import { FULL_DISK, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, clean, Kept, hasLabel, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
 import { labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
@@ -71,6 +71,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     let started = false;
     let held: { broken: AgentName } | { paused: AgentName } | undefined;
     let parked: string | undefined;
+    let why = "session not started";
     const wt = join(repoDir(cfg, key), t.id);
     try {
       const coAuthor = await worker.github(key, t.id);
@@ -87,13 +88,15 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
         held = e.until === undefined ? { broken: e.agent } : { paused: e.agent };
       } else if (e instanceof KeptClone) {
         parked = e.reason;
+      } else if (noSpace((e as Error).message)) {
+        why = FULL_DISK;
       }
       throw e;
     } finally {
       worker.started(key, t.id);
       if (!started) {
         launchValues.delete(wt);
-        const ok = await worker.release(key, t.id, parked ?? "session not started", parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
+        const ok = await worker.release(key, t.id, parked ?? why, parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
         if (parked && ok) {
           setParked(io, repoDir(cfg, key), t.id, parked);
           io.event?.("park", key, t.id, { why: parked }, undefined, { title: t.title, url: t.url });
@@ -361,7 +364,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const launch = composed ?? exited;
         // exitLines took the values out already; a second pass could match inside its `[redacted]`.
         const note = noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io));
-        if (!(await worker.exited(key, t.id, note, ending))) return;
+        const full = diskFull(cfg.workspaceRoot) || noSpace(launch ?? "");
+        if (!(await worker.exited(key, t.id, full ? [note, FULL_DISK].filter(Boolean).join("\n") : note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
@@ -519,6 +523,12 @@ async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Ma
 async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[], wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
   let started = 0;
   const busy = () => running(wins) + worker.intakeRuns();
+  const unstarted = (id: string) => (e: Error) => {
+    const why = `start failed: ${e.message}`;
+    if (!noSpace(e.message)) return why;
+    x.io.log(`${id}: ${why}`);
+    return FULL_DISK;
+  };
   const run = (signal: AbortSignal, cap: (secs: number) => number): Io => ({ ...x.io, run: async (a, c, s = 60, o) => x.io.run(a, c, cap(s), { ...o, signal }) });
   for (const g of grants) {
     const open = wins.size;
@@ -527,7 +537,7 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
     const why = intake
       ? await Promise.resolve()
           .then(() => (busy() < cfg.maxConcurrent ? worker.intake(g, (root, signal, cap) => runTask(cfg, run(signal, cap), tenderDir, g.task, g.state, undefined, root)) : "this host is at its cap"))
-          .catch((e: Error) => `start failed: ${e.message}`)
+          .catch(unstarted(g.task.id))
       : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), `start failed: ${e.message}`));
     if (intake ? !why : wins.size > open) {
       started++;

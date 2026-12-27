@@ -8,7 +8,7 @@ import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../type
 import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
 import { plugins } from "../trackers/plugins";
 import { markerLookup, ownLabels } from "../intake";
-import { CLOSED } from "../protocol";
+import { CLOSED, FULL_DISK } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
@@ -350,7 +350,8 @@ const CAUSES: Record<string, (p: Alert) => string> = {
   refused: () => "the provider's safeguards refused the conversation",
   model: (p) => `model ${p.model ?? "(unnamed)"} was not found or is not available to this login; fix \`agent.model\`, then \`tender task reopen ${p.task}\``,
 };
-const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : undefined);
+const fullDisk = (p: Alert) => typeof p.note === "string" && p.note.endsWith(FULL_DISK);
+const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : fullDisk(p) ? `${p.runner ?? "its runner"}'s disk is full; free some space there` : undefined);
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
@@ -401,7 +402,11 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const system = ticket ? ref.system : forgeOf().name;
       const kind = e.kind.slice("alert.".length);
       const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
-      const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
+      if (kind === "session_dead" && fullDisk(p)) {
+        const last = db.query<{ data: string }, [number, string]>("SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ? AND json_extract(data, '$.task') = ? ORDER BY id DESC LIMIT 1").get(e.id, p.task);
+        if (last && clean(ALERTS.session_dead!(JSON.parse(last.data)), 600) === say) continue;
+      }
+      const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], fullDisk(p) ? p.note.slice(0, -FULL_DISK.length) : p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
       queued++;
     }
