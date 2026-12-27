@@ -37,10 +37,12 @@ function holder(db: Database, at: number, { pace, ticketHold }: Deps) {
     const counted = t.reserved_for === null && t.feedback === null;
     const known = counted ? full.get(t.slug) : undefined;
     const p = pace(t.slug);
-    const by = holds(db, at, t, { pace: known === undefined ? p : { ...p, maxInReview: undefined }, ticketHold });
+    // A failed read pauses the clock as pacing does: it says nothing about the ticket, and the next pass reads again.
+    const unknown = t.reserved_for === null && !!t.blocked?.startsWith("blockers unknown: ");
+    const by = holds(db, at, unknown ? { ...t, blocked: null } : t, { pace: known === undefined ? p : { ...p, maxInReview: undefined }, ticketHold });
     if (counted && known === undefined) full.set(t.slug, by.some((r) => r.code === "backpressure"));
     if (by.some((r) => !PACING.includes(r.code))) return "own";
-    return known || by.length ? "paced" : undefined;
+    return known || unknown || by.length ? "paced" : undefined;
   };
 }
 
@@ -71,9 +73,8 @@ const sentTo = (db: Database) => new Map(db.query<{ scope: string; event_id: num
 
 type Stuck = { t: Waiting; held: boolean };
 
-function alertNoRunner(db: Database, at: number, stuck: Map<string, Stuck[]>) {
+function alertNoRunner(db: Database, at: number, stuck: Map<string, Stuck[]>, sent: Map<string, number>) {
   return tx(db, () => {
-    const sent = sentTo(db);
     for (const repo of sent.keys()) if (!stuck.has(repo)) db.run("DELETE FROM read_positions WHERE identity_id = 0 AND scope = ?", [SENT + repo]);
     let alerted = false;
     for (const [repo, tasks] of stuck) {
@@ -93,18 +94,15 @@ function alertNoRunner(db: Database, at: number, stuck: Map<string, Stuck[]>) {
 export function noRunnerCheck(db: Database, deps: Deps, elapsed = () => performance.now()) {
   let settling = elapsed();
   let last: { up: number; at: number } | undefined;
-  // How long each waiting task has waited in vain `from` its last change or the last call of a runner that may take it.
-  let clocks = new Map<number, { from: number; waited: number }>();
+  // How long each waiting task has waited in vain since its last change or the last call (`seen`) of a runner that may take it.
+  let clocks = new Map<number, { since: number; seen: number; waited: number }>();
   return (at: number) => {
     const up = elapsed();
     if (last && up - last.up < CHECK_MS) return false;
     if (last && (at < last.at || at - last.at > MAX_GAP)) settling = up;
     const step = last ? up - last.up : 0;
     last = { up, at };
-    const cut = at - NO_RUNNER_MS;
-    const all = claimers(db, at, 0, cut);
-    const heard = all.filter((c) => c.last_seen_at > cut).sort((a, b) => b.last_seen_at - a.last_seen_at);
-    const live = all.filter((c) => c.live);
+    const all = claimers(db, at, 0, at - NO_RUNNER_MS);
     const held = holder(db, at, deps);
     const sent = sentTo(db);
     const next: typeof clocks = new Map();
@@ -112,21 +110,22 @@ export function noRunnerCheck(db: Database, deps: Deps, elapsed = () => performa
     for (const t of waiting(db, ["*"])) {
       const refused = refuser(db, t, t.slug);
       const able = (c: (typeof all)[number]) => refused(c)?.length === 0;
-      const from = Math.max(t.since, (t.reserved_for === null && heard.find(able)?.last_seen_at) || 0);
+      const seen = t.reserved_for === null ? Math.max(0, ...all.filter(able).map((c) => c.last_seen_at)) : 0;
       const hold = held(t);
       const was = clocks.get(t.id);
       // Pacing comes and goes with the repo's other work, so it only stops the clock; first seen held, a task may have been held all along, unless its alert was sent.
       let waited = was ? was.waited + (hold ? 0 : step) : hold && sent.get(t.slug) !== t.id ? 0 : Infinity;
-      if (was?.from !== from) waited = Math.min(waited, Math.max(0, at - from));
+      // Once the wall clock is set back, a token records no new call until its last one is past, so its runner counts as heard till then.
+      if (was?.since !== t.since || was.seen !== seen || seen > at) waited = Math.min(waited, Math.max(0, at - Math.max(t.since, seen)));
       if (hold === "own") waited = 0;
-      next.set(t.id, { from, waited });
+      next.set(t.id, { since: t.since, seen, waited });
       // As in `why`: a reserved task waits for its owner's session, which calls only when used, so a live token is enough.
-      if (waited < NO_RUNNER_MS || (t.reserved_for !== null && live.some(able))) continue;
+      if (waited < NO_RUNNER_MS || (t.reserved_for !== null && all.some((c) => c.live && able(c)))) continue;
       const same = stuck.get(t.slug);
       if (same) same.push({ t, held: !!hold });
       else stuck.set(t.slug, [{ t, held: !!hold }]);
     }
     clocks = next;
-    return up - settling >= SETTLE_MS && alertNoRunner(db, at, stuck);
+    return up - settling >= SETTLE_MS && alertNoRunner(db, at, stuck, sent);
   };
 }

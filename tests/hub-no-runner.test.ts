@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { join, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
+import { authenticate, join, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
+import { readBlockers } from "../src/hub/intake";
 import { notifyOwners } from "../src/hub/outbox";
 import { NO_RUNNER_HOURS, noRunnerCheck } from "../src/hub/queue";
 import { loops } from "../src/hub/serve";
 import { propose } from "../src/hub/tasks";
 import { INTAKE_KIND, PLANNER } from "../src/protocol";
+import { fakeTracker, ticket } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 const MIN = 60_000;
@@ -18,8 +20,8 @@ const setup = () => {
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   const { agentId } = join(db, T0, newAgent(db, T0, "box"));
-  const hold = { on: false };
-  const start = () => noRunnerCheck(db, { pace: () => (hold.on ? { maxInReview: 0 } : {}), ticketHold: () => undefined }, () => clock.up);
+  const hold = { on: false, staggerMs: 0 };
+  const start = () => noRunnerCheck(db, { pace: () => ({ staggerMs: hold.staggerMs, ...(hold.on && { maxInReview: 0 }) }), ticketHold: () => undefined }, () => clock.up);
   let check = start();
   let told = 0;
   const run = (ms: number) => {
@@ -180,6 +182,7 @@ for (const [name, sql] of [["the PR cap", ""], ["a pause", "UPDATE tasks SET pau
 test("the PR cap keeps an alerted task's outage open, the task's own pause ends it", () => {
   const h = setup();
   h.task("Misrouted", { labels: ["runner:typo"] });
+  h.task("Misrouted too", { labels: ["runner:typo"] });
   h.run(DAY);
   h.hold.on = true;
   h.run(DAY);
@@ -189,11 +192,83 @@ test("the PR cap keeps an alerted task's outage open, the task's own pause ends 
   h.hold.on = true;
   h.db.run("UPDATE tasks SET paused = 1");
   h.run(5 * MIN);
+  h.db.run("UPDATE tasks SET paused = 0");
   h.hold.on = false;
-  h.task("Later");
   h.run(DAY);
-  expect(h.alerts().map((a) => a.task)).toEqual(["T-1", "T-2"]);
+  expect(h.alerts().map((a) => a.task)).toEqual(["T-1", "T-1"]);
 });
+
+test("failed blocker reads only stop the clock", async () => {
+  const h = setup();
+  h.task("Waits", { refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  const s = { blocked: {} as Record<string, string[] | Error> };
+  const route = () => ({ tracker: fakeTracker(s).tr, ticket: ticket(12) });
+  const minutes = async (from: number, to: number) => {
+    for (let m = from; m < to; m++) {
+      s.blocked = m % (20 * 60) < 2 ? { "gh-12": new Error("502") } : {};
+      await readBlockers(h.db, () => h.clock.now, route, () => {});
+      h.run(MIN);
+    }
+  };
+  await minutes(1, 24 * 60 + 3);
+  expect(h.alerts()).toEqual([]);
+  await minutes(24 * 60 + 3, 3 * 24 * 60);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+test("a stagger only stops the clock", () => {
+  const h = setup();
+  const [parent, first, next] = [h.task("Parent"), h.task("First"), h.task("Next")];
+  h.db.run("UPDATE tasks SET state = 'done' WHERE id IN (?, ?)", [parent, first]);
+  h.db.run("UPDATE tasks SET parent_id = ? WHERE id IN (?, ?)", [parent, first, next]);
+  h.run(DAY / 2);
+  h.db.run("INSERT INTO attempts (task_id, fence, agent_id, started_at) VALUES (?, 1, 1, ?)", [first, h.clock.now]);
+  h.hold.staggerMs = DAY;
+  h.run(DAY);
+  h.run(DAY / 2 - 2 * MIN);
+  expect(h.alerts()).toEqual([]);
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+test("the alert names the task ready longest, not the oldest, and leaves out a held one", () => {
+  const h = setup();
+  const need = h.task("Need", { repo: "acme/api" });
+  const [late] = [h.task("Ready last"), h.task("Ready first"), h.task("Held")];
+  h.db.run("INSERT INTO task_needs (task_id, needs_task_id) VALUES (?, ?)", [late, need]);
+  h.db.run("UPDATE tasks SET state = 'done', updated_at = ? WHERE id = ?", [T0 + MIN, need]);
+  h.clock.now += 2 * DAY;
+  h.restart();
+  h.run(10 * MIN);
+  h.db.run("UPDATE tasks SET blocked = 'blockers unknown: 502' WHERE title = 'Held'");
+  h.run(10 * MIN);
+  expect(h.alerts()).toMatchObject([{ task: "T-3", more: 1 }]);
+});
+
+for (const [name, joins] of [["the runner", 0], ["a runner that joined since", 1]] as const)
+  test(`a wall clock set back hides no calls of ${name} and repeats no alert`, () => {
+    const h = setup();
+    h.clock.now += 2 * DAY;
+    const enroll = () => join(h.db, h.clock.now, newAgent(h.db, h.clock.now, `new${h.clock.now}`)).token;
+    let token = enroll();
+    h.task("Waits");
+    h.run(MIN);
+    h.clock.now -= 1.5 * DAY;
+    if (joins) {
+      h.db.run("DELETE FROM tokens WHERE last_used_at > ?", [h.clock.now]);
+      token = enroll();
+    }
+    for (let i = 0; i < 30 * 60; i++) {
+      authenticate(h.db, h.clock.now, token);
+      h.run(MIN);
+    }
+    expect(h.alerts()).toEqual([]);
+    h.run(2 * DAY);
+    expect(h.alerts()).toHaveLength(1);
+    h.clock.now -= 2 * 60 * MIN;
+    h.run(DAY);
+    expect(h.alerts()).toHaveLength(1);
+  });
 
 test("a task that is held when its alert is due gets it after the hold", () => {
   const h = setup();
@@ -205,6 +280,17 @@ test("a task that is held when its alert is due gets it after the hold", () => {
   h.run(DAY);
   expect(h.alerts()).toEqual([]);
   h.hold.on = false;
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+test("the 24 hours count again from the task's last change", () => {
+  const h = setup();
+  h.task("Waits");
+  h.run(DAY / 2);
+  h.db.run("UPDATE tasks SET updated_at = ?", [h.clock.now]);
+  h.run(DAY - MIN);
+  expect(h.alerts()).toEqual([]);
   h.run(MIN);
   expect(h.alerts()).toHaveLength(1);
 });
@@ -295,7 +381,7 @@ test("it goes to the human a task is reserved for, else its ticket author's, els
   const adapter = h.db.run("INSERT INTO identities (kind, name, created_at) VALUES ('adapter', 'gh', ?)", [T0]).lastInsertRowid;
   const reserved = h.task("Reserved", { repo: "acme/a", refs: [{ system: "github", externalId: "acme/a#1", kind: "ticket" }] });
   linkExternal(h.db, T0, 1, 1, "github", "55", "owner");
-  h.db.run("UPDATE tasks SET reserved_for = ?, blocked = NULL, author_tracker = 'github', author_id = '55' WHERE id = ?", [ana, reserved]);
+  h.db.run("UPDATE tasks SET reserved_for = ?, blocked = 'blockers unknown: 502', author_tracker = 'github', author_id = '55' WHERE id = ?", [ana, reserved]);
   const by = (author: string, repo: string) => {
     const id = h.task(`By ${author}`, { repo, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] });
     h.db.run("UPDATE tasks SET created_by = ?, author_tracker = 'github', author_id = ?, blocked = NULL WHERE id = ?", [adapter, author, id]);
