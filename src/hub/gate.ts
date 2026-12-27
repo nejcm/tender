@@ -474,7 +474,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
       // A round dropped by a PR closed and then reopened never reports, so the move to review it cut off is sent from here.
-      if (pr?.state === "open" && rounds)
+      if (pr?.state === "open" && v.open && rounds)
         tx(db, () => {
           const t = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(id, rep.attempt);
           if (t && readyHead(db, id) === null) resumeReview(db, now(), { taskId: id, attemptId: rep.attempt, fence: t.fence });
