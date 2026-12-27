@@ -444,7 +444,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, memoryGb: cfg.sessionMemoryGb, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
-  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
+  // Two arguments, so tmux execs bash itself: it runs one through the user's shell, and fish stays as the pane's process, outside the scope, where sweepScopes takes the session for an orphan.
+  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), "bash", script]));
   if (await held(open)) return;
   if (fresh !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.

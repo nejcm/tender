@@ -340,7 +340,7 @@ test("starts ready tickets up to maxConcurrent", async () => {
   ]));
   expect(existsSync(`${wt}.tmp`)).toBe(false);
   expect(cmds.some((c) => c.includes("worktree add"))).toBe(false);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 bash ${root}/acme/web/gh-1.sh`);
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
   expect(prompt).toContain("body; rm -rf ~ $(whoami)");
   expect(prompt).toContain("git push -u origin agent/gh-1");
@@ -1894,7 +1894,7 @@ test("allowlist match is case-insensitive and uses the canonical key", async () 
   const { io, cmds } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/api/gh-1 ${root}/acme/api/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/api/gh-1 bash ${root}/acme/api/gh-1.sh`);
   expect(readFileSync(join(root, "acme/api/gh-1.prompt.md"), "utf8")).toContain("GitHub repository acme/api");
 });
 
@@ -2035,8 +2035,8 @@ test("repo names map to distinct dirs; dot components and a .git suffix are reje
   const { io, cmds } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1", "claim gh-1"]);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a__b/c/gh-1 ${root}/a__b/c/gh-1.sh`);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a/b__c/gh-1 ${root}/a/b__c/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a__b/c/gh-1 bash ${root}/a__b/c/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a/b__c/gh-1 bash ${root}/a/b__c/gh-1.sh`);
   expect(readFileSync(join(root, "a/b__c/gh-1.prompt.md"), "utf8")).toContain("a/b__c");
 });
 
@@ -2705,7 +2705,7 @@ function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?:
   const { io, cmds } = fakeIo((a) =>
     a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"])
     // A human's split lists first.
-    : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
+    : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 bash ${wt}.sh\n` }
     : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
     : prBranch(a) ? prRows(...(o.inReview ? ["https://github.com/acme/web/pull/7"] : [])) : undefined);
   if (o.home) io.home = o.home;

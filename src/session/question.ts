@@ -148,8 +148,13 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
 /** No hook of `agent` has fired since launch, by its `raw` live state: its CLI may be at a sign-in menu, where any key picks an entry. */
 export const unstarted = (agent: AgentName | undefined, raw: State) => raw === "unknown" && !!(agent && AGENTS[agent].stateFile);
 
+// tmux shows an argument with a space or a shell character in double quotes, with backslashes that differ between versions.
+const unquoted = (command: string) => command.replace(/["\\]/g, "");
+
 async function launcherPane(io: Io, win: string, script: string) {
-  const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m?.[3] === script);
+  // The script alone: a window opened by a version that did not pass `bash`.
+  const ours = [`bash ${script}`, script].map(unquoted);
+  const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m && ours.includes(unquoted(m[3]!)));
   return panes.length === 1 ? { pane: panes[0]![1]!, copying: panes[0]![2] !== "0" } : undefined;
 }
 
