@@ -107,6 +107,8 @@ test("the heartbeat pings once a minute only while every check passes, and its f
     await Bun.sleep(0);
   };
   w.after(0);
+  expect(pings).toEqual([]);
+  w.after(SWEEP_MS);
   expect(pings).toEqual([URL_]);
   await minute();
   await minute();
@@ -131,6 +133,7 @@ test("closing cuts a hanging ping and logs nothing", async () => {
   const hang = ((_: string, { signal }: RequestInit) => new Promise((_ok, no) => signal!.addEventListener("abort", () => ((cut = true), no(signal!.reason))))) as unknown as typeof fetch;
   const w = world([], hang);
   w.after(0);
+  w.after(SWEEP_MS);
   w.health.close();
   await Bun.sleep(0);
   expect([cut, w.logs]).toEqual([true, []]);
@@ -152,7 +155,8 @@ test("hub serve answers ?full=1 from memory, 503 or 200, naming no source or pat
       const r = await fetch(`${s.url.origin}/v1/health${q}`);
       return { status: r.status, text: await r.text() };
     };
-    expect((await get("?full=1")).status).toBe(503);
+    expect((await get("?full=1")).status).toBe(200);
+    expect(pings).toEqual([]);
     ticks.forEach((f) => f());
     const writes = () => db.query<{ n: number }, []>("SELECT total_changes() AS n").get()!.n;
     const before = writes();
@@ -179,4 +183,18 @@ test("a local hub's loops probe nothing, and its API answers ?full=1 as plain he
   expect(await (await api.fetch(new Request("http://hub/v1/health?full=1"))).text()).toBe('{"ok":true}');
   await stop();
   expect(db.query("SELECT 1 FROM read_positions WHERE scope = 'health'").all()).toEqual([]);
+});
+
+test("hub serve logs an error no route expected through its own log, stack included", async () => {
+  const db = openHubDb(file());
+  const logs: string[] = [];
+  const s = serve(db, "127.0.0.1", 0, (m) => logs.push(m));
+  try {
+    db.run("ALTER TABLE join_codes RENAME TO gone");
+    const r = await fetch(`${s.url.origin}/v1/join`, { method: "POST", body: JSON.stringify({ code: "x" }) });
+    expect(r.status).toBe(500);
+    expect(logs).toContainEqual(expect.stringMatching(/no such table: .*join_codes[\s\S]*\n\s+at /));
+  } finally {
+    await s.stop();
+  }
 });

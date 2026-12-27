@@ -192,7 +192,7 @@ const adminHeld = (store: string) => `a hub owner-token, agent new, pool, hub li
 
 const adminRefused = (store: string) => `hub restore is replacing ${store}, or a starting hub serve or runner run is migrating it; run this again after it`;
 
-function migrateAtStart(store: string, holdsStore: boolean) {
+function migrateAtStart(store: string, holdsStore: boolean, say: (m: string) => void = console.error) {
   const held: number[] = [];
   const take = (lock: string) => {
     const fd = lockFd(lock);
@@ -206,7 +206,7 @@ function migrateAtStart(store: string, holdsStore: boolean) {
     if (migratesFrom(store) === undefined) return;
     if (!take(`${store}.admin.lock`)) throw new Error(adminHeld(store));
     const done = migrateStore(store);
-    if (done) console.error(`${store} migrated from schema ${done.from} to ${done.to}; the store as it was is ${done.backup}`);
+    if (done) say(`${store} migrated from schema ${done.from} to ${done.to}; the store as it was is ${done.backup}`);
   } catch (e) {
     console.error(`store not migrated: ${(e as Error).message}${holdsStore ? "" : "; the run goes on, since it works its hub's tasks without this store"}`);
     if (holdsStore) process.exit(1);
@@ -369,11 +369,11 @@ async function hookCommand(cfg: Config, id: string, rest: string[], argv: string
 }
 
 async function hubServe(cfg: Config, hubDb: string, path: string) {
+  const log = (m: string) => logErr(`${new Date().toISOString()} ${m}`);
   mkdirSync(dirname(hubDb), { recursive: true });
   lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
-  migrateAtStart(hubDb, true);
+  migrateAtStart(hubDb, true, log);
   const db = opened(path, () => openHubDb(hubDb));
-  const log = (m: string) => logErr(`${new Date().toISOString()} ${m}`);
   const io: Io = { ...cliIo(), log, event: hubEvents(db, cfg.host, log) };
   let ws: Watch[];
   try {
@@ -392,9 +392,9 @@ async function hubServe(cfg: Config, hubDb: string, path: string) {
   // A second signal does not wait for the loops' running work.
   const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, shutdown);
-  console.error(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
-  if (!version) console.error(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
-  if (!app) console.error(NO_APP);
+  log(`hub on ${served.url}, store ${hubDb}${version ? `, tender ${version}` : ""}`);
+  if (!version) log(`WARN tender version unknown (no release tag in ${TENDER_DIR}, no TENDER_VERSION): machines on another version are not refused`);
+  if (!app) log(NO_APP);
   return;
 }
 

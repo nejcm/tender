@@ -24,10 +24,10 @@ export type LoopOptions = {
   health?: Pick<ReturnType<typeof hubHealth>, "tick" | "read">;
 };
 
-export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now" | "health">> & Omit<HubOptions, "nodeCap" | "health"> & { heartbeat?: string } = {}) {
+export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now" | "health">> & Omit<HubOptions, "nodeCap" | "health" | "crashed"> & { heartbeat?: string } = {}) {
   const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, attribution, version, heartbeat } = o;
   const health = hubHealth(db, watches, log, Date.now, heartbeat === undefined ? undefined : { url: heartbeat, fetch: io?.fetch ?? fetch });
-  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version, health: health.report });
+  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version, health: health.report, crashed: (e) => log(Bun.inspect(e)) });
   // Bun's maximum: its 10 s default cuts long polls short, and a proxy that keeps idle connections longer than this answers 502 when it reuses one just closed.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: 255, maxRequestBodySize: MAX_REQUEST });
   const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution, health });
@@ -117,6 +117,8 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   for (const m of unlinkedSources(db, watches)) log(m);
   const pollTracked = () => track(pollAll());
   tick();
+  // Runs before the hub can answer a request, and after `hub serve` printed its start lines.
+  if (health) queueMicrotask(() => stopped || health.tick());
   pollTracked();
   gateAll();
   const timers = [setInterval(tick, SWEEP_MS), setInterval(pollTracked, POLL_MS), setInterval(gateAll, gateMs), ...(health ? [setInterval(health.tick, SWEEP_MS)] : [])];

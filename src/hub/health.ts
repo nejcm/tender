@@ -19,7 +19,8 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
   let storeError: string | undefined;
   let copiedAt: number | undefined;
   let copyError: string | undefined;
-  let quiet = PING_TICKS;
+  // The first check, at start, never pings: a hub that crashes soon after each start must not look alive.
+  let quiet = PING_TICKS - 2;
 
   const report = () => {
     const at = now();
