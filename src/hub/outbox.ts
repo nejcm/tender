@@ -115,9 +115,9 @@ const superseded = (db: Database, at: number, r: Row) => {
   return r.attempt_id !== null && delivers !== undefined && !delivers(standing(db, at, r.requested_by, { taskId: r.task_id, attemptId: r.attempt_id, fence: r.fence! })) && !pinBlocked(db, r.task_id, r.attempt_id) && !parkedRelease(db, r);
 };
 
-/** A round's report sends again the move to review the round cut off; the same row keeps its marker, so a comment that landed is not posted twice. */
+/** A round's report sends again the first move to review, never a move back from Ready to merge, if the round cut it off; the same row keeps its marker, so a comment that landed is not posted twice. */
 export const resumeReview = (db: Database, at: number, h: Hold) =>
-  db.run(`UPDATE outbox SET attempt_id = ?1, fence = ?2, next_try_at = ?3, done_at = NULL, outcome = NULL WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?4 AND op = 'to_review') AND attempt_id IS NOT NULL AND (${QUEUED} OR outcome = 'superseded')`, [h.attemptId, h.fence, at, h.taskId]);
+  db.run(`UPDATE outbox SET attempt_id = ?1, fence = ?2, next_try_at = ?3, done_at = NULL, outcome = NULL WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?4 AND op = 'to_review' AND json_extract(payload, '$.ready') IS NULL) AND (${QUEUED} OR outcome = 'superseded')`, [h.attemptId, h.fence, at, h.taskId]);
 
 /** An undelivered park holds the PR as the label would. */
 export const parkQueued = (db: Database, taskId: number) =>
@@ -468,6 +468,8 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
         if (r.attempts + 1 === ALERT_AFTER) report(e);
         continue;
       }
+      // `resumeReview` gave the row to a newer attempt during the send, so it is due again.
+      if (!db.query("SELECT 1 FROM outbox WHERE id = ? AND attempt_id IS ? AND fence IS ?").get(r.id, r.attempt_id, r.fence)) continue;
       outcome = e.outcome;
       why = e.message || dropped(r);
       log(why);

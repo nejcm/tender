@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { memoryDb, openDb } from "../src/db";
+import { memoryDb, openDb, tx } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
-import { drain, resumeReview, trackerWrite } from "../src/hub/outbox";
+import { drain, enqueue, resumeReview, trackerWrite } from "../src/hub/outbox";
 import { plan } from "../src/hub/planner";
 import { claim, exited, follow, LEASE, propose, report, sweep } from "../src/hub/tasks";
 import { PLANNER } from "../src/protocol";
@@ -106,6 +106,64 @@ test("a round's report sends the cut-off move to review again under its own mark
     await flush();
     expect([at, f.calls, outcomes(db)]).toEqual([at, at === "queued" || at === "sent" ? [`review gh-1 PR: x\n\n${marker}`] : [], [`to_review:${at === "canceled" ? "superseded" : "sent"}`]]);
   }
+});
+
+// The PR in review with its first move queued; `open` starts a feedback round, `reported` claims it and reports.
+const reviewed = () => {
+  const h = hubOnly();
+  const c = claim(h.db, T0, 1, 1);
+  const hold = { taskId: 1, attemptId: c.attemptId, fence: c.fence };
+  const pr = "https://github.com/acme/web/pull/7";
+  trackerWrite(h.db, T0, 1, { ...hold, op: "to_review", note: "PR: x" });
+  report(h.db, T0, 1, { ...hold, outcome: "in_review", pr });
+  const open = () => h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'fix it'");
+  const reported = () => {
+    const c2 = claim(h.db, T0, 1, 1);
+    report(h.db, T0, 1, { taskId: 1, attemptId: c2.attemptId, fence: c2.fence, outcome: "in_review", pr });
+    resumeReview(h.db, T0, { taskId: 1, attemptId: c2.attemptId, fence: c2.fence });
+  };
+  const moves = () => h.f.calls.map((x) => x.split("\n")[0]);
+  return { ...h, hold, open, reported, moves };
+};
+
+for (const by of ["the holder", "the hub"])
+  test(`a round's report sends the cut-off first move to review, never the later move back from Ready to merge by ${by}`, async () => {
+    for (const first of ["sent", "superseded"]) {
+      const { db, hold, open, reported, flush, moves } = reviewed();
+      if (first === "sent") await flush();
+      tx(db, () => enqueue(db, T0, null, 1, { op: "to_ready", note: "ready", head: "a" }, "k2", hold));
+      const back = (by?: typeof hold) => tx(db, () => enqueue(db, T0, null, 1, { op: "to_review", note: "back", ready: true }, "k3", by));
+      if (by === "the holder") back(hold);
+      open();
+      if (by === "the hub") back();
+      await flush();
+      const before = [...(first === "sent" ? ["review gh-1 PR: x"] : []), ...(by === "the hub" ? ["review gh-1 back"] : [])];
+      expect(moves()).toEqual(before);
+      reported();
+      await flush();
+      expect(moves()).toEqual(first === "sent" ? before : [...before, "review gh-1 PR: x"]);
+    }
+  });
+
+test("a first move to review still queued when a round reports goes out once, at once", async () => {
+  const { db, open, reported, flush, moves } = reviewed();
+  db.run("UPDATE outbox SET attempts = 3, next_try_at = ?", [T0 + 3_600_000]);
+  open();
+  reported();
+  await flush();
+  expect([moves(), outcomes(db)]).toEqual([["review gh-1 PR: x"], ["to_review:sent"]]);
+});
+
+test("a send that a round cut off midway does not drop the move the round's report made due again", async () => {
+  const { db, f, logs, open, reported, flush, moves } = reviewed();
+  db.run("UPDATE outbox SET attempts = 1");
+  let reads = 0;
+  f.tr.comments = async () => {
+    if (!reads++) open(), reported();
+    return [];
+  };
+  await flush();
+  expect([moves(), outcomes(db), logs]).toEqual([["review gh-1 PR: x"], ["to_review:sent"], []]);
 });
 
 test("each holder write dropped as superseded is logged", async () => {
