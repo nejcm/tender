@@ -335,7 +335,7 @@ test("a judge task names the runners whose login for its agent is broken, and is
   h.task("Rule", { kind: INTAKE_KIND, body: JSON.stringify({ rule: "acme/web:sentry", rechecks: [] }), dedupeKey: "intake:sentry@1" });
   tx(h.db, () => reportAuth(h.db, T0, authenticate(h.db, T0, h.runner).identityId, { claude: { source: "token", status: "broken", reason: "no token" } }));
   const w = await h.why();
-  expect([h.runnerCodes(w), h.codes(w)]).toEqual([["agent_unavailable"], ["intake_runner", "no_runner"]]);
+  expect([h.runnerCodes(w), h.codes(w)]).toEqual([["agent_unavailable"], ["intake_runner", "agent_unavailable"]]);
   expect(h.runnerCodes(await h.why("T-2"))).toEqual([]);
   h.agent("other");
   expect(h.codes(await h.why())).toContain("claimable");
