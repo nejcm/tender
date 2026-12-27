@@ -108,6 +108,7 @@ function reviewing(db: Database, t: Task) {
   const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as Cursor) : undefined;
   if (cur?.hold?.by === "foreign") out.push({ code: "feedback", text: `PR feedback waiting: its branch changed by someone else (now at ${cur.hold.head.slice(0, 12)}): a human is needed` });
   else if (cur?.hold?.by === "cap") out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds} rounds: a human is needed` });
+  else if (cur?.hold?.by === "red") out.push({ code: "feedback", text: "its PR's checks fail or it conflicts with its base, and no further feedback round is scheduled: a human is needed" });
   else if (cur?.rounds) out.push({ code: "feedback", text: `${cur.rounds} PR feedback rounds used; it waits for new feedback` });
   return out;
 }

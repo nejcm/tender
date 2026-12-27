@@ -77,7 +77,7 @@ export function prMode(s: Trust, files?: PrFile[]): AutoMerge {
 
 const OPT_OUT = "no-automerge";
 // updatedAt moves on every push, so with zero checks it bounds how long CI had to register one.
-const CI_GRACE_MS = 2 * 60_000;
+export const CI_GRACE_MS = 2 * 60_000;
 
 /** Throws on a field the forge left unread, so the gate never reads it as passing. */
 export const prField = <T>(v: T | undefined, name: string): T => {

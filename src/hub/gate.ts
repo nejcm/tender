@@ -21,7 +21,7 @@ import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessio
 import { CLOSED, PLANNER, type State } from "../protocol";
 import { fault } from "../warnings";
 
-type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -98,7 +98,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   }
   // Undefined skips the file gates and judges by the highest mode trust allows; only this pre-check may leave it unset.
   pr.files = undefined;
-  const noise: string[] = await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), []));
+  const noise: string[] = await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), (pr.noiseUnread = true), []));
   // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
   if (noise.length) {
     pr.noise = noise;
@@ -153,7 +153,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     // The listing may predate a human parking, relabelling or closing it; a failed read throws, so no merge. The hub's checks then run with no await before the merge starts.
     const merge = async (del: boolean) => {
       const { open, labels } = await tr.view(t);
-      if (!open || mergeDecision(now, a, r, labels).merge !== true || (await tr.parked(t)) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
+      if (!open || mergeDecision(now, a, r, labels).merge !== true || (await hub.parked()) || hub.held() || hub.unread() || !hub.merging.free() || !hub.step("verifying", d.reason)) return false;
       hub.merging.set();
       await forge.merge(io, r.key, n, pr.headSha, del);
       return true;
@@ -172,7 +172,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   }
   const before = held ? marker : [`${pr.headSha} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd()];
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
-  if ((await tr.parked(t)) || hub.held()) return hub.step("back", "held for a human"), pr;
+  if ((await hub.parked()) || hub.held()) return hub.step("back", "held for a human"), pr;
   // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
   if (!d.merge && !noisy) hub.step("bounced", d.reason, `${pr.headSha}:${line}`);
   put(io, f, [...before, line].join("\n"));
@@ -422,18 +422,25 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     try {
       const v = await hit.tracker.view(hit.ticket);
       const t = { ...hit.ticket, repo: slug, labels: v.labels };
-      const held = () => parkQueued(db, id) || paused(db, id);
+      const stateNow = () => db.query<{ state: State }, [number, number]>("SELECT state FROM tasks WHERE id = ? AND attempt_id = ?").get(id, rep.attempt)?.state;
+      // Only a park a human can lift counts as theirs; a queued one may still be superseded.
+      let parked = !v.open || parkQueued(db, id);
+      // Every park or pause this pass reads is recorded here, as it may be lifted before the next pass.
+      const seen = (found: boolean) => {
+        if (found) parked = true;
+        if (found && v.open && !parkQueued(db, id) && REVIEWING.includes(stateNow()!)) humanHeld(db, id);
+        return found;
+      };
+      const held = () => seen(paused(db, id)) || parkQueued(db, id);
+      const labelled = async () => seen(await hit.tracker.parked(t));
       // One marker a task: a merge already sent for another PR still open blocks this one until the reconcile retires it.
       const merging = {
         free: () => db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL AND merging <> ?").get(id, forgeOf(slug).prKey(url)) === null || (io.log(`merge T-${id}: a merge sent for another PR of it is unresolved, so ${url} waits`), false),
         set: () => void db.run("UPDATE tasks SET merging = ? WHERE id = ? AND attempt_id = ?", [forgeOf(slug).prKey(url), id, rep.attempt]),
       };
-      const queued = parkQueued(db, id);
-      // Only a park a human can lift counts as held; a queued one may still be superseded.
-      const human = v.open && !queued && (paused(db, id) || (await hit.tracker.parked(t)));
-      if (human) humanHeld(db, id);
-      const parked = !v.open || queued || human;
-      const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`));
+      if (!parked) held() || (await labelled());
+      let unread = false;
+      const ses = r.autoMerge === "off" ? undefined : await load(r).catch((e) => ((unread = true), void io.log(`gate T-${id}: .tender/ unavailable, so only a merged PR closes it: ${e.message}`)));
       // A parked ticket, a closed one or one without a valid merge mode is only closed once a human merges its PR; a closed one is canceled otherwise.
       const judged = !!ses && prMode(ses) !== "off";
       // A .tender/ that failed to load holds nobody back, so a verifying task stays until it loads.
@@ -441,7 +448,6 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const wait = waits.get(id)!;
       const scope = (f = files) => f && trespass(db, now(), repo_id, id, rep.attempt, changed(f));
       const rs = ses ?? combine(r, await baseBranch(io, r), parseRepoConfig([]));
-      const stateNow = () => db.query<{ state: State }, [number, number]>("SELECT state FROM tasks WHERE id = ? AND attempt_id = ?").get(id, rep.attempt)?.state;
       const reviewing = () => stateNow() === "in_review";
       // A developer's session PR is theirs to fix: no runner gets a round for it.
       const rounds = !rep.session && !rep.branch;
@@ -449,7 +455,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       let fb: Awaited<ReturnType<typeof prFeedback>> | undefined;
       let delivered: string[] = [];
       const feedback = async (pr: Pr) =>
-        (fb ??= !rounds || pr.state !== "open" ? "clear" : await prFeedback(db, now, io, { id, slug, attempt: rep.attempt }, r, pr, { rounds: async () => (ses ?? (await load(r).catch(() => undefined)) ?? r).feedbackRounds, held, parked: () => hit.tracker.parked(t), delivered: (ids) => (delivered = ids) }));
+        (fb ??= !rounds || pr.state !== "open" ? "clear" : await prFeedback(db, now, io, { id, slug, attempt: rep.attempt }, r, unread ? { ...pr, noiseUnread: true } : pr, { rounds: async () => (ses ?? (await load(r).catch(() => undefined)) ?? r).feedbackRounds, held, parked: labelled, delivered: (ids) => (delivered = ids) }));
       // A verifying task whose merge failed is merged again only without feedback, which sends it back to review for a round.
       const clear = async (pr: Pr) => {
         const was = stateNow();
@@ -463,14 +469,15 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
-      // `clear` may have opened the round or hit the cap already.
+      // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
       else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, undefined, about());
       else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());
-      else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
+      else if (got === "red") steps++, io.event?.("park", slug, hit.ticket.id, { why: "failed checks or conflict", pr: url }, undefined, about());
+      else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await labelled())) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
         if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined, about());
       }
