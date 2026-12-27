@@ -98,7 +98,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   }
   // Undefined skips the file gates and judges by the highest mode trust allows; only this pre-check may leave it unset.
   pr.files = undefined;
-  const noise: string[] = await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), []));
+  const noise: string[] = await baseNoise(io, r.key, pr).catch((e) => (io.log(`merge ${t.id}: base checks unread, so every failed check counts: ${e.message}`), (pr.noiseUnread = true), []));
   // Judged as if green, so a medium change or a required check counts it; `noisy` below still holds the merge.
   if (noise.length) {
     pr.noise = noise;

@@ -4,7 +4,7 @@ import { editedByOther, lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply } from "../src/hub/intake";
-import { drain, type Route } from "../src/hub/outbox";
+import { drain, enqueue, type Route } from "../src/hub/outbox";
 import { holdArea } from "../src/hub/areas";
 import { claimNext, follow, release, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
@@ -137,7 +137,7 @@ const redRound = async (o: Parameters<typeof gateRig>[0] = {}) => {
   reported(d);
   await d.round();
   expect(d.task().state).toBe("in_review");
-  expect(d.f.calls).toEqual([]);
+  expect(d.f.calls.filter((c) => c.startsWith("park "))).toEqual([]);
   return d;
 };
 
@@ -280,23 +280,83 @@ test("feedback: a red task with no ticket is paused; unpausing starts a round", 
   expect(d.task().state).toBe("open");
 });
 
-test("feedback: a ticket comment, park, hand-off, pause or cancel that lands while a red park is decided parks nothing", async () => {
+test("feedback: a ticket comment, hand-off or cancel that lands while a red park is decided parks nothing and is no human hold", async () => {
   const d = await redRound();
   const pr = { number: 7, url: d.url, state: "open", base: "main", headSha: "a", checks: [{ name: "test", state: "failed" }] } as unknown as Pr;
   const t = { id: 1, slug: "acme/web", attempt: d.task().attempt_id };
   const r = web(config({ repos: [{ name: "acme/web", feedbackAuthors: [] }] }));
   const red = (h: Partial<FeedbackHold>) => prFeedback(d.db, () => d.clock.now, fakeIo().io, t, r, pr, { rounds: async () => 3, ...h });
   const during = (sql: string) => ({ parked: async () => (d.db.run(sql), false) });
+  tx(d.db, () => enqueue(d.db, d.clock.now, null, 1, { op: "park" }, "handoff", { taskId: 1, attemptId: t.attempt, fence: d.task().fence }));
   expect(await red({ parked: async () => true })).toBe("pending");
+  d.db.run("DELETE FROM outbox");
   expect(await red({ held: () => true })).toBe("pending");
-  expect(await red(during("UPDATE tasks SET paused = 1"))).toBe("pending");
-  d.db.run("UPDATE tasks SET paused = 0");
+  expect(await red({ parked: async () => (d.db.run("UPDATE tasks SET state = 'canceled'"), true) })).toBe("pending");
+  d.db.run("UPDATE tasks SET state = 'in_review'");
   expect(await red(during("UPDATE tasks SET state = 'canceled'"))).toBe("pending");
   d.db.run("UPDATE tasks SET state = 'in_review'");
   expect(await red({ parked: async () => (say(d, "k1", "try this"), false) })).toBe("pending");
   expect([cursor(d).hold, d.db.query("SELECT op FROM outbox WHERE op IN ('park', 'comment')").all()]).toEqual([undefined, []]);
   await d.round();
   expect(d.task().feedback).toContain("try this");
+});
+
+test("feedback: a label or pause a human adds while a red park is decided and lifts before the next gate round starts a round", async () => {
+  const d = await redRound();
+  const parked = d.f.tr.parked;
+  let reads = 0;
+  // The second read is the park's own, right before it is queued.
+  d.f.tr.parked = async (t) => (++reads === 2 && (d.t.labels = ["needs-human"]), parked(t));
+  await d.round();
+  expect(reads).toBe(2);
+  expect([d.task().state, d.f.calls, cursor(d).hold]).toEqual(["in_review", [], { by: "human" }]);
+  d.f.tr.parked = parked;
+  d.t.labels = [];
+  await d.round();
+  expect(d.task().feedback).toContain("failed-check");
+
+  const p = await redRound();
+  reads = 0;
+  p.f.tr.parked = async () => (++reads === 2 && p.db.run("UPDATE tasks SET paused = 1"), false);
+  await p.round();
+  expect([p.task().state, p.f.calls, cursor(p).hold]).toEqual(["in_review", [], { by: "human" }]);
+  unpark(p.db, p.clock.now, 1, 1);
+  await p.round();
+  expect(p.task().state).toBe("open");
+});
+
+test("feedback: a red park at the round limit, lifted on a new red head a human pushed, starts a round", async () => {
+  const d = await redRound({ maxRounds: 1 });
+  await d.round();
+  expect(d.f.calls).toEqual(redPark(d));
+  d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "b" });
+  d.t.labels = [];
+  await d.round();
+  expect(d.task().state).toBe("open");
+  expect(cursor(d)).toMatchObject({ ciShas: ["a", "b"], rounds: 1 });
+});
+
+test("feedback: a reported head's failed checks park only once the base's checks were read, so base noise never parks; a conflict does not wait", async () => {
+  const d = await redRound({ autoMerge: "all" });
+  const parks = () => d.f.calls.filter((c) => c.startsWith("park "));
+  d.gh.base = [fail];
+  await d.round();
+  d.gh.base = undefined;
+  await d.round();
+  expect(parks()).toEqual([]);
+  d.gh.base = [fail];
+  await d.round();
+  expect(parks()).toEqual([]);
+  d.gh.base = [];
+  await d.round();
+  expect(parks()).toEqual(["park gh-1"]);
+
+  const c = await redRound({ autoMerge: "all" });
+  c.gh.pr = prView({ statusCheckRollup: [fail], mergeStateStatus: "DIRTY" });
+  c.db.run("UPDATE tasks SET feedback_cursor = json_set(feedback_cursor, '$.dirtyShas', json('[\"a\"]'))");
+  c.gh.base = undefined;
+  await c.round();
+  expect(c.f.calls).toContain("park gh-1");
 });
 
 test("feedback: line comments past 100 are read from the next page; past 1000 it throws", async () => {

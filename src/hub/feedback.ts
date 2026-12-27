@@ -6,8 +6,8 @@ import { CI_GRACE_MS } from "../review/merge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
 import { attr, INVISIBLE, once } from "../util";
-import { enqueue, readyHead, ticketRef } from "./outbox";
-import { pause } from "./tasks";
+import { enqueue, parkQueued, readyHead, ticketRef } from "./outbox";
+import { pause, paused } from "./tasks";
 
 const DEBOUNCE_MS = 2 * 60_000;
 const MAX_RUNS = 3;
@@ -93,7 +93,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   if (first) {
     const others = (shas?: string[]) => shas?.filter((s) => s !== pr.headSha);
     const again = !!cur.hold && [cur.ciShas, cur.dirtyShas].some((s) => s?.includes(pr.headSha));
-    cur = { ...cur, head: pr.headSha, attempt: t.attempt, hold: undefined, ...(again && { ciShas: others(cur.ciShas), dirtyShas: others(cur.dirtyShas) }), ...((again || cur.hold?.by === "cap") && { rounds: 0 }) };
+    cur = { ...cur, head: pr.headSha, attempt: t.attempt, hold: undefined, ...(again && { ciShas: others(cur.ciShas), dirtyShas: others(cur.dirtyShas) }), ...((again || cur.hold?.by === "cap" || cur.hold?.by === "red") && { rounds: 0 }) };
     db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify(cur), t.id]);
   }
   const lines = r.feedbackAuthors.length ? await forge.lineComments(io, t.slug, n) : [];
@@ -112,16 +112,21 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   const dirty = conflict && !cur.dirtyShas?.includes(pr.headSha);
   const nothing = !items.length && !failed.length && !dirty;
   // On the first view GitHub may still show the head from before the attempt's push.
-  const settling = first || running || pr.mergeable === "unknown" || at() - Date.parse(pr.updatedAt ?? "") < CI_GRACE_MS;
+  const settling = first || running || pr.mergeable === "unknown" || at() - Date.parse(pr.updatedAt ?? "") < CI_GRACE_MS || (!!pr.noiseUnread && !conflict);
   if (nothing && (settling || !(red.length || conflict))) return "clear";
   const hold = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt);
   if (!hold) return "pending";
   // A hand-off, park, pause or cancel may have landed while the feedback was read.
   const still = () => !h.held?.() && db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review' AND NOT paused").get(t.id, t.attempt) !== null;
   const parkFor = async (by: NonNullable<Cursor["hold"]>, cause: string, why: string, result: "foreign" | "capped" | "red") => {
-    if (await h.parked?.()) return "pending";
+    // A human's park first seen here may be lifted before the next gate round, which would then park again at once.
+    const lost = (human: boolean) => {
+      if (by.by === "red" && human && !parkQueued(db, t.id) && db.query("SELECT 1 FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt)) humanHeld(db, t.id);
+      return "pending" as const;
+    };
+    if (await h.parked?.()) return lost(true);
     return tx(db, () => {
-      if (!still()) return "pending";
+      if (!still()) return lost(paused(db, t.id));
       // A ticket comment taken in since the read gets its round first.
       if (by.by === "red" && ticketFeedback(db, t.id, t.attempt).items.length) return "pending";
       db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, hold: by } satisfies Cursor), t.id]);
