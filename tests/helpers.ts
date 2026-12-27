@@ -868,6 +868,12 @@ export const prView = (over: object = {}) => ({
   number: 7, url: GATE_PR, state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main", baseRefOid: "f".repeat(40), headRefOid: "a", headRefName: "agent/gh-1", mergeable: "MERGEABLE", additions: 1, deletions: 0, changedFiles: 1,
   statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" }], labels: [], reviewDecision: "", mergeStateStatus: "CLEAN", reviews: [], comments: [], ...over,
 });
+/** The owner alert comments queued so far, unsent. */
+export function alertComments(db: Database, at: number) {
+  notifyOwners(db, at);
+  return db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE idempotency_key LIKE 'alert:%' ORDER BY id").all().map((r) => r.body);
+}
+
 /** `round()` runs one gate round at `clock.now` and delivers its ticket writes into `calls`. */
 export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicket?: boolean; autoMerge?: AutoMerge } = {}) {
   const db = memoryDb();

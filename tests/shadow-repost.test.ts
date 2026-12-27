@@ -5,7 +5,7 @@ import { ownerToken } from "../src/hub/auth";
 import { gate } from "../src/hub/gate";
 import { claim, propose, reopen, report } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck, listsFiles } from "./helpers";
+import { alertComments, config, fakeIo, fakeTracker, root, ticket, useTempRoot, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -39,8 +39,10 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   await run();
   facts = { ...facts, headRefOid: "c".repeat(40), isDraft: true };
   await run();
+  facts = { ...facts, headRefOid: "e".repeat(40) };
+  await run();
   const said = () => f.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""));
-  expect(said()).toEqual(["comment gh-1 would auto-merge: small change", "comment gh-1 not auto-merged: PR is a draft"]);
+  expect([said(), alertComments(db, T0)]).toEqual([["comment gh-1 would auto-merge: small change"], ["T-1: https://github.com/acme/web/pull/7 was not auto-merged: PR is a draft"]]);
   // A replaced PR comes from a new attempt, as after an owner's reopen of the blocked task.
   db.run("UPDATE tasks SET state = 'blocked', block_cause = 'pr_unmergeable' WHERE id = 1");
   reopen(db, T0, 1, 1);
@@ -49,5 +51,5 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   report(db, T0, 1, { taskId: 1, attemptId: again.attemptId, fence: again.fence, outcome: "in_review", pr: facts.url });
   await run();
   await run();
-  expect(said().slice(2)).toEqual(["comment gh-1 would auto-merge: small change"]);
+  expect(said().slice(1)).toEqual(["comment gh-1 would auto-merge: small change"]);
 });

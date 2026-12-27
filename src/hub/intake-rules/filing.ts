@@ -79,13 +79,14 @@ export async function settle({ cfg, io, db, save, id, r, rule, now, tracker }: R
     io.log(`intake ${id}: ${label}'s result is not filed: ${why}`);
     return (note(`result of ${label} not filed: ${why}`, ...(resolved ?? [])), false);
   }
-  if (rule.recheck) await recheck(io, save, db, ok.tr, ok.s, r.key, id, result.rechecks);
+  const unchecked = rule.recheck ? await recheck(io, save, db, ok.tr, ok.s, r.key, id, result.rechecks) : [];
   if ("error" in result) {
     io.log(`intake ${id}: failed: ${result.timeout ? "timed out: " : ""}${result.error}`);
-    return (note(`${result.timeout ? "timed out: " : ""}${result.error}`, ...(resolved ?? [])), false);
+    return (note(`${result.timeout ? "timed out: " : ""}${result.error}`, ...unchecked, ...(resolved ?? [])), false);
   }
   const errors = [...(await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now, !!resolved)), ...(resolved ?? [])];
-  note(...errors);
+  // Not returned: a run in the same pass asks these again.
+  note(...errors, ...unchecked);
   return errors;
 }
 
@@ -158,12 +159,17 @@ export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">
 
 // The runner's answers for keys still Done; one failing row must not starve the others or collect, and its state says where the next run resumes.
 async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: Source, repo: string, id: string, answers: IntakeResult["rechecks"]) {
+  const errors: string[] = [];
+  const fail = (key: string, why: string) => {
+    io.log(`intake ${id}: recheck ${key} failed: ${why}`);
+    errors.push(`recheck of ${key} failed`);
+  };
   for (const a of answers) {
     const row = db.query<Seen, [string, string]>("SELECT * FROM intake_seen WHERE rule = ? AND key = ?").get(id, a.key);
     const t = row?.state === "done" && row.ticket_url ? ticketAt(row.ticket_url, repo, [s]) : undefined;
     if (!t) continue;
     if ("error" in a) {
-      io.log(`intake ${id}: recheck ${a.key} failed: ${a.error}`);
+      fail(a.key, a.error);
       continue;
     }
     try {
@@ -179,9 +185,10 @@ async function recheck(io: Io, save: Save, db: Database, tr: With<"reopen">, s: 
       move(save, id, a.key, "reopened");
       recorded(io, repo, t, id, a.key, "still");
     } catch (e) {
-      io.log(`intake ${id}: recheck ${a.key} failed: ${(e as Error).message}`);
+      fail(a.key, (e as Error).message);
     }
   }
+  return errors;
 }
 
 const stillSeen = (id: string) => `intake ${id} still sees this after it was done, so it is reopened without the ready label.`;

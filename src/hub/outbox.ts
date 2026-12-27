@@ -377,7 +377,7 @@ const stopped = (p: Alert) =>
   [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
-  gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
+  gate_failed: (p) => `${p.pr} was not auto-merged: ${p.reason}`,
   retries_exhausted: (p) => {
     const why = stopped({ ...p, cause: String(p.end_reason).replace(/^agent_/, "") });
     return `it ran out of retries (last end: ${p.end_reason}${why ? `, ${why}` : ""}), so it stays blocked until \`tender task reopen ${p.task}\``;
