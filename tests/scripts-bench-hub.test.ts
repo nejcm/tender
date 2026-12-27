@@ -48,6 +48,7 @@ test("two workers claim, renew, report and ack against a real hub, with no task 
     const lapsed = db.query("INSERT INTO attempts (task_id, fence, agent_id, started_at, ended_at, end_reason) VALUES (1, 1, 1, 0, 210000, 'never_started')");
     db.run("PRAGMA foreign_keys = OFF");
     lapsed.run();
+    db.run("INSERT INTO events (at, host, repo, ticket, kind, subject_type, subject_id, data) VALUES (?, '', '', '', 'task.created', 'task', 1, '{}')", [new Date(50).toISOString()]);
     db.close();
     const verdict = (more: object) => judge({ ...run.raw, grants: [], failures: [], ...more }, file, { who: [], samples: [] });
     expect(verdict({})).toMatchObject({ ok: true, missedRenewals: 1 });
@@ -57,8 +58,10 @@ test("two workers claim, renew, report and ack against a real hub, with no task 
       judge({ ...run.raw, failures: [], begin: 0, end: 60_000, grants: [grant("T-1", 5000), grant("T-1", 9000), grant("T-2", 60_000)] }, file, { who: [{ name: "w0", group: "all" }], samples: [], tracker: { latencyMs: 0, perMinute: 0 }, plane: { readyAt: 0, requests: 0, throttled: 0, commentReads: 0 }, tickets });
     expect(tracked(1).tracker).toMatchObject({ limit: "backlog ran dry after 60 s", readyToGrantMs: { n: 2, p50: 5000, max: 60_000 }, firstListedMs: null });
     const text = report({ cpu: "", ramGb: 1, os: "", bun: "", fdLimit: 1, proxy: "none", store: "" }, { minutes: 1, seed: 1 }, [{ ...tracked(3), scenario: "tracker", workers: 1, seeded: { history: 0, waiting: 0 }, loadavgBefore: 0 }]);
-    expect(text).toContain("| 2 of 3 | 3 | 60 / over 60 / over 60 |");
+    expect(text).toContain("| 2 of 3 | 2 | 60 / over 60 / over 60 |");
     expect(text).not.toContain("### Dispatch");
+    const burst = judge({ ...run.raw, failures: [], begin: 0, end: 300, grants: [grant("T-1", 90), grant("T-1", 150), grant("T-1", 260)], feed: [[50, 90], [50, 150], [50, 260]] }, file, { who: [{ name: "w0", group: "all" }], samples: [], outage: { down: 80, queued: 100, up: 200, added: 1 } });
+    expect([burst.raw.taskWait, burst.afterOutageMs?.n, burst.feedLagMs.max]).toEqual([[40, 0, 60], 2, 60]);
     expect(verdict({ doubles: ["T-1"] }).ok).toBe(false);
     expect(verdict({ failures: [{ at: 0, route: "runner loop", status: 0, code: "boom" }] })).toMatchObject({ ok: false, invalid: "1 simulated workers crashed: boom" });
   } finally {

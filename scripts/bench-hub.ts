@@ -286,8 +286,8 @@ async function load(job: Job) {
     const db = openNodeDb(join(ws, NODE_DB));
     const log = (m: string) => {
       // The runner stops such a start before the hub's deadline, and the hub then records a plain give-back.
-      const stopped = /unrenewed/.test(m) && holders.get(/T-\d+/.exec(m)?.[0] ?? "");
-      if (stopped) out.lostLeases.push(stopped.attempt);
+      const stopped = /unrenewed/.test(m) && db.query<{ attempt_id: number }, [string]>("SELECT attempt_id FROM attempts WHERE task = ?").get(/T-\d+/.exec(m)?.[0] ?? "");
+      if (stopped) out.lostLeases.push(stopped.attempt_id);
       if (!/fail|lost|refused|unrenewed|not (claimed|sent|given|reported)|unconfirmed|skipped|WARN/i.test(m)) return;
       const line = m.replace(/\d+/g, "#").slice(0, 160);
       out.notes[line] = (out.notes[line] ?? 0) + 1;
@@ -347,11 +347,12 @@ async function load(job: Job) {
     out.cpu.push(round((used.user + used.system) / 10 / (at - cpuAt)));
     [cpu, cpuAt] = [process.cpuUsage(), at];
   }, 1000);
-  let beat = now() + 50;
-  setInterval(() => (out.lag.push(round(Math.max(0, now() - beat))), (beat = now() + 50)), 50);
 
   for (const who of job.who)
     runner(who, begin + rnd() * job.pace.offset).catch((e: Error) => out.failures.push({ at: Date.now(), route: "runner loop", status: 0, code: e.message }));
+  // After the loop: opening every worker's store at once is setup, not load.
+  let beat = now() + 50;
+  setInterval(() => (out.lag.push(round(Math.max(0, now() - beat))), (beat = now() + 50)), 50);
   await Bun.sleep(job.ms);
   for (const f of flying) if (now() - f.due > f.wait + 1000) out.unanswered.push({ route: f.route, ms: round(now() - f.due) });
   out.end = Date.now();
@@ -416,7 +417,7 @@ async function measure(b: Bench, scenario: Scenario, n: number, tracker?: Tracke
     for (const r of REPOS) mkdirSync(join(dir, "repos", r, ".git"), { recursive: true });
 
     // More than the hub can read blockers for in the run, so the backlog lasts.
-    const tickets = BLOCKER_READS * (Math.ceil((b.ms - pace.offset) / TRACKER_POLL_MS) + 1);
+    const tickets = BLOCKER_READS * (Math.ceil((b.ms - pace.offset) / TRACKER_POLL_MS) + 2);
     let trackerUrl = "";
     if (tracker) {
       const p = spawn([process.execPath, "--no-env-file", import.meta.path, "plane", JSON.stringify({ ...tracker, tickets })], { stdout: "pipe" });
@@ -537,7 +538,7 @@ async function measure(b: Bench, scenario: Scenario, n: number, tracker?: Tracke
     if (tracker) await until("first tracker poll", 60_000, async () => watch.query("SELECT 1 FROM tracker_cursors").get() !== null);
     const loader = spawn([process.execPath, "--no-env-file", import.meta.path, "load", join(dir, "job.json")]);
     const timer = setInterval(look, pace.sample);
-    let outage: { down: number; up: number; added: number } | undefined;
+    let outage: { down: number; queued: number; up: number; added: number } | undefined;
     try {
       const drive = async () => {
         if (tracker) {
@@ -549,9 +550,10 @@ async function measure(b: Bench, scenario: Scenario, n: number, tracker?: Tracke
           const down = Date.now();
           await stop(hubProc);
           seed(slots, "Queued in the outage");
+          const queued = Date.now();
           await Bun.sleep(Math.max(0, Math.min(60_000, b.ms / 6) - (Date.now() - down)));
           hubProc = await serve();
-          outage = { down, up: Date.now(), added: slots };
+          outage = { down, queued, up: Date.now(), added: slots };
         }
         const code = await loader.exited;
         if (code !== 0) throw new Error(`load process exited with ${code}: ${readFileSync(join(dir, `${mine.indexOf(loader)}.log`), "utf8").trim().slice(-500)}`);
@@ -581,22 +583,25 @@ async function measure(b: Bench, scenario: Scenario, n: number, tracker?: Tracke
   }
 }
 
-export function judge(got: Load, file: string, x: { who: Pick<Who, "name" | "group">[]; samples: Sample[]; outage?: { down: number; up: number; added: number }; tracker?: Tracker; plane?: Plane; tickets?: number }) {
+export function judge(got: Load, file: string, x: { who: Pick<Who, "name" | "group">[]; samples: Sample[]; outage?: { down: number; queued: number; up: number; added: number }; tracker?: Tracker; plane?: Plane; tickets?: number }) {
   const db = new Database(file, { readonly: true });
   try {
     const id = (task: string) => Number(task.slice(2));
     const claimable = new Map<number, number[]>();
     for (const e of db.query<{ task: number; at: string }, []>("SELECT subject_id AS task, at FROM events WHERE subject_type = 'task' AND kind IN ('task.created', 'task.requeued', 'task.released') ORDER BY id").all()) claimable.set(e.task, [...(claimable.get(e.task) ?? []), Date.parse(e.at)]);
+    // The hub answers a moment before the health check sees it back, so what arrives once the tasks were queued is after the outage.
+    const after = (at: number) => !!x.outage && at > x.outage.queued;
+    const backAt = (at: number) => (after(at) ? Math.min(at, x.outage!.up) : 0);
     const since = (g: Grant) => {
       if (x.plane) return x.plane.readyAt;
       const free = Math.max(...claimable.get(id(g.task))!.filter((at) => at <= g.at), got.begin);
-      return x.outage && g.at > x.outage.up ? Math.max(free, x.outage.up) : free;
+      return Math.max(free, backAt(g.at));
     };
     // The hub admits a ticket on its own schedule, so a tracker run has no moment from which a parked claim-next was late.
     const latency = x.tracker ? [] : got.grants.map((g) => round(Math.max(0, g.at - Math.max(g.due, since(g)))));
     const waits = got.grants.map((g) => round(Math.max(0, g.at - since(g))));
-    const afterOutage = x.outage ? got.grants.flatMap((g, i) => (g.at > x.outage!.up ? [waits[i]!] : [])) : undefined;
-    const feedLag = got.feed.map(([event, seen]) => Math.max(0, seen - (x.outage && seen > x.outage.up ? Math.max(event, Math.round(x.outage.up)) : event)));
+    const afterOutage = x.outage ? got.grants.flatMap((g, i) => (after(g.at) ? [waits[i]!] : [])) : undefined;
+    const feedLag = got.feed.map(([event, seen]) => Math.max(0, seen - Math.max(event, backAt(seen))));
     const count = (sql: string) => db.query<{ n: number }, []>(sql).get()!.n;
     const { end } = got;
     const refused = got.lostLeases.filter((a) => !db.query("SELECT 1 FROM attempts WHERE id = ? AND end_reason = 'completed'").get(a));
@@ -635,7 +640,7 @@ export function judge(got: Load, file: string, x: { who: Pick<Who, "name" | "gro
       ok: !doubles.length && !invalid,
       ...(invalid && { invalid }),
       grants: got.grants.length,
-      grantsPerMinute: round((got.grants.length * 60_000) / (last - Math.max(got.begin, x.plane?.readyAt ?? 0))),
+      grantsPerMinute: round(((x.tracker ? granted.size : got.grants.length) * 60_000) / (last - Math.max(got.begin, x.plane?.readyAt ?? 0))),
       grantLatencyMs: spread(latency),
       taskWaitMs: spread(waits),
       ...(afterOutage && { afterOutageMs: spread(afterOutage) }),
