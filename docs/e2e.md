@@ -175,7 +175,7 @@ Spend cap for agent runs: ____
 | Runner killed mid-session | Live session | `kill -9` the runner | Restart picks the session up | Claude session (Dec 2026): pass, its PR opened after the restart | |
 | tmux server gone | Live session | `tmux kill-server` | Session detected gone, ticket handled per [Restarts](lifecycle.md#restarts) | | |
 | Host reboot | Live session | Reboot | Service restarts, sessions resumed or requeued | | |
-| Disk full | Fill the disk under `workspaceRoot` | Next pass | Logged; no corrupt store | tmpfs in a user namespace, worker and hub apart (Dec 2026): pass; the start failed with `database or disk is full` and the ticket went back, renewals failed until space was freed, both stores passed `integrity_check` | |
+| Disk full | Fill the disk under `workspaceRoot` | Next pass | Logged, and the comment on the ticket names the full disk, once; no corrupt store | tmpfs in a user namespace, worker and hub apart (Dec 2026): pass; the start failed with `database or disk is full` and the ticket went back, renewals failed until space was freed, both stores passed `integrity_check` | |
 | Lease expiry while running | Live session | Cut all of the worker's hub traffic (blocking renewals alone keeps its token active) past lease, grace and a sweep | Session stopped before the hub requeues | | |
 | Ticket edited mid-run | Live session | Edit the ticket body | Hub task body unchanged; session not told | | |
 | Ticket closed mid-run | Live session | Close the ticket | Session ends, clone kept or deleted as documented | | |
