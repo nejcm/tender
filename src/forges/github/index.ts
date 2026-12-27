@@ -248,6 +248,7 @@ export const lookupFailed = new Set<string>();
 export async function pollIssues(io: Io, repos: string[], cursor: string | undefined, at: number, each: (repo: string, issues: any[], from: string | undefined, page: (path: string, jq: string) => Promise<any[]>) => Promise<string | undefined>) {
   const since: Record<string, string> = cursor ? JSON.parse(cursor) : {};
   const start = iso(at);
+  let anyRead = false;
   const quiet = (key: string, m: string) => {
     if (!lookupFailed.has(key)) io.log(m);
     lookupFailed.add(key);
@@ -266,12 +267,13 @@ export async function pollIssues(io: Io, repos: string[], cursor: string | undef
       // An empty first poll starts the window now, so a PR linked by webhook meanwhile is seen when it closes.
       else if (!last && !from) since[repo] = start;
       lookupFailed.delete(`changes ${repo}`);
+      anyRead = true;
     } catch (e) {
       quiet(`changes ${repo}`, `repo ${repo}: changes skipped: ${(e as Error).message}`);
     }
   }
   // No cursor when a first poll read no repo at all, as other trackers answer a failed read.
-  return !cursor && repos.length && !Object.keys(since).length ? "" : JSON.stringify(since);
+  return { cursor: !cursor && repos.length && !Object.keys(since).length ? "" : JSON.stringify(since), ...(repos.length && !anyRead && { failed: true }) };
 }
 
 export function prFeed(io: Io, repos: string[], bases: Record<string, string> = {}) {
@@ -318,8 +320,8 @@ export function prFeed(io: Io, repos: string[], bases: Record<string, string> = 
     delivered,
     async changes(cursor?: string, at = Date.now()) {
       const prs: SeenPr[] = [];
-      const next = await pollIssues(io, repos, cursor, at, async (repo, issues) => (await rows(repo, issues, prs)) ?? issues.map((x) => String(x.updated_at ?? "")).sort().at(-1));
-      return { tickets: [], comments: [], prs, cursor: next };
+      const polled = await pollIssues(io, repos, cursor, at, async (repo, issues) => (await rows(repo, issues, prs)) ?? issues.map((x) => String(x.updated_at ?? "")).sort().at(-1));
+      return { tickets: [], comments: [], prs, ...polled };
     },
     async pr(url: string) {
       const p = parsePr(url);

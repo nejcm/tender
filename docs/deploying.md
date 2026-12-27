@@ -230,6 +230,21 @@ Check it: let a worker take a ticket; its PR shows the App (`<app-name>[bot]`) a
 
 The hub is a single instance on a local SQLite file: no failover, and recovery is a restore from the last backup. Runners ride out a short stop of the hub process: renewals retry, a claim stays renewable until the hub requeues it (an orphaned one is revived by its runner's next renew), and a running session is stopped only 10 seconds before the hub may requeue it (2 leases past its 5-minute lease; a claim still starting, at its 3.5-minute start lease). A runner cut off from a hub that keeps running gets the same grace, on the hub's clock. Planned: a remote database option and a quick restore of the service on another host.
 
+## Monitoring
+
+`GET /v1/health` answers `{ok: true}` whenever the process is up. `GET /v1/health?full=1` answers 200, or 503 when a check fails:
+
+| Check | Fails when |
+|---|---|
+| `store` | the last test write, made every 10 seconds, failed: a read-only store or a full disk (the hub can go on writing into space its `-wal` file already holds; the check fails when its writes do) |
+| `tracker` | a polled source, or the forge's PR feed, had no good poll for over 5 minutes, counted from the hub's start at first. GitHub fails only when no repo could be read. Webhook-only sources are not checked |
+| `backup` | `<store>.bak` is over 3 hours old, unreadable or missing, so install the hourly [backup](#backups) first |
+
+It also answers 503 when the checks themselves last ran over a minute ago, and for the first 10 seconds after a start, before they first run. The route needs no token, so it names no source, path or error: `hub serve` logs those, one `health: <check> failing: <why>` line when a check starts failing and one `health: <check> recovered`.
+
+- **Alerts:** set [`hub.heartbeat`](config.md#hub) to the ping URL of a dead man's switch service that expects a ping every minute. The hub pings only while every check passes, so the service alerts on a failed check and on a dead host, process or network alike. A ping that fails (no answer in 10 seconds, or not a 2xx) is logged once as `health: heartbeat failing` and affects nothing else.
+- **Kubernetes:** never use `?full=1` as a readiness or liveness probe: a tracker outage or a stale backup would take a working hub out of service. Use plain `/v1/health`.
+
 ## Verify a deployment
 
 1. `tender status` on each machine lists every node, with `last_seen_at` recent (on a hub-only host with several owners, only through a config whose [`dev.hub`](config.md#local-hub) names the hub).

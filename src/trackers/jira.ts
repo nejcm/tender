@@ -247,7 +247,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
         return { tickets, comments: notes, cursor: last && !(cursor! >= last) ? last : cursor || start };
       } catch (e) {
         io.log(`jira ${l.project}: changes skipped: ${(e as Error).message}`);
-        return { tickets: [], comments: [], cursor: cursor ?? "" };
+        return { tickets: [], comments: [], cursor: cursor ?? "", failed: true };
       }
     },
   };

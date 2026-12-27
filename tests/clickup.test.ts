@@ -475,3 +475,11 @@ test("clickup removeLabels deletes only the named tags", async () => {
   expect(w.reqs.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`)).toEqual([`DELETE task/ENG-1/tag/needs-human?custom_task_ids=true&team_id=${CU_TEAM}`]);
   expect(tasks[0]!.tags).toEqual(["agent", "bug"]);
 });
+
+test("clickup changes: a failed read says so, a read that worked does not", async () => {
+  const w = clickupWorld([{ n: 1 }]);
+  const tr = clickup(source(), w.io);
+  expect(await tr.changes!()).not.toHaveProperty("failed");
+  w.state.down = 503;
+  expect(await tr.changes!("5")).toEqual({ tickets: [], comments: [], cursor: "5", failed: true });
+});

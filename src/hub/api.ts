@@ -422,10 +422,11 @@ export type HubOptions = {
   logins?: HubLogins;
   judge?: HubJudge;
   version?: string;
+  health?: () => { ok: boolean; checks: Record<string, { ok: boolean; age_ms?: number }> };
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version, health } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -1280,7 +1281,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
 
   const handle = async (req: Request) => {
     const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/v1/health") return Response.json({ ok: true, version });
+    if (req.method === "GET" && url.pathname === "/v1/health") {
+      const full = url.searchParams.get("full") === "1" ? health?.() : undefined;
+      return full ? Response.json({ ok: full.ok, version, checks: full.checks }, { status: full.ok ? 200 : 503 }) : Response.json({ ok: true, version });
+    }
     const system = req.method === "POST" ? /^\/v1\/hooks\/([^/]+)$/.exec(url.pathname)?.[1] : undefined;
     if (system !== undefined) {
       const ws = watches.filter((x) => x.system === system && x.tracker.webhook);

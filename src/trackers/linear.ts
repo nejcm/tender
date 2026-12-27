@@ -316,7 +316,7 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
         return { tickets, comments, cursor: next };
       } catch (e) {
         io.log(`linear ${l.team}: changes skipped: ${(e as Error).message}`);
-        return { tickets: [], comments: [], cursor: cursor ?? "" };
+        return { tickets: [], comments: [], cursor: cursor ?? "", failed: true };
       }
     },
     async webhook(req) {

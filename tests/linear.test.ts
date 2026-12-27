@@ -615,3 +615,15 @@ test("linear removeLabels removes each named label by id and nothing else", asyn
   await withLinearKey(() => linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io).removeLabels({ id: "ENG-1", ref: "ENG-1", title: "t", body: "", url: "u" }, ["in-progress", "needs-human"]));
   expect(bodies.filter((b) => b.query.startsWith("mutation")).map((b) => [/\{ (\w+)\(/.exec(b.query)![1], b.variables.l])).toEqual([["issueRemoveLabel", "l-in-progress"], ["issueRemoveLabel", "l-needs-human"]]);
 });
+
+test("linear changes: a failed read says so, a read that worked does not", async () => {
+  const { io } = fakeIo();
+  let down = false;
+  io.fetch = (async () => (down ? new Response("down", { status: 503 }) : Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } }))) as any;
+  await withLinearKey(async () => {
+    const tr = linear(lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } })), io);
+    expect(await tr.changes!()).not.toHaveProperty("failed");
+    down = true;
+    expect(await tr.changes!("2026-11-28T10:00:00.000Z")).toEqual({ tickets: [], comments: [], cursor: "2026-11-28T10:00:00.000Z", failed: true });
+  });
+});

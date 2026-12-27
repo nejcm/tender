@@ -94,7 +94,7 @@ export const noneWarnings = (cfg: Config) => {
   ];
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
-export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
+export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs", "heartbeat"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "sessionMemoryGb", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept", "intakeSecrets"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
@@ -441,6 +441,9 @@ export function parseConfig(raw: any, base: string): Config {
     check(gateSeconds === undefined || (Number.isInteger(gateSeconds) && gateSeconds >= 5 && gateSeconds <= 3600), "hub.gateSeconds: integer 5-3600");
     check(hub.mention === undefined || (obj(hub.mention) && Object.entries(hub.mention).every(([k, v]) => sourceSystems().includes(k) && typeof v === "string" && /^\S.{0,199}$/.test(v))), `hub.mention: object of ${sourceSystems().join(", ")} to the text that mentions you there, 1-200 characters on one line`);
   }
+  const heartbeat = hub?.heartbeat;
+  // The message never shows the value: the URL is a secret.
+  check(heartbeat === undefined || (typeof heartbeat === "string" && /^https:\/\/\S+$/.test(heartbeat) && URL.canParse(heartbeat)), "hub.heartbeat: an https:// URL");
   const app = shaped(hub?.githubApp, "hub.githubApp", ["id", "key"]);
   if (app) {
     check(Number.isSafeInteger(app.id) && app.id > 0, "hub.githubApp.id: the App's id, a positive integer");
@@ -458,7 +461,7 @@ export function parseConfig(raw: any, base: string): Config {
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
   return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, sessionMemoryGb, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
-    ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
+    ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(heartbeat !== undefined && { heartbeat }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...((accept?.routedOnly === true || accept?.from === "owner") && { accept: { ...(accept.routedOnly === true && { routedOnly: true as const }), ...(accept.from === "owner" && { from: "owner" as const }) } }),
     ...(intakeSecrets && { intakeSecrets }),
