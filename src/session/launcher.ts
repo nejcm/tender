@@ -385,7 +385,6 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     remove(io, waitingFile(dir, id));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
-    remove(io, join(dir, `${id}.unlabeled`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: fresh.seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
