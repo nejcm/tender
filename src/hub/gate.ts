@@ -465,11 +465,12 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       });
       const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
-      // `clear` may have opened the round or hit the cap already.
+      // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
       else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, undefined, about());
       else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());
+      else if (got === "red") steps++, io.event?.("park", slug, hit.ticket.id, { why: "failed checks or conflict", pr: url }, undefined, about());
       else if (asks && pr && got && hit.tracker.toReadyToMerge && !(await hit.tracker.parked(t))) {
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
         if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined, about());
