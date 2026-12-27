@@ -92,9 +92,15 @@ export function signed(secret: string | undefined, body: string | Uint8Array, si
 
 export const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
+// Only the dated forms ending in GMT: `Date.parse` alone reads even `-5` as a date.
+const httpDate = (v: string | null | undefined) => (/^[a-z]+, .+ GMT$/i.test(v?.trim() ?? "") ? Date.parse(v!) : NaN);
+
 export function retryAfter(r: Response, now = Date.now()) {
-  const secs = r.headers.get("retry-after");
-  if (secs !== null && /^\d+$/.test(secs.trim())) return Number(secs) * 1000;
+  const after = r.headers.get("retry-after")?.trim() ?? "";
+  if (/^\d+$/.test(after)) return Number(after) * 1000;
+  const until = httpDate(after);
+  // Counted from the server's own clock, so a wrong one here does not stretch the wait.
+  if (!Number.isNaN(until)) return Math.max(0, until - (httpDate(r.headers.get("date")) || now));
   const raw = r.headers.get("x-ratelimit-reset")?.trim() ?? "";
   // A number is a Unix time, in seconds or milliseconds; anything else an HTTP date.
   const reset = /^\d+$/.test(raw) ? Number(raw) * (raw.length > 11 ? 1 : 1000) : Date.parse(raw);
