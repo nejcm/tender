@@ -151,6 +151,14 @@ test("help prints usage to stdout and exits 0; bad arguments print a reason and 
   expect(bad.stderr.toString()).toStartWith("unknown flag --bogus\nusage: bun tender.ts");
 }, CLI_TIMEOUT);
 
+test("watch --plain exits quietly once its reader is gone", () => {
+  const path = join(root, "tender.json");
+  writeFileSync(path, JSON.stringify({ host: "box", workspaceRoot: join(root, "ws"), dev: { hub: "http://127.0.0.1:1", token: `file:${join(root, "token")}` } }));
+  writeFileSync(join(root, "token"), "t", { mode: 0o600 });
+  const r = Bun.spawnSync(["bash", "-c", 'bun "$1" watch --plain --interval 1 --config "$2" | head -n 1 >/dev/null; exit "${PIPESTATUS[0]}"', "bash", resolve(import.meta.dir, "../tender.ts"), path], { env: { ...process.env, HOME: root }, timeout: CLI_TIMEOUT });
+  expect([r.exitCode, r.stderr.toString()]).toEqual([0, ""]);
+}, CLI_TIMEOUT);
+
 // A sleep only this test run starts, so the cleanup of a concurrent run's tests cannot kill it.
 const sleepMark = (secs: number) => `${secs}.${process.pid}`;
 const exactSleep = (mark: string) => `sleep ${mark.replace(".", "\\.")}`;

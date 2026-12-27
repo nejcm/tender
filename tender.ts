@@ -731,6 +731,11 @@ async function main(argv: string[]) {
       fallback: async () => {
         // The forge login is checked once per watch, not every redraw: each check is a network call.
         const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
+        // A closed pipe, as `| head` leaves; unlike `console.log`, `write` reports it.
+        process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+          if (e.code !== "EPIPE") throw e;
+          process.exit(0);
+        });
         for (;;) {
           process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}\n`);
           await Bun.sleep(interval * 1000);
