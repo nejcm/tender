@@ -12,21 +12,23 @@ type Deps = { pace: (repo: string) => Pace; ticketHold: (t: Task) => HubError | 
 type Waiting = Task & { slug: string; since: number };
 
 export const NO_RUNNER_HOURS = 24;
+const NO_RUNNER_MS = NO_RUNNER_HOURS * 3_600_000;
 const CHECK_MS = 60_000;
 // Runners get this long to be heard once the hub starts, wakes or its clock moves.
 const SETTLE_MS = 15 * 60_000;
 const MAX_GAP = 5 * 60_000;
 
 // The hub does not know which runners take intake runs, and none takes a planner.
-function waiting(db: Database, repos: string[]) {
-  // All but the body, which no check reads and which would be most of the cost.
-  const columns = db.query<{ list: string }, []>("SELECT group_concat('t.' || name) AS list FROM pragma_table_info('tasks') WHERE name <> 'body'").get()!.list;
-  return db
+const waiting = (db: Database, repos: string[]) =>
+  db
     .query<Waiting, [number, string, string, string]>(
-      `SELECT ${columns}, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE} ORDER BY since, t.id`,
+      `SELECT t.*, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE}`,
     )
-    .all(...scoped(repos), INTAKE_KIND, PLANNER);
-}
+    .all(...scoped(repos), INTAKE_KIND, PLANNER)
+    // Not in SQL, whose sort copies every body.
+    .sort((a, b) => a.since - b.since || a.id - b.id);
+
+const PACING = ["backpressure", "staggered"];
 
 function holder(db: Database, at: number, { pace, ticketHold }: Deps) {
   // `paced` counts a repo's whole PR load, the same for each of its tasks but a feedback round, so it is counted once.
@@ -34,11 +36,11 @@ function holder(db: Database, at: number, { pace, ticketHold }: Deps) {
   return (t: Waiting) => {
     const counted = t.reserved_for === null && t.feedback === null;
     const known = counted ? full.get(t.slug) : undefined;
-    if (known) return true;
     const p = pace(t.slug);
-    const by = holds(db, at, t, { pace: known === false ? { ...p, maxInReview: undefined } : p, ticketHold });
+    const by = holds(db, at, t, { pace: known === undefined ? p : { ...p, maxInReview: undefined }, ticketHold });
     if (counted && known === undefined) full.set(t.slug, by.some((r) => r.code === "backpressure"));
-    return by.length > 0;
+    if (by.some((r) => !PACING.includes(r.code))) return "own";
+    return known || by.length ? "paced" : undefined;
   };
 }
 
@@ -63,31 +65,24 @@ export function queue(db: Database, at: number, c: Pick<Caller, "identityId" | "
   return { repos: Object.fromEntries(repos), pools: Object.fromEntries(pools.map((p) => [p.name, { unclaimed: p.unclaimed, running: p.running }])) };
 }
 
-// The hub's own read position marks a repo whose alert was sent and still lasts, so a restart does not repeat it.
+// The hub's own read position marks a repo whose alert was sent and still lasts, with the task it named, so a restart does not repeat it.
 const SENT = "no_runner:";
+const sentTo = (db: Database) => new Map(db.query<{ scope: string; event_id: number }, []>(`SELECT scope, event_id FROM read_positions WHERE identity_id = 0 AND scope GLOB '${SENT}*'`).all().map((r) => [r.scope.slice(SENT.length), r.event_id]));
 
-function alertNoRunner(db: Database, at: number, ready: Waiting[], cut: number) {
-  const all = claimers(db, at, 0, cut);
-  // As in `why`: a reserved task waits for its owner's session, which calls only when used, so a live token is enough.
-  const [heard, live] = [all.filter((c) => c.last_seen_at > cut), all.filter((c) => c.live)];
-  const stuck = new Map<string, Waiting[]>();
-  for (const t of ready) {
-    const refused = refuser(db, t, t.slug);
-    if ((t.reserved_for === null ? heard : live).some((c) => refused(c)?.length === 0)) continue;
-    const same = stuck.get(t.slug);
-    if (same) same.push(t);
-    else stuck.set(t.slug, [t]);
-  }
+type Stuck = { t: Waiting; held: boolean };
+
+function alertNoRunner(db: Database, at: number, stuck: Map<string, Stuck[]>) {
   return tx(db, () => {
-    const sent = new Set(db.query<{ scope: string }, []>(`SELECT scope FROM read_positions WHERE identity_id = 0 AND scope GLOB '${SENT}*'`).all().map((r) => r.scope.slice(SENT.length)));
-    for (const repo of sent) if (!stuck.has(repo)) db.run("DELETE FROM read_positions WHERE identity_id = 0 AND scope = ?", [SENT + repo]);
+    const sent = sentTo(db);
+    for (const repo of sent.keys()) if (!stuck.has(repo)) db.run("DELETE FROM read_positions WHERE identity_id = 0 AND scope = ?", [SENT + repo]);
     let alerted = false;
-    for (const [repo, [t, ...more]] of stuck) {
-      if (sent.has(repo)) continue;
-      const who = t!.reserved_for ?? authorOf(db, t!).human ?? db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'human' AND disabled_at IS NULL ORDER BY id LIMIT 1").get()?.id;
+    for (const [repo, tasks] of stuck) {
+      const [t, ...more] = tasks.flatMap((x) => (x.held ? [] : [x.t]));
+      if (!t || sent.has(repo)) continue;
+      const who = t.reserved_for ?? authorOf(db, t).human ?? db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'human' AND disabled_at IS NULL ORDER BY id LIMIT 1").get()?.id;
       if (who === undefined) continue;
-      alert(db, at, who, t!.id, "no_runner", { hours: NO_RUNNER_HOURS, more: more.length, ...(t!.reserved_for !== null && { reserved: true }) }, `T-${t!.id}@${at}`);
-      db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (0, ?, ?)", [SENT + repo, t!.id]);
+      alert(db, at, who, t.id, "no_runner", { hours: NO_RUNNER_HOURS, more: more.length, ...(t.reserved_for !== null && { reserved: true }) }, `T-${t.id}@${at}`);
+      db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (0, ?, ?)", [SENT + repo, t.id]);
       alerted = true;
     }
     return alerted;
@@ -98,20 +93,40 @@ function alertNoRunner(db: Database, at: number, ready: Waiting[], cut: number) 
 export function noRunnerCheck(db: Database, deps: Deps, elapsed = () => performance.now()) {
   let settling = elapsed();
   let last: { up: number; at: number } | undefined;
-  // When each task was last seen held: a hold's end changes no stored time, and the 24 hours start again there.
-  const heldAt = new Map<number, number>();
+  // How long each waiting task has waited in vain `from` its last change or the last call of a runner that may take it.
+  let clocks = new Map<number, { from: number; waited: number }>();
   return (at: number) => {
     const up = elapsed();
     if (last && up - last.up < CHECK_MS) return false;
     if (last && (at < last.at || at - last.at > MAX_GAP)) settling = up;
+    const step = last ? up - last.up : 0;
     last = { up, at };
-    const cut = at - NO_RUNNER_HOURS * 3_600_000;
+    const cut = at - NO_RUNNER_MS;
+    const all = claimers(db, at, 0, cut);
+    const heard = all.filter((c) => c.last_seen_at > cut).sort((a, b) => b.last_seen_at - a.last_seen_at);
+    const live = all.filter((c) => c.live);
     const held = holder(db, at, deps);
-    const ready = waiting(db, ["*"]).filter((t) => {
-      if (held(t)) heldAt.set(t.id, at);
-      return Math.max(t.since, heldAt.get(t.id) ?? 0) <= cut;
-    });
-    for (const [id, was] of heldAt) if (was <= cut) heldAt.delete(id);
-    return up - settling >= SETTLE_MS && alertNoRunner(db, at, ready, cut);
+    const sent = sentTo(db);
+    const next: typeof clocks = new Map();
+    const stuck = new Map<string, Stuck[]>();
+    for (const t of waiting(db, ["*"])) {
+      const refused = refuser(db, t, t.slug);
+      const able = (c: (typeof all)[number]) => refused(c)?.length === 0;
+      const from = Math.max(t.since, (t.reserved_for === null && heard.find(able)?.last_seen_at) || 0);
+      const hold = held(t);
+      const was = clocks.get(t.id);
+      // Pacing comes and goes with the repo's other work, so it only stops the clock; first seen held, a task may have been held all along, unless its alert was sent.
+      let waited = was ? was.waited + (hold ? 0 : step) : hold && sent.get(t.slug) !== t.id ? 0 : Infinity;
+      if (was?.from !== from) waited = Math.min(waited, Math.max(0, at - from));
+      if (hold === "own") waited = 0;
+      next.set(t.id, { from, waited });
+      // As in `why`: a reserved task waits for its owner's session, which calls only when used, so a live token is enough.
+      if (waited < NO_RUNNER_MS || (t.reserved_for !== null && live.some(able))) continue;
+      const same = stuck.get(t.slug);
+      if (same) same.push({ t, held: !!hold });
+      else stuck.set(t.slug, [{ t, held: !!hold }]);
+    }
+    clocks = next;
+    return up - settling >= SETTLE_MS && alertNoRunner(db, at, stuck);
   };
 }

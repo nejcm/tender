@@ -118,6 +118,124 @@ for (const [name, hold, free] of [
     expect(h.alerts()).toHaveLength(1);
   });
 
+for (const every of [6, 30])
+  test(`a task nobody may take gets one alert, after 24 hours not held, in a repo whose work reaches the PR cap every ${every} hours, also over restarts`, () => {
+    const h = setup();
+    h.task("Misrouted", { labels: ["runner:typo"] });
+    let free = 0;
+    let first: number | undefined;
+    for (let up = 0; up < 10 * DAY; up += every * 60 * MIN) {
+      for (const [on, ms] of [[false, every * 60 * MIN - 30 * MIN], [true, 30 * MIN]] as const) {
+        h.hold.on = on;
+        for (let i = 0; i < ms / MIN; i++) {
+          h.heard();
+          h.run(MIN);
+          if (!on) free += MIN;
+          if (h.alerts().length) first ??= free;
+        }
+        // Under the cap, after the alert: what it named must survive the restart.
+        if (on && first !== undefined) {
+          h.restart();
+          h.run(20 * MIN);
+        }
+      }
+    }
+    expect(h.alerts()).toMatchObject([{ task: "T-1" }]);
+    expect(first).toBe(DAY);
+  });
+
+test("time a runner still called does not count, so a pool scaled to zero over a long cap raises none when it ends", () => {
+  const h = setup();
+  h.task("Waits");
+  for (let i = 0; i < 40; i++) {
+    h.heard();
+    h.run(60 * MIN);
+  }
+  h.hold.on = true;
+  h.run(2 * DAY);
+  h.hold.on = false;
+  h.run(DAY - 61 * MIN);
+  expect(h.alerts()).toEqual([]);
+  h.run(2 * MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+for (const [name, sql] of [["the PR cap", ""], ["a pause", "UPDATE tasks SET paused = "]])
+  test(`a restart while ${name} holds a task, which ends in the quiet minutes, starts its 24 hours there`, () => {
+    const h = setup();
+    const hold = (on: boolean) => (sql ? h.db.run(sql + Number(on)) : (h.hold.on = on));
+    h.task("Waits");
+    h.task("Waits too");
+    hold(true);
+    h.run(2 * DAY);
+    h.restart();
+    h.run(5 * MIN);
+    hold(false);
+    h.run(DAY - MIN);
+    expect(h.alerts()).toEqual([]);
+    h.run(MIN);
+    expect(h.alerts()).toHaveLength(1);
+  });
+
+test("the PR cap keeps an alerted task's outage open, the task's own pause ends it", () => {
+  const h = setup();
+  h.task("Misrouted", { labels: ["runner:typo"] });
+  h.run(DAY);
+  h.hold.on = true;
+  h.run(DAY);
+  h.hold.on = false;
+  h.run(2 * DAY);
+  expect(h.alerts()).toHaveLength(1);
+  h.hold.on = true;
+  h.db.run("UPDATE tasks SET paused = 1");
+  h.run(5 * MIN);
+  h.hold.on = false;
+  h.task("Later");
+  h.run(DAY);
+  expect(h.alerts().map((a) => a.task)).toEqual(["T-1", "T-2"]);
+});
+
+test("a task that is held when its alert is due gets it after the hold", () => {
+  const h = setup();
+  h.task("Waits");
+  h.clock.now += 2 * DAY;
+  h.restart();
+  h.run(10 * MIN);
+  h.hold.on = true;
+  h.run(DAY);
+  expect(h.alerts()).toEqual([]);
+  h.hold.on = false;
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+test("the 24 hours count from the last call of any runner that may take the task", () => {
+  const h = setup();
+  const { agentId } = join(h.db, T0, newAgent(h.db, T0, "box2"));
+  h.task("Waits");
+  h.run(DAY / 2);
+  h.heard(agentId);
+  h.run(DAY - MIN);
+  expect(h.alerts()).toEqual([]);
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
+test("a wall clock set back by days does not put the alert off", () => {
+  const h = setup();
+  h.clock.now += 2 * DAY;
+  h.task("Waits");
+  h.db.run("UPDATE tasks SET paused = 1");
+  h.run(60 * MIN);
+  h.db.run("UPDATE tasks SET paused = 0");
+  h.task("Newer", { repo: "acme/api" });
+  h.clock.now -= DAY / 2;
+  h.run(DAY - MIN);
+  expect(h.alerts()).toEqual([]);
+  h.run(2 * MIN);
+  expect(h.alerts()).toMatchObject([{ task: "T-1" }, { task: "T-2" }]);
+});
+
 test("a held task that no runner may take does not keep a later outage from alerting", () => {
   const h = setup();
   h.task("Waits");
@@ -148,6 +266,9 @@ test("a reserved task raises none while its owner has a live interactive token, 
   h.db.run("UPDATE tasks SET reserved_for = 1 WHERE id = ?", [h.task("Mine")]);
   h.run(3 * DAY);
   expect(h.alerts()).toEqual([]);
+  h.db.run("UPDATE tokens SET last_used_at = ?1, revoked_at = ?1 WHERE identity_id = (SELECT id FROM identities WHERE name = 'laptop')", [h.clock.now]);
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
 });
 
 test("with nobody to tell, the alert waits for somebody", () => {
@@ -169,7 +290,8 @@ test("it goes to the human a task is reserved for, else its ticket author's, els
   linkExternal(h.db, T0, 1, ana, "github", "77", "owner");
   const adapter = h.db.run("INSERT INTO identities (kind, name, created_at) VALUES ('adapter', 'gh', ?)", [T0]).lastInsertRowid;
   const reserved = h.task("Reserved", { repo: "acme/a", refs: [{ system: "github", externalId: "acme/a#1", kind: "ticket" }] });
-  h.db.run("UPDATE tasks SET reserved_for = ?, blocked = NULL WHERE id = ?", [ana, reserved]);
+  linkExternal(h.db, T0, 1, 1, "github", "55", "owner");
+  h.db.run("UPDATE tasks SET reserved_for = ?, blocked = NULL, author_tracker = 'github', author_id = '55' WHERE id = ?", [ana, reserved]);
   const by = (author: string, repo: string) => {
     const id = h.task(`By ${author}`, { repo, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] });
     h.db.run("UPDATE tasks SET created_by = ?, author_tracker = 'github', author_id = ?, blocked = NULL WHERE id = ?", [adapter, author, id]);
