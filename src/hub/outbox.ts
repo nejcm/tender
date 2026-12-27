@@ -405,13 +405,13 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const kind = e.kind.slice("alert.".length);
       const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
       if (kind === "session_dead" && p.disk_full) {
-        const last = db
+        const before = db
           .query<{ data: string }, [number, string, number]>(
-            "SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ?1 AND json_extract(data, '$.task') = ?2 AND id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?3 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review')) ORDER BY id DESC LIMIT 1",
+            "SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ?1 AND json_extract(data, '$.task') = ?2 AND id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?3 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review'))",
           )
-          .get(e.id, p.task, taskId);
-        const was = last && (JSON.parse(last.data) as Alert);
-        if (was && clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p))) continue;
+          .all(e.id, p.task, taskId)
+          .map((r) => JSON.parse(r.data) as Alert);
+        if (before.some((was) => clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
       }
       const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);

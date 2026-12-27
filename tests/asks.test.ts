@@ -441,6 +441,12 @@ test("an exit with a provider error on a full disk names both, once", async () =
   expect(comments(h)).toEqual(["T-1: its session stopped: codex could not reach its provider, and worker's disk is full; free some space there; it was requeued for another try"]);
 });
 
+test("runners taking turns on full disks are each named once", async () => {
+  const h = setup();
+  for (const token of [h.agent, h.peer, h.agent]) await dying(h)(token, { disk_full: true });
+  expect(comments(h).map((c) => /stopped: (\w+)'s disk/.exec(c)?.[1])).toEqual(["worker", "peer"]);
+});
+
 test("a repeated full disk is told again when the kernel also killed a process for memory, once", async () => {
   const h = setup();
   const dies = dying(h);
