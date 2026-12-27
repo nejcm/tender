@@ -74,7 +74,7 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
       log(`sweep failed: ${(e as Error).message}`);
     }
     try {
-      api.checkRunners(now());
+      if (api.checkRunners(now())) api.notify();
     } catch (e) {
       log(`runner check failed: ${(e as Error).message}`);
     }

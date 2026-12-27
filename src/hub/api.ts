@@ -858,6 +858,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const reviewFull = list(c.body, "review_full");
         if (reviewFull.some((r) => typeof r !== "string")) throw bad("review_full must be an array of strings");
         const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, fromOwner: accept?.from === "owner", pace, ticketHold, tokenId: c.caller.tokenId };
+        pulled.set(c.caller.identityId, c.at);
         const grants = [];
         for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
           grants.push(granted(c, r));
@@ -1375,7 +1376,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    if (m.route.path === "/v1/claim-next") pulled.set(caller.identityId, at);
     return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, beat, (stored) => m.route.scope?.(c, stored));
   };
 

@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
-import { type Grant, join, newAgent, ownerToken } from "../src/hub/auth";
+import { type Grant, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import type { Route } from "../src/hub/outbox";
-import { enroll, newPool } from "../src/hub/pools";
+import { enroll, newPool, revokePool } from "../src/hub/pools";
+import { serve } from "../src/hub/serve";
 import { type Pace, propose, UNREAD } from "../src/hub/tasks";
 import { type HubStatus, INTAKE_KIND, PLANNER } from "../src/protocol";
-import { fakeTracker, ticket } from "./helpers";
+import { CLI_TIMEOUT, fakeTracker, root, ticket, useTempRoot } from "./helpers";
+
+useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const MIN = 60_000;
@@ -43,6 +48,7 @@ test("a pool with no instances reports the work it could take, without what is h
   h.db.run("UPDATE tasks SET paused = 1 WHERE id = ?", [h.task("Paused")]);
   h.task("Elsewhere", { labels: ["runner:bugs"] });
   h.task("Needs one", { needs: [three] });
+  h.db.run("UPDATE tasks SET reserved_for = 1 WHERE id = ?", [h.task("Reserved")]);
   expect(await h.queue()).toEqual({ repos: { "acme/web": { ready: 4, oldest_ready_ms: 0 } }, pools: { bugs: { unclaimed: 1, running: 0 }, pods: { unclaimed: 3, running: 0 } } });
 
   const capped = setup({ maxInReview: 0 });
@@ -112,6 +118,18 @@ test("queue, why and claim-next agree on whether a live runner may claim a task"
   }
 });
 
+test("a feedback round at the PR cap opens the cap for no other task, whichever comes first", async () => {
+  for (const round of [2, 3]) {
+    const h = setup({ maxInReview: 1 });
+    h.pool("pods");
+    await held(h, h.task("Busy"));
+    h.task("A");
+    h.task("B");
+    h.db.run("UPDATE tasks SET feedback = '[]' WHERE id = ?", [round]);
+    expect(await h.queue()).toMatchObject({ repos: { "acme/web": { ready: 1 } }, pools: { pods: { unclaimed: 1 } } });
+  }
+});
+
 test("running counts what a pool's instances hold, also while they wait on an answer, and intake runs count only there", async () => {
   const h = setup();
   const pod = enroll(h.db, T0, h.pool("pods"), "pod-a").token;
@@ -141,13 +159,17 @@ test("a task is ready since its last change or its last need closing, whichever 
 test("a caller sees only its repos' work and only pools status would show it", async () => {
   const h = setup();
   ownerToken(h.db, T0, "ana");
-  const web = join(h.db, T0, newAgent(h.db, T0, "webonly", "ana", { repos: ["acme/web"] })).token;
-  h.pool("shared");
+  const web = redeem(h.db, T0, newAgent(h.db, T0, "webonly", "ana", { repos: ["acme/web"] })).token;
+  const pod = enroll(h.db, T0, h.pool("shared"), "pod-a").token;
   h.pool("secret", { repos: ["acme/api"] });
   h.task("Web");
   h.task("Api", { repo: "acme/api" });
+  h.task("Api too", { repo: "acme/api" });
+  expect((await h.call("POST", "/v1/claim-next", pod, { repos: ["acme/api"] })).body.grants).toHaveLength(1);
   expect(await h.queue(web)).toEqual({ repos: { "acme/web": { ready: 1, oldest_ready_ms: 0 } }, pools: { shared: { unclaimed: 1, running: 0 } } });
-  expect((await h.queue()).pools).toEqual({ secret: { unclaimed: 1, running: 0 }, shared: { unclaimed: 2, running: 0 } });
+  expect((await h.queue()).pools).toEqual({ secret: { unclaimed: 1, running: 0 }, shared: { unclaimed: 2, running: 1 } });
+  revokePool(h.db, T0, "shared");
+  expect((await h.queue()).pools).toEqual({ secret: { unclaimed: 1, running: 0 } });
 });
 
 test("only queue=1 asks for the queue", async () => {
@@ -156,3 +178,21 @@ test("only queue=1 asks for the queue", async () => {
   expect((await h.call("GET", "/v1/status")).body).not.toHaveProperty("queue");
   expect(await h.call("GET", "/v1/status?queue=yes")).toMatchObject({ status: 400, body: { message: "queue must be 1" } });
 });
+
+test("tender status asks for the queue, as text and as JSON", async () => {
+  const db = memoryDb();
+  const s = serve(db, "127.0.0.1", 0, () => {});
+  try {
+    writeFileSync(join(root, "node.token"), ownerToken(db, Date.now(), "nejc"), { mode: 0o600 });
+    writeFileSync(join(root, "tender.json"), JSON.stringify({ host: "laptop", dev: { hub: s.url.origin, token: "file:node.token" } }));
+    propose(db, Date.now(), 1, { repo: "acme/web", title: "Waits" });
+    const tender = async (...args: string[]) => {
+      const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), ...args, "--config", join(root, "tender.json")], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "ignore" });
+      return new Response(p.stdout).text();
+    };
+    expect(await tender("status")).toContain("queue acme/web  1 ready  oldest ");
+    expect(JSON.parse(await tender("status", "--json")).hub.queue.repos["acme/web"].ready).toBe(1);
+  } finally {
+    await s.stop();
+  }
+}, CLI_TIMEOUT);

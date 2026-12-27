@@ -553,12 +553,15 @@ test("a node shows when it last asked for work, from its first claim-next this h
   const h = hubWithWork();
   const api = hub(h.db, () => T0 + MIN);
   const get = async (path: string) => (await api.fetch(new Request(`http://hub${path}`, { headers: { authorization: `Bearer ${h.owner}` } }))).json();
+  const pull = async (body: object) => (await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": JSON.stringify(body) }, body: JSON.stringify(body) }))).status;
+  expect(await pull({ max: 0 })).toBe(400);
   const before = await get("/v1/status");
-  await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "pull" }, body: "{}" }));
+  expect(before.nodes[0]).not.toHaveProperty("last_pull_at");
+  expect(await pull({})).toBe(204);
   const after = await get("/v1/status");
   expect(after.nodes[0]).toMatchObject({ name: "claude", last_pull_at: T0 + MIN });
   const { last_pull_at: _, ...claude } = after.nodes[0];
-  expect({ ...after, nodes: [{ ...claude, last_seen_at: T0, token_expires_at: before.nodes[0].token_expires_at }, ...after.nodes.slice(1)] }).toEqual(before);
+  expect({ ...after, nodes: [claude, ...after.nodes.slice(1)] }).toEqual(before);
 });
 
 test("tender status asks for the queue and prints a line per repo with waiting work", async () => {
