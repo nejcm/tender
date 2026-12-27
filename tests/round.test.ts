@@ -109,6 +109,48 @@ test("a round never claims the ticket: no claim file, a stale one removed, and n
   expect([existsSync(pending), ops(), calls.slice(made).filter((c) => /^(claim|review) /.test(c))]).toEqual([false, before, []]);
 });
 
+for (const back of ["during the round", "after its report"])
+  test(`a first move to review that no write got through before a round goes out ${back === "during the round" ? "with the round's report" : "once writes work again"}, once`, async () => {
+    const h = nodeSetup();
+    const a = h.node("a");
+    const { tr, calls } = fakeTracker({ ready: [t1()] });
+    let down = true;
+    const [claim0, review0] = [tr.claim, tr.toReview];
+    tr.claim = async (...x) => (down ? Promise.reject(new Error("tracker down")) : claim0(...x));
+    tr.toReview = async (...x) => (down ? Promise.reject(new Error("tracker down")) : review0(...x));
+    await a.run(tr);
+    a.live.wins = ["acme/web/gh-1"];
+    a.live.pr = PR;
+    await a.run(tr);
+    a.live.wins = [];
+    for (let round = 0; round < 2; round++) {
+      expect(await openRound(h)).toBe("round");
+      if (round === 0) h.db.run("UPDATE tasks SET feedback_cursor = json_remove(feedback_cursor, '$.dirtyShas') WHERE id = 1");
+      h.step(3_600_000);
+      await a.run(tr);
+      if (round === 1 && back === "during the round") down = false;
+      a.live.wins = ["acme/web/gh-1"];
+      await a.run(tr);
+      expect(calls).toEqual([]);
+      writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1/.tender/run/pr.md"), "title\n\nbody\n");
+      await a.run(tr);
+      a.live.wins = [];
+      expect(h.state()).toBe("in_review");
+    }
+    down = false;
+    h.step(3_600_000);
+    await a.run(tr);
+    expect(calls).toEqual([`review gh-1 PR: ${PR}`]);
+    // A later round's report moves nothing: the ticket is in review.
+    h.db.run("UPDATE tasks SET feedback_cursor = json_remove(feedback_cursor, '$.dirtyShas') WHERE id = 1");
+    expect(await openRound(h)).toBe("round");
+    await a.run(tr);
+    a.live.wins = ["acme/web/gh-1"];
+    writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1/.tender/run/pr.md"), "title\n\nbody\n");
+    await a.run(tr);
+    expect([h.state(), calls]).toEqual(["in_review", [`review gh-1 PR: ${PR}`]]);
+  });
+
 test("a runner at its maxInReview cap, counting the round's own PR, still starts the round", async () => {
   const { h, a, tr } = await inReview();
   await openRound(h);

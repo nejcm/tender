@@ -234,6 +234,12 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
 const EXPIRY_ALERT_DAYS = [3, 14];
 export const MAX_AUTH_AGENTS = 8;
 
+/** SQL: the agent an intake task `t` asks, NULL for a rule's script. */
+export const JUDGE_AGENT = "iif(json_valid(t.body), json_extract(t.body, '$.agent'), NULL)";
+/** The agents the runner's last report of its logins calls broken or, still, paused. */
+export const heldAgents = (auth: string | null, at: number) =>
+  Object.entries(JSON.parse(auth ?? "{}") as Record<string, AuthState>).flatMap(([agent, s]) => (s.status === "broken" || (s.status === "paused" && (s.until ?? 0) > at) ? [agent] : []));
+
 export function reportAuth(db: Database, at: number, actor: number, auth: Record<string, AuthState>) {
   const was = JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(actor)?.auth ?? "{}") as Record<string, AuthState>;
   // A restarted runner reports only agents of repo configs it has read again, so a partial report must not reset the others.
@@ -441,10 +447,10 @@ export function claimNext(db: Database, at: number, actor: number, o: { repos: s
   const runner = who?.kind !== "human" && !o.reservedOnly;
   // Leaves out up front the tasks `claim` would refuse whatever their ticket says, so a waiting pull's retries try only the rest.
   const rows = db
-    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string, string | null, string | null, number, number]>(
-      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (NOT ?12 OR (${ROUTED("?17", "?18")} AND (NOT ?19 OR ${ROUTED_HERE("?17", "?18")}) AND (NOT ?20 OR ${AUTHOR} = ?13))) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
+    .query<{ id: number; slug: string; kind: string; round: number }, [string | null, number, string, string | null, number, string | null, string, number, string, number, string, number, number | null, string, string, string, string | null, string | null, number, number, string]>(
+      `SELECT t.id, r.slug, t.kind, t.feedback IS NOT NULL AS round FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND NOT t.paused AND (?1 IS NULL OR lower(r.slug) IN (SELECT lower(value) FROM json_each(?1))) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND ${IN_SCOPE("?4", "?6")} AND (?5 = 0 OR t.reserved_for IS NOT NULL) AND t.id NOT IN (SELECT value FROM json_each(?7)) AND (?8 OR t.kind <> ?9) AND (?10 OR t.kind <> ?11) AND (t.kind <> ?11 OR ifnull(${JUDGE_AGENT}, '') NOT IN (SELECT value FROM json_each(?21))) AND (t.reserved_for IS NULL OR (t.reserved_for = ?13 AND NOT ?12)) AND (NOT ?12 OR t.blocked IS NULL OR t.blocked = ?14) AND (NOT ?12 OR (${ROUTED("?17", "?18")} AND (NOT ?19 OR ${ROUTED_HERE("?17", "?18")}) AND (NOT ?20 OR ${AUTHOR} = ?13))) AND (t.kind = ?11 OR (lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?15)) AND (t.feedback IS NOT NULL OR lower(r.slug) NOT IN (SELECT lower(value) FROM json_each(?16))))) AND ${NEEDS_MET("t.id")} ORDER BY ifnull(t.priority, 5), t.id`,
     )
-    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []), who?.name ?? null, who?.pool ?? null, o.routedOnly ? 1 : 0, o.fromOwner ? 1 : 0);
+    .all(json(o.only), o.repos.includes("*") ? 1 : 0, JSON.stringify(o.repos), json(o.kinds), o.reservedOnly ? 1 : 0, json(o.labels), JSON.stringify(o.skip ?? []), o.planners === false ? 0 : 1, PLANNER, o.intake ? 1 : 0, INTAKE_KIND, runner ? 1 : 0, who?.owner ?? null, UNREAD, JSON.stringify(o.full ?? []), JSON.stringify(o.reviewFull ?? []), who?.name ?? null, who?.pool ?? null, o.routedOnly ? 1 : 0, o.fromOwner ? 1 : 0, JSON.stringify(heldAgents(who?.auth ?? null, at)));
   const pressed = new Set<string>();
   for (const r of rows) {
     if (pressed.has(r.slug) && !r.round && r.kind !== INTAKE_KIND) continue;

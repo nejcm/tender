@@ -22,7 +22,7 @@ import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
-import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, resumeReview, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
@@ -926,8 +926,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         return tx(db, () => {
           const { state: was, feedback } = findTask(db, `T-${c.task.id}`)!;
           const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body), comments: c.body.comments === undefined ? undefined : int(c.body, "comments") });
+          const moves = outcome === "in_review" && !REVIEWING.includes(was);
           // A feedback round's ticket never left review.
-          if (outcome === "in_review" && !REVIEWING.includes(was) && feedback === null && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
+          if (moves && feedback !== null) resumeReview(db, c.at, hold(c));
+          else if (moves && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
           return outcome === "working" ? lease(db, c.at, c.task.id) : out;
         });
       },

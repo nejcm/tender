@@ -73,6 +73,6 @@ export function notOwnerText(db: Database, name: string, owner: string | null, a
             : "it has no author";
   return `${name} takes only ${owner ?? "its owner"}'s tickets (runner.accept.from); ${which}${a.via === undefined ? "" : ` (through T-${a.via})`}`;
 }
-type Who = { kind: string; owner: number; name: string | null; pool: string | null };
+type Who = { kind: string; owner: number; name: string | null; pool: string | null; auth: string | null };
 export const whoIs = (db: Database, actor: number) =>
-  db.query<Who, [number]>("SELECT i.kind, ifnull(i.owner_id, i.id) AS owner, iif(i.pool_id IS NULL, i.name, NULL) AS name, p.name AS pool FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.id = ?").get(actor);
+  db.query<Who, [number]>("SELECT i.kind, ifnull(i.owner_id, i.id) AS owner, iif(i.pool_id IS NULL, i.name, NULL) AS name, p.name AS pool, i.auth FROM identities i LEFT JOIN pools p ON p.id = i.pool_id WHERE i.id = ?").get(actor);

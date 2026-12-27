@@ -21,6 +21,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
 | `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` call `go` right before it |
 | `park` / `parked` | the needs-human label |
+| `missingLabels` | on the adapter, optional: the label list, only where a claim or move fails on a label that does not exist yet; `tender runner doctor` warns with its lines |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
 | `authorId` | the creator's immutable user id (not a reporter or assignee anyone can change), as `user.normalize` stores it (with no `user` the tracker cannot be `hub link`ed, so its authors stay nobody's), on every ticket `changes`/`webhook` lists and on `view`'s result; optional: leave it out where the API has none, and those tickets have no author |
 | `comment` / `comments` | the comment endpoints, their author and, where the API names the last editor, `altered: true` on one edited by anyone else (the hub leaves it out); set `stableAuthor: true` on the adapter only when `author` is a handle no other user can take (a login, an email), so a repo's `feedbackAuthors` may name it; otherwise ticket comments are trusted only through `tender hub link`, and the hub logs at start a source with no linked user |

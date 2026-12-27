@@ -649,6 +649,44 @@ test("an exit's cause beats the holder's stall and the give-back of a claim neve
   expect(alerts(db, "session_dead")).toBe(2);
 });
 
+test("a runner whose login for a judge task's agent is broken or paused is not granted it, while it still gets rule scripts and a healthy runner the judge task", async () => {
+  const { db, owner } = hub();
+  let at = T0;
+  const h = api(db, () => at);
+  const [sick, well] = ["sick", "well"].map((name) => redeem(db, T0, newAgent(db, T0, name)).token);
+  const send = async (token: string, url: string, body: object) => {
+    const res = await h.fetch(new Request(`http://hub${url}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
+    return res.status === 204 ? null : ((await res.json()) as { grants: { task: { id: string }; attempt_id: number; fence: number }[] });
+  };
+  let n = 0;
+  const intake = (body: object) => `T-${propose(db, at, owner, { repo: "acme/web", title: "i", kind: INTAKE_KIND, body: JSON.stringify(body), dedupeKey: `intake:${++n}` }).task.id}`;
+  const judge = () => intake({ ask: "verdict", agent: "claude", model: "m", prompt: "p" });
+  const next = async (token: string) => (await send(token, "/v1/claim-next", { intake: true, kinds: [INTAKE_KIND] }))?.grants[0]?.task.id;
+  const login = (status: string, more: object = {}) => send(sick!, "/v1/renew", { holds: [], auth: { claude: { source: "token", status, ...more } } });
+
+  const unheard = judge();
+  expect(await next(sick!)).toBe(unheard);
+  await login("broken", { reason: "no token" });
+  const asked = judge();
+  const script = intake({ rule: "acme/web:sentry", rechecks: [] });
+  expect([await next(sick!), await next(sick!)]).toEqual([script, undefined]);
+  expect(db.query("SELECT state FROM tasks WHERE id = ?").get(Number(asked.slice(2)))).toEqual({ state: "open" });
+  expect(await next(well!)).toBe(asked);
+  const other = intake({ ask: "verdict", agent: "codex", model: "m", prompt: "p" });
+  expect(await next(sick!)).toBe(other);
+
+  await login("paused", { reason: "usage limit", until: T0 + 60_000 });
+  const later = judge();
+  expect(await next(sick!)).toBeUndefined();
+  at = T0 + 60_000;
+  expect(await next(sick!)).toBe(later);
+  await login("broken", { reason: "no token" });
+  const last = judge();
+  expect(await next(sick!)).toBeUndefined();
+  await login("ok");
+  expect(await next(sick!)).toBe(last);
+});
+
 test("exited refuses an unknown cause; a release naming an agent its runner reports paused is an uncounted give-back until the pause ends, and a pause raises no auth_broken", async () => {
   const { db, owner } = hub();
   const id = task(db, owner);

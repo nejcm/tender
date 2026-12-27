@@ -571,6 +571,23 @@ test("preflight: reads only; fails on the gh login, a source whose tracker canno
   expect(out).toEqual(expect.arrayContaining(["github login failed: gh auth status: You are not logged into any GitHub hosts", expect.stringMatching(/^source web failed: /), "source lin failed: linear ENG: changes skipped: LINEAR_API_KEY not set", "clone acme/web failed: GitHub resolves it to other/web, which is not in the allowlist"]));
 });
 
+test("preflight: a workflow label a GitHub repo lacks is named with the command that creates it, failing nothing; a repo that has them, whatever the case, prints nothing", async () => {
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web") }, { name: "acme/api", path: join(root, "src-api") }, { name: "acme/cli", path: join(root, "src-cli") }], hub: { sources: [src({ inReviewLabel: "in review" })] } });
+  const all = ["Agent", "in-progress", "in review", "ready-to-merge", "needs-human"];
+  const { io, cmds } = fakeIo((a) => {
+    if (a[1] === "label") return a[4] === "acme/cli" ? { code: 1, err: "HTTP 502" } : { out: JSON.stringify((a[4] === "acme/web" ? all : ["agent", "in-progress", "needs-human"]).map((name) => ({ name }))) };
+    return a[1] === "api" && a[2] === "--paginate" ? { out: "" } : undefined;
+  });
+  const lines: string[] = [];
+  expect(await preflight(cfg, io, probeSources, (m) => lines.push(m))).toBe(true);
+  expect(lines.filter((l) => l.includes("label"))).toEqual([
+    `WARN source web: acme/api has no label "in review", so tickets there cannot get it; run: gh label create --repo acme/api -- 'in review'`,
+    `WARN source web: acme/api has no label "ready-to-merge", so tickets there cannot get it; run: gh label create --repo acme/api -- 'ready-to-merge'`,
+    expect.stringMatching(/^WARN source web: acme\/cli: labels not checked: .*HTTP 502/),
+  ]);
+  expect(cmds.filter((c) => c.startsWith("gh label create"))).toEqual([]);
+});
+
 test("preflight reads a hub source broken when the hub's status answers its login broken", async () => {
   const tokenFile = join(root, "node.token");
   writeFileSync(tokenFile, "tok");

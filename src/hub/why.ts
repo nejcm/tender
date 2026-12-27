@@ -10,7 +10,7 @@ import { QUEUED } from "./outbox";
 import { GONE, listed } from "./pools";
 import { shown } from "./status";
 import { authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf, type Routing } from "./routing";
-import { claimable, HOLDING, inSet, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
+import { claimable, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
 import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
@@ -46,10 +46,12 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
   const by = new Map<number, WhyRunner>();
   const route = routeOf(db, t);
   const author = authorOf(db, t);
+  const judge = t.kind === INTAKE_KIND ? db.query<{ agent: string | null }, [number]>(`SELECT ${JUDGE_AGENT} AS agent FROM tasks t WHERE t.id = ?`).get(t.id)?.agent : undefined;
   for (const r of rows) {
     const accept: Accept | null = r.accept === null ? null : JSON.parse(r.accept);
     const notOwner = accept?.from === "owner" && author.human !== r.owner_id ? notOwnerText(db, r.name, r.owner, author) : undefined;
     const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool }, accept, notOwner);
+    if (!reasons.length && judge && heldAgents(r.auth, at).includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login this runner reports broken or paused` });
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_used_at);
