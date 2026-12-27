@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { tx } from "../src/db";
 import { configCache } from "../src/config/repo-config";
 import { editedByOther, lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
-import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
-import { apply } from "../src/hub/intake";
-import { drain, enqueue, type Route } from "../src/hub/outbox";
+import { humanHeld, type FeedbackHold, prFeedback } from "../src/hub/feedback";
+import { apply, linkPr } from "../src/hub/intake";
+import { drain, enqueue, resumeReview, type Route } from "../src/hub/outbox";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent } from "../src/hub/auth";
 import { holdArea } from "../src/hub/areas";
-import { claim, claimNext, follow, release, reopen, report, standing, unpark } from "../src/hub/tasks";
+import { claim, claimNext, follow, park, release, reopen, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
 
 useTempRoot();
@@ -21,9 +22,9 @@ const cursor = (d: ReturnType<typeof gateRig>) => {
   const { ticketSeq: _, ...c } = JSON.parse(d.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks WHERE id = 1").get()!.c);
   return c;
 };
-const reported = (d: ReturnType<typeof gateRig>, comments?: number) => {
+const reported = (d: ReturnType<typeof gateRig>, comments?: number, head?: string) => {
   const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
-  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url, comments });
+  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url, comments, head });
 };
 
 test("feedback: allowlisted comments only, debounced, then one round for the last runner with the batch, and the cursor advances", async () => {
@@ -519,6 +520,262 @@ test("feedback: on a head someone else pushed after tender's report it parks wit
   expect(d.task().state).toBe("open");
 });
 
+// A red head `a` gave a round, whose session pushed and reported `b`.
+const roundPushed = async (o: Parameters<typeof gateRig>[0] = {}) => {
+  const d = gateRig(o);
+  d.gh.pr = prView({ statusCheckRollup: [fail] });
+  await d.round();
+  reported(d, undefined, "b");
+  const see = async (sha: string, over: object = { statusCheckRollup: [fail] }): Promise<(string | undefined)[]> => {
+    d.gh.pr = prView({ headRefOid: sha, ...over });
+    await d.round();
+    return [d.task().state, d.f.calls[0]];
+  };
+  return { ...d, see };
+};
+const conflicts = { mergeStateStatus: "DIRTY" };
+
+test("feedback: whatever the hub's clock, the reported head gets its round after a stale view, and another push parks at once", async () => {
+  for (const skew of [-3000, 0, 3000]) {
+    const red = { statusCheckRollup: [fail], updatedAt: new Date(Date.now() + skew).toISOString() };
+    const own = await roundPushed();
+    expect([skew, await own.see("a", red)]).toEqual([skew, ["in_review", undefined]]);
+    expect([skew, await own.see("b", red)]).toEqual([skew, ["open", undefined]]);
+    const other = await roundPushed();
+    await other.see("b", { updatedAt: red.updatedAt });
+    expect([skew, await other.see("c", red)]).toEqual([skew, ["in_review", "park gh-1"]]);
+    expect(cursor(other).hold).toEqual({ by: "foreign", head: "c" });
+    other.t.labels = [];
+    expect(await other.see("c", red)).toEqual(["open", "park gh-1"]);
+  }
+});
+
+test("feedback: stale views, early or late after the report, wait for the reported head", async () => {
+  for (const [start, over] of [[0, undefined], [0, conflicts], [180_000, undefined], [180_000, conflicts]] as const) {
+    const d = await roundPushed();
+    d.clock.now += start;
+    expect([start, await d.see("a", over)]).toEqual([start, ["in_review", undefined]]);
+    d.clock.now += 60_000;
+    expect([start, await d.see("a", over)]).toEqual([start, ["in_review", undefined]]);
+    d.clock.now += 60_000;
+    expect([start, await d.see("b")]).toEqual([start, ["open", undefined]]);
+  }
+});
+
+test("feedback: a stale first view with a new conflict at the round limit does not park", async () => {
+  const d = await roundPushed({ maxRounds: 1 });
+  expect(await d.see("a", conflicts)).toEqual(["in_review", undefined]);
+  expect(await d.see("b", {})).toEqual(["in_review", undefined]);
+});
+
+test("feedback: a head from before the reported one counts as stale for two minutes, then parks", async () => {
+  // `a` again after GitHub showed `b`, as a force-push puts it back; `c` on the first view may be an earlier push of the same session.
+  for (const [first, sha, over] of [["b", "a", conflicts], ["c", "c", undefined]] as const) {
+    const d = await roundPushed();
+    await d.see(first, {});
+    await d.see(sha, over);
+    d.clock.now += 119_000;
+    expect([sha, await d.see(sha, over)]).toEqual([sha, ["in_review", undefined]]);
+    d.clock.now += 1000;
+    expect([sha, await d.see(sha, over)]).toEqual([sha, ["in_review", "park gh-1"]]);
+    expect(cursor(d).hold).toEqual({ by: "foreign", head: sha });
+  }
+});
+
+test("feedback: a head an earlier attempt reported counts as stale, and a repeated report without one keeps the reported head", async () => {
+  const d = gateRig();
+  const comment = (id: string) => ({ comments: [{ id, author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
+  const hold = { taskId: 1, attemptId: d.task().attempt_id, fence: d.task().fence, outcome: "in_review", pr: d.url };
+  report(d.db, d.clock.now, d.runner, { ...hold, head: "a" });
+  report(d.db, d.clock.now, d.runner, hold);
+  d.gh.pr = prView(comment("c1"));
+  await d.round();
+  reported(d, undefined, "b");
+  d.gh.pr = prView({ headRefOid: "b" });
+  await d.round();
+  d.gh.pr = prView(conflicts);
+  await d.round();
+  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
+  d.gh.pr = prView({ headRefOid: "b", ...conflicts });
+  await d.round();
+  expect(d.task().state).toBe("open");
+});
+
+test("feedback: a red head GitHub keeps showing instead of the reported one parks after two minutes", async () => {
+  const d = await roundPushed();
+  await d.see("a");
+  d.clock.now += 119_000;
+  expect(await d.see("a")).toEqual(["in_review", undefined]);
+  d.clock.now += 1000;
+  await d.see("a");
+  expect(d.f.calls).toEqual(redPark(d));
+});
+
+test("feedback: a round that reports no head takes the first head seen, and another parks at once", async () => {
+  const d = await roundPushed();
+  await d.see("b");
+  reported(d);
+  await d.see("b", {});
+  expect(await d.see("a", conflicts)).toEqual(["in_review", "park gh-1"]);
+});
+
+// The first attempt again, after it reported `a`; `lift` removes whichever park is on.
+const reviewed = (o: Parameters<typeof gateRig>[0] = {}) => {
+  const d = gateRig(o);
+  const view = (sha: string, over: object = {}) => (d.gh.pr = prView({ headRefOid: sha, ...(o.noTicket && { headRefName: "agent/T-1" }), ...over }));
+  const rereport = (head?: string) => report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: d.task().attempt_id, fence: d.task().fence, outcome: "in_review", pr: d.url, head });
+  const stop = () => (o.noTicket ? park(d.db, d.clock.now, 1, 1) : void (d.t.labels = ["needs-human"]));
+  const lift = () => (o.noTicket ? unpark(d.db, d.clock.now, 1, 1) : void (d.t.labels = []));
+  const see = async (sha: string, over: object = conflicts) => {
+    view(sha, over);
+    await d.round();
+    return [d.task().state, cursor(d).hold?.by];
+  };
+  rereport("a");
+  return { ...d, see, rereport, stop, lift };
+};
+
+test("feedback: a force-push back to the reported head after a human left another one waits two minutes, then parks", async () => {
+  for (const noTicket of [false, true]) {
+    const d = reviewed({ noTicket });
+    await d.see("a", {});
+    d.stop();
+    await d.see("h", {});
+    d.lift();
+    await d.see("h", {});
+    expect([noTicket, await d.see("a")]).toEqual([noTicket, ["in_review", undefined]]);
+    d.clock.now += 119_000;
+    expect([noTicket, await d.see("a")]).toEqual([noTicket, ["in_review", undefined]]);
+    d.clock.now += 1000;
+    expect([noTicket, await d.see("a")]).toEqual([noTicket, ["in_review", "foreign"]]);
+  }
+});
+
+test("feedback: once an attempt reports another head, the one it reported before waits as stale and gets no round", async () => {
+  const d = reviewed();
+  await d.see("a", {});
+  d.rereport("b");
+  expect(await d.see("a")).toEqual(["in_review", undefined]);
+  expect(await d.see("b")).toEqual(["open", undefined]);
+});
+
+test("feedback: a park seen before the gate's first unparked round of an attempt takes the head the human leaves", async () => {
+  for (const noTicket of [false, true]) {
+    const d = reviewed({ noTicket });
+    d.stop();
+    await d.see("a", {});
+    d.lift();
+    expect([noTicket, await d.see("h")]).toEqual([noTicket, ["open", undefined]]);
+    // The next attempt too, whose cursor holds the earlier head.
+    reported(d, undefined, "b");
+    d.stop();
+    await d.see("b", {});
+    d.lift();
+    expect([noTicket, await d.see("i")]).toEqual([noTicket, ["open", undefined]]);
+  }
+});
+
+test("feedback: a head reported while a park is on gives way to the one the human leaves", async () => {
+  for (const before of [true, false]) {
+    const d = reviewed();
+    if (before) await d.see("a", {});
+    d.stop();
+    await d.see("a", {});
+    d.rereport("b");
+    d.lift();
+    expect([before, await d.see("h")]).toEqual([before, ["open", undefined]]);
+  }
+});
+
+test("feedback: a new attempt's reported head wins over a park lifted before its claim, but not over one still on after it", async () => {
+  for (const [on, sha] of [[false, "b"], [true, "h"]] as const) {
+    const d = reviewed();
+    await d.see("a", {});
+    d.stop();
+    await d.see("a", {});
+    if (!on) d.lift();
+    d.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
+    reported(d, undefined, "b");
+    expect([on, await d.see("a")]).toEqual([on, ["in_review", on ? "human" : undefined]]);
+    d.lift();
+    expect([on, await d.see(sha)]).toEqual([on, ["open", undefined]]);
+  }
+});
+
+test("feedback: a round-limit or red park still on after a new attempt's report starts the rounds from 0 once lifted", async () => {
+  for (const [by, sha] of [["cap", "b"], ["red", "a"]] as const) {
+    const d = reviewed({ maxRounds: 1 });
+    await d.see("a");
+    reported(d, undefined, sha);
+    await d.see(sha);
+    expect(await d.see(sha)).toEqual(["in_review", by]);
+    d.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
+    reported(d, undefined, "c");
+    await d.see("c");
+    d.lift();
+    expect([by, await d.see("c")]).toEqual([by, ["open", undefined]]);
+  }
+});
+
+test("feedback: an attempt that reports the same head again leaves the one a human left as tender's", async () => {
+  const d = reviewed();
+  d.stop();
+  await d.see("a", {});
+  d.lift();
+  await d.see("h", {});
+  d.rereport("a");
+  expect(await d.see("h")).toEqual(["open", undefined]);
+});
+
+test("feedback: a report of another head that lands while the feedback is read is kept, and opens no round on the old one", async () => {
+  const d = reviewed();
+  await d.see("a", {});
+  const pr = { number: 7, url: d.url, state: "open", base: "main", headSha: "a", mergeState: "dirty", checks: [] } as unknown as Pr;
+  const r = web(config({ repos: [{ name: "acme/web", feedbackAuthors: [] }] }));
+  expect(await prFeedback(d.db, () => d.clock.now, fakeIo().io, { id: 1, slug: "acme/web", attempt: d.task().attempt_id }, r, pr, { rounds: async () => (d.rereport("b"), 3) })).toBe("pending");
+  expect([d.task().state, cursor(d).head]).toEqual(["in_review", "b"]);
+});
+
+test("feedback: a green head from before the reported one is not moved to Ready to merge", async () => {
+  const d = reviewed({ readyToMerge: true });
+  d.rereport("b");
+  await d.see("a", {});
+  expect(d.f.calls).toEqual([]);
+  await d.see("b", {});
+  expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${d.url}`]);
+});
+
+test("feedback: the wait for the reported head outlasts hub restarts without starting again", async () => {
+  const d = await roundPushed();
+  const t = { id: 1, slug: "acme/web", attempt: d.task().attempt_id };
+  const r = web(config({ repos: [{ name: "acme/web", feedbackAuthors: [] }] }));
+  const hold = { taskId: 1, attemptId: t.attempt, fence: d.task().fence, outcome: "in_review", pr: d.url };
+  // Each step on a store opened anew: a PR view, a report of a head, or a gate round that finds the park on.
+  const run = async (...steps: ([ms: number, sha: string] | { report: string } | "parked")[]) => {
+    let store = d.db.serialize();
+    const got: string[] = [];
+    for (const s of steps) {
+      const db = Database.deserialize(store);
+      if (s === "parked") humanHeld(db, 1, t.attempt);
+      else if (!Array.isArray(s)) report(db, d.clock.now, d.runner, { ...hold, head: s.report });
+      else {
+        const pr = { number: 7, url: d.url, state: "open", base: "main", headSha: s[1], mergeState: "dirty", checks: [] } as unknown as Pr;
+        got.push(await prFeedback(db, () => d.clock.now + s[0], fakeIo().io, t, r, pr, { rounds: async () => 3 }));
+      }
+      store = db.serialize();
+      db.close();
+    }
+    return got;
+  };
+  expect(await run([0, "a"], [60_000, "a"], [120_000, "b"])).toEqual(["pending", "pending", "round"]);
+  expect(await run([0, "a"], [60_000, "c"], [119_000, "a"], [120_000, "a"])).toEqual(["pending", "pending", "pending", "foreign"]);
+  expect(await run([0, "a"], { report: "c" }, [90_000, "b"], [209_000, "b"], [210_000, "b"])).toEqual(["pending", "pending", "pending", "foreign"]);
+  expect(await run([0, "a"], { report: "c" }, [90_000, "b"], [100_000, "c"])).toEqual(["pending", "pending", "round"]);
+  expect(await run("parked", [0, "h"])).toEqual(["round"]);
+  expect(await run("parked", { report: "c" }, [0, "h"])).toEqual(["round"]);
+  expect(await run([0, "a"], "parked", { report: "c" }, "parked", [60_000, "h"])).toEqual(["pending", "round"]);
+});
+
 test("feedback: a park a human adds while pushing to the branch takes their head once removed", async () => {
   const d = gateRig();
   await d.round();
@@ -761,6 +1018,130 @@ for (const isDraft of [false, true])
     await drain(d.db, () => at, d.route, () => {});
     expect([d.task().state, d.moves()]).toEqual(["canceled", []]);
   });
+
+const sendMoves = (d: ReturnType<typeof gateRig>) => drain(d.db, () => d.clock.now, d.route, () => {}, d.io);
+const moved = (d: ReturnType<typeof gateRig>) => d.f.calls.filter((c) => c.startsWith("review ")).map((c) => c.split("\n")[0]);
+
+for (const state of ["CLOSED", "MERGED"])
+  test(`feedback: a first move to review whose PR is ${state} by the time it is sent is dropped`, async () => {
+    const d = gateRig();
+    const { attempt_id: attemptId, fence } = d.task();
+    tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect([moved(d), d.db.query("SELECT outcome FROM outbox").all()]).toEqual([[], [{ outcome: "superseded" }]]);
+  });
+
+test("feedback: a first move dropped for its closed PR is sent once that PR is open again", async () => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  d.gh.pr = prView({ state: "CLOSED" });
+  await sendMoves(d);
+  await d.round(false);
+  await sendMoves(d);
+  expect([d.task().state, moved(d)]).toEqual(["blocked", []]);
+  d.gh.pr = prView();
+  for (let i = 0; i < 2; i++) {
+    await d.round(false);
+    await sendMoves(d);
+  }
+  expect([d.task().state, moved(d)]).toEqual(["in_review", ["review gh-1 PR: x"]]);
+});
+
+for (const branch of ["mine", "agent/gh-1"])
+  test(`feedback: a session's own first move dropped for its closed PR on ${branch} is sent once that PR is open again`, async () => {
+    const d = await cutOff();
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    await d.round();
+    reopen(d.db, d.clock.now, 1, 1);
+    const { agentId, token } = redeem(d.db, d.clock.now, newAgent(d.db, d.clock.now, "dev"));
+    const c = claim(d.db, d.clock.now, agentId, 1, { session: true });
+    const res = await hub(d.db, () => d.clock.now).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "r1" }, body: JSON.stringify({ attempt_id: c.attemptId, fence: c.fence, outcome: "in_review", pr: NEW_PR }) }));
+    expect(res.status).toBe(200);
+    const pr = (state: "open" | "closed") => {
+      d.gh.pr = prView({ number: 8, url: NEW_PR, headRefName: branch, state: state.toUpperCase() });
+      linkPr(d.db, d.clock.now, 1, { repo: "acme/web", url: NEW_PR, state, branch, draft: false, onBase: true }, () => {});
+    };
+    pr("closed");
+    await sendMoves(d);
+    await d.round(false);
+    await sendMoves(d);
+    expect([d.task().state, moved(d)]).toEqual(["blocked", []]);
+    pr("open");
+    for (let i = 0; i < 2; i++) {
+      await d.round(false);
+      await sendMoves(d);
+    }
+    expect([d.task().state, moved(d)]).toEqual(["in_review", [`review gh-1 PR: ${NEW_PR}`]]);
+  });
+
+// The adapter looks up the ticket before it calls `go`, as Jira does its transitions.
+const during = async (lookup: (d: ReturnType<typeof gateRig>) => void) => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  const review = d.f.tr.toReview;
+  d.f.tr.toReview = async (...a) => (lookup(d), review(...a));
+  await sendMoves(d);
+  return [moved(d), d.db.query("SELECT outcome FROM outbox").all()];
+};
+
+test("feedback: a move to review whose PR closes during the tracker's own lookups is dropped", async () => {
+  expect(await during((d) => void (d.gh.pr = prView({ state: "CLOSED" })))).toEqual([[], [{ outcome: "superseded" }]]);
+});
+
+test("feedback: a move to review whose task moves on while its PR is read is dropped", async () => {
+  const taken = (d: ReturnType<typeof gateRig>) => {
+    const run = d.io.run;
+    d.io.run = async (...a) => (d.db.run("UPDATE tasks SET fence = fence + 1, state = 'open' WHERE id = 1"), run(...a));
+  };
+  expect(await during(taken)).toEqual([[], [{ outcome: "superseded" }]]);
+});
+
+for (const state of ["CLOSED", "MERGED"])
+  test(`feedback: a feedback round's move out of Ready to merge is dropped when its PR is ${state} by the time it is sent`, async () => {
+    const d = gateRig({ readyToMerge: true });
+    await d.round();
+    d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
+    await d.round(false);
+    expect(d.task().state).toBe("open");
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect(moved(d)).toEqual([]);
+  });
+
+test("feedback: a round's report sends its cut-off first move only while the PR is open", async () => {
+  for (const [state, sent] of [["CLOSED", []], ["OPEN", ["review gh-1 PR: x"]]] as const) {
+    const d = await cutOff();
+    const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
+    const hold = { taskId: 1, attemptId: g.attemptId, fence: g.fence };
+    report(d.db, d.clock.now, d.runner, { ...hold, outcome: "in_review", pr: d.url });
+    resumeReview(d.db, d.clock.now, hold);
+    d.gh.pr = prView({ state });
+    await sendMoves(d);
+    expect([state, moved(d)]).toEqual([state, [...sent]]);
+  }
+});
+
+test("feedback: a move to review is sent when its PR cannot be read", async () => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  d.io.run = async () => ({ code: 1, out: "", err: "HTTP 429" });
+  await sendMoves(d);
+  expect(moved(d)).toEqual(["review gh-1 PR: x"]);
+});
+
+test("feedback: a PR closed in Ready to merge still moves its ticket back to review", async () => {
+  const d = gateRig({ readyToMerge: true });
+  await d.round();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round(false);
+  await sendMoves(d);
+  expect(moved(d)).toEqual([`review gh-1 back in review, PR is CLOSED: ${d.url}`]);
+});
 
 test("feedback: the gate's resend of a cut-off first move that fails waits for its retry", async () => {
   const d = await cutOff();

@@ -254,10 +254,10 @@ export interface Tracker {
   closed(id: string, repo: string): Promise<"done" | "canceled" | "deleted" | undefined>;
   /** The "picked up" write-back after a session starts, naming host `by` when given; the hub lease, not this, is the claim. */
   claim(t: Ticket, by?: string): Promise<void>;
-  /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, runs right before the move is sent and throws to stop it. */
-  toReview(t: Ticket, note: string, go?: () => void): Promise<void>;
+  /** Moves to In Review from In Progress or Ready to merge, then posts `note` best-effort; `go`, when given, is awaited right before the move is sent, after the adapter's own reads, and throws to stop it. */
+  toReview(t: Ticket, note: string, go?: () => void | Promise<void>): Promise<void>;
   /** Unset when the tracker has no Ready to merge status; `note` and `go` as for toReview. */
-  toReadyToMerge?(t: Ticket, note: string, go?: () => void): Promise<void>;
+  toReadyToMerge?(t: Ticket, note: string, go?: () => void | Promise<void>): Promise<void>;
   done(t: Ticket): Promise<void>;
   /** Adds the needs-human label (or `label`), which pauses start, feedback, auto-merge and the ended comment until a human removes it; `go` as for toReview. */
   park(t: Ticket, go?: () => void | Promise<void>, label?: string): Promise<void>;

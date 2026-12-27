@@ -669,7 +669,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const a = own?.state === "answered" && latest?.question === own.question ? latest : own;
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
-    report: (repo: string, ticket: string, pr: string, merge?: string, comments?: number) => end(repo, ticket, "report", { outcome: "in_review", pr, merge, comments }),
+    report: (repo: string, ticket: string, pr: string, merge?: string, comments?: number, head?: string) => end(repo, ticket, "report", { outcome: "in_review", pr, merge, comments, head }),
     exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }, full = false) => end(repo, ticket, "exited", { ...(note && { note }), ...failure, ...(full && { disk_full: true }) }),
     refusedToken: () => (dead as Wire | undefined)?.code as string | undefined,
     async stopAll(wait: (ms: number) => Promise<unknown> = Bun.sleep) {

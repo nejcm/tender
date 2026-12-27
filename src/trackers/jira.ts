@@ -126,9 +126,9 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     throw new Error(`jira comments: more than ${max * 100} on ${t.id}`);
   };
   // Jira moves an issue only along its workflow, so the target status is reached through the transition that leads to it.
-  const move = async (key: string, status: string, go?: () => void) => {
+  const move = async (key: string, status: string, go?: () => void | Promise<void>) => {
     const i = await api("GET", `${issue(key)}?fields=status&expand=transitions`);
-    go?.();
+    await go?.();
     if (same(i.fields?.status?.name, status)) return;
     const to = (i.transitions ?? []).find((x: any) => same(x.to?.name, status));
     if (!to) throw new Error(`jira ${key}: no transition to "${status}"`);
@@ -168,7 +168,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void | Promise<void>) {
         await move(t.ref, l.readyToMerge!, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },

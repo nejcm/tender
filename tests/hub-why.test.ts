@@ -322,13 +322,29 @@ test("a reserved task shows no ticket hold: only a runner's claim gets one, and 
   expect(h.codes(await h.why("T-2"))).toEqual(["not_claimable", "stopped"]);
 });
 
+test("a judge task whose agent's login is broken on every runner gives that as its reason, never no_runner", async () => {
+  const h = setup();
+  h.task("Judge", { kind: INTAKE_KIND, body: JSON.stringify({ ask: "verdict", agent: "claude" }), dedupeKey: "intake:judge:a@1" });
+  tx(h.db, () => reportAuth(h.db, T0, authenticate(h.db, T0, h.runner).identityId, { claude: { source: "token", status: "broken", reason: "no token" } }));
+  expect((await h.why()).reasons.slice(1)).toEqual([{ code: "agent_unavailable", text: "T-1 is run by claude, whose login claude reports broken or paused" }]);
+});
+
+test("a judge task says its runner is silent, not that a login is broken, when one that may take it has a working login", async () => {
+  const h = setup();
+  h.task("Judge", { kind: INTAKE_KIND, body: JSON.stringify({ ask: "verdict", agent: "claude" }), dedupeKey: "intake:judge:a@1" });
+  tx(h.db, () => reportAuth(h.db, T0, authenticate(h.db, T0, h.runner).identityId, { claude: { source: "token", status: "broken", reason: "no token" } }));
+  h.agent("other");
+  h.step(15 * 60_000);
+  expect((await h.why()).reasons.slice(1)).toEqual([{ code: "no_runner", text: "every runner that may claim T-1 in acme/web has been silent for over 15 minutes" }]);
+});
+
 test("a judge task names the runners whose login for its agent is broken, and is not claimable while no other may take it", async () => {
   const h = setup();
   h.task("Judge", { kind: INTAKE_KIND, body: JSON.stringify({ ask: "verdict", agent: "claude" }), dedupeKey: "intake:judge:a@1" });
   h.task("Rule", { kind: INTAKE_KIND, body: JSON.stringify({ rule: "acme/web:sentry", rechecks: [] }), dedupeKey: "intake:sentry@1" });
   tx(h.db, () => reportAuth(h.db, T0, authenticate(h.db, T0, h.runner).identityId, { claude: { source: "token", status: "broken", reason: "no token" } }));
   const w = await h.why();
-  expect([h.runnerCodes(w), h.codes(w)]).toEqual([["agent_unavailable"], ["intake_runner", "no_runner"]]);
+  expect([h.runnerCodes(w), h.codes(w)]).toEqual([["agent_unavailable"], ["intake_runner", "agent_unavailable"]]);
   expect(h.runnerCodes(await h.why("T-2"))).toEqual([]);
   h.agent("other");
   expect(h.codes(await h.why())).toContain("claimable");

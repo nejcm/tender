@@ -63,7 +63,7 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
   for (const r of claimers(db, at, viewer)) {
     const reasons = refused(r);
     if (!reasons) continue;
-    if (!reasons.length && judge && heldAgents(r.auth, at).includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login this runner reports broken or paused` });
+    if (!reasons.length && judge && heldAgents(r.auth, at).includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login ${r.name} reports broken or paused` });
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_seen_at);
@@ -165,7 +165,8 @@ export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDe
   const rs = open ? runners(db, at, t, repo, deps.viewer) : [];
   const able = rs.filter((r) => !r.reasons.length);
   const taken = able.some((r) => t.reserved_for !== null || r.last_seen_at > at - GONE);
-  const none = open && !taken ? [{ code: "no_runner", text: able.length ? `every runner that may claim T-${t.id} in ${repo} has been silent for over ${GONE / 60_000} minutes` : `no live runner token may claim T-${t.id} in ${repo}` }] : [];
+  const held = !able.length && rs.flatMap((r) => r.reasons).find((r) => r.code === "agent_unavailable");
+  const none = open && !taken ? [held || { code: "no_runner", text: able.length ? `every runner that may claim T-${t.id} in ${repo} has been silent for over ${GONE / 60_000} minutes` : `no live runner token may claim T-${t.id} in ${repo}` }] : [];
   const reasons = [...refused, ...own, ...none, ...outbox];
   const free = open && reasons.every((r) => INFO.includes(r.code));
   return { state: t.state, reasons: free ? [{ code: "claimable", text: "nothing holds it back: a runner below takes it on its next pull" }, ...reasons] : reasons, runners: rs };

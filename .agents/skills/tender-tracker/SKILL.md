@@ -19,7 +19,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | Contract | <tracker> API |
 |---|---|
 | ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
-| `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` call `go` right before it |
+| `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` `await go?.()` right before it, after their own reads |
 | `park` / `parked` | the needs-human label |
 | `missingLabels` | on the adapter, optional: the label list, only where a claim or move fails on a label that does not exist yet; `tender runner doctor` warns with its lines |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
@@ -46,7 +46,7 @@ Write the default export, an `Adapter` with `apiVersion: 1` and `system` equal t
 Give `make` an `io` whose `fetch` answers like the tracker's API, as the Jira fixture in `<tender>/tests/tracker-contract.test.ts` does, with tickets that are ready, done and canceled.
 
 - **Built-in:** add a `trackerContract` and an `adapterContract` call for it to `tests/tracker-contract.test.ts`, and its own test file for the rest. Run `bun run typecheck` and `bun test` from `<tender>`.
-- **Plugin:** the contract suite is not exported yet. Write a `bun test` beside the plugin that checks what the suite checks: every ticket `changes` calls ready has a non-empty `externalId`, unique and stable across calls (a node skips a ticket without one), and `ticket(s, externalId)` routes back to the same `id` while another source's id is refused (`refRouter` in `src/trackers/index.ts` hands a ref to the first source that takes it), every ref `changes` returns routes back and its cursor is non-empty and can be passed back in, `closed` tells done, canceled and open apart, a closed ticket from `changes` is `completed` exactly when `closed` answers done, a hub-marked comment comes back with its marker, `toReview` and `park` write nothing when `go` throws and run it right before their write, `park` awaits an async `go` and writes nothing while it is pending or after it rejects, `linkPr` and `verifyWebhook` hold where present, a ticket's `authorId` is the same from `changes` and from `view` (when the plugin reads one), and `ticket`, `ownsId`, `label` and (when set) `fromUrl` agree on one ticket.
+- **Plugin:** the contract suite is not exported yet. Write a `bun test` beside the plugin that checks what the suite checks: every ticket `changes` calls ready has a non-empty `externalId`, unique and stable across calls (a node skips a ticket without one), and `ticket(s, externalId)` routes back to the same `id` while another source's id is refused (`refRouter` in `src/trackers/index.ts` hands a ref to the first source that takes it), every ref `changes` returns routes back and its cursor is non-empty and can be passed back in, `closed` tells done, canceled and open apart, a closed ticket from `changes` is `completed` exactly when `closed` answers done, a hub-marked comment comes back with its marker, `toReview` and `park` write nothing when `go` throws and run it right before their write, `park` and `toReview` await an async `go` and write nothing while it is pending or after it rejects, `linkPr` and `verifyWebhook` hold where present, a ticket's `authorId` is the same from `changes` and from `view` (when the plugin reads one), and `ticket`, `ownsId`, `label` and (when set) `fromUrl` agree on one ticket.
 
 ## 5. Validate
 

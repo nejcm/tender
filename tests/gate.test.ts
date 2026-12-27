@@ -961,6 +961,22 @@ test("a reported PR must be an https URL", async () => {
   expect(await send("/v1/tasks/T-1/report", { attempt_id: held.attempt_id, fence: held.fence, outcome: "in_review", pr: `${PR}\nforged log line` })).toMatchObject({ error: "bad_request", message: "pr must be an https URL" });
 });
 
+test("a reported head must be a commit SHA, and is kept on the report's event", async () => {
+  const db = memoryDb();
+  const api = hub(db, () => T0);
+  const token = ownerToken(db, T0, "nejc");
+  propose(db, T0, 1, { repo: "acme/web", title: "Fix" });
+  const send = async (path: string, body: object) => (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).json();
+  const held = await send("/v1/tasks/T-1/claim", {});
+  const done = { attempt_id: held.attempt_id, fence: held.fence, outcome: "in_review", pr: PR };
+  for (const head of ["main", "a".repeat(39), "A".repeat(40), `${"a".repeat(40)}\n`]) expect([head, await send("/v1/tasks/T-1/report", { ...done, head })]).toEqual([head, expect.objectContaining({ error: "bad_request", message: "head must be a commit SHA" })]);
+  const heads = () => db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => JSON.parse(e.data).head);
+  await send("/v1/tasks/T-1/report", { ...done, head: "a".repeat(40) });
+  await send("/v1/tasks/T-1/report", { ...done, head: "b".repeat(40) });
+  await send("/v1/tasks/T-1/report", done);
+  expect(heads()).toEqual(["a".repeat(40), "b".repeat(40), "b".repeat(40)]);
+});
+
 test("Tracker.done has one call site outside the adapters: the gate's", () => {
   const top = join(import.meta.dir, "..");
   const files = ["tender.ts", ...readdirSync(join(top, "src"), { recursive: true, encoding: "utf8" }).map((f) => join("src", f))].filter((f) => f.endsWith(".ts") && !f.startsWith("src/trackers/"));

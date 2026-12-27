@@ -7,6 +7,7 @@ import { nonoRun, withoutSessionSecrets } from "./grants";
 
 const SCAN_CAP = 100_000;
 const REFLOG_CAP = 500;
+const PUSHED_SECS = 10;
 const SHA = /^[0-9a-f]{40,64}$/;
 
 /** Never follows symlinks or leaves the filesystem; macOS's own rm, as a GNU one earlier on PATH refuses `-x`. */
@@ -20,12 +21,24 @@ export class KeptClone extends Kept {
   }
 }
 
-const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderDir: string, secrets: string[], extra: string[] = []) => {
+const cloneGit = (io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, tenderDir: string, secrets: string[], extra: string[] = [], secs?: number) => {
   // The session controls its .git (config, filters, commondir), so on nono lanes git checks it sandboxed: read-only, no network, no credentials; tender then deletes without git.
   // A planted filter can block git; the runner's deadline kills its whole process group.
   const box = r.sandbox === "nono" ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", join(r.path, ".git", "objects")]]) : [];
-  return (...c: string[]) => ours("git", write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, undefined, { env: localGit(withoutSessionSecrets(secrets)) }));
+  return (...c: string[]) => ours("git", write(io, [...box, ...GIT, ...extra, "-c", "core.commitGraph=false", `--git-dir=${join(wt, ".git")}`, `--work-tree=${wt}`, "-C", wt, ...c], undefined, secs, { env: localGit(withoutSessionSecrets(secrets)) }));
 };
+
+/** The commit the clone last pushed to its PR branch: git names a push in the tracking ref's reflog, where a fetch or pull leaves its own entry. */
+export async function pushedHead(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, branch: string, tenderDir: string, secrets: string[]) {
+  try {
+    if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) return;
+    const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects"], PUSHED_SECS);
+    const head = (await git("log", "-g", "--no-show-signature", "-n", "1", "--ignore-missing", "--basic-regexp", "--grep-reflog=^update by push$", "--format=%H", `refs/remotes/origin/${branch}`)).trim();
+    return SHA.test(head) ? head : undefined;
+  } catch (e) {
+    io.log(`${wt}: last push not read: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);
+  }
+}
 
 /** So a feedback round parks instead of deleting commits that were never pushed; answers the uncommitted files it will delete, whose own check never parks. */
 export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: string, branch: string, tenderDir: string, secrets: string[], known: (string | undefined)[]) {

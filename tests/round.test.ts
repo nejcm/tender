@@ -22,7 +22,9 @@ useTempRoot();
 const conflict = { number: 7, url: PR, state: "open", base: "main", headSha: "a", mergeState: "dirty", checks: [] } as unknown as Pr;
 const PUSHED = "c".repeat(40);
 const attempt = (db: ReturnType<typeof memoryDb>) => db.query<{ a: number }, []>("SELECT attempt_id AS a FROM tasks WHERE id = 1").get()!.a;
-const openRound = (h: ReturnType<typeof nodeSetup>) => prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 1, slug: "acme/web", attempt: attempt(h.db) }, web(config()), conflict, { rounds: async () => 3 });
+// The PR shows the head the task's last report named.
+const conflicting = (db: ReturnType<typeof memoryDb>): Pr => ({ ...conflict, headSha: db.query<{ head: string | null }, []>("SELECT json_extract(data, '$.head') AS head FROM events WHERE kind = 'task.in_review' ORDER BY id DESC LIMIT 1").get()?.head ?? conflict.headSha });
+const openRound = (h: ReturnType<typeof nodeSetup>) => prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 1, slug: "acme/web", attempt: attempt(h.db) }, web(config()), conflicting(h.db), { rounds: async () => 3 });
 
 // Runner `a` starts T-1 and reports its PR, which ends its claim and stops its session.
 async function inReview() {
@@ -524,6 +526,20 @@ test("a feedback round keeps a clone with never-pushed commits, parks the task w
   expect(readParked(repoDir(a.cfg, "acme/web"), "gh-1")).toBeNull();
 }, CLI_TIMEOUT);
 
+test("a report names the commit its session last pushed, and a round that pushed nothing names none", async () => {
+  const { h, a, tr, wt } = await realGitRound();
+  const heads = () => h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.in_review' ORDER BY id").all().map((e) => JSON.parse(e.data).head);
+  const pushed = sh(undefined, "git", "-C", wt, "rev-parse", "HEAD").stdout.toString().trim();
+  expect(heads()).toEqual([pushed]);
+  await openRound(h);
+  await a.run(tr);
+  expect(sh(undefined, "git", "-C", wt, "rev-parse", "HEAD").stdout.toString().trim()).toBe(pushed);
+  a.live.wins = ["acme/web/gh-1"];
+  writeFileSync(join(wt, ".tender/run/pr.md"), "title\n\nbody");
+  await a.run(tr);
+  expect([h.state(), heads()]).toEqual(["in_review", [pushed, undefined]]);
+}, CLI_TIMEOUT);
+
 test("a feedback round proceeds despite untracked files, a nested repo, and earlier commits overwritten by someone else's force-push", async () => {
   const { h, a, tr, origin, wt } = await realGitRound();
   const other = join(root, "other");
@@ -660,7 +676,7 @@ test("a feedback round on a hub-only task with unpushed commits pauses it until 
   a.live.wins = [];
   runGit(wt, "commit", "-q", "--allow-empty", "-m", "local only");
   const att2 = h.db.query<{ a: number }, []>("SELECT attempt_id AS a FROM tasks WHERE id = 2").get()!.a;
-  await prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 2, slug: "acme/web", attempt: att2 }, web(config()), conflict, { rounds: async () => 3 });
+  await prFeedback(h.db, h.now, fakeIo(() => undefined).io, { id: 2, slug: "acme/web", attempt: att2 }, web(config()), conflicting(h.db), { rounds: async () => 3 });
   await a.run(tr);
   expect(h.db.query<{ paused: number; state: string }, []>("SELECT paused, state FROM tasks WHERE id = 2").get()).toEqual({ paused: 1, state: "open" });
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(1);
