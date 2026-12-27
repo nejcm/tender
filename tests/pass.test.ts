@@ -3054,6 +3054,30 @@ test("in-progress: a pushed PR file opens the PR and moves to review in the same
   expect(cmds.some((x) => x.includes("refs/heads/agent/gh-4") || x.includes("head=agent/gh-4"))).toBe(false);
 });
 
+test("a runner killed between opening a PR and labeling it adds the label once it runs again, and never to a PR it did not open", async () => {
+  const pull = (n: number) => `https://github.com/acme/web/pull/${n}`;
+  for (const n of [1, 2]) {
+    worktree(`gh-${n}`);
+    writeFileSync(join(root, `acme/web/gh-${n}.pr`), pull(n));
+  }
+  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
+  writeFileSync(join(root, "acme/web/gh-1/.tender/run/pr.md"), "fix: x\n");
+  const answers = (a: string[]) =>
+    prBranch(a) ? prRows()
+    : a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` }
+    : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 1, html_url: pull(1) }) } : undefined;
+  let reached = () => {};
+  const killed = new Promise<void>((r) => (reached = r));
+  const first = fakeIo(answers).io;
+  void openPr(web(config()), { ...ticket(1), repo: "acme/web" }, { ...first, run: (a, ...rest) => (a.at(-1) === "labels[]=tender" ? (reached(), new Promise<never>(() => {})) : first.run(a, ...rest)) }, join(root, "acme/web"));
+  await killed;
+  const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2)] });
+  const { io, cmds } = fakeIo((a) => (prBranch(a) ? prRows(pull(prBranch(a) === "agent/gh-1" ? 1 : 2)) : answers(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(cmds.filter((x) => x.endsWith("labels[]=tender"))).toEqual(["gh api -X POST repos/acme/web/issues/1/labels -f labels[]=tender"]);
+});
+
 test("a fresh start drops the last run's PR file and its record", async () => {
   const c = config();
   mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });

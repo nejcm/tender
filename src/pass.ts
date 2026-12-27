@@ -27,7 +27,7 @@ import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./type
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
 import { TENDER_DIR, clean, Kept, hasLabel, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
-import { openPr, pushPhases } from "./session/publish";
+import { labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
 const mergeFile = (io: Io, dir: string, id: string) => {
@@ -294,6 +294,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         } finally {
           await step(io, `usage limit ${t.id}`, async () => syncWait(cfg, io, w, dir, wins.has(winName(key, t.id)), pr));
         }
+        if (pr) await step(io, `label pr ${t.id}`, () => labelPr(io, dir, key, t.id, pr!));
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
         // Read once: a file written after the comments check below waits for the next poll's.
