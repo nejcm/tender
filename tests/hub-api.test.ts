@@ -779,6 +779,16 @@ test("a token scoped to labels and kinds is never granted a task outside them: c
   expect((await h.call(h.owner, "POST", `/v1/tasks/T-${plain}/claim`)).status).toBe(200);
 });
 
+test("a label scope matches in any case beyond ASCII, in the claimable listing, claim-next and a claim", async () => {
+  const h = setup(undefined, 2);
+  h.scoped(h.agent, { repos: ["*"], actions: ["*"], labels: ["ČAKA"] });
+  for (const label of ["čaka", "caka", "Čaka"]) propose(h.db, T0, 1, { repo: "acme/web", title: label, labels: [label] });
+  expect((await h.call(h.agent, "GET", "/v1/tasks?claimable=1")).body.tasks.map((t: { id: string }) => t.id)).toEqual(["T-1", "T-3"]);
+  expect((await h.call(h.agent, "POST", "/v1/claim-next")).body.grants[0].task.id).toBe("T-1");
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-3/claim")).status).toBe(200);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/T-2/claim")).status).toBe(403);
+});
+
 test("scopes gate new grants only: a disjoint kinds ask gets none, an unread task is refused before the open-claim limit, and a held task relabelled out of scope stays listed for its holder until it is requeued", async () => {
   const h = setup(undefined, 1);
   h.scoped(h.agent, { repos: ["*"], actions: ["*"], kinds: ["task"], labels: ["gpu"] });
