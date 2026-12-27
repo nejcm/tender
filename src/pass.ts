@@ -417,8 +417,9 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutSessionSecrets(secretNames(cfg)) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
   // A remote hub names its judge's agent, whose login decides whether it grants this runner judge tasks.
-  const hubJudge = !cfg.judge && takesIntake(cfg) ? await worker.get("/v1/status").then((s) => s.judge as HubJudge | undefined, () => undefined) : undefined;
-  worker.auth(authStates(cfg, io, hubJudge?.repos.some((r) => allowedRepo(cfg, r)) ? hubJudge.agent : cfg.judge?.agent));
+  const hubJudge = !cfg.judge && !cfg.node?.local && takesIntake(cfg) ? await worker.get("/v1/status").then((s) => s.judge as HubJudge | undefined, () => undefined) : undefined;
+  const judge = hubJudge?.repos.some((r) => allowedRepo(cfg, r)) ? hubJudge.agent : cfg.judge?.agent;
+  worker.auth(authStates(cfg, io, judge));
   const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
@@ -501,6 +502,8 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
   });
   await parks.reread();
   const reviewing = await countInReview(cfg, io, x, worker);
+  // A session that stopped in this pass may have paused its agent.
+  worker.auth(authStates(cfg, io, judge));
   if (reviewing) await pull(cfg, x, worker, wins, reviewing, tenderDir);
 }
 

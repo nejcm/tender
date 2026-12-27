@@ -21,7 +21,7 @@ import type { Ticket, Tracker } from "../src/types";
 import { findBun } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { rmTree } from "../src/session/dispose";
-import { config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
+import { claudeFile, config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, PROVIDER_ERRORS, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
 
@@ -2366,6 +2366,19 @@ test("a runner leaves a remote hub's judge task to others while its login for th
   writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
   await a.run(tr);
   expect([h.count("task.claimed"), await settled(h, id)]).toEqual([1, "done"]);
+});
+
+test("a runner whose session ends on a usage limit of the judge's agent claims no judge task in that same pass", async () => {
+  const h = setup(undefined, { agent: "claude", repos: ["acme/web"] });
+  const a = h.node("a");
+  const { tr } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  expect(h.state()).toBe("working");
+  const id = judgeTask(h);
+  claudeFile(join(root, "a/acme/web/gh-1"), "s.jsonl", JSON.stringify({ ...PROVIDER_ERRORS.claudeQuota, timestamp: new Date(Date.now() + 1000).toISOString() }));
+  await a.run(tr);
+  expect(a.logs).toContain("[tender] stop gh-1: claude quota");
+  expect(h.db.query("SELECT state, attempt_id FROM tasks WHERE id = ?").get(id)).toEqual({ state: "open", attempt_id: null });
 });
 
 test("an intake run whose dir cannot be made is given back alone: the session started before it in the batch keeps its claim", async () => {
