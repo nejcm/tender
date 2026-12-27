@@ -891,6 +891,20 @@ test("a pull whose answer was lost is sent again unchanged but for its wait, so 
   expect(sent.at(-1)).toContain('"max":1');
 });
 
+test("a pull a proxy gave up on (408) is sent again under its key", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const keys: (string | null)[] = [];
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const res = await fetch0(r);
+    return new URL(r.url).pathname.endsWith("/claim-next") && keys.push(r.headers.get("idempotency-key")) === 1 ? new Response("timeout", { status: 408 }) : res;
+  }) as typeof fetch;
+  expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
+  expect((await a.w.next({ max: 1, repos: ["acme/web"] })).map((g) => g.task.id)).toEqual(["T-1"]);
+  expect([keys[0] === keys[1], h.count("task.claimed")]).toEqual([true, 1]);
+});
+
 test("a pull refused before the hub ran it (429) leaves nothing to resend: the next pull asks anew", async () => {
   const h = setup();
   const a = h.node("a");
@@ -918,7 +932,7 @@ for (const path of ["/claim-next", "/startup"])
     let limited = true;
     a.io.fetch = (async (r: Request) => {
       const url = new URL(r.url);
-      sent.push(url.pathname);
+      sent.push(url.pathname + url.search);
       if (!limited || !url.pathname.endsWith(path)) return fetch0(r);
       limited = false;
       return Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "1" } });
@@ -927,11 +941,35 @@ for (const path of ["/claim-next", "/startup"])
     expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
     const before = sent.length;
     expect(await a.w.next({ max: 1, repos: ["acme/web"] })).toEqual([]);
-    expect(await a.w.next({ max: 1, repos: ["acme/web"], wait: 0.2 })).toEqual([]);
+    expect(await a.w.next({ max: 1, repos: ["acme/web"], wait: 0.01 })).toEqual([]);
     expect(sent.length).toBe(before);
     expect((await a.w.next({ max: 1, repos: ["acme/web"], wait: 5 })).map((g) => g.task.id)).toEqual(["T-1"]);
-    expect(performance.now() - at).toBeGreaterThan(950);
+    expect(performance.now() - at).toBeGreaterThanOrEqual(1000);
+    expect(Number(/wait=(.+)/.exec(sent.at(-1)!)![1])).toBeLessThan(5);
   });
+
+test("a startup call that fails while a pull sleeps extends the wait, and one without a Retry-After does not shorten it", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const sent: string[] = [];
+  const answers = ["1", "60", undefined];
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async (r: Request) => {
+    const { pathname } = new URL(r.url);
+    if (!/startup|claim-next/.test(pathname)) return fetch0(r);
+    sent.push(pathname);
+    const after = answers.shift();
+    return Response.json({ error: "busy", message: "busy" }, { status: 503, headers: after ? { "retry-after": after } : {} });
+  }) as typeof fetch;
+  const pull = (wait?: number) => a.w.next({ max: 1, repos: ["acme/web"], wait });
+  expect(await pull()).toEqual([]);
+  const sleeping = pull(20);
+  await a.w.tick();
+  expect(await sleeping).toEqual([]);
+  await a.w.tick();
+  expect(await pull(20)).toEqual([]);
+  expect(sent).toEqual(["/v1/startup", "/v1/startup", "/v1/startup"]);
+});
 
 test("a token refused while a pull sleeps out its Retry-After ends the sleep, so the shutdown does not wait for it", async () => {
   const h = setup();

@@ -77,6 +77,7 @@ test("retryAfter reads seconds or an HTTP date, counted from the server's Date w
   expect(["7", " 7 ", "0", "Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun, 06 Nov 1994 08:00:00 GMT"].map((v) => ms({ "retry-after": v }))).toEqual([7000, 7000, 0, 30_000, 30_000, 0]);
   expect(["", "-5", "1.5", "soon", "x, y GMT"].map((v) => ms({ "retry-after": v }))).toEqual(Array(5).fill(undefined));
   expect(ms({ "retry-after": "Sun, 06 Nov 1994 08:49:37 GMT", date: "Sun, 06 Nov 1994 08:49:27 GMT" })).toBe(10_000);
+  expect(ms({ "retry-after": "Sun, 06 Nov 1994 08:49:37 GMT", date: "1971" })).toBe(30_000);
   expect(ms({ "retry-after": "soon", "x-ratelimit-reset": String(now / 1000 + 5) })).toBe(5000);
 });
 

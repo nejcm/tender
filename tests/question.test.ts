@@ -123,18 +123,18 @@ test("question: an unposted comment whose reply was lost is sent again with its 
   expect(existsSync(join(root, "acme/web/gh-1.unposted"))).toBe(true);
 });
 
-test("question: a comment the hub refused outright is sent again under a new key", async () => {
+test.each([[400, 2], [408, 1]])("question: a comment refused outright (400) is sent again under a new key, one a proxy gave up on (408) under its old one: %i", async (status, distinct) => {
   const d = setup();
   const keys: string[] = [];
   d.wire.cut = async (r, send) => {
     if (!r.url.endsWith("/tracker") || (await r.clone().json()).op !== "comment") return send();
     keys.push(r.headers.get("idempotency-key")!);
-    return keys.length === 1 ? Response.json({ error: "bad_request", message: "refused" }, { status: 400 }) : send();
+    return keys.length === 1 ? Response.json({ error: "bad_request", message: "refused" }, { status }) : send();
   };
   ask("x".repeat(8001));
   await d.run();
   await d.run();
-  expect([keys.length, new Set(keys).size]).toEqual([2, 2]);
+  expect([keys.length, new Set(keys).size]).toEqual([2, distinct]);
 });
 
 test("question: control characters are logged and never posted; exactly 8000 chars is posted", async () => {

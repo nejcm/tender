@@ -34,8 +34,8 @@ const RETRY_MS = 5_000;
 export const STOP_MS = 10_000;
 const LOST = ["fence_stale", "forbidden", "not_found"];
 const HELD: unknown[] = ["broken", "paused"];
-// A claim-next the hub may have run with no answer back: a timeout, a dropped connection or a 5xx.
-const unknown = (e: { status?: number }) => e.status === undefined || e.status >= 500;
+// A claim-next the hub may have run with no answer back: a timeout, a dropped connection, a 408 or a 5xx.
+const unknown = (e: { status?: number }) => e.status === undefined || e.status === 408 || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database, { callMs = CALL_MS, retryMs = RETRY_MS } = {}) {
@@ -103,7 +103,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   let unanswered: { key: string; body: object } | undefined;
   // When the hub's last Retry-After to a pull or startup call runs out; no pull goes out before.
   let pullAt = 0;
-  const holdOff = (e: Wire) => void (pullAt = performance.now() + (e.retryAfter ?? 0) * 1000);
+  const holdOff = (e: Wire) => void (pullAt = Math.max(pullAt, performance.now() + (e.retryAfter ?? 0) * 1000));
   // Tasks this host gave back or failed to start since the last pass began.
   const passed = new Set<string>();
   let countLogged = false;
@@ -395,7 +395,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       await post(at(r, "tracker"), body, key).catch((e) => {
         const status = (e as { status?: number }).status ?? 0;
         // A definite refusal is stored under its key, so a retry with it would only replay that.
-        if (status >= 400 && status < 500 && status !== 429) keys.delete(write);
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) keys.delete(write);
         throw e;
       });
       keys.delete(write);
@@ -490,9 +490,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   return {
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; review_full?: string[]; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       let wait = o.wait ?? 0;
-      const early = pullAt - performance.now();
-      if (early > 0) {
-        if (early >= wait * 1000) return [];
+      // Checked again after the sleep: a tick's startup call may have moved `pullAt`, and a refused token ends the sleep early.
+      for (let early; (early = pullAt - performance.now()) > 0; ) {
+        if (early >= wait * 1000 || refusal.signal.aborted) return [];
         await sleep(early, refusal.signal);
         wait -= early / 1000;
       }

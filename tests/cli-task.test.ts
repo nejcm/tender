@@ -854,10 +854,11 @@ test("a refusal worth retrying whose body stalls past the deadline keeps its sta
     const io = { fetch: (async () => new Response(body, { status, statusText: "Slow", headers: { "retry-after": "7" } })) as unknown as typeof fetch };
     return call(io, node, "GET", "/v1/feed", undefined, { signal: ac.signal }).catch((e) => [e.message, e.status, e.retryAfter]);
   };
-  expect(await Promise.all([429, 503, 502, 401, 200].map(stalled))).toEqual([
+  expect(await Promise.all([429, 503, 502, 408, 401, 200].map(stalled))).toEqual([
     ["hub: 429: Slow, retry in 7s", 429, 7],
     ["hub: 503: Slow, retry in 7s", 503, 7],
     ["hub: 502: Slow", 502, 7],
+    ["hub: 408: Slow", 408, 7],
     ["no answer", undefined, undefined],
     ["no answer", undefined, undefined],
   ]);
