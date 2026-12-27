@@ -222,6 +222,11 @@ const prUrl = (b: Body) => {
   refuseTokens([v], () => "pr");
   return v;
 };
+const headSha = (b: Body) => {
+  const v = optStr(b, "head");
+  if (v !== undefined && !/^[0-9a-f]{40,64}$/.test(v)) throw bad("head must be a commit SHA");
+  return v;
+};
 const mergeFile = (b: Body) => {
   const v = optStr(b, "merge");
   if (v !== undefined && v.length > MAX_MERGE_BYTES) throw bad(`merge must be at most ${MAX_MERGE_BYTES} characters`);
@@ -931,7 +936,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         // The ticket moves with the report, in its transaction, so a lost answer cannot strand it in progress.
         return tx(db, () => {
           const { state: was, feedback } = findTask(db, `T-${c.task.id}`)!;
-          const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body), comments: c.body.comments === undefined ? undefined : int(c.body, "comments") });
+          const out = report(db, c.at, c.caller.identityId, { ...hold(c), outcome, pr, merge: mergeFile(c.body), comments: c.body.comments === undefined ? undefined : int(c.body, "comments"), head: headSha(c.body) });
           const moves = outcome === "in_review" && !REVIEWING.includes(was);
           // A feedback round's ticket never left review.
           if (moves && feedback !== null) resumeReview(db, c.at, hold(c));

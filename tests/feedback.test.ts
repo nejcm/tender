@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { tx } from "../src/db";
 import { configCache } from "../src/config/repo-config";
 import { editedByOther, lineComments } from "../src/forges/github";
@@ -21,9 +22,9 @@ const cursor = (d: ReturnType<typeof gateRig>) => {
   const { ticketSeq: _, ...c } = JSON.parse(d.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks WHERE id = 1").get()!.c);
   return c;
 };
-const reported = (d: ReturnType<typeof gateRig>, comments?: number) => {
+const reported = (d: ReturnType<typeof gateRig>, comments?: number, head?: string) => {
   const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
-  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url, comments });
+  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url, comments, head });
 };
 
 test("feedback: allowlisted comments only, debounced, then one round for the last runner with the batch, and the cursor advances", async () => {
@@ -519,89 +520,123 @@ test("feedback: on a head someone else pushed after tender's report it parks wit
   expect(d.task().state).toBe("open");
 });
 
-// A red head `a` gave a round, whose session pushed `b` a minute into its attempt and reported a minute later.
-const roundPushed = async () => {
-  const d = gateRig();
+// A red head `a` gave a round, whose session pushed and reported `b`.
+const roundPushed = async (o: Parameters<typeof gateRig>[0] = {}) => {
+  const d = gateRig(o);
   d.gh.pr = prView({ statusCheckRollup: [fail] });
   await d.round();
-  const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
-  const push = (after: string, ms: number) => ({ after, timestamp: new Date(d.clock.now + ms).toISOString() });
-  const a = push("a", -60_000);
-  const b = push("b", 60_000);
-  d.clock.now += 120_000;
-  report(d.db, d.clock.now, d.runner, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url });
-  d.gh.pushes = [b, a];
-  const red = (sha: string) => (d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: sha }));
-  return { ...d, a, b, push, red };
+  reported(d, undefined, "b");
+  const see = async (sha: string, over: object = { statusCheckRollup: [fail] }): Promise<(string | undefined)[]> => {
+    d.gh.pr = prView({ headRefOid: sha, ...over });
+    await d.round();
+    return [d.task().state, d.f.calls[0]];
+  };
+  return { ...d, see };
 };
+const conflicts = { mergeStateStatus: "DIRTY" };
 
-test("feedback: tender's own push that GitHub first left out of the PR gets its round, not a foreign park", async () => {
-  const d = await roundPushed();
-  await d.round();
-  expect(cursor(d).head).toBe("a");
-  d.red("b");
-  await d.round();
-  expect([d.task().state, d.f.calls]).toEqual(["open", []]);
-  expect(cursor(d)).toMatchObject({ ciShas: ["a", "b"], head: "b" });
+test("feedback: whatever the hub's clock, the reported head gets its round after a stale view, and another push parks at once", async () => {
+  for (const skew of [-3000, 0, 3000]) {
+    const red = { statusCheckRollup: [fail], updatedAt: new Date(Date.now() + skew).toISOString() };
+    const own = await roundPushed();
+    expect([skew, await own.see("a", red)]).toEqual([skew, ["in_review", undefined]]);
+    expect([skew, await own.see("b", red)]).toEqual([skew, ["open", undefined]]);
+    const other = await roundPushed();
+    await other.see("b", { updatedAt: red.updatedAt });
+    expect([skew, await other.see("c", red)]).toEqual([skew, ["in_review", "park gh-1"]]);
+    expect(cursor(other).hold).toEqual({ by: "foreign", head: "c" });
+    other.t.labels = [];
+    expect(await other.see("c", red)).toEqual(["open", "park gh-1"]);
+  }
 });
 
-test("feedback: a PR GitHub keeps showing at the red head from before tender's push is not parked on it", async () => {
-  const d = await roundPushed();
-  for (let i = 0; i < 4; i++) {
-    await d.round();
+test("feedback: stale views, early or late after the report, wait for the reported head", async () => {
+  for (const [start, over] of [[0, undefined], [0, conflicts], [180_000, undefined], [180_000, conflicts]] as const) {
+    const d = await roundPushed();
+    d.clock.now += start;
+    expect([start, await d.see("a", over)]).toEqual([start, ["in_review", undefined]]);
     d.clock.now += 60_000;
+    expect([start, await d.see("a", over)]).toEqual([start, ["in_review", undefined]]);
+    d.clock.now += 60_000;
+    expect([start, await d.see("b")]).toEqual([start, ["open", undefined]]);
   }
+});
+
+test("feedback: a stale first view with a new conflict at the round limit does not park", async () => {
+  const d = await roundPushed({ maxRounds: 1 });
+  expect(await d.see("a", conflicts)).toEqual(["in_review", undefined]);
+  expect(await d.see("b", {})).toEqual(["in_review", undefined]);
+});
+
+test("feedback: a head from before the reported one counts as stale for two minutes, then parks", async () => {
+  // `a` again after GitHub showed `b`, as a force-push puts it back; `c` on the first view may be an earlier push of the same session.
+  for (const [first, sha, over] of [["b", "a", conflicts], ["c", "c", undefined]] as const) {
+    const d = await roundPushed();
+    await d.see(first, {});
+    await d.see(sha, over);
+    d.clock.now += 119_000;
+    expect([sha, await d.see(sha, over)]).toEqual([sha, ["in_review", undefined]]);
+    d.clock.now += 1000;
+    expect([sha, await d.see(sha, over)]).toEqual([sha, ["in_review", "park gh-1"]]);
+    expect(cursor(d).hold).toEqual({ by: "foreign", head: sha });
+  }
+});
+
+test("feedback: a head an earlier attempt reported counts as stale, and a repeated report without one keeps the reported head", async () => {
+  const d = gateRig();
+  const comment = (id: string) => ({ comments: [{ id, author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
+  const hold = { taskId: 1, attemptId: d.task().attempt_id, fence: d.task().fence, outcome: "in_review", pr: d.url };
+  report(d.db, d.clock.now, d.runner, { ...hold, head: "a" });
+  report(d.db, d.clock.now, d.runner, hold);
+  d.gh.pr = prView(comment("c1"));
+  await d.round();
+  reported(d, undefined, "b");
+  d.gh.pr = prView({ headRefOid: "b" });
+  await d.round();
+  d.gh.pr = prView(conflicts);
+  await d.round();
   expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
-  d.red("b");
+  d.gh.pr = prView({ headRefOid: "b", ...conflicts });
   await d.round();
   expect(d.task().state).toBe("open");
 });
 
-test("feedback: a PR that falls back to an older head of tender's own neither parks nor opens a round", async () => {
+test("feedback: a red head GitHub keeps showing instead of the reported one parks after two minutes", async () => {
   const d = await roundPushed();
-  d.gh.pr = prView({ headRefOid: "b" });
-  await d.round();
-  d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
-  await d.round();
-  expect([d.task().state, d.f.calls]).toEqual(["in_review", []]);
-});
-
-test("feedback: someone else's push parks at once when the first view was stale", async () => {
-  const d = await roundPushed();
-  await d.round();
-  d.gh.pushes = [d.push("c", 1000), d.b, d.a];
-  d.red("c");
-  await d.round();
-  expect([d.f.calls[0], cursor(d).hold]).toEqual(["park gh-1", { by: "foreign", head: "c" }]);
-});
-
-test("feedback: a new head whose push is not logged or not readable waits until two minutes after the report, then parks", async () => {
-  for (const unread of [false, true]) {
-    const d = await roundPushed();
-    await d.round();
-    d.gh.pushes = [d.a];
-    const run = d.io.run;
-    d.io.run = async (a, ...rest) => (unread && a[2]?.includes("/activity?") ? { code: 1, out: "", err: "HTTP 403" } : run(a, ...rest));
-    d.red("c");
-    d.clock.now += 119_000;
-    await d.round();
-    expect([unread, d.task().state, d.f.calls]).toEqual([unread, "in_review", []]);
-    d.clock.now += 1000;
-    await d.round();
-    expect([unread, d.f.calls[0], cursor(d).hold]).toEqual([unread, "park gh-1", { by: "foreign", head: "c" }]);
-  }
-});
-
-test("feedback: a red head whose session's push GitHub shows nowhere parks two minutes after the report", async () => {
-  const d = await roundPushed();
-  d.gh.pushes = [d.a];
-  await d.round();
+  await d.see("a");
   d.clock.now += 119_000;
-  await d.round();
-  expect(d.f.calls).toEqual([]);
+  expect(await d.see("a")).toEqual(["in_review", undefined]);
   d.clock.now += 1000;
-  await d.round();
+  await d.see("a");
   expect(d.f.calls).toEqual(redPark(d));
+});
+
+test("feedback: a round that reports no head takes the first head seen, and another parks at once", async () => {
+  const d = await roundPushed();
+  await d.see("b");
+  reported(d);
+  await d.see("b", {});
+  expect(await d.see("a", conflicts)).toEqual(["in_review", "park gh-1"]);
+});
+
+test("feedback: the wait for the reported head outlasts hub restarts without starting again", async () => {
+  const d = await roundPushed();
+  const t = { id: 1, slug: "acme/web", attempt: d.task().attempt_id };
+  const r = web(config({ repos: [{ name: "acme/web", feedbackAuthors: [] }] }));
+  const run = async (...steps: [ms: number, sha: string][]) => {
+    let store = d.db.serialize();
+    const got: string[] = [];
+    for (const [ms, headSha] of steps) {
+      const db = Database.deserialize(store);
+      const pr = { number: 7, url: d.url, state: "open", base: "main", headSha, mergeState: "dirty", checks: [] } as unknown as Pr;
+      got.push(await prFeedback(db, () => d.clock.now + ms, fakeIo().io, t, r, pr, { rounds: async () => 3 }));
+      store = db.serialize();
+      db.close();
+    }
+    return got;
+  };
+  expect(await run([0, "a"], [60_000, "a"], [120_000, "b"])).toEqual(["pending", "pending", "round"]);
+  expect(await run([0, "a"], [60_000, "c"], [119_000, "a"], [120_000, "a"])).toEqual(["pending", "pending", "pending", "foreign"]);
 });
 
 test("feedback: a park a human adds while pushing to the branch takes their head once removed", async () => {

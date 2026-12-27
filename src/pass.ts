@@ -15,7 +15,7 @@ import { cloneState, dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, sc
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
-import { dispose, KeptClone } from "./session/dispose";
+import { dispose, KeptClone, pushedHead } from "./session/dispose";
 import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, stillWaits, syncQuestion, takeAnswer, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
@@ -26,7 +26,7 @@ import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, agentBranch, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
 import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
@@ -326,7 +326,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker).catch((e) => tellUnfiled(w, tr, io, dir, e)));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
           // The hub moves the ticket to review with the report.
-          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
+          const head = await pushedHead(io, cfg.repos[key]!, join(dir, t.id), agentBranch(t.id), tenderDir, secretNames(cfg));
+          if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id), head))) return;
           return io.event?.("review", key, t.id, { pr });
         }
         const live = !parked && wins.has(winName(key, t.id)) ? failureOf(dir, t.id) : undefined;

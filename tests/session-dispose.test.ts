@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { checkFeedbackClone, dispose, KeptClone, rmTree } from "../src/session/dispose";
+import { checkFeedbackClone, dispose, KeptClone, pushedHead, rmTree } from "../src/session/dispose";
 import { cloneSession } from "../src/session/clone";
 import { secretNames } from "../src/session/grants";
 import type { Io, Session } from "../src/types";
@@ -453,6 +453,62 @@ test("checkFeedbackClone passes --no-show-signature on git log -g so hostile gpg
   expect(existsSync(marker)).toBe(false);
   expect(logCalls.length).toBeGreaterThan(0);
   expect(logCalls.every((argv) => argv.includes("--no-show-signature"))).toBe(true);
+});
+
+test("pushedHead: the clone's own newest push, forced and merged ones too, never a commit it only fetched or pulled", async () => {
+  const { origin, r, wts } = await fixture([1]);
+  const wt = wts[0]!;
+  const branch = agentBranch("gh-1");
+  const tenderDir = tenderFixture();
+  const commit = (dir: string, m: string) => (git(dir, "commit", "-q", "--allow-empty", "-m", m), sh("git", "-C", dir, "rev-parse", "HEAD").stdout.toString().trim());
+  const found = () => pushedHead(fakeIo((x, o) => real(x, o?.env)).io, r, wt, branch, tenderDir, []);
+  const other = join(root, "other");
+  const foreign = (m: string) => {
+    git(other, "pull", "-q", "origin", branch);
+    const sha = commit(other, m);
+    git(other, "push", "-q", "origin", `HEAD:${branch}`);
+    return sha;
+  };
+  commit(wt, "local only");
+  expect(await found()).toBeUndefined();
+  const first = commit(wt, "a");
+  git(wt, "push", "-q", "-u", "origin", branch);
+  expect(await found()).toBe(first);
+  expect(sh("git", "clone", "-q", "-b", branch, origin, other).exitCode).toBe(0);
+  const theirs = foreign("theirs");
+  git(wt, "fetch", "-q", "origin");
+  expect(await found()).toBe(first);
+  git(wt, "pull", "-q", "origin", branch);
+  git(wt, "push", "-q", "origin", branch);
+  expect(sh("git", "-C", wt, "rev-parse", "HEAD").stdout.toString().trim()).toBe(theirs);
+  expect(await found()).toBe(first);
+  foreign("theirs again");
+  commit(wt, "b");
+  git(wt, "pull", "-q", "--no-rebase", "--no-edit", "origin", branch);
+  const merged = commit(wt, "after the merge");
+  git(wt, "push", "-q", "origin", branch);
+  expect(await found()).toBe(merged);
+  git(wt, "reset", "-q", "--hard", first);
+  const forced = commit(wt, "c");
+  git(wt, "push", "-q", "--force", "origin", branch);
+  expect(await found()).toBe(forced);
+  git(wt, "reset", "-q", "--hard", first);
+  git(wt, "push", "-q", "--force-with-lease", "origin", branch);
+  expect(await found()).toBe(first);
+});
+
+test("pushedHead: a git that fails or answers no commit, or a .git that is no directory, gives none", async () => {
+  const { r, wts } = await fixture([1]);
+  const wt = wts[0]!;
+  const found = (out: { code?: number; out?: string }) => {
+    const { io, logs } = fakeIo(() => out);
+    return pushedHead(io, r, wt, "agent/gh-1", "/tender", []).then((head) => [head, logs.filter((l) => l.includes("last push not read")).length]);
+  };
+  expect(await found({ out: `${"a".repeat(40)}\n` })).toEqual(["a".repeat(40), 0]);
+  expect(await found({ out: "warning: x" })).toEqual([undefined, 0]);
+  expect(await found({ code: 128 })).toEqual([undefined, 1]);
+  rmSync(join(wt, ".git"), { recursive: true });
+  expect(await found({ out: "a".repeat(40) })).toEqual([undefined, 0]);
 });
 
 test("a directory over the scan's cap keeps the clone before its entries are sorted or read", async () => {
