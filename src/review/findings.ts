@@ -68,7 +68,8 @@ const agentFile = <T>(read: () => T) => {
 
 /** For what `fileFindings` threw: a file it could not take is told once per write of it. Throws `e` again, to log. */
 export async function tellUnfiled(t: Ticket, tr: Pick<RunnerTracker, "comment">, io: Io, dir: string, e: unknown): Promise<never> {
-  if (e instanceof BadFindings) {
+  // ENOTDIR: `.tender/run` is no directory, so there is no file to tell of.
+  if (e instanceof BadFindings && e.message !== "ENOTDIR") {
     const file = `${t.id}.unfiled`;
     const seen = `${e.message}\n${runMtime(join(dir, t.id), "findings.json")}`;
     if (readIn(dir, file, MAX_SENT_BYTES) !== seen) {
