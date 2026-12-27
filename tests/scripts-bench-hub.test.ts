@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { bench, parseBench, report, SCENARIOS, spread } from "../scripts/bench-hub";
+import { dirname, join } from "node:path";
+import { bench, judge, parseBench, report, SCENARIOS, spread } from "../scripts/bench-hub";
+import { openHubDb } from "../src/db";
 
 test("arguments are strict and default to the recorded run", () => {
   expect(parseBench([])).toEqual({ workers: [10, 50, 200], scenarios: [...SCENARIOS], minutes: 8, seed: 1 });
@@ -23,19 +25,34 @@ test("two workers claim, renew, report and ack against a real hub, with no task 
     hub: [process.execPath, "--no-env-file", join(import.meta.dir, "..", "tender.ts")],
     tmp: tmpdir(),
     workersTmp: tmpdir(),
-    pace: { poll: 1500, renew: 1000, observe: 2000, sample: 200, scaler: 500, offset: 200, session: [1000, 2500], history: 20 },
+    pace: { poll: 1500, renew: 1000, observe: 2000, sample: 200, scaler: 500, offset: 200, session: [1000, 2500], launch: [50, 200], slowLaunch: 1500, history: 20 },
   });
   if (!run || !("raw" in run)) throw new Error(JSON.stringify(run));
-  expect(run.doubles).toEqual([]);
+  expect({ ok: run.ok, invalid: run.invalid, doubles: run.doubles }).toEqual({ ok: true, invalid: undefined, doubles: [] });
   expect(run.unexpected).toEqual([]);
   expect(run.missedRenewals).toBe(0);
-  const attempts = run.raw.grants.map((g) => g.attempt);
-  expect(attempts.length).toBeGreaterThan(2);
-  expect(new Set(attempts).size).toBe(attempts.length);
+  const tasks = run.raw.grants.map((g) => g.task);
+  expect(tasks.length).toBeGreaterThan(2);
+  expect(new Set(tasks).size).toBe(tasks.length);
   expect(new Set(run.raw.grants.map((g) => g.worker)).size).toBe(2);
   expect(run.renewals).toBeGreaterThan(0);
   expect(run.reports).toBeGreaterThan(0);
   expect(run.routes["POST /v1/ack"]?.n).toBeGreaterThan(0);
   expect(run.raw.hub.length).toBeGreaterThan(0);
   expect(report({ cpu: "", ramGb: 1, os: "", bun: "", fdLimit: 1, proxy: "none", store: "" }, { minutes: 1, seed: 1 }, [run, { ok: false, scenario: "idle", workers: 2, failed: "hub exited with 1" }])).toContain("| idle | 2 | failed: hub exited with 1 |");
+
+  const file = join(mkdtempSync(join(tmpdir(), "tender-bench-judge-")), "hub.db");
+  try {
+    const db = openHubDb(file);
+    const lapsed = db.query("INSERT INTO attempts (task_id, fence, agent_id, started_at, ended_at, end_reason) VALUES (1, 1, 1, 0, 210000, 'never_started')");
+    db.run("PRAGMA foreign_keys = OFF");
+    lapsed.run();
+    db.close();
+    const verdict = (more: object) => judge({ ...run.raw, grants: [], failures: [], ...more }, file, { who: [], samples: [], ms: 5000 });
+    expect(verdict({})).toMatchObject({ ok: true, missedRenewals: 1 });
+    expect(verdict({ doubles: ["T-1"] }).ok).toBe(false);
+    expect(verdict({ failures: [{ at: 0, route: "runner loop", status: 0, code: "boom" }] })).toMatchObject({ ok: false, invalid: "1 simulated workers crashed: boom" });
+  } finally {
+    rmSync(dirname(file), { recursive: true, force: true });
+  }
 }, 30_000);
