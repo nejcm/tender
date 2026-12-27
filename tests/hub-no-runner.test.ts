@@ -270,6 +270,21 @@ for (const [name, joins] of [["the runner", 0], ["a runner that joined since", 1
     expect(h.alerts()).toHaveLength(1);
   });
 
+test("after a restart, the last call of a runner whose token has ended since still counts", () => {
+  const h = setup();
+  h.task("Waits");
+  for (let i = 0; i < 48; i++) {
+    h.heard();
+    h.run(60 * MIN);
+  }
+  h.db.run("UPDATE tokens SET revoked_at = ?", [h.clock.now]);
+  h.restart();
+  h.run(DAY - 61 * MIN);
+  expect(h.alerts()).toEqual([]);
+  h.run(MIN);
+  expect(h.alerts()).toHaveLength(1);
+});
+
 test("a task that is held when its alert is due gets it after the hold", () => {
   const h = setup();
   h.task("Waits");
