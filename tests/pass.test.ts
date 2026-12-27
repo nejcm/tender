@@ -3183,6 +3183,21 @@ test("a runner killed while opening a PR or before labeling it adds the label on
   for (const n of [1, 2, 3]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
 });
 
+test("a held claim whose recorded PR is an older one still gets the label on the PR its killed runner opened", async () => {
+  const { url, open, marker } = opening(1);
+  const text: Record<string, { title: string; body: string }> = { 9: { title: "old", body: "" }, 1: { title: "fix: x", body: "" } };
+  const { io } = fakeIo((a) => pushed(a) ?? (prBranch(a) ? prRows() : a[4] === "repos/acme/web/pulls" ? ((text[1]!.body = a.find((x) => x.startsWith("body="))!.slice(5)), { out: JSON.stringify({ number: 1, html_url: url }) }) : undefined));
+  await new Promise<void>((killed) => void open({ ...io, run: (a, ...rest) => (a.at(-1) === "labels[]=tender" ? (killed(), new Promise<never>(() => {})) : io.run(a, ...rest)) }));
+  writeFileSync(join(root, "acme/web/gh-1.pr"), "https://github.com/acme/web/pull/9\n");
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io: later, cmds } = fakeIo((a) => {
+    const read = /^repos\/acme\/web\/pulls\/(\d)$/.exec(a[2] ?? "")?.[1];
+    return prBranch(a) ? prRows(url) : read ? { out: JSON.stringify(text[read]) } : pushed(a);
+  });
+  await pass(config(), later, () => tr, tenderFixture());
+  expect([labelled(cmds), existsSync(marker)]).toEqual([["gh api -X POST repos/acme/web/issues/1/labels -f labels[]=tender"], false]);
+});
+
 test("a label that failed is added on a later pass, logged once meanwhile, and never to a PR whose text is no longer tender's", async () => {
   const text: Record<string, { title: string; body: string }> = {};
   const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2)], inReview: [ticket(1), ticket(2)] });

@@ -27,7 +27,7 @@ const unlabeled = (dir: string, id: string) => join(dir, `${id}.unlabeled`);
 
 // GitHub drops outer blanks and may answer with CRLF.
 const textHash = (...text: string[]) => createHash("sha256").update(JSON.stringify(text.map((s) => s.replace(/\r\n/g, "\n").trim()))).digest("hex");
-const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).then(() => true, (e) => (once(io, `${id}: tender label not added: ${(e as Error).message}`), false));
+const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).then(() => true, (e) => (once(io, `${repo}/${id}: tender label not added: ${(e as Error).message}`), false));
 
 /** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. */
 export async function labelPr(io: Io, dir: string, repo: string, id: string, url: string) {

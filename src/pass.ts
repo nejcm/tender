@@ -453,7 +453,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           parks.unlisted(x.io, x.tr, r.key, dir, id);
           // One still held may have opened a newer PR than `<ID>.pr` names.
           const pr = join(dir, `${id}.pr`);
-          if (!worker.holds(r.key, id) && existsSync(pr)) await labelPr(x.io, dir, r.key, id, readFileSync(pr, "utf8"));
+          if (!worker.holds(r.key, id) && existsSync(pr)) await labelPr(x.io, dir, r.key, id, readFileSync(pr, "utf8").trim());
           return;
         }
         parks.ended(x.io, dir, id);
