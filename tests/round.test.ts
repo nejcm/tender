@@ -512,7 +512,7 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
 }, CLI_TIMEOUT);
 
 for (const way of ["pushing the work to another branch", "deleting the clone"])
-  test(`a round parked over a clone whose PR branch moved on starts after ${way} and removing the park, as its comment says`, async () => {
+  test(`a round parked over a clone whose PR branch moved on starts after ${way} and removing the park`, async () => {
     const { h, a, tr, calls, origin, wt } = await realGitRound();
     const other = join(root, "other");
     expect(sh(undefined, "git", "clone", "-q", "-b", "agent/gh-1", origin, other).exitCode).toBe(0);
@@ -523,7 +523,7 @@ for (const way of ["pushing the work to another branch", "deleting the clone"])
     await openRound(h);
     await a.run(tr);
     expect(a.starts()).toBe(1);
-    expect(calls.filter((c) => c.startsWith("comment gh-1 "))).toEqual(["comment gh-1 PR feedback waiting: kept clone on a (1 local commit never pushed); push the local work to another branch, not the PR's, or delete the clone, then remove the park to resume"]);
+    expect(calls.filter((c) => c.startsWith("comment gh-1 "))).toEqual(["comment gh-1 PR feedback waiting: kept clone on a (1 local commit never pushed); push any local work to keep to another branch, not the PR's, then delete the clone and remove the park to resume"]);
     expect(push("agent/gh-1").stderr.toString()).toContain("[rejected]");
     if (way.startsWith("push")) expect(push("mine").exitCode).toBe(0);
     else rmSync(wt, { recursive: true });
