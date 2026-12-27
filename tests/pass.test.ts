@@ -223,13 +223,14 @@ export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' --allow '/ws/it'\''s.antigravity' `;
   const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then echo "memory: the kernel killed a process of this session for memory, not at a limit of its own (the host may have run out)"; fi; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
   const probe = "expand='--expand-environment=no -p OOMPolicy=continue'; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n";
+  const moved = 'if [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] || break; done; fi\n';
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
-  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${nono("claude", own)}${claude(start("NONO_PROXY_TOKEN"))}`);
-  expect(s("claude", "none")).toBe(`${head}${unset}${cache}${claudeEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${claude(start("TENDER_CLAUDE_CREDENTIAL"))}`);
+  expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}${moved}exec ${scope}${wrapper}${nono("claude", own)}${claude(start("NONO_PROXY_TOKEN"))}`);
+  expect(s("claude", "none")).toBe(`${head}${unset}${cache}${claudeEnv}${author("Claude")}${probe}${moved}exec ${scope}${wrapper}${claude(start("TENDER_CLAUDE_CREDENTIAL"))}`);
   const codexEnv = String.raw`export CODEX_HOME='/ws/it'\''s'.codex CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CLAUDE_CODE_TMPDIR='/ws/it'\''s'.tmpdir
 `;
-  expect(s("codex", "nono")).toBe(`${head}${box}${codexEnv}${author("Codex")}${probe}exec ${scope}${wrapper}${nono("codex", own)}${codex("--no-daemon ")}`);
-  expect(s("codex", "none")).toBe(`${head}${unset}${cache}${codexEnv}${author("Codex")}${probe}exec ${scope}${wrapper}${codex("")}`);
+  expect(s("codex", "nono")).toBe(`${head}${box}${codexEnv}${author("Codex")}${probe}${moved}exec ${scope}${wrapper}${nono("codex", own)}${codex("--no-daemon ")}`);
+  expect(s("codex", "none")).toBe(`${head}${unset}${cache}${codexEnv}${author("Codex")}${probe}${moved}exec ${scope}${wrapper}${codex("")}`);
 });
 
 test("launcher: without systemd the agent runs under the exit-writing bash, with no scope and no expand probe", () => {
@@ -237,6 +238,7 @@ test("launcher: without systemd the agent runs under the exit-writing bash, with
   const s = hostLauncher(ses(cfg, "codex"), "/ws/gh-2", "/ws/gh-2.prompt.md", "u.scope", "/tender", "", { systemd: false });
   expect(s).not.toContain("systemd-run");
   expect(s).not.toContain("expand");
+  expect(s).not.toContain("/proc/$PPID");
   expect(s).toContain("\nexec bash -c ");
   expect(s).toContain("' tender-session codex --dangerously-bypass-hook-trust");
 });
@@ -255,6 +257,43 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   expect(run({ NEW: "", FAIL: "1" })[4]).toBe("--expand-environment=no");
   writeFileSync(join(bin, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
   expect(run({ NEW: "1" })[4]).toBe("--expand-environment=no");
+});
+
+test("launcher: the scope is claimed only once tmux has moved the pane, or after a bound; a tmux that never moves panes costs no wait, and tmux is searched once at most", () => {
+  const bin = join(root, "bin");
+  const proc = join(root, "proc");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(root, "p.md"), "go");
+  // Each `sleep` counts as one wait and takes no time; the one numbered $MOVE_AT moves the pane, its parent.
+  writeFileSync(join(bin, "sleep"), `#!/bin/sh\necho >> ${root}/waits\n[ "$(wc -l < ${root}/waits)" -eq "$MOVE_AT" ] && echo 0::/tmux-spawn-1.scope > ${proc}/$PPID/cgroup\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n[ "$1" = --help ] || cat ${proc}/$$/cgroup\n`, { mode: 0o755 });
+  const script = hostLauncher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "", { systemd: true });
+  writeFileSync(join(root, "gh-1.sh"), script.replaceAll("/proc/", `${proc}/`), { mode: 0o755 });
+  writeFileSync(join(bin, "grep"), `#!/bin/sh\necho >> ${root}/greps\nexec ${Bun.which("grep")} "$@"\n`, { mode: 0o755 });
+  // The bash here is the tmux server, the one it starts is the pane.
+  const server = `mkdir -p ${proc}/$$; echo "$SERVER" > ${proc}/$$/cgroup; echo "$EXE" > ${proc}/$$/exe; bash -c 'mkdir -p ${proc}/$$; echo "$PANE" > ${proc}/$$/cgroup; exec ${root}/gh-1.sh'; exit`;
+  const run = (env: { MOVE_AT?: string; SERVER?: string; PANE?: string; EXE?: string; DBUS_SESSION_BUS_ADDRESS?: string }) => {
+    for (const f of ["waits", "greps"]) writeFileSync(join(root, f), "");
+    const r = Bun.spawnSync(["bash", "-c", server], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, XDG_RUNTIME_DIR: root, DBUS_SESSION_BUS_ADDRESS: "unix:path=/bus", MOVE_AT: "0", SERVER: "0::/tmux.scope", PANE: "0::/tmux.scope", EXE: "tmux-spawn-%02x.scope", ...env } });
+    expect(readFileSync(join(root, "greps"), "utf8").length).toBeLessThanOrEqual(1);
+    return [r.stdout.toString().trim(), readFileSync(join(root, "waits"), "utf8").length];
+  };
+  expect(run({ MOVE_AT: "3" })).toEqual(["0::/tmux-spawn-1.scope", 3]);
+  expect(run({ PANE: "0::/tmux-spawn-1.scope" })).toEqual(["0::/tmux-spawn-1.scope", 0]);
+  expect(readFileSync(join(root, "greps"), "utf8")).toBe("");
+  // On a hybrid host only the systemd line moves.
+  const hybrid = "1:name=systemd:/tmux.scope\n0::/tmux.scope";
+  expect(run({ SERVER: hybrid, PANE: hybrid })[1]).toBe(50);
+  expect(run({ SERVER: hybrid, PANE: "1:name=systemd:/tmux-spawn-1.scope\n0::/tmux.scope" })[1]).toBe(0);
+  expect(run({})).toEqual(["0::/tmux.scope", 50]);
+  expect(run({ EXE: "no systemd" })).toEqual(["0::/tmux.scope", 0]);
+  expect(run({ DBUS_SESSION_BUS_ADDRESS: "" })).toEqual(["0::/tmux.scope", 0]);
+  const bus = Bun.listen({ unix: join(root, "bus"), socket: { data() {} } });
+  try {
+    expect(run({ DBUS_SESSION_BUS_ADDRESS: "" })[1]).toBe(50);
+  } finally {
+    bus.stop();
+  }
 });
 
 test("launcher: a memory limit goes on the scope with no swap, only where systemd-run is new enough; the script says which limit a kill hit", () => {
@@ -314,7 +353,7 @@ test("starts ready tickets up to maxConcurrent", async () => {
   ]));
   expect(existsSync(`${wt}.tmp`)).toBe(false);
   expect(cmds.some((c) => c.includes("worktree add"))).toBe(false);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 exec '${root}/acme/web/gh-1.sh'`);
   const prompt = readFileSync(join(root, "acme/web/gh-1.prompt.md"), "utf8");
   expect(prompt).toContain("body; rm -rf ~ $(whoami)");
   expect(prompt).toContain("git push -u origin agent/gh-1");
@@ -1868,7 +1907,7 @@ test("allowlist match is case-insensitive and uses the canonical key", async () 
   const { io, cmds } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1"]);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/api/gh-1 ${root}/acme/api/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/api/gh-1 exec '${root}/acme/api/gh-1.sh'`);
   expect(readFileSync(join(root, "acme/api/gh-1.prompt.md"), "utf8")).toContain("GitHub repository acme/api");
 });
 
@@ -2009,8 +2048,8 @@ test("repo names map to distinct dirs; dot components and a .git suffix are reje
   const { io, cmds } = fakeIo(noPr);
   await pass(c, io, () => tr, tenderFixture());
   expect(calls).toEqual(["claim gh-1", "claim gh-1"]);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a__b/c/gh-1 ${root}/a__b/c/gh-1.sh`);
-  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a/b__c/gh-1 ${root}/a/b__c/gh-1.sh`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a__b/c/gh-1 exec '${root}/a__b/c/gh-1.sh'`);
+  expect(cmds).toContain(`tmux new-window -d -t =tender: -n a/b__c/gh-1 exec '${root}/a/b__c/gh-1.sh'`);
   expect(readFileSync(join(root, "a/b__c/gh-1.prompt.md"), "utf8")).toContain("a/b__c");
 });
 
@@ -2679,7 +2718,7 @@ function stall(o: { agent?: string; inReview?: boolean; labels?: string[]; cfg?:
   const { io, cmds } = fakeIo((a) =>
     a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"])
     // A human's split lists first.
-    : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 ${wt}.sh\n` }
+    : a[1] === "list-panes" ? { out: o.swapped ? "%9 0 bash\n" : `%9 0 bash\n%5 0 "exec '${wt}.sh'"\n` }
     : a[1] === "capture-pane" ? { out: a[5] === "%5" ? (o.pane ?? "ed above the window\n$ bun test\nwaiting for db\n") : "secret" }
     : prBranch(a) ? prRows(...(o.inReview ? ["https://github.com/acme/web/pull/7"] : [])) : undefined);
   if (o.home) io.home = o.home;

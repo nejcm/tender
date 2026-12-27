@@ -14,7 +14,7 @@ import { agentBranch, findBun, inDir, inRun, notOurs, ours, passLocked, put, quo
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
-import { historyFrame } from "./question";
+import { historyFrame, paneCommand } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
 import { cloneState, dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, stopScope, waitingFile, windows, winName } from "./windows";
 import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
@@ -121,6 +121,10 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // No swap, or a runaway fills the host's before it is killed.
   const memory = `${memoryGb ? ` -p MemoryMax=${memoryGb}G -p MemorySwapMax=0` : ""} -p OOMPolicy=continue`;
   const expand = !systemd ? "" : `expand=${quote(`--expand-environment=no${memory}`)}; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
+  // tmux moves each new pane into its own scope, sometimes after this script has started, and the later of two moves wins. Until then the pane shares the tmux server's cgroup; a tmux with no session bus or built without systemd never moves it.
+  // An `if`, so the line leaves status 0: a hang-up after it would else have the EXIT trap write `<ID>.exit`.
+  const unmoved = '[[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]]';
+  const moved = !systemd ? "" : `if ${unmoved} && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; ${unmoved} || break; done; fi\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
@@ -134,7 +138,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt, systemd ? memoryLine(memoryGb) : "")}; exit $s`), "tender-session"];
-  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}${moved}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
 }
 
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
@@ -441,7 +445,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, memoryGb: cfg.sessionMemoryGb, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
-  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
+  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), paneCommand(script)]));
   if (await held(open)) return;
   if (fresh !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.

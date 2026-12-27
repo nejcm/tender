@@ -211,7 +211,7 @@ test("resume starts a new window in the same clone with a continue note before t
     writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
     const { io, cmds } = tmux([]);
     await resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
-    expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 ${root}/acme/web/gh-1.sh`);
+    expect(cmds).toContain(`tmux new-window -d -t =tender: -n acme/web/gh-1 exec '${root}/acme/web/gh-1.sh'`);
     expect(cmds.some((c) => c.includes(" clone "))).toBe(false);
     expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
   }
