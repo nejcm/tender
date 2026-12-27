@@ -38,6 +38,7 @@ test("two workers claim, renew, report and ack against a real hub, with no task 
   expect(run.renewals).toBeGreaterThan(0);
   expect(run.reports).toBeGreaterThan(0);
   expect(run.routes["POST /v1/ack"]?.n).toBeGreaterThan(0);
+  expect(run.routes["GET /v1/feed (events)"]?.max).toBeGreaterThan(0);
   expect(run.raw.hub.length).toBeGreaterThan(0);
   expect(report({ cpu: "", ramGb: 1, os: "", bun: "", fdLimit: 1, proxy: "none", store: "" }, { minutes: 1, seed: 1 }, [run, { ok: false, scenario: "idle", workers: 2, failed: "hub exited with 1" }])).toContain("| idle | 2 | failed: hub exited with 1 |");
 
@@ -48,8 +49,16 @@ test("two workers claim, renew, report and ack against a real hub, with no task 
     db.run("PRAGMA foreign_keys = OFF");
     lapsed.run();
     db.close();
-    const verdict = (more: object) => judge({ ...run.raw, grants: [], failures: [], ...more }, file, { who: [], samples: [], ms: 5000 });
+    const verdict = (more: object) => judge({ ...run.raw, grants: [], failures: [], ...more }, file, { who: [], samples: [] });
     expect(verdict({})).toMatchObject({ ok: true, missedRenewals: 1 });
+    expect(verdict({}).leases.longestHeldMs).toBe(null);
+    const grant = (task: string, at: number) => ({ task, attempt: at, worker: "w0", group: "all", due: 0, at });
+    const tracked = (tickets: number) =>
+      judge({ ...run.raw, failures: [], begin: 0, end: 60_000, grants: [grant("T-1", 5000), grant("T-1", 9000), grant("T-2", 60_000)] }, file, { who: [{ name: "w0", group: "all" }], samples: [], tracker: { latencyMs: 0, perMinute: 0 }, plane: { readyAt: 0, requests: 0, throttled: 0, commentReads: 0 }, tickets });
+    expect(tracked(1).tracker).toMatchObject({ limit: "backlog ran dry after 60 s", readyToGrantMs: { n: 2, p50: 5000, max: 60_000 }, firstListedMs: null });
+    const text = report({ cpu: "", ramGb: 1, os: "", bun: "", fdLimit: 1, proxy: "none", store: "" }, { minutes: 1, seed: 1 }, [{ ...tracked(3), scenario: "tracker", workers: 1, seeded: { history: 0, waiting: 0 }, loadavgBefore: 0 }]);
+    expect(text).toContain("| 2 of 3 | 3 | 60 / over 60 / over 60 |");
+    expect(text).not.toContain("### Dispatch");
     expect(verdict({ doubles: ["T-1"] }).ok).toBe(false);
     expect(verdict({ failures: [{ at: 0, route: "runner loop", status: 0, code: "boom" }] })).toMatchObject({ ok: false, invalid: "1 simulated workers crashed: boom" });
   } finally {
