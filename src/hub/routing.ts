@@ -1,13 +1,14 @@
 import type { Database } from "bun:sqlite";
+import { hasLabel } from "../util";
 import type { Task } from "./tasks";
 
-/** SQL: task `t` is of one of the JSON `kinds` and carries one of the JSON `labels` (any case); a NULL parameter allows any. */
+/** SQL: task `t` is of one of the JSON `kinds` and carries one of the JSON `labels`, spelled as `spellings` gives them; a NULL parameter allows any. */
 export const IN_SCOPE = (kinds: string, labels: string) =>
-  `(${kinds} IS NULL OR t.kind IN (SELECT value FROM json_each(${kinds}))) AND (${labels} IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) l WHERE lower(l.value) IN (SELECT lower(value) FROM json_each(${labels}))))`;
+  `(${kinds} IS NULL OR t.kind IN (SELECT value FROM json_each(${kinds}))) AND (${labels} IS NULL OR EXISTS (SELECT 1 FROM json_each(t.labels) l WHERE l.value IN (SELECT value FROM json_each(${labels}))))`;
 /** A task whose labels the hub has not read carries none. */
 export const inScopes = (t: Pick<Task, "kind" | "labels">, s: { kinds?: string[]; labels?: string[] }) => {
-  const has = (JSON.parse(t.labels ?? "[]") as string[]).map((l) => l.toLowerCase());
-  return (!s.kinds || s.kinds.includes(t.kind)) && (!s.labels || s.labels.some((l) => has.includes(l.toLowerCase())));
+  const has = JSON.parse(t.labels ?? "[]") as string[];
+  return (!s.kinds || s.kinds.includes(t.kind)) && (!s.labels || s.labels.some((l) => hasLabel(has, l)));
 };
 
 const RUNNER_LABEL = (l: string) => `substr(lower(trim(${l})), 1, 7) = 'runner:'`;
