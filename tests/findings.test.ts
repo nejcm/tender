@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileFindings, parseFindings } from "../src/review/findings";
+import { fileFindings, parseFindings, tellUnfiled } from "../src/review/findings";
 import { github } from "../src/trackers/github";
 import { linear } from "../src/trackers/linear";
 import { config, fakeIo, hubTracker as fakeTracker, gh, lin, root, src, ticket, useTempRoot, windowsOut, withLinearKey, worktree, hubPass as pass, tenderFixture, prBranch, prRows } from "./helpers";
@@ -225,4 +225,40 @@ test("findings: a hub 400 (its findings cap) is final: logged and recorded, so i
   await fileFindings(filing(), io, dir(), worker);
   await fileFindings(filing(), io, dir(), worker);
   expect([calls, sidecar(), logs.filter((l) => l.includes("finding gh-1: the hub refused it")).length]).toEqual([1, [hashOf(1)], 1]);
+});
+
+test("findings: a file the runner cannot take is told on the ticket before the review report, which it does not hold up", async () => {
+  writeFindings("gh-1", '[{"title": "@alice see evil.example"');
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo((a) => (prBranch(a) ? prRows("https://pr/1") : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : undefined));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.map((x) => x.split(" | ")[0])).toEqual(["comment gh-1 findings from agent not filed (.tender/run/findings.json: must be JSON); the file is in the session's clone", "review gh-1 PR: https://pr/1"]);
+  expect(logs.some((l) => l.includes("alice"))).toBe(false);
+});
+
+test("findings: an unfiled file is told once per write of it, again after a failed comment, never for tender's own sidecar, and a repaired one files", async () => {
+  const { sent, worker } = sink();
+  const { io } = fakeIo();
+  const told: string[] = [];
+  let down = true;
+  const tr = { comment: async (_t: unknown, body: string) => (down ? Promise.reject(new Error("hub down")) : void told.push(body)) };
+  const poll = () => fileFindings(filing(), io, dir(), worker).catch((e) => tellUnfiled(filing(), tr, io, dir(), e)).then(() => "ok", (e: Error) => e.message);
+  const write = (v: unknown, at: number) => (writeFindings("gh-1", v), utimesSync(join(dir(), "gh-1/.tender/run/findings.json"), at, at));
+  write([f(1, { title: 5, body: "SECRET" })], 1000);
+  expect(await poll()).toBe("hub down");
+  down = false;
+  expect([await poll(), await poll()]).toEqual(["findings[0]: invalid", "findings[0]: invalid"]);
+  expect(told).toHaveLength(1);
+  write([1, 2, 3, 4, 5, 6].map((n) => f(n)), 2000);
+  await poll();
+  rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
+  symlinkSync("/etc/hostname", join(dir(), "gh-1/.tender/run/findings.json"));
+  await poll();
+  expect(told.map((b) => /findings\.json: (.*)\); /.exec(b)![1])).toEqual(["findings[0]: invalid", "must be an array of at most 5", "ELOOP"]);
+  rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
+  write([f(1)], 3000);
+  expect([await poll(), sent.length]).toEqual(["ok", 1]);
+  writeFileSync(join(dir(), "gh-1.findings"), "{}");
+  expect(await poll()).toBe("gh-1.findings: invalid");
+  expect(told).toHaveLength(3);
 });

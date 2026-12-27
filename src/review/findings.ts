@@ -4,8 +4,8 @@ import type { Worker } from "../node/worker";
 import { adapter } from "../trackers";
 import { refused, savedType } from "./phases";
 import { MAX_ARTIFACT } from "../protocol";
-import type { Io, Ticket } from "../types";
-import { clean, put, readRun, readIn, strip } from "../util";
+import type { Io, RunnerTracker, Ticket } from "../types";
+import { clean, put, readRun, readIn, runMtime, strip } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export interface Finding {
@@ -29,7 +29,13 @@ export const sanitized = (title: string, body: string, to?: string) => ({
 
 /** Agent-written, so untrusted: a wrong shape throws. */
 export function parseFindings(raw: string, to?: string): Finding[] {
-  const a = JSON.parse(raw);
+  let a: any;
+  try {
+    a = JSON.parse(raw);
+  } catch {
+    // The parser's own message quotes the agent's text.
+    throw new Error("findings: must be JSON");
+  }
   if (!Array.isArray(a) || a.length > MAX_FINDINGS) throw new Error(`findings: must be an array of at most ${MAX_FINDINGS}`);
   return a.flatMap((f, i) => {
     const ok = f && typeof f === "object" && Object.keys(f).every((k) => ["title", "body", "type"].includes(k)) && typeof f.title === "string" && typeof (f.body ?? "") === "string";
@@ -50,14 +56,37 @@ function readSent(dir: string, id: string): string[] {
   return a;
 }
 
+class BadFindings extends Error {}
+const agentFile = <T>(read: () => T) => {
+  try {
+    return read();
+  } catch (e) {
+    // An errno message names /proc/self/fd/<n> or host paths.
+    throw new BadFindings((e as NodeJS.ErrnoException).code ?? (e as Error).message.replace(/^findings(\.json)?: /, ""));
+  }
+};
+
+/** For what `fileFindings` threw: a file it could not take is told once per write of it. Throws `e` again, to log. */
+export async function tellUnfiled(t: Ticket, tr: Pick<RunnerTracker, "comment">, io: Io, dir: string, e: unknown): Promise<never> {
+  if (e instanceof BadFindings) {
+    const file = `${t.id}.unfiled`;
+    const seen = `${e.message}\n${runMtime(join(dir, t.id), "findings.json")}`;
+    if (readIn(dir, file, MAX_SENT_BYTES) !== seen) {
+      await tr.comment(t, `findings from agent not filed (.tender/run/findings.json: ${e.message}); the file is in the session's clone`);
+      put(io, join(dir, file), seen);
+    }
+  }
+  throw e;
+}
+
 export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach">) {
   if (!t.hub?.filing) return;
-  const raw = readRun(join(dir, t.id), "findings.json", MAX_FINDINGS_BYTES);
+  const raw = agentFile(() => readRun(join(dir, t.id), "findings.json", MAX_FINDINGS_BYTES));
   if (raw === undefined) return;
   const file = join(dir, `${t.id}.findings`);
   const sent = readSent(dir, t.id);
   const labels = savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.labels ?? {};
-  for (const { type, ...f } of parseFindings(raw)) {
+  for (const { type, ...f } of agentFile(() => parseFindings(raw))) {
     const h = hashOf(f);
     if (sent.includes(h)) continue;
     if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);

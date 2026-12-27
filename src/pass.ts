@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
-import { fileFindings } from "./review/findings";
+import { fileFindings, tellUnfiled } from "./review/findings";
 import { AGENT_NAMES, AGENTS, type AgentName, authState, BrokenAuth, endWait, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
@@ -323,7 +323,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const round = !!t.round && !written;
         if (pr && !round && !held) {
           // Before the report, while the claim still holds the task.
-          if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker));
+          if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker).catch((e) => tellUnfiled(w, tr, io, dir, e)));
           await step(io, `notes ${t.id}`, () => storeNotes(worker, key, dir, t.id));
           // The hub moves the ticket to review with the report.
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id)))) return;
