@@ -15,7 +15,7 @@ import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { human as humanOf } from "./messages";
 import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
-import { enqueue, hubMarker, type Op, parkQueued, readyHead, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
+import { enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
@@ -473,6 +473,12 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
+      // A round dropped by a PR closed and then reopened never reports, so the move to review it cut off is sent from here.
+      if (pr?.state === "open" && v.open && rounds)
+        tx(db, () => {
+          const t = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(id, rep.attempt);
+          if (t && readyHead(db, id) === null) resumeReview(db, now(), { taskId: id, attemptId: rep.attempt, fence: t.fence });
+        });
       if (got === "round") steps++, io.event?.("feedback-round", slug, hit.ticket.id, { pr: url, task: `T-${id}`, comments: delivered });
       else if (got === "capped") steps++, io.event?.("park", slug, hit.ticket.id, { why: "feedback rounds", pr: url }, undefined, about());
       else if (got === "foreign") steps++, io.event?.("park", slug, hit.ticket.id, { why: "branch changed by someone else", pr: url }, undefined, about());

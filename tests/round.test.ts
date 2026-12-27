@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -75,6 +75,38 @@ test("a feedback round goes to the next runner that asks, with the feedback, and
   await a.run(tr);
   expect(h.state()).toBe("in_review");
   expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
+});
+
+test("a tender label that failed is still added to the PR after a feedback round starts", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const run0 = a.io.run;
+  let text = "";
+  let down = true;
+  const labels: string[] = [];
+  a.io.run = async (argv, ...rest) => {
+    const field = (k: string) => argv.find((x) => x.startsWith(`${k}=`))!.slice(k.length + 1);
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv.includes("ls-remote")) return ok(`${PUSHED}\t${argv.at(-1)}\n`);
+    if (argv[4] === "repos/acme/web/pulls") return (text = JSON.stringify({ title: field("title"), body: field("body") })), (a.live.pr = PR), ok(JSON.stringify({ number: 7, html_url: PR }));
+    if (argv[2] === "repos/acme/web/pulls/7") return ok(text);
+    if (argv.at(-1) === "labels[]=tender") return down ? { code: 1, out: "", err: "gh: HTTP 502" } : (labels.push(argv[4]!), ok());
+    return run0(argv, ...rest);
+  };
+  const { tr } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  const pr = join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run/pr.md");
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  down = false;
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  await a.run(tr);
+  expect([h.state(), labels]).toEqual(["in_review", ["repos/acme/web/issues/7/labels"]]);
 });
 
 test("a round whose PR closed before the gate noticed opens no new PR, even once the agent writes pr.md", async () => {
@@ -478,6 +510,28 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
   expect(existsSync(join(wt, "forced.txt"))).toBe(true);
   expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
 }, CLI_TIMEOUT);
+
+for (const way of ["pushing the work to another branch", "deleting the clone"])
+  test(`a round parked over a clone whose PR branch moved on starts after ${way} and removing the park`, async () => {
+    const { h, a, tr, calls, origin, wt } = await realGitRound();
+    const other = join(root, "other");
+    expect(sh(undefined, "git", "clone", "-q", "-b", "agent/gh-1", origin, other).exitCode).toBe(0);
+    runGit(other, "commit", "-q", "--allow-empty", "-m", "from someone else");
+    runGit(other, "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+    runGit(wt, "commit", "-q", "--allow-empty", "-m", "never pushed");
+    const push = (to: string) => sh(undefined, "git", "-C", wt, "-c", "protocol.file.allow=always", "push", "origin", `HEAD:refs/heads/${to}`);
+    await openRound(h);
+    await a.run(tr);
+    expect(a.starts()).toBe(1);
+    expect(calls.filter((c) => c.startsWith("comment gh-1 "))).toEqual(["comment gh-1 PR feedback waiting: kept clone on a (1 local commit never pushed); to keep its local work, push it to another branch, not the PR's; then delete the clone and remove the park to resume"]);
+    expect(push("agent/gh-1").stderr.toString()).toContain("[rejected]");
+    if (way.startsWith("push")) expect(push("mine").exitCode).toBe(0);
+    else rmSync(wt, { recursive: true });
+    h.db.run("UPDATE tasks SET labels = '[]' WHERE id = 1");
+    await a.run(tr);
+    expect(a.starts()).toBe(2);
+    expect(sh(undefined, "git", "-C", wt, "log", "-1", "--format=%s").stdout.toString()).toBe("from someone else\n");
+  }, CLI_TIMEOUT);
 
 test("a feedback round on a hub-only task with unpushed commits pauses it until unparked", async () => {
   const h = nodeSetup();

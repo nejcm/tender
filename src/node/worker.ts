@@ -95,7 +95,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const settled = () => Promise.race([revoked(), Bun.sleep(retryMs)]);
   const fenced = (r: Row) => `/v1/tasks/${r.task}?attempt_id=${r.attempt_id}&fence=${r.fence}`;
   // A held row whose report the hub took, but whose answer was lost or never recorded.
-  const reported = (r: Row) => send("GET", fenced(r)).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
+  const reported = (r: Row, ms?: number) => send("GET", fenced(r), undefined, undefined, ms).then((got) => (got.standing as Standing).as === "review", (e) => (refused(e) ? false : Promise.reject(e)));
   // Claimed and still in start(), which can fetch or clone for longer than a lease, so renewed with no window.
   const starting = new Set<string>();
   const opening = new Set<string>();
@@ -742,6 +742,16 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           }
         }
         await giveBackAgain();
+        // No renew asks about a claim with no window, so one whose report's answer was lost before a restart is found here.
+        await Promise.all(
+          db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all().filter((r) => !alive(r, wins)).map(async (r) => {
+            if (!(await reported(r, retryMs).catch(() => false))) return;
+            await serial(async () => {
+              const now = row(r.repo, r.ticket);
+              if (now?.state === "held" && now.attempt_id === r.attempt_id) mark(now, "ended"), await stopEnded(now);
+            });
+          }),
+        );
         for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state != 'held'").all()) unloginLater(r);
         for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state = 'ended'").all()) if (wins.has(winName(r.repo, r.ticket)) || unstopped.has(winName(r.repo, r.ticket)) || minted(r))
             // A round may have been claimed for this window since the read.
