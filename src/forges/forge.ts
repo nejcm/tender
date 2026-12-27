@@ -46,7 +46,7 @@ export type Pr = {
   hatch?: string;
   /** Failed checks the hub judged as passed because the base fails them too. */
   noise?: string[];
-  /** The base's checks could not be read, so its failed checks may be `noise`. */
+  /** The base's checks, or the config that asks for them, could not be read, so its failed checks may be `noise`. */
   noiseUnread?: boolean;
   waits?: string;
   /** Reviews with something to say, then comments; `changes` marks a review requesting changes, `own` a comment by the CLI's own login. */

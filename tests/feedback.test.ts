@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { tx } from "../src/db";
+import { configCache } from "../src/config/repo-config";
 import { editedByOther, lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
@@ -280,19 +281,15 @@ test("feedback: a red task with no ticket is paused; unpausing starts a round", 
   expect(d.task().state).toBe("open");
 });
 
-test("feedback: a ticket comment, hand-off or cancel that lands while a red park is decided parks nothing and is no human hold", async () => {
+test("feedback: a ticket comment, hand-off or cancel that lands while a red park is decided parks nothing", async () => {
   const d = await redRound();
   const pr = { number: 7, url: d.url, state: "open", base: "main", headSha: "a", checks: [{ name: "test", state: "failed" }] } as unknown as Pr;
   const t = { id: 1, slug: "acme/web", attempt: d.task().attempt_id };
   const r = web(config({ repos: [{ name: "acme/web", feedbackAuthors: [] }] }));
   const red = (h: Partial<FeedbackHold>) => prFeedback(d.db, () => d.clock.now, fakeIo().io, t, r, pr, { rounds: async () => 3, ...h });
   const during = (sql: string) => ({ parked: async () => (d.db.run(sql), false) });
-  tx(d.db, () => enqueue(d.db, d.clock.now, null, 1, { op: "park" }, "handoff", { taskId: 1, attemptId: t.attempt, fence: d.task().fence }));
   expect(await red({ parked: async () => true })).toBe("pending");
-  d.db.run("DELETE FROM outbox");
   expect(await red({ held: () => true })).toBe("pending");
-  expect(await red({ parked: async () => (d.db.run("UPDATE tasks SET state = 'canceled'"), true) })).toBe("pending");
-  d.db.run("UPDATE tasks SET state = 'in_review'");
   expect(await red(during("UPDATE tasks SET state = 'canceled'"))).toBe("pending");
   d.db.run("UPDATE tasks SET state = 'in_review'");
   expect(await red({ parked: async () => (say(d, "k1", "try this"), false) })).toBe("pending");
@@ -323,6 +320,52 @@ test("feedback: a label or pause a human adds while a red park is decided and li
   unpark(p.db, p.clock.now, 1, 1);
   await p.round();
   expect(p.task().state).toBe("open");
+
+  for (const lands of ["handoff", "cancel"]) {
+    const q = await redRound();
+    reads = 0;
+    q.f.tr.parked = async () => {
+      if (++reads < 2) return false;
+      if (lands === "cancel") q.db.run("UPDATE tasks SET state = 'canceled'");
+      else tx(q.db, () => enqueue(q.db, q.clock.now, null, 1, { op: "park" }, lands, { taskId: 1, attemptId: q.task().attempt_id, fence: q.task().fence }));
+      return true;
+    };
+    await q.round(false);
+    expect([reads, cursor(q).hold]).toEqual([2, undefined]);
+  }
+});
+
+test("feedback: a label first seen by the verdict's or Ready to merge's recheck on the first view, and lifted before the next gate round, starts a round", async () => {
+  for (const o of [{ autoMerge: "all" }, { readyToMerge: true }] as const) {
+    const d = gateRig(o);
+    d.gh.pr = prView({ statusCheckRollup: [fail] });
+    await d.round();
+    reported(d);
+    const parked = d.f.tr.parked;
+    let reads = 0;
+    d.f.tr.parked = async (t) => (++reads === 2 && (d.t.labels = ["needs-human"]), parked(t));
+    // Another check fails too, so the verdict is new and rechecks the label before its comment.
+    d.gh.pr = prView({ statusCheckRollup: [fail, { ...fail, name: "lint" }] });
+    await d.round();
+    expect([reads, cursor(d).hold]).toEqual([2, { by: "human" }]);
+    d.t.labels = [];
+    await d.round();
+    expect(d.task().state).toBe("open");
+    expect(d.f.calls.filter((c) => c.startsWith("park "))).toEqual([]);
+  }
+});
+
+test("feedback: a reported head's failed checks wait while .tender/ cannot be fetched, and park with an invalid one", async () => {
+  const d = await redRound({ autoMerge: "all" });
+  const parks = () => d.f.calls.filter((c) => c.startsWith("park "));
+  d.gh.fetchFails = true;
+  await d.round();
+  expect(parks()).toEqual([]);
+  d.gh.fetchFails = false;
+  repoFiles["config.yaml"] = "agent: gpt\n";
+  configCache.clear();
+  await d.round();
+  expect(parks()).toEqual(["park gh-1"]);
 });
 
 test("feedback: a red park at the round limit, lifted on a new red head a human pushed, starts a round", async () => {

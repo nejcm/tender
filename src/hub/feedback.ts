@@ -6,8 +6,8 @@ import { CI_GRACE_MS } from "../review/merge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
 import { attr, INVISIBLE, once } from "../util";
-import { enqueue, parkQueued, readyHead, ticketRef } from "./outbox";
-import { pause, paused } from "./tasks";
+import { enqueue, readyHead, ticketRef } from "./outbox";
+import { pause } from "./tasks";
 
 const DEBOUNCE_MS = 2 * 60_000;
 const MAX_RUNS = 3;
@@ -119,14 +119,9 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
   // A hand-off, park, pause or cancel may have landed while the feedback was read.
   const still = () => !h.held?.() && db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review' AND NOT paused").get(t.id, t.attempt) !== null;
   const parkFor = async (by: NonNullable<Cursor["hold"]>, cause: string, why: string, result: "foreign" | "capped" | "red") => {
-    // A human's park first seen here may be lifted before the next gate round, which would then park again at once.
-    const lost = (human: boolean) => {
-      if (by.by === "red" && human && !parkQueued(db, t.id) && db.query("SELECT 1 FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(t.id, t.attempt)) humanHeld(db, t.id);
-      return "pending" as const;
-    };
-    if (await h.parked?.()) return lost(true);
+    if (await h.parked?.()) return "pending";
     return tx(db, () => {
-      if (!still()) return lost(paused(db, t.id));
+      if (!still()) return "pending";
       // A ticket comment taken in since the read gets its round first.
       if (by.by === "red" && ticketFeedback(db, t.id, t.attempt).items.length) return "pending";
       db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, hold: by } satisfies Cursor), t.id]);
