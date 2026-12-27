@@ -1,4 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1744,15 +1745,45 @@ test("a failed start releases the task, which starts in its kept clone next poll
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
-test("a start or launch the full disk stopped tells the hub so; the runner's log keeps the error", async () => {
+test("a full disk that stopped a start, its claim's record or a session is told to the hub; the error is kept", async () => {
   worktree("gh-2");
-  writeFileSync(join(root, "acme/web/gh-2.exit"), "cut line\nmkdir: cannot create directory: No space left on device\nexit status 1\n");
-  const { tr, calls, db } = fakeTracker({ ready: [ticket(1)], inProgress: [ticket(2)] });
+  const { tr, calls, db, wire } = fakeTracker({ ready: [ticket(1)], inProgress: [ticket(2)] });
+  const sent: object[] = [];
+  wire.cut = async (r, go) => (/\/(release|exited)$/.test(r.url) && sent.push(await r.clone().json()), go());
   const { io, logs } = fakeIo((a) => (a[1] === "new-window" ? { code: 1, err: "write failed: No space left on device" } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
-  await pass(config(), io, () => tr, tenderFixture());
-  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toContainEqual({ reason: "the runner's disk is full" });
+  const statfs = spyOn(fs, "statfsSync").mockImplementation((() => ({ blocks: 1 << 20, bavail: 1, bsize: 4096 })) as unknown as typeof fs.statfsSync);
+  try {
+    await pass(config(), io, () => tr, tenderFixture());
+  } finally {
+    statfs.mockRestore();
+  }
+  expect(sent).toHaveLength(2);
+  expect(sent).toContainEqual(expect.objectContaining({ reason: "session not started", disk_full: true }));
   expect(logs.some((l) => /start gh-1 failed: .*No space left on device/.test(l))).toBe(true);
-  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toMatch(/^comment gh-2 T-\d+: its session stopped: \S+'s disk is full; free some space there; it was requeued for another try\. Last message:/);
+  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toMatch(/^comment gh-2 T-\d+: its session stopped: \S+'s disk is full; free some space there; it was requeued for another try/);
+
+  sent.length = 0;
+  const run = Database.prototype.run;
+  const full = spyOn(Database.prototype, "run").mockImplementation(function (this: Database, sql: string, ...v: any[]) {
+    if (sql.startsWith("INSERT OR REPLACE INTO attempts")) throw new Error("database or disk is full");
+    return run.call(this, sql, ...v);
+  } as typeof run);
+  try {
+    await pass(config(), io, () => tr, tenderFixture());
+  } finally {
+    full.mockRestore();
+  }
+  expect(sent[0]).toMatchObject({ reason: "start failed: database or disk is full", disk_full: true });
+  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toContainEqual({ reason: "start failed: database or disk is full" });
+});
+
+test("a launch error that only speaks of a full disk is not reported as the runner's", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.exit"), "cut line\nthe runner's disk is full\nexit status 1\n");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(2)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toContain("its session ended without a PR or a report");
 });
 
 test("a claim left unsent is retried while its node holds the task and the session lives, then not again", async () => {

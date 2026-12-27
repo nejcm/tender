@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import { type Area, conflicts, fixed, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { HubError } from "./auth";
 import { AUTHOR, authorOf, IN_SCOPE, notOwnerText, ROUTED, ROUTED_HERE, routedText, routedTo, routeOf, whoIs } from "./routing";
-import { type AuthState, type BlockCause, CLOSED, type FailureCause, FULL_DISK, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
+import { type AuthState, type BlockCause, CLOSED, type FailureCause, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
 
 export const LEASE = 5 * 60_000;
 // How long an orphaned claim waits for its holder past its lapsed lease before the sweep requeues it.
@@ -282,7 +282,7 @@ export function requeue(db: Database, at: number, actor: number | null, t: Task,
   return true;
 }
 
-function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, uncounted: Uncounted = false) {
+function givenBack(db: Database, at: number, actor: number, t: Task, reason: string, uncounted: Uncounted = false, diskFull = false) {
   db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, t.id]);
   endAttempt(db, at, t.attempt_id, "given_back");
   // One given back during an outage of a login the hub holds, or while its runner paused the agent, is not counted, so neither blocks a task.
@@ -290,7 +290,7 @@ function givenBack(db: Database, at: number, actor: number, t: Task, reason: str
   freeAreas(db, at, t.id);
   if (uncounted) return;
   const run = since(db, t.id, "task.released", "given_back", 1, "task.working");
-  if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back", reason === FULL_DISK ? { runner: nameOf(db, actor), note: reason } : {});
+  if (run.n >= MAX_GIVEN_BACK && run.spread >= GIVEN_BACK_SPAN / 600_000) exhausted(db, at, actor, { ...t, claimed_by: actor }, "given_back", diskFull ? { runner: nameOf(db, actor), disk_full: true } : {});
 }
 
 export function findTask(db: Database, ref: string) {
@@ -560,12 +560,12 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
 }
 
 /** A worker gives back only a claim it never started, which then counts as no attempt; a developer session's or a human's goes back from any held state. */
-export function release(db: Database, at: number, actor: number, h: Hold & { reason: string }, uncounted: Uncounted = false) {
+export function release(db: Database, at: number, actor: number, h: Hold & { reason: string; diskFull?: boolean }, uncounted: Uncounted = false) {
   tx(db, () => {
     const t = held(db, at, actor, h);
     if (!free(db, h.attemptId)) {
       if (t.state !== "claimed") throw new HubError("not_releasable", 409, `T-${h.taskId} is ${t.state}: a worker gives back only a claim it never started; report or exit it instead`);
-      return givenBack(db, at, actor, t, h.reason, uncounted);
+      return givenBack(db, at, actor, t, h.reason, uncounted, h.diskFull);
     }
     db.run("UPDATE tasks SET state = 'open', block_cause = NULL, claimed_by = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?", [at, h.taskId]);
     endAttempt(db, at, h.attemptId, "released");
@@ -575,7 +575,7 @@ export function release(db: Database, at: number, actor: number, h: Hold & { rea
 }
 
 /** On a task canceled under that attempt it acks the stop (`task.stopped`). */
-export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false, exit?: Exit) {
+export function exited(db: Database, at: number, actor: number, h: Hold, note?: string, outage = false, exit?: Exit, diskFull = false) {
   tx(db, () => {
     const s = standing(db, at, actor, h);
     const once = `T-${h.taskId}@${h.attemptId}`;
@@ -586,17 +586,17 @@ export function exited(db: Database, at: number, actor: number, h: Hold, note?: 
     // An expired lease still counts here: this is the proof of exit the sweep waits for.
     const t = accepted(s, actor, h, s.as === "holder" || s.as === "orphan");
     if (s.as === "orphan" && s.ended) return;
-    const known = exit !== undefined || note?.endsWith(FULL_DISK);
-    const said = { ...exit, ...(known && { runner: nameOf(db, actor) }), ...(note && { note }) };
+    const known = exit !== undefined || diskFull;
+    const said = { ...exit, ...(known && { runner: nameOf(db, actor) }), ...(diskFull && { disk_full: true }), ...(note && { note }) };
     const dead = { attempt_id: t.attempt_id, fence: t.fence, ...said };
     if (exit?.cause === "model") {
       endAttempt(db, at, t.attempt_id, "agent_model");
       block(db, at, actor, t, "agent_model", "agent_model");
       return alert(db, at, actor, t.id, "session_dead", dead, once);
     }
-    if (!exit && t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage && "login_outage");
+    if (!exit && t.state === "claimed" && !free(db, h.attemptId)) return givenBack(db, at, actor, t, "never started", outage && "login_outage", diskFull);
     const reason: Fault = exit ? (`agent_${exit.cause}` as CauseEnd) : stalled(db, t) ? "stalled" : "session_dead";
-    if (requeue(db, at, actor, t, reason, known ? said : {})) alert(db, at, actor, t.id, "session_dead", dead, once);
+    if (requeue(db, at, actor, t, reason, known ? said : undefined)) alert(db, at, actor, t.id, "session_dead", dead, once);
   });
 }
 

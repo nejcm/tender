@@ -101,7 +101,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   let countLogged = false;
   const unclaimedLogged = new Set<string>();
   // Grants whose give-back never reached the hub, sent again before the next pull.
-  const unreturned = new Map<string, { g: Grant; reason: string }>();
+  const unreturned = new Map<string, { g: Grant; reason: string; full: boolean }>();
   // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start, or while an intake grant runs.
   const granted = new Map<string, Grant>();
   let swept = performance.now();
@@ -393,13 +393,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     });
 
   // A release the hub refuses (a lapsed lease, a started claim) falls back to proof of exit, which frees the task at once.
-  const giveBack = (g: Grant, why: string, ms?: number) =>
+  const giveBack = (g: Grant, why: string, full = false, ms?: number) =>
     serial(async () => {
       // The hub refuses a long reason for good; redacted before the cut, which could split a token past the hub's redaction.
       const reason = redact(why).slice(0, 500);
       if (granted.get(g.task.id) === g) granted.delete(g.task.id);
       const mine = () => unreturned.get(g.task.id)?.g === g;
-      const h = { attempt_id: g.attempt_id, fence: g.fence };
+      const h = { attempt_id: g.attempt_id, fence: g.fence, ...(full && { disk_full: true }) };
       const release = () => post(`/v1/tasks/${g.task.id}/release`, { ...h, reason }, undefined, ms);
       try {
         await release().catch((e: Wire) => (refused(e) || e.code === "not_releasable" ? post(`/v1/tasks/${g.task.id}/exited`, h, undefined, ms) : Promise.reject(e)));
@@ -407,7 +407,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       } catch (e) {
         if (refused(e)) {
           if (mine()) unreturned.delete(g.task.id);
-        } else if (g.fence >= (unreturned.get(g.task.id)?.g.fence ?? 0)) unreturned.set(g.task.id, { g, reason });
+        } else if (g.fence >= (unreturned.get(g.task.id)?.g.fence ?? 0)) unreturned.set(g.task.id, { g, reason, full });
         io.log(`${g.task.id}: not given back: ${(e as Error).message}`);
       }
     });
@@ -431,7 +431,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           )
           .finally(() => (announcing = undefined)));
   const giveBackAgain = async () => {
-    for (const { g, reason } of [...unreturned.values()]) await giveBack(g, reason, retryMs);
+    for (const { g, reason, full } of [...unreturned.values()]) await giveBack(g, reason, full, retryMs);
   };
 
   const check = async (t: Ticket & { repo: string }): Promise<"mine" | undefined> => {
@@ -623,7 +623,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     settled,
     fresh,
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
+    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true } | { disk_full: true }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
     check,
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     holds: (repo: string, ticket: string) => row(repo, ticket)?.state === "held",
@@ -662,7 +662,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       return a?.state === "answered" ? { id: a.answer_ref ?? `ask:${a.id}`, body: a.answer, createdAt: new Date(a.answered_at).toISOString(), author: a.answered_by } : undefined;
     },
     report: (repo: string, ticket: string, pr: string, merge?: string, comments?: number) => end(repo, ticket, "report", { outcome: "in_review", pr, merge, comments }),
-    exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }) => end(repo, ticket, "exited", { ...(note && { note }), ...failure }),
+    exited: (repo: string, ticket: string, note?: string, failure?: { cause: FailureCause; until?: number; agent: AgentName; model?: string }, full = false) => end(repo, ticket, "exited", { ...(note && { note }), ...failure, ...(full && { disk_full: true }) }),
     refusedToken: () => (dead as Wire | undefined)?.code as string | undefined,
     async stopAll(wait: (ms: number) => Promise<unknown> = Bun.sleep) {
       for (;;) {

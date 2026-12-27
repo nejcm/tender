@@ -211,6 +211,10 @@ const failureIn = (b: Body, at: number): Exit | undefined => {
   const model = optStr(b, "model");
   return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redact(strip(model)), 100) || undefined };
 };
+const diskFull = (b: Body) => {
+  if (b.disk_full !== undefined && typeof b.disk_full !== "boolean") throw bad("disk_full must be a boolean");
+  return b.disk_full;
+};
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
   if (v !== undefined && !/^https:\/\/\S{1,2000}$/.test(v)) throw bad("pr must be an https URL");
@@ -939,7 +943,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const raw = str(c.body, "reason");
         if (raw.length > MAX_NOTE) throw bad(`reason must be at most ${MAX_NOTE} characters`);
         const reason = redact(raw);
-        if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason }, outage ? "login_outage" : paused && "agent_paused");
+        if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason, diskFull: diskFull(c.body) }, outage ? "login_outage" : paused && "agent_paused");
         notIntake(c);
         if (!grants(c.caller.scopes.actions, "tasks:tracker")) throw new HubError("scope_denied", 403, "this token does not cover action tasks:tracker");
         if (freeAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, "a human or session claim cannot park through release");
@@ -953,7 +957,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at)) },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at), diskFull(c.body)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/github-token",

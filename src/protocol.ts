@@ -17,8 +17,6 @@ export const MAX_REQUEST = 1 << 20;
 export const REQUEST_TOO_LARGE = `request body is over ${MAX_REQUEST} bytes; shorten the payload`;
 export const MAX_NOTES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACT = 16_000;
-/** A runner ends a release reason or exit note with this, so the hub's comment names the full disk. */
-export const FULL_DISK = "the runner's disk is full";
 export const NATIVE_ID = /^T-\d+$/;
 
 export const COMMENTS_PAGE = 500;
