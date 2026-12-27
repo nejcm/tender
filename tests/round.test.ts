@@ -77,6 +77,38 @@ test("a feedback round goes to the next runner that asks, with the feedback, and
   expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
 });
 
+test("a tender label that failed is still added to the PR after a feedback round starts", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const run0 = a.io.run;
+  let text = "";
+  let down = true;
+  const labels: string[] = [];
+  a.io.run = async (argv, ...rest) => {
+    const field = (k: string) => argv.find((x) => x.startsWith(`${k}=`))!.slice(k.length + 1);
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv.includes("ls-remote")) return ok(`${PUSHED}\t${argv.at(-1)}\n`);
+    if (argv[4] === "repos/acme/web/pulls") return (text = JSON.stringify({ title: field("title"), body: field("body") })), (a.live.pr = PR), ok(JSON.stringify({ number: 7, html_url: PR }));
+    if (argv[2] === "repos/acme/web/pulls/7") return ok(text);
+    if (argv.at(-1) === "labels[]=tender") return down ? { code: 1, out: "", err: "gh: HTTP 502" } : (labels.push(argv[4]!), ok());
+    return run0(argv, ...rest);
+  };
+  const { tr } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  const pr = join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run/pr.md");
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  down = false;
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  await a.run(tr);
+  expect([h.state(), labels]).toEqual(["in_review", ["repos/acme/web/issues/7/labels"]]);
+});
+
 test("a round whose PR closed before the gate noticed opens no new PR, even once the agent writes pr.md", async () => {
   const { h, a, tr } = await inReview();
   await openRound(h);
