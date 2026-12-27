@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { hub, type HubOptions, MAX_WAIT } from "./api";
+import { hub, type HubOptions } from "./api";
 import { poll, POLL_MS, printable, readBlockers, unlinkedSources, type Watch } from "./intake";
 import { MAX_REQUEST } from "../protocol";
 import type { Io } from "../types";
@@ -25,8 +25,8 @@ export type LoopOptions = {
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now">> & Omit<HubOptions, "nodeCap"> = {}) {
   const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, attribution, version } = o;
   const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, version });
-  // Bun closes a connection idle for 10 s by default, which would cut every long poll short.
-  const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: MAX_WAIT + 10, maxRequestBodySize: MAX_REQUEST });
+  // Bun's maximum: its 10 s default cuts long polls short, and a proxy that keeps idle connections longer than this answers 502 when it reuses one just closed.
+  const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: 255, maxRequestBodySize: MAX_REQUEST });
   const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution });
   let stopping: Promise<void> | undefined;
   return {

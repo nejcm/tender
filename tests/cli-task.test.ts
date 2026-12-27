@@ -1,4 +1,4 @@
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { memoryDb, tx } from "../src/db";
@@ -172,6 +172,7 @@ test("feed prints visible events as JSON lines, resumes after a cursor and stops
 });
 
 test("a following feed retries a hub that went down from its cursor with backoff; a fatal refusal, --no-follow and --task still end it", async () => {
+  using _ = spyOn(Math, "random").mockReturnValue(0.5);
   const { io, node, run } = setup();
   await run("new", ["acme/web", "One"]);
   let down = 0;
@@ -195,8 +196,8 @@ test("a following feed retries a hub that went down from its cursor with backoff
   const events = lines.map((l) => JSON.parse(l));
   expect(events.map((e) => e.kind)).toEqual(["identity.created", "token.issued", "task.created", "task.created"]);
   expect(new Set(events.map((e) => e.id)).size).toBe(4);
-  expect(waits).toEqual([1000, 2000]);
-  expect(logs).toEqual(["feed: Unable to connect. Is the computer able to access the url?; retrying in 1s", "feed: Unable to connect. Is the computer able to access the url?; retrying in 2s"]);
+  expect(waits).toEqual([500, 1000]);
+  expect(logs).toEqual(["feed: Unable to connect. Is the computer able to access the url?; retrying in 0.5s", "feed: Unable to connect. Is the computer able to access the url?; retrying in 1s"]);
   expect(polls.slice(1).map((u) => new URL(u).searchParams.get("after"))).toEqual(Array(3).fill(String(events[2].id)));
 
   const cut = () => new Response(new ReadableStream({ pull: (c) => c.error(new Error("connection reset while reading body")) }), { status: 200 });
@@ -213,8 +214,33 @@ test("a following feed retries a hub that went down from its cursor with backoff
   await expect(feed(resets, node, 0, true, printId, undefined, wait)).rejects.toBe(done);
   expect(ids).toEqual([1, 2]);
   expect(afters).toEqual(["0", "1", "1"]);
+  expect(waits).toEqual([500]);
+  expect(logs).toEqual(["feed: hub: the feed page was cut off; retrying in 0.5s"]);
+
+  const busy = () => Response.json({ error: "busy", message: "the store is busy" }, { status: 503, headers: { "retry-after": "1" } });
+  pages.push(busy, busy, () => Response.json({ events: [{ id: 3 }], next: 3 }));
+  waits.length = 0;
+  logs.length = 0;
+  ids.length = 1;
+  await expect(feed(resets, node, 2, true, printId, undefined, wait)).rejects.toBe(done);
+  expect(waits).toEqual([1500, 2000]);
+  expect(logs).toEqual(["feed: hub: busy: the store is busy, retry in 1s; retrying in 1.5s", "feed: hub: busy: the store is busy, retry in 1s; retrying in 2s"]);
+  for (const status of [429, 503])
+    for (const body of [null, "slow", 5, ["slow"], { error: { toString: "bad" }, message: { toString: "bad" } }]) {
+      const refused = () => Response.json(body, { status, statusText: "Slow", headers: { "retry-after": "7" } });
+      pages.push(refused, () => Response.json({ events: [{ id: 3 }], next: 3 }));
+      waits.length = 0;
+      logs.length = 0;
+      ids.length = 1;
+      await expect(feed(resets, node, 2, true, printId, undefined, wait)).rejects.toBe(done);
+      expect([waits, logs]).toEqual([[7500], [`feed: hub: ${status}: Slow, retry in 7s; retrying in 7.5s`]]);
+      const err = await call({ fetch: (async () => refused()) as unknown as typeof fetch }, node, "GET", "/v1/feed").catch((e) => e);
+      expect([err.status, err.code, err.retryAfter]).toEqual([status, undefined, 7]);
+    }
+  pages.push(busy, () => Response.json({ events: [], next: 3 }));
+  waits.length = 0;
+  expect(await feed(resets, node, 3, false, () => {}, undefined, wait)).toBe(3);
   expect(waits).toEqual([1000]);
-  expect(logs).toEqual(["feed: hub: the feed page was cut off; retrying in 1s"]);
 
   waits.length = 0;
   await expect(feed(flaky, node, events[3].id + 100, true, () => {}, undefined, wait)).rejects.toThrow("hub: cursor_unknown");

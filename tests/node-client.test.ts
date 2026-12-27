@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb } from "../src/db";
@@ -7,6 +7,7 @@ import { ownerToken } from "../src/hub/auth";
 import { position } from "../src/hub/feed";
 import type { FeedEvent } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
+import { backoff } from "../src/node/cli";
 import { cursor, DEAD_MS, follow, NODE_DB, type Sleep } from "../src/node/client";
 import { root, useTempRoot, nodeStore } from "./helpers";
 
@@ -60,6 +61,7 @@ const setup = () => {
 };
 
 test("after the hub is gone for 10 simulated minutes the node resumes from its cursor with no gap and no duplicate", async () => {
+  using _ = spyOn(Math, "random").mockReturnValue(0.5);
   const { s, run } = setup();
   s.task("Before");
   const got: number[] = [];
@@ -81,8 +83,9 @@ test("after the hub is gone for 10 simulated minutes the node resumes from its c
   expect(s.clock - s.outageAt!).toBeGreaterThanOrEqual(10 * MIN);
   expect(s.logs.some((l) => l.includes("connection refused"))).toBe(true);
   expect(s.logs.some((l) => l.includes(`no answer from the hub in ${DEAD_MS / 1000}s`))).toBe(true);
-  expect(s.backoffs[0]).toBe(1000);
-  expect(Math.max(...s.backoffs)).toBe(MIN);
+  expect(s.backoffs.slice(0, 8)).toEqual([500, 1000, 2000, 4000, 8000, 16_000, 30_000, 30_000]);
+  expect(Math.max(...s.backoffs)).toBe(MIN / 2);
+  expect(s.logs.map((l) => Number(/retrying in (.+)s$/.exec(l)![1]) * 1000)).toEqual(s.backoffs);
   const back = s.sent.findIndex((r, i) => r.mode === "up" && i > 0 && s.sent[i - 1]!.mode !== "up");
   expect(s.sent.slice(back, back + 2)).toEqual([
     { mode: "up", path: "/v1/ack", body: { event_id: before } },
@@ -151,6 +154,15 @@ test("a cursor a restored hub never gave out is cleared once and the feed resume
   expect(s.logs).toEqual([expect.stringContaining("hub: cursor_unknown")]);
   expect(s.logs[0]).toContain("saved cursor is cleared");
   expect(s.backoffs).toEqual([]);
+});
+
+test("a backoff is anywhere from 0 to its cap, on top of the server's Retry-After", () => {
+  using random = spyOn(Math, "random");
+  for (const [r, plain, asked] of [[0, 0, 7000], [0.25, 250, 7250], [0.999999, 1000, 8000]] as const) {
+    random.mockReturnValue(r);
+    expect([backoff(1000, new Error("down")), backoff(1000, { retryAfter: 7 })]).toEqual([plain, asked]);
+  }
+  expect(backoff(1000, { retryAfter: 2_592_000 })).toBe(2 ** 31 - 1);
 });
 
 test("a refused token stops the node instead of retrying", async () => {

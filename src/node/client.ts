@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { NODE_DB, openNodeDb } from "../db";
 import { type FeedEvent, ID_GAP } from "../protocol";
 import type { Config, EventKind, Io } from "../types";
-import { call, fatal, FEED_WAIT, MAX_RETRY_MS, RETRY_MS, type Sleep, sleep, token } from "./cli";
+import { backoff, call, fatal, FEED_WAIT, MAX_RETRY_MS, RETRY_MS, type Sleep, sleep, token } from "./cli";
 
 export { fatal, NODE_DB, openNodeDb, type Sleep };
 type Node = NonNullable<Config["node"]>;
@@ -66,8 +66,9 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
         continue;
       }
       if (fatal(e)) throw e;
-      io.log(`node: ${(e as Error).message}; retrying in ${retry / 1000}s`);
-      await wait(retry, stop);
+      const ms = backoff(retry, e);
+      io.log(`node: ${(e as Error).message}; retrying in ${ms / 1000}s`);
+      await wait(ms, stop);
       retry = Math.min(retry * 2, MAX_RETRY_MS);
     }
   }
