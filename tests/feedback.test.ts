@@ -6,6 +6,8 @@ import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply } from "../src/hub/intake";
 import { drain, enqueue, type Route } from "../src/hub/outbox";
+import { hub } from "../src/hub/api";
+import { join as redeem, newAgent } from "../src/hub/auth";
 import { holdArea } from "../src/hub/areas";
 import { claim, claimNext, follow, release, reopen, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
@@ -694,20 +696,66 @@ test("feedback: a reopened PR whose new comment opens a round in the same pass l
   expect([d.task().state, d.move()]).toEqual(["open", "superseded"]);
 });
 
-test("feedback: a cut-off first move never reaches a closed ticket whose later session's draft PR blocks its task", async () => {
+// The dropped round's task is blocked on its closed PR and reopened, and a new attempt puts PR #8 in review.
+const NEW_PR = "https://github.com/acme/web/pull/8";
+const reclaimed = async (session: boolean) => {
   const d = await cutOff();
   d.gh.pr = prView({ state: "CLOSED" });
   await d.round();
   await d.round();
   reopen(d.db, d.clock.now, 1, 1);
-  const c = claim(d.db, d.clock.now, 1, 1, { session: true });
-  const url = "https://github.com/acme/web/pull/8";
-  report(d.db, d.clock.now, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: url, branch: "mine" });
-  d.gh.pr = prView({ number: 8, url, headRefName: "mine", isDraft: true });
+  const { agentId, token } = redeem(d.db, d.clock.now, newAgent(d.db, d.clock.now, "host-b"));
+  const c = claim(d.db, d.clock.now, session ? 1 : agentId, 1, { session });
+  // PR intake links a session's PR with no move of its own; a runner's report queues one.
+  if (session) report(d.db, d.clock.now, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: NEW_PR, branch: "mine" });
+  else {
+    const res = await hub(d.db, () => d.clock.now).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "r1" }, body: JSON.stringify({ attempt_id: c.attemptId, fence: c.fence, outcome: "in_review", pr: NEW_PR }) }));
+    expect(res.status).toBe(200);
+  }
+  d.gh.pr = prView({ number: 8, url: NEW_PR, ...(session && { headRefName: "mine" }) });
+  return d;
+};
+
+test("feedback: a cut-off first move is never sent for the PR of a session that took the reopened task", async () => {
+  const d = await reclaimed(true);
+  await d.round();
+  await d.round();
+  expect([d.task().state, d.moves()]).toEqual(["in_review", []]);
+});
+
+test("feedback: a runner's new PR on the reopened task sends its own first move, never the cut-off one", async () => {
+  const d = await reclaimed(false);
+  await d.round(false);
+  await d.round();
+  await d.round();
+  expect([d.task().state, d.moves()]).toEqual(["in_review", [`review gh-1 PR: ${NEW_PR}`]]);
+});
+
+test("feedback: a cut-off first move never reaches a closed ticket whose later session's draft PR blocks its task", async () => {
+  const d = await reclaimed(true);
+  d.gh.pr = prView({ ...d.gh.pr, isDraft: true });
   d.views["gh-1"] = { open: false };
   await d.round();
   expect([d.task().state, d.moves()]).toEqual(["blocked", []]);
 });
+
+for (const isDraft of [false, true])
+  test(`feedback: a cut-off first move never reaches a closed ticket whose ${isDraft ? "draft " : ""}PR is open again, even with the outbox sending all through the gate's pass`, async () => {
+    const d = await cutOff();
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    await d.round();
+    d.gh.pr = prView({ isDraft });
+    d.views["gh-1"] = { open: false };
+    let over = false;
+    const pass = d.round(false).finally(() => (over = true));
+    let drains = 0;
+    while (!over) drains++, await drain(d.db, () => d.clock.now, d.route, () => {});
+    await pass;
+    await d.round();
+    expect(drains).toBeGreaterThan(5);
+    expect([d.task().state, d.moves()]).toEqual(["canceled", []]);
+  });
 
 test("feedback: the gate's resend of a cut-off first move that fails waits for its retry", async () => {
   const d = await cutOff();
