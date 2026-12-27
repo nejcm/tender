@@ -761,6 +761,24 @@ test("a tick ends no windowless claim the hub does not hold in review, nor asks 
   expect(await tick()).toEqual(["held", 0]);
 });
 
+test("a feedback round claimed while the tick asks about the reported attempt before it stays held", async () => {
+  const { h, a, w } = await unanswered();
+  const old = a.hold().attempt_id;
+  const fetch0 = a.io.fetch;
+  let claimed = 0;
+  a.io.fetch = (async (r: Request) => {
+    const res = await fetch0(r);
+    if (r.method === "GET" && new URL(r.url).pathname === "/v1/tasks/T-1" && !claimed++) {
+      h.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL, feedback = 'x' WHERE id = 1");
+      const [g] = await w.next({ max: 1, repos: ["acme/web"] });
+      await w.hold("acme/web", "gh-1", g!);
+    }
+    return res;
+  }) as typeof fetch;
+  await w.tick();
+  expect([claimed, a.hold().attempt_id > old, a.hold().state]).toEqual([1, true, "held"]);
+});
+
 test("a hub that hangs on a windowless claim's check holds up no renew, and the tick for one short timeout however many there are", async () => {
   const { a, w } = await unanswered({ callMs: 60_000, retryMs: 1000 });
   for (const n of [2, 3, 4]) a.ndb.run("INSERT INTO attempts (repo, ticket, task, attempt_id, fence, state, lease_until) VALUES ('acme/web', ?, ?, ?, 1, 'held', ?)", [`gh-${n}`, `T-${n}`, 90 + n, Date.now() + LEASE]);

@@ -7,7 +7,7 @@ import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply } from "../src/hub/intake";
 import { drain, enqueue, type Route } from "../src/hub/outbox";
 import { holdArea } from "../src/hub/areas";
-import { claimNext, follow, release, report, standing, unpark } from "../src/hub/tasks";
+import { claim, claimNext, follow, release, reopen, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
 
 useTempRoot();
@@ -682,6 +682,31 @@ test("feedback: a round dropped by a closed or merged PR never moves its ticket 
     expect(raced).toBeGreaterThan(0);
     expect([d.task().state, d.moves(), d.move()]).toEqual([to, [], "superseded"]);
   }
+});
+
+test("feedback: a reopened PR whose new comment opens a round in the same pass leaves the cut-off first move to that round's report", async () => {
+  const d = await cutOff();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  await d.round();
+  d.gh.pr = prView({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: ago(600_000) }] });
+  await d.round(false);
+  expect([d.task().state, d.move()]).toEqual(["open", "superseded"]);
+});
+
+test("feedback: a cut-off first move never reaches a closed ticket whose later session's draft PR blocks its task", async () => {
+  const d = await cutOff();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  await d.round();
+  reopen(d.db, d.clock.now, 1, 1);
+  const c = claim(d.db, d.clock.now, 1, 1, { session: true });
+  const url = "https://github.com/acme/web/pull/8";
+  report(d.db, d.clock.now, 1, { taskId: 1, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: url, branch: "mine" });
+  d.gh.pr = prView({ number: 8, url, headRefName: "mine", isDraft: true });
+  d.views["gh-1"] = { open: false };
+  await d.round();
+  expect([d.task().state, d.moves()]).toEqual(["blocked", []]);
 });
 
 test("feedback: the gate's resend of a cut-off first move that fails waits for its retry", async () => {
