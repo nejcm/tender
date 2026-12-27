@@ -956,7 +956,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const key = `release-park:${c.task.id}:${h.attemptId}`;
           const runner = db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(c.caller.identityId)?.name;
           enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "park" }, `${key}:park`, h);
-          enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "comment", body: `PR feedback waiting: kept clone${runner ? ` on ${runner}` : ""} (${reason}); push or discard the local work and remove the park to resume` }, `${key}:comment`, h);
+          enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "comment", body: `PR feedback waiting: kept clone${runner ? ` on ${runner}` : ""} (${reason}); push the local work to another branch, not the PR's, or delete the clone, then remove the park to resume` }, `${key}:comment`, h);
         });
       },
     },

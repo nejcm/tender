@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -510,6 +510,28 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
   expect(existsSync(join(wt, "forced.txt"))).toBe(true);
   expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
 }, CLI_TIMEOUT);
+
+for (const way of ["pushing the work to another branch", "deleting the clone"])
+  test(`a round parked over a clone whose PR branch moved on starts after ${way} and removing the park, as its comment says`, async () => {
+    const { h, a, tr, calls, origin, wt } = await realGitRound();
+    const other = join(root, "other");
+    expect(sh(undefined, "git", "clone", "-q", "-b", "agent/gh-1", origin, other).exitCode).toBe(0);
+    runGit(other, "commit", "-q", "--allow-empty", "-m", "from someone else");
+    runGit(other, "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+    runGit(wt, "commit", "-q", "--allow-empty", "-m", "never pushed");
+    const push = (to: string) => sh(undefined, "git", "-C", wt, "-c", "protocol.file.allow=always", "push", "origin", `HEAD:refs/heads/${to}`);
+    await openRound(h);
+    await a.run(tr);
+    expect(a.starts()).toBe(1);
+    expect(calls.filter((c) => c.startsWith("comment gh-1 "))).toEqual(["comment gh-1 PR feedback waiting: kept clone on a (1 local commit never pushed); push the local work to another branch, not the PR's, or delete the clone, then remove the park to resume"]);
+    expect(push("agent/gh-1").stderr.toString()).toContain("[rejected]");
+    if (way.startsWith("push")) expect(push("mine").exitCode).toBe(0);
+    else rmSync(wt, { recursive: true });
+    h.db.run("UPDATE tasks SET labels = '[]' WHERE id = 1");
+    await a.run(tr);
+    expect(a.starts()).toBe(2);
+    expect(sh(undefined, "git", "-C", wt, "log", "-1", "--format=%s").stdout.toString()).toBe("from someone else\n");
+  }, CLI_TIMEOUT);
 
 test("a feedback round on a hub-only task with unpushed commits pauses it until unparked", async () => {
   const h = nodeSetup();
