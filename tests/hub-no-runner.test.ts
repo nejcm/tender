@@ -213,6 +213,7 @@ test("the 24 hours count from the last call of any runner that may take the task
   const h = setup();
   const { agentId } = join(h.db, T0, newAgent(h.db, T0, "box2"));
   h.task("Waits");
+  h.heard();
   h.run(DAY / 2);
   h.heard(agentId);
   h.run(DAY - MIN);
