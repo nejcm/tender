@@ -731,7 +731,7 @@ test("feedback: a runner's new PR on the reopened task sends its own first move,
   expect([d.task().state, d.moves()]).toEqual(["in_review", [`review gh-1 PR: ${NEW_PR}`]]);
 });
 
-test("feedback: a cut-off first move never reaches a closed ticket whose later session's draft PR blocks its task", async () => {
+test("feedback: a later session's draft PR on a closed ticket blocks the task and sends no cut-off first move", async () => {
   const d = await reclaimed(true);
   d.gh.pr = prView({ ...d.gh.pr, isDraft: true });
   d.views["gh-1"] = { open: false };
@@ -740,20 +740,25 @@ test("feedback: a cut-off first move never reaches a closed ticket whose later s
 });
 
 for (const isDraft of [false, true])
-  test(`feedback: a cut-off first move never reaches a closed ticket whose ${isDraft ? "draft " : ""}PR is open again, even with the outbox sending all through the gate's pass`, async () => {
+  test(`feedback: a cut-off first move never reaches a closed ticket whose ${isDraft ? "draft " : ""}PR is open again, even when the hub dies before the gate cancels the task`, async () => {
     const d = await cutOff();
     d.gh.pr = prView({ state: "CLOSED" });
     await d.round();
     await d.round();
     d.gh.pr = prView({ isDraft });
     d.views["gh-1"] = { open: false };
-    let over = false;
-    const pass = d.round(false).finally(() => (over = true));
-    let drains = 0;
-    while (!over) drains++, await drain(d.db, () => d.clock.now, d.route, () => {});
-    await pass;
-    await d.round();
-    expect(drains).toBeGreaterThan(5);
+    const at = d.clock.now;
+    // The gate reads the clock again to cancel, so a throw once the move is queued stands in for the dead hub.
+    Object.defineProperty(d.clock, "now", {
+      configurable: true,
+      get: () => {
+        if (d.move() === null && !d.db.inTransaction) throw new Error("hub died");
+        return at;
+      },
+    });
+    await d.round(false);
+    Object.defineProperty(d.clock, "now", { value: at, writable: true });
+    await drain(d.db, () => at, d.route, () => {});
     expect([d.task().state, d.moves()]).toEqual(["canceled", []]);
   });
 
