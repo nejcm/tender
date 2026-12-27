@@ -968,6 +968,25 @@ test("hub serve checks machines against its tender version, or warns that it doe
   expect((await started("", "not refused\n")).err).not.toContain("hub.githubApp");
 }, CLI_TIMEOUT);
 
+test("hub serve stamps every line of a message that has several", async () => {
+  const t = localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  writeFileSync(join(root, "bin", "gh"), "#!/bin/sh\nprintf 'first\\nsecond\\n' >&2\nexit 1\n", { mode: 0o755 });
+  const p = t.tender("hub", "serve");
+  try {
+    let err = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of p.stderr) if (/second.*\n/.test((err += decoder.decode(chunk, { stream: true })))) break;
+    expect(unstamped(err)).toMatch(/first\nsecond/);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
+}, CLI_TIMEOUT);
+
 test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {
   const t = localCli();
   const store = join(root, "tender.db");

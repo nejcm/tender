@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { chmodSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openHubDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { hubHealth } from "../src/hub/health";
-import { poll, type Watch } from "../src/hub/intake";
+import { poll, POLL_MS, type Watch } from "../src/hub/intake";
 import { loops, serve, SWEEP_MS } from "../src/hub/serve";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
@@ -14,18 +14,19 @@ const URL_ = "https://ping.example/secret-uuid";
 const MIN = 60_000;
 const file = () => join(root, "tender.db");
 const copied = (at: number) => {
-  writeFileSync(`${file()}.bak`, "");
+  writeFileSync(`${file()}.bak`, "x");
   utimesSync(`${file()}.bak`, at / 1000, at / 1000);
 };
 const watch = (adapter: string, changes?: () => Promise<unknown>) => ({ adapter, system: adapter, tracker: { changes } }) as unknown as Watch;
 
 const world = (watches: Watch[] = [], heartbeat?: typeof fetch) => {
-  const clock = { now: Date.now() };
+  // The wall clock starts apart from the elapsed one, so mixing them shows.
+  const clock = { now: Date.now(), up: 0 };
   const db = openHubDb(file());
   const logs: string[] = [];
-  const health = hubHealth(db, watches, (m) => logs.push(m), () => clock.now, heartbeat && { url: URL_, fetch: heartbeat });
+  const health = hubHealth(db, watches, (m) => logs.push(m), heartbeat && { url: URL_, fetch: heartbeat }, { wall: () => clock.now, elapsed: () => clock.up });
   copied(clock.now);
-  const after = (ms: number) => ((clock.now += ms), health.tick(), health.report());
+  const after = (ms: number) => ((clock.now += ms), (clock.up += ms), health.tick(), health.report());
   return { clock, db, logs, health, after };
 };
 
@@ -56,13 +57,45 @@ test("a backup over 3 hours old, missing or unreadable fails, and a new one reco
   expect(w.after(0).checks.backup).toEqual({ ok: false });
   copied(w.clock.now);
   expect(w.after(0).ok).toBe(true);
-  chmodSync(root, 0);
-  try {
-    if (process.getuid!() !== 0) expect(w.after(0).checks.backup).toEqual({ ok: false });
-  } finally {
-    chmodSync(root, 0o700);
-  }
+  writeFileSync(`${file()}.bak`, "");
+  expect(w.after(0).checks.backup).toEqual({ ok: false });
+  rmSync(`${file()}.bak`);
+  mkdirSync(`${file()}.bak`);
+  expect(w.after(0).checks.backup).toEqual({ ok: false });
+  rmSync(`${file()}.bak`, { recursive: true });
+  copied(w.clock.now);
   expect(w.after(0).ok).toBe(true);
+  if (process.getuid!() === 0) return;
+  for (const [path, mode] of [[root, 0o700], [`${file()}.bak`, 0o600]] as const) {
+    chmodSync(path, 0);
+    try {
+      expect(w.after(0).checks.backup).toEqual({ ok: false });
+    } finally {
+      chmodSync(path, mode);
+    }
+    expect(w.after(0).ok).toBe(true);
+  }
+});
+
+test("a backup dated over a minute in the future fails", () => {
+  const w = world();
+  copied(w.clock.now + 30_000);
+  expect(w.after(0).checks.backup).toEqual({ ok: true, age_ms: 0 });
+  copied(w.clock.now + 24 * 60 * MIN);
+  expect(w.after(0)).toMatchObject({ ok: false, checks: { backup: { ok: false } } });
+  expect(w.logs).toEqual([`health: backup failing: ${file()}.bak is dated in the future`]);
+});
+
+test("setting the wall clock back hides neither a hung poll nor a stopped loop", () => {
+  const w = world([watch("lin", async () => {})]);
+  expect(w.after(6 * MIN).checks.tracker.ok).toBe(false);
+  w.clock.now -= 60 * MIN;
+  copied(w.clock.now);
+  expect(w.after(0)).toMatchObject({ ok: false, checks: { tracker: { ok: false, age_ms: 6 * MIN }, backup: { ok: true } } });
+  const idle = world();
+  idle.after(0);
+  idle.clock.up += 2 * MIN;
+  expect(idle.health.report()).toMatchObject({ ok: false, checks: { backup: { ok: true } } });
 });
 
 test("a source whose reads fail or throw for over 5 minutes fails; one good poll recovers it; webhook-only sources do not count", async () => {
@@ -91,9 +124,9 @@ test("a source whose reads fail or throw for over 5 minutes fails; one good poll
 test("a loop that stopped ticking fails the whole answer until it ticks again", () => {
   const w = world();
   w.after(0);
-  w.clock.now += MIN;
+  w.clock.up += MIN;
   expect(w.health.report().ok).toBe(true);
-  w.clock.now += 1;
+  w.clock.up += 1;
   expect(w.health.report().ok).toBe(false);
   expect(w.after(0).ok).toBe(true);
 });
@@ -128,6 +161,27 @@ test("the heartbeat pings once a minute only while every check passes, and its f
   expect(w.logs.join()).not.toContain("ping.example");
 });
 
+test("a redirected ping is not followed and counts as failed", async () => {
+  const seen: string[] = [];
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => (seen.push(new URL(r.url).pathname), seen.length > 1 ? new Response("ok") : Response.redirect("/other", 302)) });
+  const done = Promise.withResolvers<void>();
+  const w = world([], (async (_: string, init: RequestInit) => {
+    try {
+      return await fetch(`${s.url.origin}/ping`, init);
+    } finally {
+      setTimeout(done.resolve, 0);
+    }
+  }) as unknown as typeof fetch);
+  try {
+    w.after(0);
+    w.after(SWEEP_MS);
+    await done.promise;
+    expect([seen, w.logs]).toEqual([["/ping"], ["health: heartbeat failing: HTTP 302"]]);
+  } finally {
+    await s.stop(true);
+  }
+});
+
 test("closing cuts a hanging ping and logs nothing", async () => {
   let cut = false;
   const hang = ((_: string, { signal }: RequestInit) => new Promise((_ok, no) => signal!.addEventListener("abort", () => ((cut = true), no(signal!.reason))))) as unknown as typeof fetch;
@@ -158,6 +212,7 @@ test("hub serve answers ?full=1 from memory, 503 or 200, naming no source or pat
     expect((await get("?full=1")).status).toBe(200);
     expect(pings).toEqual([]);
     ticks.forEach((f) => f());
+    await Bun.sleep(0);
     const writes = () => db.query<{ n: number }, []>("SELECT total_changes() AS n").get()!.n;
     const before = writes();
     const full = await get("?full=1");
@@ -168,11 +223,39 @@ test("hub serve answers ?full=1 from memory, 503 or 200, naming no source or pat
     expect(pings).toEqual([URL_]);
     rmSync(`${file()}.bak`);
     ticks.forEach((f) => f());
+    await Bun.sleep(0);
     const bad = await get("?full=1");
     expect(bad.status).toBe(503);
     for (const secret of ["secret-source", root, "ENOENT", "ping.example"]) expect(bad.text).not.toContain(secret);
   } finally {
     await s.stop();
+  }
+});
+
+test("loops counts each good poll and keeps checking when the sweep and the alerts throw", async () => {
+  const src = watch("lin", async () => ({ tickets: [], comments: [], cursor: "c" }));
+  const w = world([src]);
+  const timers = spyOn(globalThis, "setInterval");
+  const stop = loops(w.db, hub(w.db), (m) => w.logs.push(m), { route: () => undefined, watches: [src], gate: async () => 0, gateMs: 1000, health: w.health });
+  const every = (ms: number) => timers.mock.calls.find(([, t]) => t === ms)![0] as () => void;
+  const [tick, round] = [every(SWEEP_MS), every(POLL_MS)];
+  timers.mockRestore();
+  try {
+    await Bun.sleep(5);
+    expect(w.health.report()).toMatchObject({ ok: true, checks: { tracker: { age_ms: 0 } } });
+    w.clock.up += 6 * MIN;
+    expect(w.health.report().checks.tracker.ok).toBe(false);
+    round();
+    await Bun.sleep(5);
+    w.db.run("DROP TABLE tasks");
+    w.db.run("DROP TABLE events");
+    tick();
+    await Bun.sleep(0);
+    expect(w.logs).toContainEqual(expect.stringMatching(/^sweep failed/));
+    expect(w.logs).toContainEqual(expect.stringMatching(/^alerts failed/));
+    expect(w.health.report()).toMatchObject({ ok: true, checks: { store: { ok: true, age_ms: 0 }, tracker: { ok: true, age_ms: 0 } } });
+  } finally {
+    await stop();
   }
 });
 

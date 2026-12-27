@@ -52,7 +52,7 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, flock, json, passLocked, piped, printable, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
+import { COMPILED, dur, flock, json, passLocked, piped, printable, quote, stamped, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 import { spawnRun } from "./src/run";
 import { CMD_FLAGS, parseArgs, same, USAGE, USER_CONFIG, VALUED } from "./src/args";
 
@@ -369,7 +369,7 @@ async function hookCommand(cfg: Config, id: string, rest: string[], argv: string
 }
 
 async function hubServe(cfg: Config, hubDb: string, path: string) {
-  const log = (m: string) => logErr(`${new Date().toISOString()} ${m}`);
+  const log = (m: string) => logErr(stamped(m));
   mkdirSync(dirname(hubDb), { recursive: true });
   lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
   migrateAtStart(hubDb, true, log);
