@@ -105,6 +105,18 @@ test("setting the wall clock back hides neither a hung poll nor a stopped loop",
   expect(idle.health.report()).toMatchObject({ ok: false, checks: { backup: { ok: true } } });
 });
 
+test("a poll that crosses the limit during a check is named in the line that check logs", () => {
+  const db = openHubDb(file());
+  for (let before = 0; before < 8; before++) {
+    let up = 0;
+    const logs: string[] = [];
+    const health = hubHealth(db, [watch("lin", async () => {})], (m) => logs.push(m), undefined, { wall: Date.now, elapsed: () => ++up });
+    up += 5 * MIN - before;
+    health.tick();
+    expect(logs.filter((l) => l.startsWith("health: tracker") && !l.includes("of lin for"))).toEqual([]);
+  }
+});
+
 test("a source whose reads fail or throw for over 5 minutes fails; one good poll recovers it; webhook-only sources do not count", async () => {
   let mode = "ok";
   const changes = async () => {

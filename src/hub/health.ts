@@ -25,8 +25,7 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
   // The first check, at start, never pings: a hub that crashes soon after each start must not look alive.
   let quiet = PING_TICKS - 2;
 
-  const report = () => {
-    const at = elapsed();
+  const report = (at = elapsed()) => {
     const within = (since: number | undefined, limit: number) => since !== undefined && at - since <= limit;
     const check = (ok: boolean, age?: number) => ({ ok, ...(age !== undefined && { age_ms: Math.max(0, Math.round(age)) }) });
     const copyAge = copiedAt === undefined ? undefined : wall() - copiedAt;
@@ -82,11 +81,12 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
         copiedAt = undefined;
         copyError = printable(e);
       }
-      const gap = ticked === undefined ? 0 : elapsed() - ticked;
+      const at = elapsed();
+      const gap = ticked === undefined ? 0 : at - ticked;
       if (gap > LOOP_STALE) log(`health: the loop stood still for ${Math.round(gap / 1000)} s and runs again`);
-      ticked = elapsed();
-      const { ok, checks } = report();
-      const late = [...polled].filter(([, at]) => ticked! - at > TRACKER_STALE).map(([w]) => w.adapter);
+      ticked = at;
+      const { ok, checks } = report(at);
+      const late = [...polled].filter(([, last]) => at - last > TRACKER_STALE).map(([w]) => w.adapter);
       say("store", checks.store.ok, storeError ?? "");
       say("tracker", checks.tracker.ok, `no good poll of ${late.join(", ")} for 5 minutes`);
       say("backup", checks.backup.ok, copyError ?? `${copy} is ${copiedAt! > wall() ? "dated in the future" : "over 3 hours old"}`);
