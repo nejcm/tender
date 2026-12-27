@@ -642,6 +642,80 @@ test("feedback: a round whose PR closed unmerged goes back to review on its repo
   expect(d.task()).toMatchObject({ state: "in_review", attempt_id: first, claimed_by: d.runner, feedback: null });
 });
 
+// The first move to review is still queued when a conflict opens a round, which cuts it off.
+const cutOff = async (o: Parameters<typeof gateRig>[0] = {}) => {
+  const d = gateRig(o);
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  const move = () => d.db.query<{ outcome: string | null }, []>("SELECT outcome FROM outbox WHERE op = 'to_review'").get()!.outcome;
+  const moves = () => d.f.calls.filter((c) => /^(review|ready)/.test(c));
+  d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
+  await d.round();
+  expect([d.task().state, move(), moves()]).toEqual(["open", "superseded", []]);
+  return { ...d, move, moves };
+};
+
+for (const isDraft of [false, true])
+  test(`feedback: a first move to review cut off by a round is sent once the round's closed ${isDraft ? "draft " : ""}PR is reopened, and only once`, async () => {
+    const d = await cutOff();
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    await d.round();
+    expect([d.task().state, d.moves()]).toEqual(["blocked", []]);
+    d.gh.pr = prView({ isDraft });
+    await d.round();
+    await d.round();
+    expect([d.task().state, d.moves()]).toEqual(["in_review", ["review gh-1 PR: x"]]);
+  });
+
+test("feedback: a round dropped by a closed or merged PR never moves its ticket to review, even when the outbox sends while the gate reads the PR", async () => {
+  for (const [over, to] of [[{ state: "CLOSED" }, "blocked"], [{ state: "MERGED", mergedAt: new Date(Date.now() + 60_000).toISOString() }, "done"]] as const) {
+    const d = await cutOff();
+    const run = d.io.run;
+    let raced = 0;
+    d.io.run = async (a, ...rest) => {
+      if (a[1] === "pr" && a[2] === "view" && d.task().state === "in_review") raced++, await drain(d.db, () => d.clock.now, d.route, () => {});
+      return run(a, ...rest);
+    };
+    d.gh.pr = prView(over);
+    for (let i = 0; i < 3; i++) await d.round();
+    expect(raced).toBeGreaterThan(0);
+    expect([d.task().state, d.moves(), d.move()]).toEqual([to, [], "superseded"]);
+  }
+});
+
+test("feedback: the gate's resend of a cut-off first move that fails waits for its retry", async () => {
+  const d = await cutOff();
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  let tries = 0;
+  d.f.tr.toReview = async () => {
+    tries++;
+    throw new Error("tracker down");
+  };
+  d.gh.pr = prView();
+  await d.round();
+  await d.round();
+  expect([tries, d.move()]).toEqual([1, null]);
+  d.clock.now += 3_600_000;
+  await d.round();
+  expect(tries).toBe(2);
+});
+
+test("feedback: a cut-off first move is sent before the move to Ready to merge, and never once that one was", async () => {
+  const d = await cutOff({ readyToMerge: true });
+  d.gh.pr = prView({ state: "CLOSED" });
+  await d.round();
+  d.gh.pr = prView();
+  await d.round();
+  await d.round();
+  const sent = ["review gh-1 PR: x", expect.stringMatching(/^ready/)];
+  expect(d.moves()).toEqual(sent);
+  d.db.run("UPDATE outbox SET outcome = 'superseded' WHERE op = 'to_review'");
+  await d.round();
+  expect(d.moves()).toEqual(sent);
+});
+
 test("feedback: the round limit parks again on an attempt that got its review back from a dropped round", async () => {
   const d = gateRig({ maxRounds: 1 });
   const red = (sha: string) => prView({ statusCheckRollup: [fail], headRefOid: sha });
