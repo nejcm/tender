@@ -18,7 +18,7 @@ import type { SeenPr } from "../src/forges/forge";
 import { prFeed } from "../src/forges/github";
 import { github } from "../src/trackers/github";
 import type { Ticket } from "../src/types";
-import { config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
+import { alertComments, config, fakeIo, fakeTracker, gh, root, src, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -1039,7 +1039,7 @@ async function gated(linked: boolean, view: object = facts, during?: (h: ReturnT
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge }] });
   h.step(1000);
   await gate(h.db, h.now, cfg, g.io, (system, id) => (system === "github" && id === "acme/web#1" ? { tracker: f.tr, ticket: t1() } : undefined));
-  return { state: h.state(t), merges: g.cmds.filter((x) => x.startsWith("gh pr merge")), logs: g.logs, calls: f.calls };
+  return { state: h.state(t), merges: g.cmds.filter((x) => x.startsWith("gh pr merge")), logs: g.logs, calls: f.calls, alerts: alertComments(h.db, h.now()) };
 }
 
 test("the gate merges a linked developer branch under autoMerge and closes the ticket", async () => {
@@ -1062,11 +1062,11 @@ test("the gate merges a linked developer branch only when its author is linked t
     rmSync(join(root, "acme"), { recursive: true, force: true });
     const r = await gated(true, facts, undefined, true, link);
     expect([r.state, r.merges]).toEqual(["in_review", []]);
-    expect(r.calls.some((c) => c.startsWith(`comment gh-1 not auto-merged: ${reason}`))).toBe(true);
+    expect(r.alerts).toEqual([`T-1: ${url(7)} was not auto-merged: ${reason}`]);
   }
   rmSync(join(root, "acme"), { recursive: true });
   const shadow = await gated(true, facts, undefined, true, () => {}, "shadow");
-  expect(shadow.calls.some((c) => c.startsWith(`comment gh-1 not auto-merged: ${reason}`))).toBe(true);
+  expect(shadow.alerts).toEqual([`T-1: ${url(7)} was not auto-merged: ${reason}`]);
   expect((await gated(true, facts, undefined, true, (h) => linkExternal(h.db, T0, 1, 1, "github", "101", "allowlisted"))).state).toBe("done");
 });
 

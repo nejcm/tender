@@ -224,13 +224,15 @@ const thread = (db: Database, taskId: number) =>
     )
     .get(taskId);
 
+/** Whether it raised one. */
 export function alert(db: Database, at: number, who: number | null, taskId: number | null, cause: string, payload: object, once: string) {
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
-  if (owner === undefined || told(db, kind, once)) return;
+  if (owner === undefined || told(db, kind, once)) return false;
   // `no_runner` is about the runners, not the task's PR.
   const on = taskId === null || cause === "no_runner" ? null : thread(db, taskId);
   append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
+  return true;
 }
 
 const EXPIRY_ALERT_DAYS = [3, 14];

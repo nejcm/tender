@@ -255,7 +255,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   };
 }
 
-async function missingLabels(io: Io, repo: string, labels: string[]) {
+async function missingLabels(_s: GitHubSource, io: Io, repo: string, labels: string[]) {
   try {
     const have = (JSON.parse(await read(io, ["gh", "label", "list", "--repo", repo, "--limit", "1000", "--json", "name"])) as { name: string }[]).map((x) => x.name);
     return labels.filter((x) => !hasLabel(have, x)).map((x) => `${repo} has no label "${x}", so tickets there cannot get it; run: gh label create --repo ${repo} -- ${quote(x)}`);

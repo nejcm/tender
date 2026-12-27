@@ -38,7 +38,7 @@ export interface RuleInfo {
   gone?: number;
   still?: number;
 }
-export type RuleFiling = { rule: string; key: string; state: "filing" | "quarantined"; since?: string };
+export type RuleFiling = { rule: string; key: string; state: "filing" | "quarantined" | "reopening"; since?: string };
 export interface IntakeInfo {
   timer: "ok" | "late" | "none";
   beat?: number;
@@ -100,7 +100,7 @@ function history(file: string) {
       const at = db.query<{ at: string | null }, [string]>(LAST_OF_KIND).get(k)?.at;
       last[k] = at ? Date.parse(at) : undefined;
     }
-    for (const r of db.query<{ rule: string; key: string; state: RuleFiling["state"]; filed_at: string | null }, []>("SELECT rule, key, state, filed_at FROM intake_seen WHERE state IN ('filing', 'quarantined') ORDER BY state, rule, key").all()) {
+    for (const r of db.query<{ rule: string; key: string; state: RuleFiling["state"]; filed_at: string | null }, []>("SELECT rule, key, iif(state IN ('rechecking', 'returning'), 'reopening', state) AS state, filed_at FROM intake_seen WHERE state IN ('filing', 'quarantined', 'rechecking', 'returning') ORDER BY 3, rule, key").all()) {
       const since = r.state === "filing" && /^\d{4}-\d{2}-\d{2}/.test(r.filed_at ?? "") ? r.filed_at!.slice(0, 10) : undefined;
       if (RULE_ID.test(r.rule) && KEY.test(r.key)) ruleFilings.push({ rule: r.rule, key: r.key, state: r.state, ...(since && { since }) });
     }
@@ -280,14 +280,16 @@ function warningLines(w: Warnings, now: number, n: number, P: Palette): Line[] {
 function filingTexts(info: IntakeInfo) {
   return (info.filings ?? []).map((f) => {
     const id = `${clean(f.rule, Infinity)}:${clean(f.key, Infinity)}`;
-    return { state: f.state, text: f.state === "filing" ? `unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : `quarantined: ${id}` };
+    return { state: f.state, text: f.state === "filing" ? `unresolved: ${id}${f.since ? ` · since ${clean(f.since, 10)}` : ""}` : f.state === "reopening" ? `reopen not finished: ${id}` : `quarantined: ${id}` };
   });
 }
 
-function filingSummary(items: { state: "filing" | "quarantined" }[]) {
-  const unresolved = items.filter((x) => x.state === "filing").length;
-  const quarantined = items.length - unresolved;
-  return `filings: ${[unresolved && `${unresolved} unresolved`, quarantined && `${quarantined} quarantined`].filter(Boolean).join(", ")} (⏎ to view)`;
+function filingSummary(items: { state: RuleFiling["state"] }[]) {
+  const count = (state: RuleFiling["state"], what: string) => {
+    const n = items.filter((x) => x.state === state).length;
+    return n && `${n} ${what}`;
+  };
+  return `filings: ${[count("filing", "unresolved"), count("quarantined", "quarantined"), count("reopening", "not reopened")].filter(Boolean).join(", ")} (⏎ to view)`;
 }
 
 export function intakeScreen(info: IntakeInfo | undefined, sel: number, msg: string, now: number, n: number, h: number, P: Palette, detail?: number, warnings?: Warnings): { lines: Line[]; maxBack: number } {

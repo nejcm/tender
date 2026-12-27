@@ -118,7 +118,7 @@ test("a recheck or return whose row was changed by hand meanwhile comments on an
     s.tr.closed = async (...a) => (s.db.run("UPDATE intake_seen SET state = 'reopened'"), closed(...a));
     await run(s, happened ? [] : [{ key: "a", state: "still", detail: "" }], happened);
     expect(s.outcome()).toBe("reopened");
-    expect(s.db.query("SELECT filed, error FROM intake_runs").get()).toEqual({ filed: 0, error: happened ? "return of a failed" : null });
+    expect(s.db.query("SELECT filed, error FROM intake_runs").get()).toEqual({ filed: 0, error: `${happened ? "return" : "recheck"} of a failed` });
   }
 });
 
