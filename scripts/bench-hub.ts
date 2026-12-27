@@ -709,8 +709,9 @@ export function report(about: ReturnType<typeof machine>, o: { minutes: number; 
     return `${Math.min(...Object.values(all))} / ${s.p50} / ${s.max}`;
   };
   const allOf = (r: (typeof done)[number]): Record<string, number> => Object.assign({}, ...Object.values(r.groups));
+  const { session } = paceOf(o.minutes * 60_000);
   const out = [
-    `${about.cpu}, ${about.ramGb} GB RAM, ${about.os}, Bun ${about.bun}, fd limit ${about.fdLimit}, proxy ${about.proxy}, store on ${about.store}, worker files in memory. ${o.minutes} min a run, seed ${o.seed}, ${SLOTS} slots a worker, a fresh store with ${done[0]?.seeded.history ?? 0} finished tasks each run. Three figures are p50 / p95 / max, in ms unless named.`,
+    `${about.cpu}, ${about.ramGb} GB RAM, ${about.os}, Bun ${about.bun}, fd limit ${about.fdLimit}, proxy ${about.proxy}, store on ${about.store}, worker files in memory. ${o.minutes} min a run, seed ${o.seed}, ${SLOTS} slots a worker${done[0] ? `, a fresh store with ${done[0].seeded.history} finished tasks each run` : ""}. Three figures are p50 / p95 / max, in ms unless named.`,
   ];
   if (runs.some((r) => r.scenario !== "tracker"))
     out.push(
@@ -719,16 +720,19 @@ export function report(about: ReturnType<typeof machine>, o: { minutes: number; 
         ["scenario", "workers", "result", "grants", "a minute", "grant latency", "task wait, s", "after outage, s", "feed lag", "missed renewals", "429", "busy", "timeouts", "other errors", "grants a worker, min / p50 / max"],
         runs.filter((r) => r.scenario !== "tracker").map((r) => ("raw" in r ? [r.scenario, r.workers, state(r), r.grants, r.grantsPerMinute, three(r.grantLatencyMs), three(r.taskWaitMs, 1000), three(r.afterOutageMs, 1000), three(r.feedLagMs), r.missedRenewals, r.http429, r.busy, r.timeouts, r.unexpected.filter((f) => f.status !== 429 && !["busy", "timeout"].includes(f.code)).length + r.unanswered.length, between(allOf(r))] : [r.scenario, r.workers, state(r), ...Array(12).fill("-")])),
       ),
-      "Grant latency starts when both the request was due and the task was claimable, so time parked in a long poll is left out; task wait starts when the task was claimable (or the hub was back) and includes the wait for a free slot. Both cover granted tasks only. All figures include the fleet's staggered start. Fixed timers (renew, presence, observed areas, scaler) count from when they were due; a runner's poll counts from its send, as the real one is due only after the last ends. Feed lag after an outage includes the client's own reconnect backoff.",
+      "Grant latency starts when both the request was due and the task was claimable, so time parked in a long poll is left out; task wait starts when the task was claimable (or the hub was back) and includes the wait for a free slot. Both cover granted tasks only. All figures include the fleet's staggered start. Fixed timers (renew, presence, observed areas, scaler) count from when they were due; a runner's poll counts from its send, as the real one is due only after the last ends. Feed lag after an outage includes the client's own reconnect backoff. Other errors include requests still unanswered over a second late as the run ended.",
+      ...(plain.some((r) => r.scenario === "idle") ? ["The idle fleet's grants are 16 tasks proposed at even intervals over the run."] : []),
+      ...plain.flatMap((r) => (r.raw.outage ? [`Burst, ${r.workers} workers: the hub was down for ${secs(r.raw.outage.up - r.raw.outage.down)} s from ${secs(r.raw.outage.down - r.raw.begin)} s into the run, ${r.raw.outage.added} tasks were queued meanwhile, and ${r.refusedInOutage} requests found no hub (not counted as errors).`] : [])),
     );
-  out.push(
-    "### Leases",
-    table(["scenario", "workers", "attempts", "launch past 210 s", "held past 210 s", "held past 5 min", "longest launch, s", "longest held, s", "missed renewals"], done.map((r) => [named(r), r.workers, r.store.attempts, r.leases.launchedPast210s, r.leases.heldPast210s, r.leases.heldPast300s, secs(r.leases.longestLaunchMs), secs(r.leases.longestHeldMs), r.missedRenewals])),
-    `Launches are simulated: 1-5 s, and outside the tracker runs one in ${1 / SLOW_LAUNCHES} takes 240 s or 60% of a shorter run. A missed renewal is a lease that lapsed or was refused before its report, or whose runner stopped for want of a renewal; it is left out of the launch and held columns.`,
-    "### Hub process",
-    table(["scenario", "workers", "CPU mean, % of a core", "CPU max", "RSS max, MB", "connections max", "write service time", "`status?queue=1`", "load process CPU p95, %", "load process lag p95"], done.map((r) => [named(r), r.workers, r.hubCpuPercent.mean, r.hubCpuPercent.max, r.hubRssMb, r.connections, three(r.writeServiceMs), three(r.routes["GET /v1/status?queue=1"]), r.load.cpuPercent, r.load.lagMs.p95])),
-    "Write service time is a POST's time from due to answered, seen from outside: the hub does not expose its transaction time, which is part of it.",
-  );
+  if (done.length)
+    out.push(
+      "### Leases",
+      table(["scenario", "workers", "attempts", "launch past 210 s", "held past 210 s", "held past 5 min", "longest launch, s", "longest held, s", "missed renewals"], done.map((r) => [named(r), r.workers, r.store.attempts, r.leases.launchedPast210s, r.leases.heldPast210s, r.leases.heldPast300s, secs(r.leases.longestLaunchMs), secs(r.leases.longestHeldMs), r.missedRenewals])),
+      `Launches are simulated: 1-5 s, and outside the tracker runs one in ${1 / SLOW_LAUNCHES} takes 240 s or 60% of a shorter run. Sessions last ${session.map(secs).join("-")} s, and 5-20 s in the tracker runs, so a short run may cross no lease. A missed renewal is a lease that lapsed or was refused before its report, or whose runner stopped for want of a renewal; it is left out of the launch and held columns.`,
+      "### Hub process",
+      table(["scenario", "workers", "CPU mean, % of a core", "CPU max", "RSS max, MB", "connections max", "write service time", "`status?queue=1`", "load process CPU p95, %", "load process lag p95"], done.map((r) => [named(r), r.workers, r.hubCpuPercent.mean, r.hubCpuPercent.max, r.hubRssMb, r.connections, three(r.writeServiceMs), three(r.routes["GET /v1/status?queue=1"]), r.load.cpuPercent, r.load.lagMs.p95])),
+      "Write service time is a POST's time from due to answered, seen from outside: the hub does not expose its transaction time, which is part of it.",
+    );
   if (plain.length)
     out.push(
       "### Routes",
@@ -739,7 +743,7 @@ export function report(about: ReturnType<typeof machine>, o: { minutes: number; 
     out.push(
       "### Mixed scopes",
       table(
-        ["workers", "scope", "workers limited to it", "grants a worker, min / p50 / max", "tasks", "granted", "wait over all tasks, s"],
+        ["workers", "scope", "workers with this scope", "grants a worker, min / p50 / max", "tasks", "granted", "wait over all tasks, s"],
         mixed.flatMap((r) => Object.entries(r.scopes).map(([g, s]) => [r.workers, { all: "any task", repo: `only ${REPOS[1]}`, label: `only label ${LABEL}` }[g] ?? g, r.groups[g] && Object.keys(r.groups[g]).length, r.groups[g] && between(r.groups[g]), s.tasks, s.granted, open(s.waitMs, s.granted)])),
       ),
       `Tasks are queued oldest first: 60% ${REPOS[0]}, then 25% ${REPOS[1]}, then 15% ${REPOS[2]}, one in ten labelled ${LABEL}. Granted counts any worker's grants; a task not granted by the end counts as waiting over that long.`,
@@ -760,7 +764,7 @@ export function report(about: ReturnType<typeof machine>, o: { minutes: number; 
 async function main() {
   const o = parseBench(Bun.argv.slice(2));
   for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) delete process.env[k], delete process.env[k.toLowerCase()];
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void cleanup().then(() => process.exit(130)));
+  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (console.error("bench: interrupted"), void cleanup().then(() => process.exit(130))));
   for (const e of ["uncaughtException", "unhandledRejection"] as const) process.on(e, (err) => (console.error(err), void cleanup().then(() => process.exit(1))));
   const build = Bun.spawn(["bun", "run", "build"], { cwd: ROOT, stdout: "ignore", stderr: "inherit" });
   procs.add(build);
