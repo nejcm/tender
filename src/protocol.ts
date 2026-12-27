@@ -72,10 +72,12 @@ export type BoardTask = {
 /** `finished_total` counts past the listed ones. */
 export type Board = { queued: BoardTask[]; finished: BoardTask[]; finished_total: number };
 export type HubStatus = {
-  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; last_pull_at?: number; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;
+  /** `ready`: open tasks a runner could take now; `unclaimed`: those a pool's scopes and the routing allow it. */
+  queue?: { repos: Record<string, { ready: number; oldest_ready_ms: number }>; pools: Record<string, { unclaimed: number; running: number }> };
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
   logins?: Record<string, HubLoginState>;
   judge?: HubJudge;

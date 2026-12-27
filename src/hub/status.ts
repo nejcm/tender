@@ -22,7 +22,7 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>): HubStatus {
+export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>, pulled = new Map<number, number>()): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
     .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number; auth: string | null; accept: string | null; token_expires_at: number | null }, [number, string, number, number, number]>(
@@ -30,7 +30,7 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
        WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?5")}) AND (?3 IN (i.id, i.owner_id) OR EXISTS (SELECT 1 FROM tokens t, json_each(t.scopes, '$.repos') r WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?5 AND t.expires_at > ?5 AND (?1 OR r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))) ORDER BY i.name, o.name`,
     )
     .all(...scope, c.identityId, at - STALE_MS, at)
-    .map(({ auth, accept, token_expires_at, ...n }) => ({ ...n, following: following.has(n.id), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }), ...(token_expires_at !== null && { token_expires_at }) }));
+    .map(({ auth, accept, token_expires_at, ...n }) => ({ ...n, following: following.has(n.id), ...(pulled.has(n.id) && { last_pull_at: pulled.get(n.id) }), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }), ...(token_expires_at !== null && { token_expires_at }) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
       "SELECT r.slug AS repo, 'T-' || a.task_id AS task, i.name AS holder, a.paths, a.mode, a.source, a.expires_at FROM areas a JOIN repos r ON r.id = a.repo_id LEFT JOIN attempts t ON a.holder_type = 'attempt' AND t.id = a.holder_id LEFT JOIN identities i ON i.id = iif(a.holder_type = 'attempt', t.agent_id, a.holder_id) WHERE a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 500",

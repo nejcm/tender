@@ -9,7 +9,7 @@ import { printable } from "./intake";
 import { QUEUED } from "./outbox";
 import { GONE, listed } from "./pools";
 import { shown } from "./status";
-import { authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf, type Routing } from "./routing";
+import { type Author, authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf } from "./routing";
 import { claimable, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
 import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
@@ -23,42 +23,54 @@ const INFO = ["given_back", "feedback", "outbox", "intake_runner"];
 const said = (e: HubError): Reason => ({ code: e.code, text: redact(e.message) });
 const iso = (ms: number) => new Date(ms).toISOString();
 
-const LIVE_TOKENS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, i.accept, ?3 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
-  WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1
-  AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.repos') WHERE value IN ('*', ?2)) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
+const LIVE = `i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1`;
+const CLAIMERS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, i.accept, ?2 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at AS last_seen_at, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+  WHERE i.kind IN ('agent', 'node') AND t.attempt_id IS NULL AND ((${LIVE}) OR t.last_used_at > ?3) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
+type Claimer = { name: string; owner: string | null; owner_id: number; pool: string | null; scopes: Scopes; accept: Accept | null };
 
-// In `claim`'s order; claim-next's planner skip comes last.
-function tokenReasons(t: Task, s: Scopes, owner: number, route: Routing, runner: { name: string | null; pool: string | null }, accept: Accept | null, notOwner?: string): Reason[] {
-  const reservedOnly = s.claim === "reserved";
-  if (!inScopes(t, s)) return [{ code: "scope_denied", text: `this token does not cover T-${t.id}'s kind or labels` }];
-  if (t.kind === INTAKE_KIND && reservedOnly) return [{ code: "intake_runner", text: `T-${t.id} is an intake run; an interactive token never claims one` }];
-  if (t.reserved_for === null && reservedOnly) return [{ code: "not_reserved", text: `T-${t.id} is not reserved; this token's claim-next takes only tasks reserved for its owner, while \`tender task claim\` reserves and takes it` }];
-  if (t.reserved_for !== null && (owner !== t.reserved_for || !reservedOnly)) return [{ code: "reserved", text: `T-${t.id} is reserved for ${owner === t.reserved_for ? "its owner's interactive sessions" : "another owner"}` }];
-  if (!reservedOnly && !routedTo(route, runner)) return [{ code: "routed_elsewhere", text: routedText(t.id, route) }];
-  if (!reservedOnly && accept?.routed_only && !routedHere(route, runner)) return [{ code: "routed_only", text: `this runner takes only tickets routed to it (runner.accept.routedOnly), and T-${t.id} is not` }];
-  if (!reservedOnly && accept?.from === "owner" && notOwner) return [{ code: "not_owner", text: notOwner }];
-  if (t.kind === PLANNER && !reservedOnly) return [{ code: "planner", text: `T-${t.id} is a planner; a runner's claim-next passes over it` }];
-  return [];
+/** Each token a runner or an interactive session may claim with: the live ones, and any last used after `heard`. */
+export const claimers = (db: Database, at: number, viewer: number, heard = Number.MAX_SAFE_INTEGER) =>
+  db
+    .query<Omit<Claimer, "scopes" | "accept"> & { id: number; auth: string | null; accept: string | null; mine: number; scopes: string; last_seen_at: number }, [number, number, number]>(CLAIMERS)
+    .all(at, viewer, heard)
+    .map((r) => ({ ...r, scopes: JSON.parse(r.scopes) as Scopes, accept: r.accept === null ? null : (JSON.parse(r.accept) as Accept) }));
+
+/** What open task `t` in `repo` is refused a claimer for, in `claim`'s order with claim-next's planner skip last; undefined when its token does not cover the repo. */
+export function refuser(db: Database, t: Task, repo: string) {
+  const route = routeOf(db, t);
+  let author: Author | undefined;
+  return (c: Claimer): Reason[] | undefined => {
+    const s = c.scopes;
+    const runner = { name: c.pool === null ? c.name : null, pool: c.pool };
+    const reservedOnly = s.claim === "reserved";
+    if (!s.repos.includes("*") && !s.repos.includes(repo)) return undefined;
+    if (!inScopes(t, s)) return [{ code: "scope_denied", text: `this token does not cover T-${t.id}'s kind or labels` }];
+    if (t.kind === INTAKE_KIND && reservedOnly) return [{ code: "intake_runner", text: `T-${t.id} is an intake run; an interactive token never claims one` }];
+    if (t.reserved_for === null && reservedOnly) return [{ code: "not_reserved", text: `T-${t.id} is not reserved; this token's claim-next takes only tasks reserved for its owner, while \`tender task claim\` reserves and takes it` }];
+    if (t.reserved_for !== null && (c.owner_id !== t.reserved_for || !reservedOnly)) return [{ code: "reserved", text: `T-${t.id} is reserved for ${c.owner_id === t.reserved_for ? "its owner's interactive sessions" : "another owner"}` }];
+    if (!reservedOnly && !routedTo(route, runner)) return [{ code: "routed_elsewhere", text: routedText(t.id, route) }];
+    if (!reservedOnly && c.accept?.routed_only && !routedHere(route, runner)) return [{ code: "routed_only", text: `this runner takes only tickets routed to it (runner.accept.routedOnly), and T-${t.id} is not` }];
+    if (!reservedOnly && c.accept?.from === "owner" && (author ??= authorOf(db, t)).human !== c.owner_id) return [{ code: "not_owner", text: notOwnerText(db, c.name, c.owner, author) }];
+    if (t.kind === PLANNER && !reservedOnly) return [{ code: "planner", text: `T-${t.id} is a planner; a runner's claim-next passes over it` }];
+    return [];
+  };
 }
 
 function runners(db: Database, at: number, t: Task, repo: string, viewer: number): WhyRunner[] {
-  const rows = db.query<{ id: number; name: string; owner: string | null; owner_id: number; auth: string | null; accept: string | null; mine: number; scopes: string; last_used_at: number; pool: string | null }, [number, string, number]>(LIVE_TOKENS).all(at, repo, viewer);
   const by = new Map<number, WhyRunner>();
-  const route = routeOf(db, t);
-  const author = authorOf(db, t);
+  const refused = refuser(db, t, repo);
   const judge = t.kind === INTAKE_KIND ? db.query<{ agent: string | null }, [number]>(`SELECT ${JUDGE_AGENT} AS agent FROM tasks t WHERE t.id = ?`).get(t.id)?.agent : undefined;
-  for (const r of rows) {
-    const accept: Accept | null = r.accept === null ? null : JSON.parse(r.accept);
-    const notOwner = accept?.from === "owner" && author.human !== r.owner_id ? notOwnerText(db, r.name, r.owner, author) : undefined;
-    const reasons = tokenReasons(t, JSON.parse(r.scopes) as Scopes, r.owner_id, route, { name: r.pool === null ? r.name : null, pool: r.pool }, accept, notOwner);
+  for (const r of claimers(db, at, viewer)) {
+    const reasons = refused(r);
+    if (!reasons) continue;
     if (!reasons.length && judge && heldAgents(r.auth, at).includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login this runner reports broken or paused` });
     const had = by.get(r.id);
     if (had) {
-      had.last_seen_at = Math.max(had.last_seen_at, r.last_used_at);
+      had.last_seen_at = Math.max(had.last_seen_at, r.last_seen_at);
       if (reasons.length < had.reasons.length) had.reasons = reasons;
       continue;
     }
-    by.set(r.id, { name: r.name, owner: r.owner, pool: r.pool, last_seen_at: r.last_used_at, ...(r.auth && { auth: shown(JSON.parse(r.auth), !!r.mine) }), reasons });
+    by.set(r.id, { name: r.name, owner: r.owner, pool: r.pool, last_seen_at: r.last_seen_at, ...(r.auth && { auth: shown(JSON.parse(r.auth), !!r.mine) }), reasons });
   }
   return [...by.values()];
 }
@@ -69,15 +81,13 @@ const lastEvent = (db: Database, taskId: number, kinds: string[]) =>
 const unmet = (db: Database, id: number) =>
   db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(id).map((n) => `T-${n.id} (${n.state})`).join(", ");
 
-function queued(db: Database, at: number, t: Task, deps: WhyDeps) {
-  const out: Reason[] = [];
+/** What holds open task `t` back from whoever may claim it. */
+export function holds(db: Database, at: number, t: Task, deps: Pick<WhyDeps, "pace" | "ticketHold">) {
+  const unreserved = t.reserved_for === null;
+  const out = refusals(t, unreserved, deps.ticketHold).map(said);
   const needs = unmet(db, t.id);
   if (needs) out.push({ code: "needs_open", text: `T-${t.id} needs ${needs} to be done, failed or canceled first` });
-  if (t.kind === INTAKE_KIND) out.push({ code: "intake_runner", text: `T-${t.id} is an intake run; only a runner that asks claim-next for intake claims it` });
-  const route = t.reserved_for === null ? routeOf(db, t) : undefined;
-  if (route?.names.length && !route.names.some((n) => db.query(RUNNER_NAMED).get(n)))
-    out.push({ code: "route_unknown", text: `${route.names.map((n) => `runner:${n}`).join(", ")} ${route.names.length > 1 ? "name" : "names"} no runner on this hub${route.via === undefined ? "" : ` (through T-${route.via})`}` });
-  if (t.reserved_for === null) {
+  if (unreserved) {
     try {
       paced(db, at, t, deps.pace);
     } catch (e) {
@@ -85,6 +95,15 @@ function queued(db: Database, at: number, t: Task, deps: WhyDeps) {
       out.push(said(e));
     }
   }
+  return out;
+}
+
+function queued(db: Database, at: number, t: Task, deps: WhyDeps) {
+  const out = holds(db, at, t, deps);
+  if (t.kind === INTAKE_KIND) out.push({ code: "intake_runner", text: `T-${t.id} is an intake run; only a runner that asks claim-next for intake claims it` });
+  const route = t.reserved_for === null ? routeOf(db, t) : undefined;
+  if (route?.names.length && !route.names.some((n) => db.query(RUNNER_NAMED).get(n)))
+    out.push({ code: "route_unknown", text: `${route.names.map((n) => `runner:${n}`).join(", ")} ${route.names.length > 1 ? "name" : "names"} no runner on this hub${route.via === undefined ? "" : ` (through T-${route.via})`}` });
   const back = db.query<{ at: string; reason: string | null; actor: string | null }, [number, number]>("SELECT e.at, json_extract(e.data, '$.reason') AS reason, i.name AS actor FROM events e LEFT JOIN identities i ON i.id = e.actor_id WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind = 'task.released' AND json_extract(e.data, '$.given_back') IS NOT NULL ORDER BY e.id DESC LIMIT ?").all(t.id, GIVE_BACKS);
   for (const b of back) out.push({ code: "given_back", text: `given back by ${b.actor ?? "a runner"} at ${b.at}: ${b.reason ?? "no reason"}` });
   if (t.feedback !== null) out.push({ code: "feedback", text: "a PR feedback round waits for a runner to take it" });
@@ -135,7 +154,7 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
 export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDeps) {
   const ticketed = !!db.query("SELECT 1 FROM external_refs WHERE task_id = ? AND kind = 'ticket'").get(t.id);
   const open = claimable(t);
-  const refused = refusals(t, open && t.reserved_for === null, deps.ticketHold).map(said);
+  const refused = open ? [] : refusals(t).map(said);
   const own = open ? queued(db, at, t, deps)
     : t.state === "orphaned" ? [{ code: "orphaned", text: `its holder stopped renewing its lease${t.lease_expires_at === null ? "" : ` (ran out ${iso(t.lease_expires_at)})`}; the hub requeues it once the grace after that passes` }]
     : HOLDING.includes(t.state) ? holding(db, t)

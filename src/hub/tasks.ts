@@ -227,7 +227,8 @@ export function alert(db: Database, at: number, who: number | null, taskId: numb
   const owner = db.query<{ id: number }, [number | null]>("SELECT ifnull(owner_id, id) AS id FROM identities WHERE id = ?").get(who)?.id;
   const kind = `alert.${cause}`;
   if (owner === undefined || told(db, kind, once)) return;
-  const on = taskId === null ? null : thread(db, taskId);
+  // `no_runner` is about the runners, not the task's PR.
+  const on = taskId === null || cause === "no_runner" ? null : thread(db, taskId);
   append(db, { at, actorId: null, kind, subjectType: "identity", subjectId: owner, payload: { ...(taskId !== null && { task: `T-${taskId}` }), ...payload, ...(on && { thread: { pr: on.pr, ...(on.branch !== null && { branch: on.branch }) } }) }, once });
 }
 

@@ -137,7 +137,7 @@ export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
 };
 
 async function status(cfg: Config, io: Io, node = cfg.node, inProc = false, unbuilt = false, forge?: Promise<ForgeLogin>, all = false) {
-  const asked = node ? hubStatus(io, node, inProc) : Promise.resolve(undefined);
+  const asked = node ? hubStatus(io, node, inProc, true) : Promise.resolve(undefined);
   const [hub, crew, rows, auth] = await Promise.all([asked, node && team(io, node), snapshot(cfg, io), localAuth(cfg, io, asked, forge)]);
   return [
     ...(cfg.runner ? [`max ${cfg.maxConcurrent} sessions${cfg.maxInReview === undefined ? "" : `, ${cfg.maxInReview} in review`}`] : []),
@@ -725,7 +725,7 @@ async function main(argv: string[]) {
   }
   if (cmd === "status") {
     if (!argv.includes("--json")) return console.log(await status(cfg, io, viewer, inProc, unbuilt, undefined, argv.includes("--all")));
-    const asked = viewer ? hubStatus(io, viewer, inProc) : Promise.resolve(undefined);
+    const asked = viewer ? hubStatus(io, viewer, inProc, true) : Promise.resolve(undefined);
     const [worktrees, hub, crew, auth] = await Promise.all([snapshot(cfg, io), asked, viewer && team(io, viewer), localAuth(cfg, io, asked)]);
     return console.log(json(hub || auth ? { worktrees, ...(hub && { hub, team: crew }), ...(auth && { auth }) } : worktrees, 2));
   }
