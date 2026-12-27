@@ -250,6 +250,10 @@ test("an attempt's first refusal is one ticket comment, the owner's alert, even 
   await h.round();
   expect(h.alerts()).toEqual([refusal("touches critical path package.json")]);
   expect(h.logs.filter((l) => l.includes("tracker down"))).toEqual([]);
+  h.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  h.f.tr.comment = async (_t, body) => void h.f.calls.push(body);
+  await h.round();
+  expect([h.alerts().length, h.f.calls]).toEqual([1, [`not auto-merged: touches critical path package.json${MARK}`]]);
 });
 
 test("a refusal with no owner to alert is still commented on the ticket", async () => {

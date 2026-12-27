@@ -39,6 +39,8 @@ test("shadow: the hub gate does not comment a new head with an unchanged verdict
   await run();
   facts = { ...facts, headRefOid: "c".repeat(40), isDraft: true };
   await run();
+  facts = { ...facts, headRefOid: "e".repeat(40) };
+  await run();
   const said = () => f.calls.map((x) => x.replace(/\n\ntender-hub: .*$/s, ""));
   expect([said(), alertComments(db, T0)]).toEqual([["comment gh-1 would auto-merge: small change"], ["T-1: https://github.com/acme/web/pull/7 was not auto-merged: PR is a draft"]]);
   // A replaced PR comes from a new attempt, as after an owner's reopen of the blocked task.

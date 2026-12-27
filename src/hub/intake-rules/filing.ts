@@ -84,8 +84,9 @@ export async function settle({ cfg, io, db, save, id, r, rule, now, tracker }: R
     io.log(`intake ${id}: failed: ${result.timeout ? "timed out: " : ""}${result.error}`);
     return (note(`${result.timeout ? "timed out: " : ""}${result.error}`, ...unchecked, ...(resolved ?? [])), false);
   }
-  const errors = [...(await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now, !!resolved)), ...unchecked, ...(resolved ?? [])];
-  note(...errors);
+  const errors = [...(await collect(io, db, save, ok.tr, ok.s, intakeTarget(r, ok.s), id, rule, result.findings, now, !!resolved)), ...(resolved ?? [])];
+  // Not returned: a run in the same pass asks these again.
+  note(...errors, ...unchecked);
   return errors;
 }
 
