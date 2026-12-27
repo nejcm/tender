@@ -42,7 +42,7 @@ const cgroupOf = (pid: string) => {
 /** Must run before any start this pass. */
 export async function sweepScopes(cfg: Config, io: Io, cgroup = cgroupOf) {
   if (!SYSTEMD) return;
-  // Units first, and only these states: systemd lists a starting scope as inactive before its pid is inside, and it would look like an orphan.
+  // Units before panes, and only these states: a scope listed then already holds its pane's pid, while systemd lists a starting one as inactive before its pid is inside.
   const out = await read(io, ["systemctl", "--user", "list-units", "--type=scope", "--state=active,deactivating", "--plain", "--no-legend", `${scopePrefix(cfg)}:*`]);
   const pids = await read(io, ["tmux", "list-panes", "-s", "-t", `=${cfg.tmuxSession}`, "-F", "#{pane_pid}"]);
   const live = new Set(pids.split("\n").filter(Boolean).map((pid) => /\/(tender-[^/]+\.scope)$/m.exec(cgroup(pid))?.[1]));
