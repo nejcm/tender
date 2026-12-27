@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { hubFile, openHubDb } from "../src/db";
@@ -15,7 +14,7 @@ import * as warnings from "../src/warnings";
 import { SNAPSHOT_MAX, WARNINGS, warningsSnapshot } from "../src/warnings";
 import { check } from "../tender";
 import { spawnRun } from "../src/run";
-import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, useTempRoot } from "./helpers";
+import { bunHome, config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -212,7 +211,7 @@ const snap = JSON.parse(readFileSync(process.env.TENDER_WARNINGS!, "utf8"));
 console.log(JSON.stringify({ key: "w", title: "Read warnings", body: "ok", facts: { n: snap.occurrences.length, code: snap.occurrences[0].code } }));
 `;
 
-const realIo = () => ({ run: spawnRun, fetch: (() => Promise.reject(new Error("no fetch"))) as unknown as typeof fetch, dry: false, log: () => {}, home: homedir() });
+const realIo = () => ({ run: spawnRun, fetch: (() => Promise.reject(new Error("no fetch"))) as unknown as typeof fetch, dry: false, log: () => {}, home: bunHome() });
 
 for (const sandbox of ["none", "nono"] as const)
   test.skipIf(sandbox === "nono" && (IN_NONO || process.platform !== "linux" || !Bun.which("nono")))(`a real script reads $TENDER_WARNINGS (sandbox ${sandbox})`, async () => {

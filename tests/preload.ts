@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Any real tmux a test reaches gets a throwaway server, never the developer's: a server inherits the env of the test that started it.
-process.env.TMUX_TMPDIR = mkdtempSync(join(tmpdir(), "tender-tmux-"));
+// macOS caps a socket path at 104 bytes with its NUL, Linux at 108: a TMPDIR too long for one gives way to /tmp, which a nono session may not write.
+const longest = join(tmpdir(), "tender-tmux-XXXXXX", `tmux-${process.getuid!()}`, "tendertest-start-4194304");
+process.env.TMUX_TMPDIR = mkdtempSync(join(Buffer.byteLength(longest) > 103 && !process.env.NONO_CAP_FILE ? "/tmp" : tmpdir(), "tender-tmux-"));
 delete process.env.TMUX;
 // Token locks go to the user state dir; keep them out of the developer's.
 process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "tender-state-"));
