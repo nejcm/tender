@@ -95,7 +95,7 @@ export const noneWarnings = (cfg: Config) => {
 };
 export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repos", "hub", "runner", "dev", "mcpServers"];
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs"];
-export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept", "intakeSecrets"];
+export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "sessionMemoryGb", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept", "intakeSecrets"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
 export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
@@ -201,6 +201,8 @@ export function parseConfig(raw: any, base: string): Config {
   check(typeof tmuxSession === "string" && NAME.test(tmuxSession), "runner.tmuxSession: [a-z0-9-]");
   const maxConcurrent = or(run?.maxConcurrent, 2);
   check(posInt(maxConcurrent), "runner.maxConcurrent: positive integer");
+  const sessionMemoryGb = or(run?.sessionMemoryGb, 3);
+  check(sessionMemoryGb === 0 || posInt(sessionMemoryGb), "runner.sessionMemoryGb: positive integer, or 0 for no limit");
   check(run?.maxInReview === undefined || posInt(run.maxInReview), "runner.maxInReview: positive integer");
   for (const k of ["workspaceRoot", "reposRoot"]) check(raw[k] === undefined || str(raw[k]), `${k}: non-empty string`);
   const reposRoot = expand(str(raw.reposRoot) ? raw.reposRoot : "~/.tender/repos", base);
@@ -455,7 +457,7 @@ export function parseConfig(raw: any, base: string): Config {
   const sshAliases = dev?.sshAliases;
   check(sshAliases === undefined || (Array.isArray(sshAliases) && sshAliases.every((a: unknown) => typeof a === "string" && /^[A-Za-z0-9._-]{1,253}$/.test(a))), "dev.sshAliases: array of SSH host aliases, each [A-Za-z0-9._-]");
   if (errs.length) throw new Error(`invalid config:\n  ${errs.join("\n  ")}`);
-  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
+  return { host: raw.host, pollIntervalMs, workspaceRoot, reposRoot, tmuxSession, maxConcurrent, maxInReview: run?.maxInReview, sessionMemoryGb, profile: top!, repos, sources, ...(obj(intake) && { intake: { enabled, ...(rules && { rules }) } }), ...(judge && { judge }), prs: { staleDays: prs.staleDays, ...(prs.digestIssue && { digestIssue: prs.digestIssue }) },
     ...(hub && { hub: { hostname: listen![1] ?? listen![2]!, port: Number(listen![3]), db: str(hub.db) ? expand(hub.db, base) : join(workspaceRoot, DB_FILE), gateMs: (gateSeconds ?? 60) * 1000, ...(hub.limits?.hopLimit !== undefined && { hopLimit: hub.limits.hopLimit }), ...(hub.limits?.staggerSeconds !== undefined && { staggerMs: hub.limits.staggerSeconds * 1000 }), ...(hub.mention !== undefined && { mention: hub.mention }), ...(obj(app) && { githubApp: { id: app.id, keyFile: expand(app.key.slice(5), base) } }) } }),
     ...(run && { runner: true as const }),
     ...((accept?.routedOnly === true || accept?.from === "owner") && { accept: { ...(accept.routedOnly === true && { routedOnly: true as const }), ...(accept.from === "owner" && { from: "owner" as const }) } }),

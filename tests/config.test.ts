@@ -117,6 +117,12 @@ test("config: runner.releaseWaitingAfter is unset by default and takes whole min
   for (const bad of [0, -1, 1.5, "15", null, true]) expect(() => config({ runner: { releaseWaitingAfter: bad } })).toThrow("runner.releaseWaitingAfter: positive integer, in minutes");
 });
 
+test("config: runner.sessionMemoryGb is 3 by default, whole GB, and 0 for no limit", () => {
+  expect(config().sessionMemoryGb).toBe(3);
+  for (const n of [0, 8]) expect(config({ runner: { sessionMemoryGb: n } }).sessionMemoryGb).toBe(n);
+  for (const bad of [-1, 1.5, "3", null, false]) expect(() => config({ runner: { sessionMemoryGb: bad } })).toThrow("runner.sessionMemoryGb: positive integer, or 0 for no limit");
+});
+
 test("config: runner.intakeSecrets lists env var names per rule of a repo spelled as in repos; any other key or name is refused", () => {
   const load = (intakeSecrets: unknown) => () => config({ runner: { intakeSecrets } }).intakeSecrets;
   expect(config().intakeSecrets).toBeUndefined();

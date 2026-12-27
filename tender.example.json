@@ -65,6 +65,7 @@
     "pollIntervalMs": 60000,
     "tmuxSession": "tender",
     "maxConcurrent": 2,
-    "maxInReview": 5
+    "maxInReview": 5,
+    "sessionMemoryGb": 3
   }
 }

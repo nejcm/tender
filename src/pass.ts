@@ -356,10 +356,12 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const said = lastMessage(dir, t.id);
         const values = secretValues(cfg, join(dir, t.id));
         const composed = said === undefined ? composeError(join(dir, `${t.id}.compose`)) : undefined;
-        const exited = said === undefined && composed === undefined ? exitNote(dir, t.id, values) : undefined;
+        const exit = exitNote(dir, t.id, values);
+        const exited = said === undefined && composed === undefined ? exit : undefined;
         const launch = composed ?? exited;
         // exitLines took the values out already; a second pass could match inside its `[redacted]`.
-        const note = noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io));
+        const killed = exited === undefined && /(?:^|\n)exit status \d+\n(memory: .*)$/.exec(exit ?? "")?.[1];
+        const note = noteExcerpt([said ?? launch, killed].filter(Boolean).join("\n\n"), exited === undefined ? values : [], noteDirs(cfg, io));
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));

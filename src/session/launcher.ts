@@ -90,10 +90,17 @@ const hubRule = (url: string) => {
 
 // A session that dies before its transcript leaves why: its pane's joined history, raw for the runner's `exitLines` (the blank line the script prints is the first it drops), bounded to 500 lines, room for 20 past blank rows and a key block; then status `$s`.
 // From `/`, so a relative PATH entry cannot run a `tmux` the session wrote in its clone.
-const exitWrite = (wt: string) => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; } > ${quote(`${wt}.exit`)}) 2>/dev/null`;
+const exitWrite = (wt: string, after = "") => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; ${after}} > ${quote(`${wt}.exit`)}) 2>/dev/null`;
+
+// The last line of `<ID>.exit`, below anything the agent can print. Only a kill at the scope's own limit counts in its `oom`; one for the host's memory counts in `oom_kill` alone.
+const memoryLine = (gb: number) => {
+  const host = `echo "memory: the kernel killed a process of this session because the host ran out of memory"`;
+  const limit = `echo "memory: the kernel killed a process of this session at its ${gb} GB limit (raise runner.sessionMemoryGb in tender.json)"`;
+  return `m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then ${gb ? `if grep -q "^oom [1-9]" "$m"; then ${limit}; else ${host}; fi` : host}; fi; `;
+};
 
 /** `services` is the `<ID>.compose` dir whose project the script starts, on the host, before the agent. */
-export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, { ports = [], services, systemd = SYSTEMD, hub, auth, exeGrant = [] }: { ports?: number[]; services?: string; systemd?: boolean; hub?: { file: string; url: string }; auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }; exeGrant?: [string, string][] } = {}) {
+export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model" | "effort" | "commitAuthor" | "attribution" | "mcp" | "agentClis">, wt: string, promptFile: string, unit: string, tenderDir: string, bun: string, { ports = [], services, systemd = SYSTEMD, memoryGb = 0, hub, auth, exeGrant = [] }: { ports?: number[]; services?: string; systemd?: boolean; memoryGb?: number; hub?: { file: string; url: string }; auth?: { profile?: string; shellEnv?: string; sources?: AuthResolution[]; secrets?: string[]; source?: string; bin?: boolean }; exeGrant?: [string, string][] } = {}) {
   const prompt = `"$(cat ${quote(promptFile)})"`;
   const nono = l.sandbox === "nono";
   const tmp = tmpHome(wt);
@@ -110,7 +117,10 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const quiet = nono ? "NONO_NO_SAVE_PROMPT=1 " : "";
   const box = `unset ${agentSecrets().join(" ")}\nexport ${quiet}${forgeEnv && `${forgeEnv} `}XDG_CACHE_HOME=${quote(join(tmp, "cache"))} NPM_CONFIG_CACHE=${quote(join(tmp, "cache", "npm"))}\n`;
   // systemd 258+ expands $$ and ${VAR} in a scope's argv (prompt, Stop hook); the flag exists only since 254. Dropped only when help works and lacks it.
-  const expand = !systemd ? "" : `expand=--expand-environment=no; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
+  // The memory flags go with it: before 253 a scope refuses OOMPolicy, and 250 to 252 kill the whole scope, reason unwritten, when one process hits the limit.
+  // No swap, or a runaway fills the host's before it is killed.
+  const memory = `${memoryGb ? ` -p MemoryMax=${memoryGb}G -p MemorySwapMax=0` : ""} -p OOMPolicy=continue`;
+  const expand = !systemd ? "" : `expand=${quote(`--expand-environment=no${memory}`)}; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
@@ -123,7 +133,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const up = services ? `(cd / && exec ${quote(bun)} --no-env-file ${quote(join(tenderDir, "src/session/needs.ts"))} ${quote(services)}) || exit 1\n` : "";
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
-  const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt)}; exit $s`), "tender-session"];
+  const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt, systemd ? memoryLine(memoryGb) : "")}; exit $s`), "tender-session"];
   return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
 }
 
@@ -428,7 +438,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, profile, JSON.stringify(p), 0o600);
   }
   remove(io, `${wt}.exit`);
-  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
+  put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, memoryGb: cfg.sessionMemoryGb, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
   const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
