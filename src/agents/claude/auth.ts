@@ -44,7 +44,12 @@ function day(name: string, date: string | undefined, rule: string, ok: (at: numb
 const PROJECT = { hasTrustDialogAccepted: true, hasClaudeMdExternalIncludesApproved: false, hasClaudeMdExternalIncludesWarningShown: true };
 export const claudeConfig = (root: string) => JSON.stringify({ hasCompletedOnboarding: true, projects: { [root]: PROJECT } }, null, 2);
 
-const viaNono = apiKey("anthropic_oauth", CLAUDE_TOKEN, { upstream: "https://api.anthropic.com", env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}" });
+// The token also opens the owner's claude.ai data on this host (`/api/artifacts/mcp`), so the proxy adds it only to the requests a session needs.
+const ENDPOINTS = [
+  ...["/v1/messages", "/v1/messages/count_tokens"].map((path) => ({ method: "POST", path })),
+  ...["/api/claude_code/policy_limits", "/api/claude_code/settings", "/api/web/domain_info"].map((path) => ({ method: "GET", path })),
+];
+const viaNono = apiKey("anthropic_oauth", CLAUDE_TOKEN, { upstream: "https://api.anthropic.com", env_var: "CLAUDE_CODE_OAUTH_TOKEN", credential_format: "Bearer {}", endpoint_rules: ENDPOINTS });
 
 // A setup token cannot be inspected: it ends on the date given when stored, else a year from its mint date.
 const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
