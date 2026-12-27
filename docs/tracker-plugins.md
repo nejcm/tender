@@ -52,6 +52,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `site(s)` | no | the site a source is on, when the tracker has several |
 | `keyPrefix(s)` | no | the key prefix of every ref the source owns, e.g. its project key; config load rejects two sources of one system with the same one, since refs carry no workspace |
 | `ownLabels(s)` | no | lifecycle labels beyond the ready and needs-human ones, which intake must not set |
+| `missingLabels(io, repo, labels)` | no | for a tracker whose claims and moves fail on a label the repo lacks: one line per missing label of `labels` (the source's ready, needs-human and `ownLabels`), with its fix. `tender runner doctor` prints each as a `WARN`; it must only read, and a throw fails the source's check |
 | `escape(text)` | no | neutralizes text this tracker would turn into a mention or link, applied only to text sent there |
 | `closes(t)` | no | the PR body line that closes `t` on merge |
 | `stableAuthor` | no | `true` when a comment's `author` is a handle only its user holds (a login, an email), so a repo's `feedbackAuthors` may name it; unset, the hub trusts a ticket comment only through a [`hub link`](config.md#cli) mapping, and logs at start when the source has none |

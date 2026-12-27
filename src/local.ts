@@ -10,8 +10,7 @@ import { follow, LOCAL_HUB, NODE_DB, openNodeDb } from "./node/client";
 import { deliverEvent } from "./node/deliver";
 import { notifying } from "./notify";
 import { ownLabels } from "./intake";
-import { missingLabels } from "./trackers/github";
-import { invalidTracker, makeTracker, refRouter, watches } from "./trackers";
+import { adapter, invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
 import { allowedRepo, attributionOf, judgeOf } from "./config/config";
 import { cloned } from "./session/clone";
@@ -33,7 +32,7 @@ export async function probeSources(cfg: Config, ro: Io, say: (m: string) => void
       // Adapters log and return no cursor when a whole read fails, so the hub would retry it forever.
       if (read && !read.cursor && !read.tickets.length) throw new Error(logged.pop() ?? "its first changes read failed");
       for (const m of logged) say(`WARN source ${s.name}: ${m}`);
-      if (s.tracker === "github") for (const repo of Object.keys(cfg.repos)) for (const m of await missingLabels(ro, repo, ownLabels(s))) say(`WARN source ${s.name}: ${m}`);
+      for (const repo of Object.keys(cfg.repos)) for (const m of (await adapter(s.tracker)?.missingLabels?.(ro, repo, ownLabels(s))) ?? []) say(`WARN source ${s.name}: ${m}`);
     } catch (e) {
       fail(`source ${s.name} failed: ${(e as Error).message}`);
     }

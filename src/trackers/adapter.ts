@@ -40,6 +40,8 @@ export type Adapter<S extends SourceBase = SourceBase> = {
   keyPrefix?(s: S): string;
   /** Lifecycle labels beyond the ready and needs-human ones, which intake must not set. */
   ownLabels?(s: S): string[];
+  /** For doctor: a line for each of `labels` that `repo` lacks and a claim or move would fail on, with its fix. */
+  missingLabels?(io: Io, repo: string, labels: string[]): Promise<string[]>;
   /** Neutralizes text this tracker would turn into a mention or link. */
   escape?(text: string): string;
   /** Whether a repo's `tracker.<system>` block, as `parseRepo` returned it, files into `s`. */
