@@ -3065,28 +3065,52 @@ test("in-progress: a pushed PR file opens the PR and moves to review in the same
   expect(cmds.some((x) => x.includes("refs/heads/agent/gh-4") || x.includes("head=agent/gh-4"))).toBe(false);
 });
 
-test("a runner killed between opening a PR and labeling it adds the label once it runs again, and never to a PR it did not open", async () => {
-  const pull = (n: number) => `https://github.com/acme/web/pull/${n}`;
-  for (const n of [1, 2]) {
-    worktree(`gh-${n}`);
-    writeFileSync(join(root, `acme/web/gh-${n}.pr`), pull(n));
+const opening = (n: number) => {
+  const dir = join(root, "acme/web");
+  worktree(`gh-${n}`);
+  mkdirSync(join(dir, `gh-${n}/.tender/run`), { recursive: true });
+  writeFileSync(join(dir, `gh-${n}/.tender/run/pr.md`), "fix: x\n\nWhy.\n");
+  return { url: `https://github.com/acme/web/pull/${n}`, open: (io: Io, r = web(config())) => openPr(r, { ...ticket(n), repo: "acme/web" }, io, dir), marker: join(dir, `gh-${n}.unlabeled`) };
+};
+const pushed = (a: string[]) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : undefined);
+const labelled = (cmds: string[]) => cmds.filter((x) => x.endsWith("labels[]=tender"));
+
+test("a runner killed while opening a PR or before labeling it adds the label once it runs again, and never to a person's PR", async () => {
+  const killAt: Record<number, (a: string[]) => boolean> = { 1: (a) => a.at(-1) === "labels[]=tender", 2: (a) => a[4] === "repos/acme/web/pulls", 3: (a) => a[4] === "repos/acme/web/pulls" };
+  const bodies: Record<string, { title: string; body: string }> = {};
+  for (const n of [1, 2, 3]) {
+    const { url, open, marker } = opening(n);
+    const { io } = fakeIo((a) => pushed(a) ?? (prBranch(a) ? prRows() : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: n, html_url: url }) } : undefined));
+    await new Promise<void>((killed) => void open({ ...io, run: (a, ...rest) => {
+      const field = (k: string) => a.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1) ?? "";
+      if (a[4] === "repos/acme/web/pulls") bodies[n] = { title: field("title"), body: field("body").replaceAll("\n", "\r\n") };
+      return killAt[n]!(a) ? (killed(), new Promise<never>(() => {})) : io.run(a, ...rest);
+    } }));
+    expect(existsSync(marker)).toBe(true);
   }
-  mkdirSync(join(root, "acme/web/gh-1/.tender/run"), { recursive: true });
-  writeFileSync(join(root, "acme/web/gh-1/.tender/run/pr.md"), "fix: x\n");
-  const answers = (a: string[]) =>
-    prBranch(a) ? prRows()
-    : a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` }
-    : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: 1, html_url: pull(1) }) } : undefined;
-  let reached = () => {};
-  const killed = new Promise<void>((r) => (reached = r));
-  const first = fakeIo(answers).io;
-  void openPr(web(config()), { ...ticket(1), repo: "acme/web" }, { ...first, run: (a, ...rest) => (a.at(-1) === "labels[]=tender" ? (reached(), new Promise<never>(() => {})) : first.run(a, ...rest)) }, join(root, "acme/web"));
-  await killed;
-  const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2)] });
-  const { io, cmds } = fakeIo((a) => (prBranch(a) ? prRows(pull(prBranch(a) === "agent/gh-1" ? 1 : 2)) : answers(a)));
+  // A person opened the PR of gh-3's branch before tender's request got through.
+  bodies[3] = { title: "fix: x", body: "Mine." };
+  const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
+  const { io, cmds } = fakeIo((a) => {
+    const n = /^agent\/gh-(\d)$/.exec(prBranch(a) ?? "")?.[1];
+    const read = /^repos\/acme\/web\/pulls\/(\d)$/.exec(a[2] ?? "")?.[1];
+    return n ? prRows(`https://github.com/acme/web/pull/${n}`) : read ? { out: JSON.stringify(bodies[read]) } : pushed(a);
+  });
   await pass(config(), io, () => tr, tenderFixture());
   await pass(config(), io, () => tr, tenderFixture());
-  expect(cmds.filter((x) => x.endsWith("labels[]=tender"))).toEqual(["gh api -X POST repos/acme/web/issues/1/labels -f labels[]=tender"]);
+  expect(labelled(cmds).sort()).toEqual([1, 2].map((n) => `gh api -X POST repos/acme/web/issues/${n}/labels -f labels[]=tender`));
+  for (const n of [1, 2, 3]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
+});
+
+test("a PR tender could not open leaves nothing that labels the next PR on its branch", async () => {
+  const cases = [{ r: { ...web(config()), baseBranch: "main" }, error: "HTTP 502" }, { r: web(config()), error: "default branch unknown" }];
+  for (const [i, { r, error }] of cases.entries()) {
+    const { open, marker } = opening(i + 1);
+    canonCache.clear();
+    const { io } = fakeIo((a) => pushed(a) ?? (prBranch(a) ? prRows() : a[4] === "repos/acme/web/pulls" ? { code: 1, err: "gh: HTTP 502" } : a[2] === "view" ? { out: JSON.stringify({ nameWithOwner: "acme/web" }) } : undefined));
+    await expect(open(io, r)).rejects.toThrow(error);
+    expect(existsSync(marker)).toBe(false);
+  }
 });
 
 test("a fresh start drops the last run's PR file and its record", async () => {

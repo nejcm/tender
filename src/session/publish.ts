@@ -9,6 +9,7 @@ import { nonoRun, withoutSessionSecrets } from "./grants";
 import { readPhases } from "../review/phases";
 import type { Worker } from "../node/worker";
 import type { Io, Repo, Ticket } from "../types";
+import { redact } from "../redact";
 import { agentBranch, clean, Kept, GIT, localGit, put, read, readRun, remove, strip, write } from "../util";
 
 export const PR_TITLE_MAX = 120;
@@ -24,11 +25,17 @@ export function prText(raw: string) {
 
 const unlabeled = (dir: string, id: string) => join(dir, `${id}.unlabeled`);
 
-/** Labels a PR tender opened whose label is still due, as after a kill in between; one try, and a failure is only logged. */
+// GitHub drops outer blanks and may answer with CRLF.
+const textHash = (...text: string[]) => createHash("sha256").update(JSON.stringify(text.map((s) => s.replace(/\r\n/g, "\n").trim()))).digest("hex");
+const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).catch((e) => io.log(`${id}: tender label not added: ${(e as Error).message}`));
+
+/** Labels the PR a killed runner left without its label, once its title and body show tender opened it. */
 export async function labelPr(io: Io, dir: string, repo: string, id: string, url: string) {
-  if (!existsSync(unlabeled(dir, id))) return;
-  await forgeOf(repo).label(io, repo, url).catch((e) => io.log(`${id}: tender label not added: ${(e as Error).message}`));
-  remove(io, unlabeled(dir, id));
+  const file = unlabeled(dir, id);
+  if (!existsSync(file)) return;
+  const pr = await forgeOf(repo).prText(io, repo, url);
+  if (textHash(pr.title, pr.body) === readFileSync(file, "utf8")) await label(io, repo, id, url);
+  remove(io, file);
 }
 
 export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, fresh: () => Promise<unknown> = async () => {}): Promise<string | undefined> {
@@ -55,11 +62,18 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
     const lines = [...(t.url ? [`Ticket: ${t.url}`] : []), ...(closes ? [closes] : []), ...(r.attribution ? [`Opened by tender for ${t.id}${a ? ` with ${agentLabel(a.name, a.model)}` : ""}.`] : [])];
     const footer = lines.length ? ["---", ...lines].join("\n") : "";
     await fresh();
-    put(io, unlabeled(dir, t.id), "");
-    const url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base: await baseBranch(io, r), title, body: body && footer ? `${body}\n\n${footer}` : body || footer });
-    if (!url) return;
-    put(io, mark, hash);
-    await labelPr(io, dir, t.repo, t.id, url);
+    const base = await baseBranch(io, r);
+    const pr = { title: redact(title), body: redact(body && footer ? `${body}\n\n${footer}` : body || footer) };
+    put(io, unlabeled(dir, t.id), textHash(pr.title, pr.body));
+    let url: string | undefined;
+    try {
+      url = await forge.openPr(io, dir, { repo: t.repo, id: t.id, base, ...pr });
+      if (!url) return;
+      put(io, mark, hash);
+      await label(io, t.repo, t.id, url);
+    } finally {
+      remove(io, unlabeled(dir, t.id));
+    }
     return url;
   } catch (e) {
     throw e instanceof Kept ? e : new Kept((e as Error).message, `${t.repo}/${t.id}:pr:${(e as Error).message}`);

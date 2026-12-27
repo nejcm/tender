@@ -351,6 +351,10 @@ export const githubForge: Forge = {
   viewPr,
   prState: (io, repo, n) => view(io, repo, n, "state"),
   prAuthor: async (io, repo, n) => (await read(io, ["gh", "api", `repos/${repo}/pulls/${n}`, "--jq", ".user.id"])).trim(),
+  prText: async (io, repo, url) => {
+    const pr = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${url.slice(url.lastIndexOf("/") + 1)}`]));
+    return { title: pr.title, body: pr.body ?? "" };
+  },
   prOwner: (io, repo, n) => view(io, repo, n, "url,state,isCrossRepository,headRefName"),
   prHistory: (io, repo, n) => view(io, repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"),
   replacedHeads,

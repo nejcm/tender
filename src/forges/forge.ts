@@ -81,6 +81,7 @@ export interface Forge {
   prState(io: Io, repo: string, n: string): Promise<Pick<Pr, "state">>;
   /** The immutable user id `tender hub link` stores, not a login. */
   prAuthor(io: Io, repo: string, n: string): Promise<string>;
+  prText(io: Io, repo: string, url: string): Promise<{ title: string; body: string }>;
   prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
   /** The heads force-pushes replaced on PR `n`, so each was on the remote once; none unless the PR merged. */
