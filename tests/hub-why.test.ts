@@ -322,6 +322,13 @@ test("a reserved task shows no ticket hold: only a runner's claim gets one, and 
   expect(h.codes(await h.why("T-2"))).toEqual(["not_claimable", "stopped"]);
 });
 
+test("a judge task whose agent's login is broken on every runner gives that as its reason, never no_runner", async () => {
+  const h = setup();
+  h.task("Judge", { kind: INTAKE_KIND, body: JSON.stringify({ ask: "verdict", agent: "claude" }), dedupeKey: "intake:judge:a@1" });
+  tx(h.db, () => reportAuth(h.db, T0, authenticate(h.db, T0, h.runner).identityId, { claude: { source: "token", status: "broken", reason: "no token" } }));
+  expect((await h.why()).reasons.slice(1)).toEqual([{ code: "agent_unavailable", text: "T-1 is run by claude, whose login claude reports broken or paused" }]);
+});
+
 test("a judge task names the runners whose login for its agent is broken, and is not claimable while no other may take it", async () => {
   const h = setup();
   h.task("Judge", { kind: INTAKE_KIND, body: JSON.stringify({ ask: "verdict", agent: "claude" }), dedupeKey: "intake:judge:a@1" });
