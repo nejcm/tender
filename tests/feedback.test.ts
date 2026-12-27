@@ -702,6 +702,21 @@ test("feedback: a new attempt's reported head wins over a park lifted before its
   }
 });
 
+test("feedback: a round-limit or red park still on after a new attempt's report starts the rounds from 0 once lifted", async () => {
+  for (const [by, sha] of [["cap", "b"], ["red", "a"]] as const) {
+    const d = reviewed({ maxRounds: 1 });
+    await d.see("a");
+    reported(d, undefined, sha);
+    await d.see(sha);
+    expect(await d.see(sha)).toEqual(["in_review", by]);
+    d.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL WHERE id = 1");
+    reported(d, undefined, "c");
+    await d.see("c");
+    d.lift();
+    expect([by, await d.see("c")]).toEqual([by, ["open", undefined]]);
+  }
+});
+
 test("feedback: an attempt that reports the same head again leaves the one a human left as tender's", async () => {
   const d = reviewed();
   d.stop();
