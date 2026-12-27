@@ -158,6 +158,8 @@ export interface Config {
   tmuxSession: string;
   maxConcurrent: number;
   maxInReview?: number;
+  /** Per session, where it runs in a systemd scope; 0 is no limit. */
+  sessionMemoryGb: number;
   /** `defaults.profile`, or tender's `profile/`. */
   profile: Profile;
   repos: Record<string, Repo>;

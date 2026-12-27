@@ -235,7 +235,7 @@ export function paneText(rows: string) {
 }
 
 export function exitLines(raw: string, values?: string[]) {
-  const at = raw.search(/(?:^|\n)exit status \d+\n$/);
+  const at = raw.search(/(?:^|\n)exit status \d+\n(?:memory: .*\n)?$/);
   if (at < 0) return "";
   return [...redactEnv(dropNonoBanner(paneText(raw.slice(0, at))), values).split("\n").filter((l) => l.trim()).slice(-20), raw.slice(at).trim()].join("\n");
 }
