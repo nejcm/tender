@@ -270,7 +270,7 @@ test.skipIf(IN_NONO || !Bun.which("tmux"))("start: the default-shell reads its s
     return { code: r.exitCode ?? 1, out: r.stdout.toString(), err: r.stderr.toString() };
   };
   try {
-    expect(tmux("new-session", "-d", "-s", "tender").code).toBe(0);
+    expect(tmux("new-session", "-d", "-s", "tender", "sleep 60").code).toBe(0);
     for (const ws of ["ws", "w\\s", `my "ws" $HOME \\ it's 50%`]) {
       const c = { ...config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), workspaceRoot: join(root, ws) };
       const script = join(root, ws, "acme/web/gh-1.sh");

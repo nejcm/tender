@@ -223,7 +223,7 @@ export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' --allow '/ws/it'\''s.antigravity' `;
   const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then echo "memory: the kernel killed a process of this session for memory, not at a limit of its own (the host may have run out)"; fi; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
   const probe = "expand='--expand-environment=no -p OOMPolicy=continue'; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n";
-  const moved = '[[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe && for ((i = 0; i < 50; i++)); do [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] || break; sleep 0.1; done 2>/dev/null\n';
+  const moved = 'if [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] || break; done; fi\n';
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
   expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}${moved}exec ${scope}${wrapper}${nono("claude", own)}${claude(start("NONO_PROXY_TOKEN"))}`);
   expect(s("claude", "none")).toBe(`${head}${unset}${cache}${claudeEnv}${author("Claude")}${probe}${moved}exec ${scope}${wrapper}${claude(start("TENDER_CLAUDE_CREDENTIAL"))}`);
@@ -280,6 +280,7 @@ test("launcher: the scope is claimed only once tmux has moved the pane, or after
   };
   expect(run({ MOVE_AT: "3" })).toEqual(["0::/tmux-spawn-1.scope", 3]);
   expect(run({ PANE: "0::/tmux-spawn-1.scope" })).toEqual(["0::/tmux-spawn-1.scope", 0]);
+  expect(readFileSync(join(root, "greps"), "utf8")).toBe("");
   // On a hybrid host only the systemd line moves.
   const hybrid = "1:name=systemd:/tmux.scope\n0::/tmux.scope";
   expect(run({ SERVER: hybrid, PANE: hybrid })[1]).toBe(50);
@@ -288,8 +289,11 @@ test("launcher: the scope is claimed only once tmux has moved the pane, or after
   expect(run({ EXE: "no systemd" })).toEqual(["0::/tmux.scope", 0]);
   expect(run({ DBUS_SESSION_BUS_ADDRESS: "" })).toEqual(["0::/tmux.scope", 0]);
   const bus = Bun.listen({ unix: join(root, "bus"), socket: { data() {} } });
-  expect(run({ DBUS_SESSION_BUS_ADDRESS: "" })[1]).toBe(50);
-  bus.stop();
+  try {
+    expect(run({ DBUS_SESSION_BUS_ADDRESS: "" })[1]).toBe(50);
+  } finally {
+    bus.stop();
+  }
 });
 
 test("launcher: a memory limit goes on the scope with no swap, only where systemd-run is new enough; the script says which limit a kill hit", () => {

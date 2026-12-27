@@ -122,7 +122,9 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const memory = `${memoryGb ? ` -p MemoryMax=${memoryGb}G -p MemorySwapMax=0` : ""} -p OOMPolicy=continue`;
   const expand = !systemd ? "" : `expand=${quote(`--expand-environment=no${memory}`)}; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
   // tmux moves each new pane into its own scope, sometimes after this script has started, and the later of two moves wins. Until then the pane shares the tmux server's cgroup; a tmux with no session bus or built without systemd never moves it.
-  const moved = !systemd ? "" : `[[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe && for ((i = 0; i < 50; i++)); do [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] || break; sleep 0.1; done 2>/dev/null\n`;
+  // An `if`, so the line leaves status 0: a hang-up after it would else have the EXIT trap write `<ID>.exit`.
+  const unmoved = '[[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]]';
+  const moved = !systemd ? "" : `if ${unmoved} && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; ${unmoved} || break; done; fi\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
