@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { allowedRepo, repoDir } from "./config/config";
 import { fileFindings } from "./review/findings";
-import { AGENTS, type AgentName, authState, BrokenAuth, endWait, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
+import { AGENT_NAMES, AGENTS, type AgentName, authState, BrokenAuth, endWait, pauseAgent, recordedAgent, recordedAgentConfig } from "./agents";
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { readKey } from "./agents/api-key";
@@ -21,7 +21,7 @@ import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
 import { isOpen, nextChange } from "./start-window";
-import { INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
+import { type HubJudge, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
@@ -416,7 +416,9 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
     // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
     await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutSessionSecrets(secretNames(cfg)) }).catch((e) => io.log(`tmux: ${e.message}`));
   worker.newPass();
-  worker.auth(authStates(cfg, io));
+  // A remote hub names its judge's agent, whose login decides whether it grants this runner judge tasks.
+  const hubJudge = !cfg.judge && takesIntake(cfg) ? await worker.get("/v1/status").then((s) => s.judge as HubJudge | undefined, () => undefined) : undefined;
+  worker.auth(authStates(cfg, io, hubJudge?.repos.some((r) => allowedRepo(cfg, r)) ? hubJudge.agent : cfg.judge?.agent));
   const x = native(cfg, io, worker);
   const wins = await windows(cfg, io);
   // Every start, count and ended notice reads `wins`; an empty map from a failed listing would read as no live sessions.
@@ -557,9 +559,9 @@ async function pull(cfg: Config, x: Native, worker: Worker, wins: Map<string, st
   }
 }
 
-function authStates(cfg: Config, io: Io) {
+function authStates(cfg: Config, io: Io, judge?: string) {
   const used = new Set<AgentName>(Object.keys(cfg.agentAuth ?? {}) as AgentName[]);
-  if (cfg.judge) used.add(cfg.judge.agent);
+  if (AGENT_NAMES.includes(judge as AgentName)) used.add(judge as AgentName);
   for (const r of Object.values(cfg.repos)) {
     const c = configCache.get(r.key)?.config;
     if (c) used.add(c.agent);

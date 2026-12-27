@@ -71,12 +71,17 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const claimOf = (r: Row) => ({ task: r.task, ...hold(r) });
   const grantOf = (g: Grant) => ({ task: g.task.id, attempt_id: g.attempt_id, fence: g.fence });
   let auth: Record<string, AuthState> | undefined;
+  let told: string | undefined;
   // Sent with every claim-next and renew: one without it clears what the hub shows this runner accepts.
   const accept = cfg.accept && { accept: { ...(cfg.accept.routedOnly && { routed_only: true }), ...(cfg.accept.from && { from: cfg.accept.from }) } };
   const waiting = new Map<string, string>();
   const heard = (x: Wire) => {
     hearHub(x.logins);
     return x;
+  };
+  const tell = () => {
+    const said = JSON.stringify(auth);
+    return post("/v1/renew", { holds: [], auth, ...accept }).then((x) => ((told = said), heard(x)), (e: Error) => io.log(`heartbeat failed: ${e.message}`));
   };
   // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
   const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
@@ -482,6 +487,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     next: async (o: { max: number; repos: string[]; limits?: Record<string, number>; review_full?: string[]; kinds?: string[]; intake?: boolean; wait?: number }): Promise<Grant[]> => {
       if (!(await announce())) return [];
       await giveBackAgain();
+      // The hub leaves out judge tasks by the logins it last heard.
+      if (o.intake && auth && JSON.stringify(auth) !== told) await tell();
       const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), ...accept, skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
       const wait = o.wait ?? 0;
       const sent = Date.now();
@@ -522,7 +529,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     waitFor: async (id: string, agent: AgentName) => {
       waiting.set(id, agent);
       auth = { ...auth, [agent]: authState(cfg, io, agent) };
-      await post("/v1/renew", { holds: [], auth, ...accept }).then(heard, (e: Error) => io.log(`heartbeat failed: ${e.message}`));
+      await tell();
     },
     newPass: () => void (passed.clear(), unclaimedLogged.clear(), (countLogged = false)),
     hold: (repo: string, ticket: string, g: Grant) =>

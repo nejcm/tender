@@ -9,7 +9,7 @@ import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { readBlockers } from "../src/hub/intake";
 import { drain, notifyOwners, type Route } from "../src/hub/outbox";
 import { cancel, claim, LEASE, ORPHAN_GRACE, propose, sweep, unpark } from "../src/hub/tasks";
-import { type FeedEvent, INTAKE_KIND, MAX_PAUSE, START_LEASE } from "../src/protocol";
+import { type FeedEvent, type HubJudge, INTAKE_KIND, MAX_PAUSE, START_LEASE } from "../src/protocol";
 import { pauseAgent } from "../src/agents";
 import { deliverEvent } from "../src/node/deliver";
 import { LOCAL_HUB, NODE_DB } from "../src/node/client";
@@ -29,7 +29,7 @@ const T0 = Date.UTC(2026, 10, 1);
 const t1 = (): Ticket => ({ ...ticket(1), externalId: "acme/web#1" });
 const NEW = "tmux new-window -d -t =tender: -n acme/web/gh-1";
 
-const setup = (ms?: Parameters<typeof nodeWorker>[3]) => {
+const setup = (ms?: Parameters<typeof nodeWorker>[3], judge?: HubJudge) => {
   let clock = T0;
   let renewed = 0;
   let beats = 0;
@@ -42,7 +42,7 @@ const setup = (ms?: Parameters<typeof nodeWorker>[3]) => {
     const n = s === "github" && cur.tr && /^acme\/web#(\d+)$/.exec(id)?.[1];
     return n ? { tracker: unmarked(cur.tr!), ticket: { ...ticket(Number(n)), externalId: id }, label: "needs-human" } : undefined;
   };
-  const api = hub(db, () => clock, [], () => {}, { route, app: fakeApp() });
+  const api = hub(db, () => clock, [], () => {}, { route, app: fakeApp(), judge });
   propose(db, T0, 1, { repo: "acme/web", title: "Fix thing 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] });
   const send = async (token: string, path: string, body: object = {}) => {
     const res = await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }));
@@ -2349,6 +2349,23 @@ test("a pass dispatches an intake grant to the runner side and counts a run in f
   await b.run(tr);
   expect(b.starts()).toBe(0);
   expect(h.state()).toBe("open");
+});
+
+test("a runner leaves a remote hub's judge task to others while its login for the judge's agent, which none of its repos uses, is broken", async () => {
+  const h = setup(undefined, { agent: "claude", repos: ["acme/web"] });
+  h.db.run("UPDATE tasks SET state = 'canceled' WHERE id = 1");
+  repoFiles["config.yaml"] = "agent: codex\n";
+  setBaseSha("b".repeat(40));
+  rmSync(join(root, CLAUDE_TOKEN));
+  const a = h.node("a");
+  const id = judgeTask(h);
+  const { tr } = fakeTracker({});
+  await a.run(tr);
+  await a.run(tr);
+  expect([h.count("task.claimed"), h.count("task.failed")]).toEqual([0, 0]);
+  writeFileSync(join(root, CLAUDE_TOKEN), `sk-ant-oat01-${"f".repeat(95)}`, { mode: 0o600 });
+  await a.run(tr);
+  expect([h.count("task.claimed"), await settled(h, id)]).toEqual([1, "done"]);
 });
 
 test("an intake run whose dir cannot be made is given back alone: the session started before it in the batch keeps its claim", async () => {
