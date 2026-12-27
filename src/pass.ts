@@ -361,7 +361,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const launch = composed ?? exited;
         // exitLines took the values out already; a second pass could match inside its `[redacted]`.
         const killed = exited === undefined && /(?:^|\n)exit status \d+\n(memory: .*)$/.exec(exit ?? "")?.[1];
-        const note = noteExcerpt([said ?? launch, killed].filter(Boolean).join("\n\n"), exited === undefined ? values : [], noteDirs(cfg, io));
+        // Joined after the redaction: an unfinished key block in the agent's text takes out everything below it.
+        const note = [noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io)), killed].filter(Boolean).join("\n\n") || undefined;
         if (!(await worker.exited(key, t.id, note, ending))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));

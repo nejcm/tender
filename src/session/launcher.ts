@@ -92,9 +92,9 @@ const hubRule = (url: string) => {
 // From `/`, so a relative PATH entry cannot run a `tmux` the session wrote in its clone.
 const exitWrite = (wt: string, after = "") => `(cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; ${after}} > ${quote(`${wt}.exit`)}) 2>/dev/null`;
 
-// The last line of `<ID>.exit`, below anything the agent can print. Only a kill at the scope's own limit counts in its `oom`; one for the host's memory counts in `oom_kill` alone.
+// The last line of `<ID>.exit`, below anything the agent can print. Only a kill at the scope's own limit counts in its `oom`; one for the host's memory or a cgroup above counts in `oom_kill` alone.
 const memoryLine = (gb: number) => {
-  const host = `echo "memory: the kernel killed a process of this session because the host ran out of memory"`;
+  const host = `echo "memory: the kernel killed a process of this session for memory, not at a limit of its own (the host may have run out)"`;
   const limit = `echo "memory: the kernel killed a process of this session at its ${gb} GB limit (raise runner.sessionMemoryGb in tender.json)"`;
   return `m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then ${gb ? `if grep -q "^oom [1-9]" "$m"; then ${limit}; else ${host}; fi` : host}; fi; `;
 };

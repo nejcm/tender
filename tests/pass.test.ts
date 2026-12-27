@@ -220,7 +220,7 @@ export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/
   const cache = String.raw`export XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
 `;
   const own = String.raw`--allow '/ws/it'\''s.claude' --allow '/ws/it'\''s.codex' --allow '/ws/it'\''s.antigravity' `;
-  const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then echo "memory: the kernel killed a process of this session because the host ran out of memory"; fi; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
+  const wrapper = String.raw`bash -c '"$@"; s=$?; (cd / && umask 077 && { [ -n "$TMUX_PANE" ] && tmux capture-pane -J -p -t "$TMUX_PANE" -S - | tail -n 500; echo "exit status $s"; m=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.events; if grep -q "^oom_kill [1-9]" "$m"; then echo "memory: the kernel killed a process of this session for memory, not at a limit of its own (the host may have run out)"; fi; } > '\''/ws/it'\''\'\'''\''s.exit'\'') 2>/dev/null; exit $s' tender-session `;
   const probe = "expand='--expand-environment=no -p OOMPolicy=continue'; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n";
   const author = (a: string) => `export GIT_AUTHOR_NAME='Tender ${a}' GIT_AUTHOR_EMAIL=tender@tender.invalid GIT_COMMITTER_NAME="\${GIT_COMMITTER_NAME:-$(cd / && git config user.name || echo 'Tender ${a}')}" GIT_COMMITTER_EMAIL="\${GIT_COMMITTER_EMAIL:-$(cd / && git config user.email || echo tender@tender.invalid)}"\n`;
   expect(s("claude", "nono")).toBe(`${head}${box}${claudeNonoEnv}${author("Claude")}${probe}exec ${scope}${wrapper}${nono("claude", own)}${claude(start("NONO_PROXY_TOKEN"))}`);
@@ -279,7 +279,7 @@ test("launcher: a memory limit goes on the scope with no swap, only where system
   expect(run(3, "max 9\noom 0\noom_kill 0\n")).toEqual([set, "exit status 3\n"]);
   expect(run(3)).toEqual([set, "exit status 3\n"]);
   expect(run(3, "max 9\noom 2\noom_kill 1\n")).toEqual([set, "exit status 3\nmemory: the kernel killed a process of this session at its 3 GB limit (raise runner.sessionMemoryGb in tender.json)\n"]);
-  const host = "exit status 3\nmemory: the kernel killed a process of this session because the host ran out of memory\n";
+  const host = "exit status 3\nmemory: the kernel killed a process of this session for memory, not at a limit of its own (the host may have run out)\n";
   expect(run(3, "oom 0\noom_kill 12\n")).toEqual([set, host]);
   expect(run(0, "oom 0\noom_kill 1\n")).toEqual([["OOMPolicy=continue"], host]);
   expect(run(3, undefined, "")).toEqual([[], "exit status 3\n"]);
@@ -2246,14 +2246,14 @@ test("<ID>.exit is only a fallback: the transcript's last message wins with no l
 
 test("a session the kernel killed a process of for memory: its end reason says so after the agent's last message or its pane lines, and the agent cannot print it", async () => {
   const line = "memory: the kernel killed a process of this session at its 3 GB limit (raise runner.sessionMemoryGb in tender.json)";
-  for (const n of [1, 2, 3]) worktree(`gh-${n}`);
-  for (const n of [1, 3]) claudeFile(join(root, `acme/web/gh-${n}`), "s.jsonl", JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Running tests." }] } }));
-  for (const n of [1, 2]) writeFileSync(join(root, `acme/web/gh-${n}.exit`), `\npane text\nexit status 137\n${line}\n`);
+  for (const n of [1, 2, 3, 4]) worktree(`gh-${n}`);
+  for (const [n, text] of [[1, "Running tests."], [3, "Running tests."], [4, "-----BEGIN PRIVATE KEY-----\nMIIE"]] as const) claudeFile(join(root, `acme/web/gh-${n}`), "s.jsonl", JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
+  for (const n of [1, 2, 4]) writeFileSync(join(root, `acme/web/gh-${n}.exit`), `\npane text\nexit status 137\n${line}\n`);
   writeFileSync(join(root, "acme/web/gh-3.exit"), `\nexit status 137\n${line}\nexit status 0\n`);
-  const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3), ticket(4)] });
   await pass(config(), fakeIo(noPr).io, () => tr, tenderFixture());
   const said = calls.filter((c) => c.startsWith("comment")).map((c) => c.split("```")[1]);
-  expect(said).toEqual([`\nRunning tests.\n\n${line}\n`, `\npane text\nexit status 137\n${line}\n`, "\nRunning tests.\n"]);
+  expect(said).toEqual([`\nRunning tests.\n\n${line}\n`, `\npane text\nexit status 137\n${line}\n`, "\nRunning tests.\n", `\n[redacted]\n\n${line}\n`]);
 });
 
 test("a start removes the last launch's <ID>.exit before it writes the script", async () => {

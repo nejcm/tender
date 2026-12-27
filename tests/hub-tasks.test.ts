@@ -702,7 +702,7 @@ test("an exit's or a pause's until is held to MAX_PAUSE from now, so a forged on
   expect(db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").get()).toEqual({ g: 1 });
 });
 
-test("an exhausting exit without a cause keeps its alert as before: no note, no runner", () => {
+test("an exhausting exit without a cause keeps its note and names no runner", () => {
   const { db, owner, agent } = hub();
   const id = task(db, owner);
   const c = { taskId: id, ...claim(db, T0, agent, id) };
@@ -711,7 +711,7 @@ test("an exhausting exit without a cause keeps its alert as before: no note, no 
   report(db, T0 + 1, agent, { ...next, outcome: "working" });
   db.run("INSERT INTO events (at, host, repo, ticket, kind, actor_id, subject_type, subject_id) VALUES (?, 'a', 'acme/web', 'gh-1', 'stall', ?, 'run', ?)", [new Date(T0 + 1).toISOString(), agent, id]);
   exited(db, T0 + 2, agent, next, "last words");
-  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.retries_exhausted'").get()!.data)).toEqual({ task: `T-${id}`, attempt_id: next.attemptId, fence: next.fence, cause: "retries_exhausted", end_reason: "stalled" });
+  expect(JSON.parse(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.retries_exhausted'").get()!.data)).toEqual({ task: `T-${id}`, attempt_id: next.attemptId, fence: next.fence, cause: "retries_exhausted", end_reason: "stalled", note: "last words" });
 });
 
 test("an exit's or a pause's until at or before now is dropped", async () => {
