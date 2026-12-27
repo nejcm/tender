@@ -713,6 +713,71 @@ test("a report the hub took whose answer was lost keeps its session until the ne
   expect(a.cmds.slice(started)).toContain("tmux kill-window -t @0");
 });
 
+// A window that closed, its report taken by the hub but unanswered, and then a restart.
+const unanswered = async (ms?: Parameters<typeof setup>[0]) => {
+  const h = setup(ms);
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.pr = "https://pr/1";
+  a.live.drop = "/report";
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  a.live.drop = "";
+  expect([h.state(), a.hold().state]).toEqual(["in_review", "held"]);
+  return { h, a, w: a.restart() };
+};
+
+test("a report the hub took whose answer was lost, its window gone, is found by a restarted runner's first tick, which removes Antigravity's login copy and reports nothing twice", async () => {
+  const { h, a, w } = await unanswered();
+  const login = join(root, "a", "acme/web/gh-1.antigravity/.gemini/antigravity-cli/antigravity-oauth-token-unified");
+  mkdirSync(join(login, ".."), { recursive: true });
+  writeFileSync(login, "{}");
+  await w.tick();
+  expect([a.hold().state, existsSync(login)]).toEqual(["ended", false]);
+  await w.tick();
+  expect(["task.in_review", "task.requeued", "task.released"].map(h.count)).toEqual([1, 0, 0]);
+});
+
+test("a tick ends no windowless claim the hub does not hold in review, nor asks about one with a window, starting or handed off", async () => {
+  const h = setup();
+  const a = h.node("a");
+  const [g] = await a.w.next({ max: 1, repos: ["acme/web"] });
+  await a.w.hold("acme/web", "gh-1", g!);
+  const asked: string[] = [];
+  const fetch0 = a.io.fetch;
+  a.io.fetch = (async (r: Request) => (r.method === "GET" && asked.push(new URL(r.url).pathname), fetch0(r))) as typeof fetch;
+  const tick = async () => (asked.splice(0), await a.w.tick(), [a.hold().state, asked.filter((p) => p === "/v1/tasks/T-1").length]);
+  expect(await tick()).toEqual(["held", 0]);
+  a.w.started("acme/web", "gh-1");
+  expect(await tick()).toEqual(["held", 1]);
+  a.live.wins = ["acme/web/gh-1"];
+  expect(await tick()).toEqual(["held", 0]);
+  a.live.wins = [];
+  a.live.listFail = true;
+  expect(await tick()).toEqual(["held", 0]);
+  a.live.listFail = false;
+  const handoff = join(root, "a", "acme/web/gh-1.handoff");
+  mkdirSync(join(handoff, ".."), { recursive: true });
+  writeFileSync(handoff, "{}");
+  expect(await tick()).toEqual(["held", 0]);
+});
+
+test("a hub that hangs on a windowless claim's check holds up no renew, and the tick for one short timeout however many there are", async () => {
+  const { a, w } = await unanswered({ callMs: 60_000, retryMs: 1000 });
+  for (const n of [2, 3, 4]) a.ndb.run("INSERT INTO attempts (repo, ticket, task, attempt_id, fence, state, lease_until) VALUES ('acme/web', ?, ?, ?, 1, 'held', ?)", [`gh-${n}`, `T-${n}`, 90 + n, Date.now() + LEASE]);
+  const fetch0 = a.io.fetch;
+  let hung = 0;
+  a.io.fetch = ((r: Request) => (r.method === "GET" && /\/v1\/tasks\/T-\d+$/.test(new URL(r.url).pathname) ? (hung++, new Promise((_, no) => r.signal.addEventListener("abort", () => no(new Error("timed out"))))) : fetch0(r))) as typeof fetch;
+  const from = performance.now();
+  let ticked = false;
+  const tick = w.tick().then(() => (ticked = true));
+  while (!hung) await Bun.sleep(1);
+  await w.renew();
+  expect(ticked).toBe(false);
+  await tick;
+  expect(hung).toBe(4);
+  expect(performance.now() - from).toBeLessThan(2500);
+});
+
 test("a claim whose answer was lost is sent again with its key, so the hub replays it and the session starts", async () => {
   const h = setup();
   const a = h.node("a");
