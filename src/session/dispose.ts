@@ -51,7 +51,8 @@ export async function checkFeedbackClone(io: Io, r: Pick<Repo, "sandbox" | "path
   }
   // Excluded by path too, as a session can delete the `.gitignore` tender writes there.
   const dirty = await git("status", "--porcelain", "--ignore-submodules=none", "--", ":(top,exclude).tender/run").catch((e) => (failed(e), ""));
-  return dirty.split("\n").filter(Boolean).map((l) => l.slice(3));
+  // `git rm --cached` gives its file two records: deleted and untracked.
+  return [...new Set(dirty.split("\n").filter(Boolean).map((l) => l.slice(3)))];
 }
 
 // Old-form submodules, --separate-git-dir pointers, bare repos and other nested repos hold commits no check here sees.

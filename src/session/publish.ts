@@ -30,9 +30,9 @@ const textHash = (...text: string[]) => createHash("sha256").update(JSON.stringi
 const label = (io: Io, repo: string, id: string, url: string) => forgeOf(repo).label(io, repo, url).then(() => true, (e) => (once(io, `${repo}/${id}: tender label not added: ${(e as Error).message}`), false));
 
 const LABEL_CAP = 30 * 60_000;
-const labelFails = new Map<string, { n: number; at: number }>();
+export const labelFails = new Map<string, { n: number; at: number }>();
 
-/** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. The first two retries wait for the next pass, later ones twice as long each time up to `LABEL_CAP`. */
+/** Labels the PR a killed runner or a failed label call left without its label, once its title and body show tender opened it. The first three retries come a pass apart, later ones wait 2 minutes, then twice as long each time up to `LABEL_CAP`. */
 export async function labelPr(io: Io, dir: string, repo: string, id: string, url: string) {
   const file = unlabeled(dir, id);
   if (!existsSync(file) || performance.now() < (labelFails.get(file)?.at ?? 0)) return;

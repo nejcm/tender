@@ -571,6 +571,20 @@ test("a feedback round logs the uncommitted files it drops and puts their count 
   expect(a.logs.filter((l) => l.includes("the feedback round drops"))).toEqual(["[tender] gh-1: the feedback round drops 4 uncommitted files: edited.txt, staged.txt, new/one.txt, new/two.txt"]);
 }, CLI_TIMEOUT);
 
+test("a file taken out of the index but left on disk counts as one dropped file", async () => {
+  const { h, a, tr, calls, wt } = await realGitRound();
+  writeFileSync(join(wt, "note.txt"), "pushed");
+  runGit(wt, "add", "note.txt");
+  runGit(wt, "commit", "-q", "-m", "note");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  runGit(wt, "rm", "-q", "--cached", "note.txt");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(notices(calls)).toEqual([NOTICE("1 uncommitted file in the last session's clone was")]);
+  expect(a.logs.filter((l) => l.includes("the feedback round drops"))).toEqual(["[tender] gh-1: the feedback round drops 1 uncommitted file: note.txt"]);
+}, CLI_TIMEOUT);
+
 test("a feedback round over a clean clone says nothing about dropped files", async () => {
   const { h, a, tr, calls } = await realGitRound();
   await openRound(h);
