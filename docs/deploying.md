@@ -248,7 +248,7 @@ The hub is a single instance on a local SQLite file: no failover, and recovery i
 It also answers 503 when the checks themselves last ran over a minute ago. The route needs no token, so it names no source, path or error: `hub serve` logs those, one `health: <check> failing: <why>` line when a check starts failing and one `health: <check> recovered`. After such a stop it logs `health: the loop stood still for <n> s and runs again`.
 
 - **Alerts:** set [`hub.heartbeat`](config.md#hub) to the ping URL of a dead man's switch service that expects a ping every minute; the first goes out 10 seconds after a start. The hub pings only while every check passes, so the service alerts on a failed check and on a dead host, process or network alike. A ping that fails (no answer in 10 seconds, or not a 2xx; redirects are not followed) is logged once as `health: heartbeat failing` and affects nothing else.
-- **No runner:** when a task has been ready for 24 hours and no runner that may take it was heard from in that time, the hub comments on its ticket ([`no_runner`](hub-api.md#owner-alerts)), once per repo while it lasts. `tender status` shows each repo's waiting tasks and the age of the oldest.
+- **No runner:** when a task has been ready for 24 hours and no runner that may take it was heard from in that time, the hub comments on its ticket ([`no_runner`](hub-api.md#owner-alerts); only a feed event for a task with no ticket), once per repo while it lasts. `tender status` shows each repo's waiting tasks and the age of the oldest.
 - **Kubernetes:** never use `?full=1` as a readiness or liveness probe: a tracker outage or a stale backup would take a working hub out of service. Use plain `/v1/health`.
 
 ## Verify a deployment

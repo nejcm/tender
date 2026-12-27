@@ -6,9 +6,11 @@ import { readBlockers } from "../src/hub/intake";
 import { notifyOwners } from "../src/hub/outbox";
 import { NO_RUNNER_HOURS, noRunnerCheck } from "../src/hub/queue";
 import { loops } from "../src/hub/serve";
-import { propose } from "../src/hub/tasks";
+import { alert, propose } from "../src/hub/tasks";
 import { INTAKE_KIND, PLANNER } from "../src/protocol";
-import { fakeTracker, ticket } from "./helpers";
+import { fakeTracker, gateRig, prView, ticket, useTempRoot } from "./helpers";
+
+useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const MIN = 60_000;
@@ -411,6 +413,25 @@ test("it goes to the human a task is reserved for, else its ticket author's, els
   expect(comments.map((c) => c.task_id)).toEqual([1, 2, 3]);
   expect(comments[0]!.payload).toContain("T-1: it has been ready for 24 hours, but the person it is reserved for has no live interactive token");
   expect(comments[1]!.payload).toContain("T-2: no runner that may take it has been heard from for 24 hours; `tender why T-2` lists");
+});
+
+test("for a task with no ticket it stays in the feed, also when a feedback round reopened its PR, where other alerts still go", async () => {
+  const d = gateRig({ noTicket: true });
+  d.gh.pr = prView({ headRefName: "agent/T-1", statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/acme/web/actions/runs/42/job/1" }] });
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "open", feedback: expect.anything() });
+  notifyOwners(d.db, d.clock.now);
+  const rows = () => d.db.query<{ adapter_id: string }, []>("SELECT adapter_id FROM outbox WHERE idempotency_key LIKE 'alert:%'").all();
+  const before = rows().length;
+  let up = 0;
+  const check = noRunnerCheck(d.db, { pace: () => ({}), ticketHold: () => undefined }, () => up);
+  for (; up <= DAY + MIN; up += MIN) check(d.clock.now + up);
+  expect(d.db.query("SELECT json_extract(data, '$.task') AS task, json_extract(data, '$.thread') AS thread FROM events WHERE kind = 'alert.no_runner'").all()).toEqual([{ task: "T-1", thread: null }]);
+  notifyOwners(d.db, d.clock.now + up);
+  expect(rows()).toHaveLength(before);
+  d.db.transaction(() => alert(d.db, d.clock.now + up, 1, 1, "stall", {}, "stalled"))();
+  notifyOwners(d.db, d.clock.now + up);
+  expect(rows().slice(before)).toEqual([{ adapter_id: "@pr" }]);
 });
 
 test("hub serve's loop runs the check, and one that throws stops nothing else", async () => {
