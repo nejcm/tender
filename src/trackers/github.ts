@@ -1,7 +1,7 @@
 import type { PrFeed, SeenPr } from "../forges/forge";
 import { FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, read, write } from "../util";
+import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 
 export type GitHubSource = SourceBase & {
@@ -253,6 +253,16 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       return { delivery: req.headers.get("x-github-delivery") ?? "", changes };
     },
   };
+}
+
+/** A line for each label a claim or move would fail on, with its fix. */
+export async function missingLabels(io: Io, repo: string, labels: string[]) {
+  try {
+    const have = (JSON.parse(await read(io, ["gh", "label", "list", "--repo", repo, "--limit", "1000", "--json", "name"])) as { name: string }[]).map((x) => x.name);
+    return labels.filter((x) => !hasLabel(have, x)).map((x) => `${repo} has no label "${x}", so tickets there cannot get it; run: gh label create --repo ${repo} -- ${quote(x)}`);
+  } catch (e) {
+    return [`${repo}: labels not checked: ${(e as Error).message}`];
+  }
 }
 
 /** Trust is keyed on the immutable id, since a login can be renamed and taken. */

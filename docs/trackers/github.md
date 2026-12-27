@@ -12,7 +12,7 @@ for l in agent in-progress in-review ready-to-merge needs-human tender; do gh la
 for l in type:planned type:bug type:docs; do gh label create "$l" --repo owner/repo; done   # fails, changing nothing, for a label that exists
 ```
 
-A claim or move fails on a missing status label. Intake (`fileTicket`, `addLabels`) creates a label it needs that the repo lacks, without `--force`, so an existing label keeps its color; a follow-up ticket whose label cannot be created is filed without it.
+A claim or move fails on a missing status label. On the host whose `tender.json` has the source, `tender runner doctor` warns of each ready, needs-human or status label a repo lacks and prints the command that creates it. Intake (`fileTicket`, `addLabels`) creates a label it needs that the repo lacks, without `--force`, so an existing label keeps its color; a follow-up ticket whose label cannot be created is filed without it.
 
 An issue is handed to tender by the ready label, on an open issue without the needs-human label. It is someone else's while it has assignees and the tender login is not among them, and then it is not ready. For `hub link <name> github <login> <trust>`, pass the GitHub login: tender stores its numeric user id (`gh api users/<login>`), so a renamed login keeps no trust. A comment's author is the login, which only its user holds, so a repo's `feedbackAuthors` may name it.
 
