@@ -259,9 +259,11 @@ test("check: needs fail on a kernel without Landlock TCP rules, without docker c
   expect(run(3, false)).toEqual([false, `${root}/.tender: needs cannot run on this host:\n  Landlock ABI 3: port grants need ABI 4 or newer (Linux 6.7+)\n  \`docker compose\` is not installed, and a compose file is declared`]);
 });
 
-test.skipIf(IN_NONO || !Bun.which("tmux"))("start: the launch script is the pane's own process under a default-shell that forks, and its pane is found, whatever the path", async () => {
+test.skipIf(IN_NONO || !Bun.which("tmux"))("start: the default-shell reads its startup file and then becomes the launch script, where it would fork for a plain command, and the pane is found, whatever the path", async () => {
   mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, "forks"), '#!/bin/sh\nsh "$@"\nexit $?\n', { mode: 0o755 });
+  // Like fish, a bash with an EXIT trap forks for its last command.
+  writeFileSync(join(root, "rc"), "unset BASH_ENV\nexport RC=read\ntrap 'exit $?' EXIT\n");
+  writeFileSync(join(root, "forks"), `#!/bin/sh\nBASH_ENV=${root}/rc exec bash "$@"\n`, { mode: 0o755 });
   writeFileSync(join(root, "tmux.conf"), `set -g default-shell ${root}/forks\n`);
   const tmux = (...a: string[]) => {
     const r = Bun.spawnSync(["tmux", "-L", `tendertest-start-${process.pid}`, "-f", join(root, "tmux.conf"), ...a], { env: { ...process.env, TMUX: "" } });
@@ -274,14 +276,14 @@ test.skipIf(IN_NONO || !Bun.which("tmux"))("start: the launch script is the pane
       const script = join(root, ws, "acme/web/gh-1.sh");
       const { io } = fakeIo((a) => {
         if (a[1] !== "new-window") return noPr(a);
-        writeFileSync(script, '#!/usr/bin/env bash\necho $$ > "$0.pid"\nexec sleep 30\n');
+        writeFileSync(script, '#!/usr/bin/env bash\necho $$ $RC > "$0.pid"\nexec sleep 30\n');
         return tmux(...a.slice(1));
       });
       hostLogin(join(root, ws, "acme/web/gh-1"));
       await start(c, { name: "tender" } as any, web(c), ticket(1), fakeTracker({}).tr, io, tenderFixture(), undefined, fakeHeld);
       for (let i = 0; i < 100 && !(existsSync(`${script}.pid`) && readFileSync(`${script}.pid`, "utf8")); i++) await Bun.sleep(50);
       const [pane, pid] = tmux("list-panes", "-t", "=tender:=acme/web/gh-1", "-F", "#{pane_id} #{pane_pid}").out.trim().split(" ");
-      expect(pid).toBe(readFileSync(`${script}.pid`, "utf8").trim());
+      expect(readFileSync(`${script}.pid`, "utf8")).toBe(`${pid} read\n`);
       expect(await agentPane({ ...io, run: async (a) => tmux(...a.slice(1)) }, "=tender:=acme/web/gh-1", script)).toBe(pane!);
       tmux("kill-window", "-t", "=tender:=acme/web/gh-1");
     }

@@ -733,9 +733,9 @@ test("answer: a tracker reply from an unmapped author is never delivered", async
 
 test("agentPane: exactly one pane started by the launcher, else none", async () => {
   const pick = (out: string) => agentPane(fakeIo(() => ({ out })).io, "@1", "/r/gh-1.sh");
-  expect(await pick("%7 0 bash\n%5 0 bash /r/gh-1.sh\n")).toBe("%5");
+  expect(await pick(`%7 0 bash\n%5 0 "exec '/r/gh-1.sh'"\n`)).toBe("%5");
   expect(await pick("%7 0 bash\n%5 0 /r/gh-1.sh\n")).toBe("%5");
-  expect(await pick("%5 0 bash /r/gh-1.sh\n%6 0 /r/gh-1.sh\n")).toBeUndefined();
+  expect(await pick(`%5 0 "exec '/r/gh-1.sh'"\n%6 0 /r/gh-1.sh\n`)).toBeUndefined();
   expect(await pick("%5 0 /r/gh-1.sh\n%6 0 /r/gh-1.sh\n")).toBeUndefined();
   expect(await pick("%5 0 '/r/gh-1.sh'\n%7 0 /r/gh-1.shx\n%8 0 /r/gh-1.sh bash\n")).toBeUndefined();
   expect(await pick("%5 1 /r/gh-1.sh\n%6 10 /r/gh-1.sh\n")).toBeUndefined();

@@ -6,7 +6,7 @@ import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
 import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../types";
-import { attr, INVISIBLE, mtime, strip, put, read, readRun, remove, removeRun, runMtime, SYSTEMD, write, writeRun } from "../util";
+import { attr, INVISIBLE, mtime, strip, put, quote, read, readRun, remove, removeRun, runMtime, SYSTEMD, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 export const MAX_QUESTION_CHARS = 8000;
@@ -148,12 +148,15 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
 /** No hook of `agent` has fired since launch, by its `raw` live state: its CLI may be at a sign-in menu, where any key picks an entry. */
 export const unstarted = (agent: AgentName | undefined, raw: State) => raw === "unknown" && !!(agent && AGENTS[agent].stateFile);
 
-// tmux shows an argument with a space or a shell character in double quotes, with backslashes that differ between versions.
+/** What tmux passes to the user's shell with `-c`. Without `exec`, fish stays as the pane's process outside the session's scope, and sweepScopes takes the session for an orphan. */
+export const paneCommand = (script: string) => `exec ${quote(script)}`;
+
+// tmux shows the command in double quotes if it has a space or a shell character, with backslashes that differ between versions.
 const unquoted = (command: string) => command.replace(/["\\]/g, "");
 
 async function launcherPane(io: Io, win: string, script: string) {
-  // The script alone: a window opened by a version that did not pass `bash`.
-  const ours = [`bash ${script}`, script].map(unquoted);
+  // The script alone: a window opened by a version without `exec`.
+  const ours = [paneCommand(script), script].map(unquoted);
   const panes = (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id} #{pane_in_mode} #{pane_start_command}"])).split("\n").map((l) => /^(%\d+) (\d) (.*)$/.exec(l)).filter((m) => m && ours.includes(unquoted(m[3]!)));
   return panes.length === 1 ? { pane: panes[0]![1]!, copying: panes[0]![2] !== "0" } : undefined;
 }
