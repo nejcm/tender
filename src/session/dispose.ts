@@ -33,7 +33,7 @@ export async function pushedHead(io: Io, r: Pick<Repo, "sandbox" | "path">, wt: 
   try {
     if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) return;
     const git = cloneGit(io, r, wt, tenderDir, secrets, ["--no-replace-objects"], PUSHED_SECS);
-    const head = (await git("log", "-g", "--no-show-signature", "-n", "1", "--ignore-missing", "--grep-reflog=^update by push$", "--format=%H", `refs/remotes/origin/${branch}`)).trim();
+    const head = (await git("log", "-g", "--no-show-signature", "-n", "1", "--ignore-missing", "--basic-regexp", "--grep-reflog=^update by push$", "--format=%H", `refs/remotes/origin/${branch}`)).trim();
     return SHA.test(head) ? head : undefined;
   } catch (e) {
     io.log(`${wt}: last push not read: ${clean(((e as Error).message ?? "").split("\n")[0] ?? "")}`);

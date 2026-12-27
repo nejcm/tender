@@ -230,7 +230,7 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       await comment(t, text).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, text: string, go?: () => void) {
+      async toReadyToMerge(t: Ticket, text: string, go?: () => void | Promise<void>) {
         await move(t.ref, l.readyToMerge!, go);
         await comment(t, text).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },

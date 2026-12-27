@@ -237,7 +237,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
     },
     ...(l.readyToMerge && {
-      async toReadyToMerge(t: Ticket, note: string, go?: () => void) {
+      async toReadyToMerge(t: Ticket, note: string, go?: () => void | Promise<void>) {
         await move(t, l.readyToMerge!, go);
         await comment(t, note).catch((e) => io.log(`${t.id}: status comment failed: ${e.message}`));
       },

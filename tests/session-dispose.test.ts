@@ -474,6 +474,7 @@ test("pushedHead: the clone's own newest push, forced and merged ones too, never
   const first = commit(wt, "a");
   git(wt, "push", "-q", "-u", "origin", branch);
   expect(await found()).toBe(first);
+  git(wt, "config", "grep.patternType", "fixed");
   expect(sh("git", "clone", "-q", "-b", branch, origin, other).exitCode).toBe(0);
   const theirs = foreign("theirs");
   git(wt, "fetch", "-q", "origin");

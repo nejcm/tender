@@ -974,7 +974,7 @@ test("a reported head must be a commit SHA, and is kept on the report's event", 
   await send("/v1/tasks/T-1/report", { ...done, head: "a".repeat(40) });
   await send("/v1/tasks/T-1/report", { ...done, head: "b".repeat(40) });
   await send("/v1/tasks/T-1/report", done);
-  expect(heads()).toEqual(["a".repeat(40), "b".repeat(40), undefined]);
+  expect(heads()).toEqual(["a".repeat(40), "b".repeat(40), "b".repeat(40)]);
 });
 
 test("Tracker.done has one call site outside the adapters: the gate's", () => {

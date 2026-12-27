@@ -428,7 +428,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // Every park or pause this pass reads is recorded here, as it may be lifted before the next pass.
       const seen = (found: boolean) => {
         if (found) parked = true;
-        if (found && v.open && !parkQueued(db, id) && REVIEWING.includes(stateNow()!)) humanHeld(db, id);
+        if (found && v.open && !parkQueued(db, id) && REVIEWING.includes(stateNow()!)) humanHeld(db, id, rep.attempt);
         return found;
       };
       const held = () => seen(paused(db, id)) || parkQueued(db, id);
