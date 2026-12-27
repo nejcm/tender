@@ -441,6 +441,18 @@ test("an exit with a provider error on a full disk names both, once", async () =
   expect(comments(h)).toEqual(["T-1: its session stopped: codex could not reach its provider, and worker's disk is full; free some space there; it was requeued for another try"]);
 });
 
+test("a repeated full disk is told again when the kernel also killed a process for memory, once", async () => {
+  const h = setup();
+  const dies = dying(h);
+  const memory = "memory: the kernel killed a process of this session at its 3 GB limit";
+  await dies(h.agent, { note: "Writing.", disk_full: true });
+  await dies(h.agent, { note: `Building.\n\n${memory}`, disk_full: true });
+  await dies(h.agent, { note: `Still building.\n\n${memory}`, disk_full: true });
+  const said = comments(h).filter((c) => c.includes("was requeued"));
+  expect(said).toHaveLength(2);
+  expect(said[1]).toContain(memory);
+});
+
 test("an agent's own words about a full disk are only its last message, and do not hide the runner's next full disk", async () => {
   const h = setup();
   const note = "I have no evidence that the runner's disk is full";

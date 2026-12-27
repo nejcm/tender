@@ -248,7 +248,7 @@ export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, nod
   const only = of && Number((await call(io, node, "GET", at(of), undefined, { ...callOpts, bearer })).task.id.slice(2));
   const retries = follow && !of;
   for (let cursor = after, retry = RETRY_MS; ; ) {
-    const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), ...(cursor !== undefined && { after: String(cursor) }) });
+    const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), presence: "0", ...(cursor !== undefined && { after: String(cursor) }) });
     let page: Wire;
     try {
       page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, { ...callOpts, bearer });

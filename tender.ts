@@ -52,7 +52,7 @@ import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
 import type { Config, Io, Profile, Repo, RepoConfig } from "./src/types";
 import type { HubJudge } from "./src/protocol";
-import { COMPILED, dur, flock, json, passLocked, printable, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
+import { COMPILED, dur, flock, json, passLocked, piped, printable, quote, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 import { spawnRun } from "./src/run";
 import { CMD_FLAGS, parseArgs, same, USAGE, USER_CONFIG, VALUED } from "./src/args";
 
@@ -629,7 +629,7 @@ async function main(argv: string[]) {
         const out = argv.includes("--json") ? json(t, 2) : teamLines(t).join("\n");
         return out && console.log(out);
       }
-      if (cmd === "feed") return void (await feed({ fetch, log: logErr }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), console.log, opts["--task"]));
+      if (cmd === "feed") return void (await feed({ fetch, log: logErr }, node, opts["--after"] === undefined ? undefined : Number(opts["--after"]), !argv.includes("--no-follow"), piped, opts["--task"]));
       if (cmd === "msg" || (cmd === "task" && id === "status")) {
         const all = cmd === "msg" && id !== "ls" ? [id!, ...rest] : rest;
         const given = all.length === (cmd === "task" ? 2 : id === "ls" ? 1 : 3) ? all.shift() : undefined;
@@ -731,19 +731,14 @@ async function main(argv: string[]) {
       fallback: async () => {
         // The forge login is checked once per watch, not every redraw: each check is a network call.
         const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
-        // A closed pipe, as `| head` leaves; unlike `console.log`, `write` reports it.
-        process.stdout.on("error", (e: NodeJS.ErrnoException) => {
-          if (e.code !== "EPIPE") throw e;
-          process.exit(0);
-        });
         for (;;) {
-          process.stdout.write(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}\n`);
+          piped(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}`);
           await Bun.sleep(interval * 1000);
         }
       },
     });
   if (cmd === "tail")
-    return tail(cfg, id!, n, !argv.includes("--no-follow")).catch((e) => {
+    return tail(cfg, id!, n, !argv.includes("--no-follow"), undefined, piped).catch((e) => {
       logErr(e.message);
       process.exit(1);
     });

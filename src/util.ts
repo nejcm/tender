@@ -434,3 +434,16 @@ export function processGroup(pid: number, sys = linuxPidfd()) {
     },
   };
 }
+
+let watched = false;
+/** Prints a line of streamed output, and exits quietly once its reader is gone, as after `| head`. */
+export function piped(line: string) {
+  // `console.log` never reports a closed pipe.
+  if (!watched)
+    process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+      if (e.code !== "EPIPE") throw e;
+      process.exit(0);
+    });
+  watched = true;
+  process.stdout.write(`${line}\n`);
+}

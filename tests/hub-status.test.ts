@@ -9,6 +9,7 @@ import { enroll, newPool } from "../src/hub/pools";
 import { report } from "../src/hub/presence";
 import { status } from "../src/hub/status";
 import { claim, propose } from "../src/hub/tasks";
+import { feed } from "../src/node/cli";
 import { LOCAL_HUB } from "../src/node/client";
 import type { AuthState } from "../src/protocol";
 import { header } from "../src/ui/dash/view";
@@ -143,10 +144,16 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   expect(hubChip(s, { mono: true }).map((x) => x.t)).toEqual([" ⇄ 0/3 nodes · 3 areas · outbox 2 ", " 1 ask "]);
 
   const stop = new AbortController();
+  const following = async () => ((await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node)) as { nodes: { following: boolean }[] }).nodes.map((n) => n.following);
+  const reader = `${root}/reader.token`;
+  await Bun.write(reader, h.agent);
+  const reading = feed({ fetch: (async (r: Request) => (stop.signal.throwIfAborted(), api.fetch(new Request(r, { signal: stop.signal })))) as unknown as typeof fetch, log: () => {} }, { hub: node.hub, tokenFile: reader }, h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id, true, () => {}, undefined, () => Promise.reject(new Error("over"))).catch(() => {});
+  await Bun.sleep(20);
+  expect(await following()).toEqual([false, false, false]);
   const poll = api.fetch(new Request(`http://hub.test/v1/feed?wait=30&after=${h.db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id}`, { headers: { authorization: `Bearer ${h.agent}` }, signal: stop.signal }));
-  expect(((await hubStatus({ fetch: ((r: Request) => api.fetch(r)) as typeof fetch }, node)) as { nodes: { following: boolean }[] }).nodes.map((n) => n.following)).toEqual([true, false, false]);
+  expect(await following()).toEqual([true, false, false]);
   stop.abort();
-  await poll;
+  await Promise.all([poll, reading]);
 
   const down = await hubStatus({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });

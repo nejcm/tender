@@ -382,6 +382,8 @@ export function quoted(label: string, text: string | undefined, to?: string) {
   const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((r) => r.length + 1)));
   return `. ${label}:\n\n${fence}\n${body}\n${fence}`;
 }
+// The runner puts it last, below the agent's own words.
+const killed = (p: Alert) => /(?:^|\n)(memory: .*)$/.exec(String(p.note ?? ""))?.[1];
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
 
@@ -408,7 +410,8 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
             "SELECT data FROM events WHERE kind = 'alert.session_dead' AND id < ?1 AND json_extract(data, '$.task') = ?2 AND id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?3 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review')) ORDER BY id DESC LIMIT 1",
           )
           .get(e.id, p.task, taskId);
-        if (last && clean(ALERTS.session_dead!(JSON.parse(last.data)), 600) === say) continue;
+        const was = last && (JSON.parse(last.data) as Alert);
+        if (was && clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p))) continue;
       }
       const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
