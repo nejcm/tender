@@ -22,7 +22,7 @@ const MAX_GAP = 5 * 60_000;
 const waiting = (db: Database, repos: string[]) =>
   db
     .query<Waiting, [number, string, string, string]>(
-      `SELECT t.*, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE}`,
+      `SELECT t.*, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.reserved_for IS NULL AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE}`,
     )
     .all(...scoped(repos), INTAKE_KIND, PLANNER)
     // Not in SQL, whose sort copies every body.
@@ -34,11 +34,11 @@ function holder(db: Database, at: number, { pace, ticketHold }: Deps) {
   // `paced` counts a repo's whole PR load, the same for each of its tasks but a feedback round, so it is counted once.
   const full = new Map<string, boolean>();
   return (t: Waiting) => {
-    const counted = t.reserved_for === null && t.feedback === null;
+    const counted = t.feedback === null;
     const known = counted ? full.get(t.slug) : undefined;
     const p = pace(t.slug);
     // A failed read pauses the clock as pacing does: it says nothing about the ticket, and the next pass reads again.
-    const unknown = t.reserved_for === null && !!t.blocked?.startsWith("blockers unknown: ");
+    const unknown = !!t.blocked?.startsWith("blockers unknown: ");
     const by = holds(db, at, unknown ? { ...t, blocked: null } : t, { pace: known === undefined ? p : { ...p, maxInReview: undefined }, ticketHold });
     if (counted && known === undefined) full.set(t.slug, by.some((r) => r.code === "backpressure"));
     if (by.some((r) => !PACING.includes(r.code))) return "own";
@@ -57,7 +57,7 @@ export function queue(db: Database, at: number, c: Pick<Caller, "identityId" | "
   const repos = new Map<string, { ready: number; oldest_ready_ms: number }>();
   const held = holder(db, at, deps);
   for (const t of waiting(db, c.scopes.repos)) {
-    if (t.reserved_for !== null || held(t)) continue;
+    if (held(t)) continue;
     const repo = repos.get(t.slug);
     if (repo) repo.ready++;
     else repos.set(t.slug, { ready: 1, oldest_ready_ms: Math.max(0, at - t.since) });
@@ -80,9 +80,9 @@ function alertNoRunner(db: Database, at: number, stuck: Map<string, Stuck[]>, se
     for (const [repo, tasks] of stuck) {
       const [t, ...more] = tasks.flatMap((x) => (x.held ? [] : [x.t]));
       if (!t || sent.has(repo)) continue;
-      const who = t.reserved_for ?? authorOf(db, t).human ?? db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'human' AND disabled_at IS NULL ORDER BY id LIMIT 1").get()?.id;
+      const who = authorOf(db, t).human ?? db.query<{ id: number }, []>("SELECT id FROM identities WHERE kind = 'human' AND disabled_at IS NULL ORDER BY id LIMIT 1").get()?.id;
       if (who === undefined) continue;
-      alert(db, at, who, t.id, "no_runner", { hours: NO_RUNNER_HOURS, more: more.length, ...(t.reserved_for !== null && { reserved: true }) }, `T-${t.id}@${at}`);
+      alert(db, at, who, t.id, "no_runner", { hours: NO_RUNNER_HOURS, more: more.length }, `T-${t.id}@${at}`);
       db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (0, ?, ?)", [SENT + repo, t.id]);
       alerted = true;
     }
@@ -109,8 +109,7 @@ export function noRunnerCheck(db: Database, deps: Deps, elapsed = () => performa
     const stuck = new Map<string, Stuck[]>();
     for (const t of waiting(db, ["*"])) {
       const refused = refuser(db, t, t.slug);
-      const able = (c: (typeof all)[number]) => refused(c)?.length === 0;
-      const seen = t.reserved_for === null ? Math.max(0, ...all.filter(able).map((c) => c.last_seen_at)) : 0;
+      const seen = Math.max(0, ...all.filter((c) => refused(c)?.length === 0).map((c) => c.last_seen_at));
       const hold = held(t);
       const was = clocks.get(t.id);
       // Pacing comes and goes with the repo's other work, so it only stops the clock; first seen held, a task may have been held all along, unless its alert was sent.
@@ -119,8 +118,7 @@ export function noRunnerCheck(db: Database, deps: Deps, elapsed = () => performa
       if (was?.since !== t.since || was.seen !== seen || seen > at) waited = Math.min(waited, Math.max(0, at - Math.max(t.since, seen)));
       if (hold === "own") waited = 0;
       next.set(t.id, { since: t.since, seen, waited });
-      // As in `why`: a reserved task waits for its owner's session, which calls only when used, so a live token is enough.
-      if (waited < NO_RUNNER_MS || (t.reserved_for !== null && all.some((c) => c.live && able(c)))) continue;
+      if (waited < NO_RUNNER_MS) continue;
       const same = stuck.get(t.slug);
       if (same) same.push({ t, held: !!hold });
       else stuck.set(t.slug, [{ t, held: !!hold }]);

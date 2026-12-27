@@ -374,7 +374,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
     return `its session stopped: ${why}; it was requeued for another try${p.cause === "context" ? ", which starts fresh with the run notes" : ""}`;
   },
   need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
-  no_runner: (p) => `${p.reserved ? `it has been ready for ${p.hours} hours, but the person it is reserved for has no live interactive token that may take it` : `no runner that may take it has been heard from for ${p.hours} hours`}${p.more ? `, and ${p.more} more ${p.more === 1 ? "task" : "tasks"} in its repo ${p.more === 1 ? "waits" : "wait"} with nobody to take ${p.more === 1 ? "it" : "them"}` : ""}; \`tender why ${p.task}\` lists the runners and what each is refused for`,
+  no_runner: (p) => `no runner that may take it has been heard from for ${p.hours} hours${p.more ? `, and ${p.more} more ${p.more === 1 ? "task" : "tasks"} in its repo ${p.more === 1 ? "waits" : "wait"} with nobody to take ${p.more === 1 ? "it" : "them"}` : ""}; \`tender why ${p.task}\` lists the runners and what each is refused for`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
 };

@@ -367,13 +367,30 @@ test("a task ready for under 24 hours raises none, though no runner was heard fo
   expect(h.alerts()).toHaveLength(1);
 });
 
-test("a reserved task raises none while its owner has a live interactive token, however long unused", () => {
+test("a reserved task raises none and hides no outage in its repo; one reserved after its alert ends that outage", () => {
   const h = setup();
-  join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true }));
-  h.db.run("UPDATE tasks SET reserved_for = 1 WHERE id = ?", [h.task("Mine")]);
-  h.run(3 * DAY);
+  const reserve = (id: number, by: number | null) => h.db.run("UPDATE tasks SET reserved_for = ?, updated_at = ? WHERE id = ?", [by, h.clock.now, id]);
+  reserve(h.task("Mine"), 1);
+  h.run(2 * DAY);
   expect(h.alerts()).toEqual([]);
-  h.db.run("UPDATE tokens SET last_used_at = ?1, revoked_at = ?1 WHERE identity_id = (SELECT id FROM identities WHERE name = 'laptop')", [h.clock.now]);
+  const second = h.task("Waits");
+  h.run(DAY);
+  expect(h.alerts()).toMatchObject([{ task: "T-2", more: 0 }]);
+  reserve(second, 1);
+  h.run(MIN);
+  h.task("Later");
+  h.run(DAY);
+  expect(h.alerts().map((a) => a.task)).toEqual(["T-2", "T-3"]);
+});
+
+test("a task no longer reserved waits 24 hours from then", () => {
+  const h = setup();
+  const id = h.task("Mine");
+  h.db.run("UPDATE tasks SET reserved_for = 1 WHERE id = ?", [id]);
+  h.run(2 * DAY);
+  h.db.run("UPDATE tasks SET reserved_for = NULL, updated_at = ? WHERE id = ?", [h.clock.now, id]);
+  h.run(DAY - MIN);
+  expect(h.alerts()).toEqual([]);
   h.run(MIN);
   expect(h.alerts()).toHaveLength(1);
 });
@@ -390,15 +407,12 @@ test("with nobody to tell, the alert waits for somebody", () => {
   expect(h.alerts()).toHaveLength(1);
 });
 
-test("it goes to the human a task is reserved for, else its ticket author's, else the first owner", () => {
+test("it goes to the human of the ticket's author, else the first owner", () => {
   const h = setup();
   ownerToken(h.db, T0, "ana");
   const ana = h.db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'ana'").get()!.id;
   linkExternal(h.db, T0, 1, ana, "github", "77", "owner");
   const adapter = h.db.run("INSERT INTO identities (kind, name, created_at) VALUES ('adapter', 'gh', ?)", [T0]).lastInsertRowid;
-  const reserved = h.task("Reserved", { repo: "acme/a", refs: [{ system: "github", externalId: "acme/a#1", kind: "ticket" }] });
-  linkExternal(h.db, T0, 1, 1, "github", "55", "owner");
-  h.db.run("UPDATE tasks SET reserved_for = ?, blocked = 'blockers unknown: 502', author_tracker = 'github', author_id = '55' WHERE id = ?", [ana, reserved]);
   const by = (author: string, repo: string) => {
     const id = h.task(`By ${author}`, { repo, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] });
     h.db.run("UPDATE tasks SET created_by = ?, author_tracker = 'github', author_id = ?, blocked = NULL WHERE id = ?", [adapter, author, id]);
@@ -406,13 +420,12 @@ test("it goes to the human a task is reserved for, else its ticket author's, els
   by("77", "acme/b");
   by("99", "acme/c");
   h.run(DAY);
-  expect(h.alerts().map((a) => [a.task, a.to])).toEqual([["T-1", ana], ["T-2", ana], ["T-3", 1]]);
+  expect(h.alerts().map((a) => [a.task, a.to])).toEqual([["T-1", ana], ["T-2", 1]]);
 
-  expect(notifyOwners(h.db, h.clock.now)).toBe(3);
+  expect(notifyOwners(h.db, h.clock.now)).toBe(2);
   const comments = h.db.query<{ task_id: number; payload: string }, []>("SELECT task_id, payload FROM outbox ORDER BY id").all();
-  expect(comments.map((c) => c.task_id)).toEqual([1, 2, 3]);
-  expect(comments[0]!.payload).toContain("T-1: it has been ready for 24 hours, but the person it is reserved for has no live interactive token");
-  expect(comments[1]!.payload).toContain("T-2: no runner that may take it has been heard from for 24 hours; `tender why T-2` lists");
+  expect(comments.map((c) => c.task_id)).toEqual([1, 2]);
+  expect(comments[0]!.payload).toContain("T-1: no runner that may take it has been heard from for 24 hours; `tender why T-1` lists");
 });
 
 test("for a task with no ticket it stays in the feed, also when a feedback round reopened its PR, where other alerts still go", async () => {

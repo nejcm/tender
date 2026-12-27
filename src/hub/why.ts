@@ -24,14 +24,14 @@ const said = (e: HubError): Reason => ({ code: e.code, text: redact(e.message) }
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const LIVE = `i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?1")}) AND t.revoked_at IS NULL AND t.idle_expires_at > ?1 AND t.expires_at > ?1`;
-const CLAIMERS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, i.accept, ?2 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at AS last_seen_at, p.name AS pool, (${LIVE}) AS live FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
-  WHERE i.kind IN ('agent', 'node') AND t.attempt_id IS NULL AND (live OR t.last_used_at > ?3) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
+const CLAIMERS = `SELECT i.id, i.name, o.name AS owner, ifnull(i.owner_id, i.id) AS owner_id, i.auth, i.accept, ?2 IN (i.id, i.owner_id) AS mine, t.scopes, t.last_used_at AS last_seen_at, p.name AS pool FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN identities o ON o.id = i.owner_id LEFT JOIN pools p ON p.id = i.pool_id
+  WHERE i.kind IN ('agent', 'node') AND t.attempt_id IS NULL AND ((${LIVE}) OR t.last_used_at > ?3) AND EXISTS (SELECT 1 FROM json_each(t.scopes, '$.actions') WHERE value IN ('*', 'tasks:claim')) ORDER BY i.name, i.id, t.id`;
 type Claimer = { name: string; owner: string | null; owner_id: number; pool: string | null; scopes: Scopes; accept: Accept | null };
 
 /** Each token a runner or an interactive session may claim with: the live ones, and any last used after `heard`. */
 export const claimers = (db: Database, at: number, viewer: number, heard = Number.MAX_SAFE_INTEGER) =>
   db
-    .query<Omit<Claimer, "scopes" | "accept"> & { id: number; auth: string | null; accept: string | null; mine: number; scopes: string; last_seen_at: number; live: number }, [number, number, number]>(CLAIMERS)
+    .query<Omit<Claimer, "scopes" | "accept"> & { id: number; auth: string | null; accept: string | null; mine: number; scopes: string; last_seen_at: number }, [number, number, number]>(CLAIMERS)
     .all(at, viewer, heard)
     .map((r) => ({ ...r, scopes: JSON.parse(r.scopes) as Scopes, accept: r.accept === null ? null : (JSON.parse(r.accept) as Accept) }));
 
