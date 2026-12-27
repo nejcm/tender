@@ -27,7 +27,7 @@ import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./type
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
 import { TENDER_DIR, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
-import { labelPr, openPr, pushPhases } from "./session/publish";
+import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
 const mergeFile = (io: Io, dir: string, id: string) => {
@@ -492,6 +492,7 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           }
         });
         launchValues.delete(join(dir, id));
+        labelFails.delete(join(dir, `${id}.unlabeled`));
       });
     }
   }

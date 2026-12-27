@@ -3277,6 +3277,37 @@ test("a label that failed is added on a later pass, logged once meanwhile, and n
   for (const n of [1, 2]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
 });
 
+test("a label call that keeps failing is retried ever less often, logged once, and lands within 30 minutes of working again", async () => {
+  const { url, open } = opening(1);
+  let text = {};
+  let down = true;
+  let clock = performance.now();
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    const { io, cmds, logs } = fakeIo((a) => {
+      if (a[4] === "repos/acme/web/pulls") return (text = { title: "fix: x", body: a.find((x) => x.startsWith("body="))!.slice(5) }), { out: JSON.stringify({ number: 1, html_url: url }) };
+      if (a.at(-1) === "labels[]=tender" && down) return { code: 1, err: "gh: HTTP 403" };
+      return prBranch(a) ? prRows(...("title" in text ? [url] : [])) : a[2] === "repos/acme/web/pulls/1" ? { out: JSON.stringify(text) } : pushed(a);
+    });
+    await open(io);
+    const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+    const minutes = async (n: number) => {
+      for (let i = 0; i < n; i++) (clock += 60_000), await pass(config(), io, () => tr, tenderFixture());
+    };
+    cmds.length = 0;
+    await minutes(180);
+    expect(labelled(cmds)).toHaveLength(11);
+    expect(logs.filter((l) => l.includes("tender label not added"))).toHaveLength(1);
+    down = false;
+    cmds.length = 0;
+    await minutes(30);
+    expect(labelled(cmds)).toHaveLength(1);
+    expect(existsSync(join(root, "acme/web/gh-1.unlabeled"))).toBe(false);
+  } finally {
+    now.mockRestore();
+  }
+});
+
 test("a PR tender could not open leaves nothing that labels the next PR on its branch", async () => {
   const cases = [{ r: { ...web(config()), baseBranch: "main" }, error: "HTTP 502" }, { r: web(config()), error: "default branch unknown" }];
   for (const [i, { r, error }] of cases.entries()) {

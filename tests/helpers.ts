@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { cpSync, existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, type Stats, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { CLAUDE_TOKEN, CREDENTIALS } from "../src/agents/claude/auth";
 import type { AgentName } from "../src/agents";
@@ -368,6 +368,16 @@ export async function withEnv<T>(vars: Record<string, string>, fn: () => Promise
       else process.env[k] = v;
     }
   }
+}
+/** The HOME for a live nono script: nono grants a bun in `$HOME/.bun`, so under a scratch HOME one that links to the real `.bun`. */
+export function bunHome() {
+  const bun = dirname(dirname(realpathSync(process.execPath)));
+  const linked = join(homedir(), ".bun");
+  if (basename(bun) !== ".bun" || (existsSync(linked) && realpathSync(linked) === bun)) return homedir();
+  const home = join(root, "bun-home");
+  mkdirSync(home);
+  symlinkSync(bun, join(home, ".bun"));
+  return home;
 }
 export const withLinearKey = <T>(fn: () => Promise<T>) => withEnv({ LINEAR_API_KEY: "k" }, fn);
 export const SESSION_SECRETS = { LINEAR_API_KEY: "k", ANTHROPIC_API_KEY: "k", NPM_TOKEN: "k" };
