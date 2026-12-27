@@ -26,8 +26,8 @@ import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, clean, Kept, hasLabel, mtime, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
-import { openPr, pushPhases } from "./session/publish";
+import { TENDER_DIR, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
+import { labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
 const mergeFile = (io: Io, dir: string, id: string) => {
@@ -69,7 +69,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
   const bounds = await worker.hold(key, t.id, g);
   await step(io, `start ${t.id}`, async () => {
     let started = false;
-    let held: { broken: AgentName } | { paused: AgentName } | undefined;
+    let held: { broken: AgentName } | { paused: AgentName } | { disk_full: true } | undefined;
     let parked: string | undefined;
     const wt = join(repoDir(cfg, key), t.id);
     try {
@@ -87,6 +87,8 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
         held = e.until === undefined ? { broken: e.agent } : { paused: e.agent };
       } else if (e instanceof KeptClone) {
         parked = e.reason;
+      } else if (noSpace((e as Error).message)) {
+        held = { disk_full: true };
       }
       throw e;
     } finally {
@@ -294,6 +296,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         } finally {
           await step(io, `usage limit ${t.id}`, async () => syncWait(cfg, io, w, dir, wins.has(winName(key, t.id)), pr));
         }
+        if (pr) await step(io, `label pr ${t.id}`, () => labelPr(io, dir, key, t.id, pr!));
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
         // Read once: a file written after the comments check below waits for the next poll's.
@@ -363,7 +366,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         const killed = exited === undefined && /(?:^|\n)exit status \d+\n(memory: .*)$/.exec(exit ?? "")?.[1];
         // Joined after the redaction: an unfinished key block in the agent's text takes out everything below it.
         const note = [noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io)), killed].filter(Boolean).join("\n\n") || undefined;
-        if (!(await worker.exited(key, t.id, note, ending))) return;
+        if (!(await worker.exited(key, t.id, note, ending, diskFull(cfg.workspaceRoot)))) return;
         if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
         dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
@@ -525,17 +528,19 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
   for (const g of grants) {
     const open = wins.size;
     const intake = g.task.kind === INTAKE_KIND;
+    let full = false;
+    const failed = (e: Error) => ((full = noSpace(e.message)), `start failed: ${e.message}`);
     // A throw escapes startGrant only before its claim is held, so the grant is still this host's to give back.
     const why = intake
       ? await Promise.resolve()
           .then(() => (busy() < cfg.maxConcurrent ? worker.intake(g, (root, signal, cap) => runTask(cfg, run(signal, cap), tenderDir, g.task, g.state, undefined, root)) : "this host is at its cap"))
-          .catch((e: Error) => `start failed: ${e.message}`)
-      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), `start failed: ${e.message}`));
+          .catch(failed)
+      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), failed(e)));
     if (intake ? !why : wins.size > open) {
       started++;
       continue;
     }
-    if (why) x.io.log(`gave back ${g.task.id}: ${why}`), await worker.giveBack(g, why);
+    if (why) x.io.log(`gave back ${g.task.id}: ${why}`), await worker.giveBack(g, why, full);
     worker.passOver(g.task.id);
   }
   return started;

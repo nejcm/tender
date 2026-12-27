@@ -350,7 +350,8 @@ const CAUSES: Record<string, (p: Alert) => string> = {
   refused: () => "the provider's safeguards refused the conversation",
   model: (p) => `model ${p.model ?? "(unnamed)"} was not found or is not available to this login; fix \`agent.model\`, then \`tender task reopen ${p.task}\``,
 };
-const stopped = (p: Alert) => (Object.hasOwn(CAUSES, String(p.cause)) ? CAUSES[String(p.cause)]!(p) : undefined);
+const stopped = (p: Alert) =>
+  [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
 const ALERTS: Record<string, (p: Alert) => string> = {
   stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minutes and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
   gate_failed: (p) => `the gate refused ${p.pr}: ${p.reason}`,
@@ -381,6 +382,8 @@ export function quoted(label: string, text: string | undefined, to?: string) {
   const fence = "`".repeat(Math.max(3, ...(body.match(/`+/g) ?? []).map((r) => r.length + 1)));
   return `. ${label}:\n\n${fence}\n${body}\n${fence}`;
 }
+// The runner puts it last, below the agent's own words.
+const killed = (p: Alert) => /(?:^|\n)(memory: .*)$/.exec(String(p.note ?? ""))?.[1];
 // Identity 0 is the hub itself: its read position is the last event `notifyOwners` looked at.
 const NOTIFIER = 0;
 
@@ -401,6 +404,15 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       const system = ticket ? ref.system : forgeOf().name;
       const kind = e.kind.slice("alert.".length);
       const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
+      if (kind === "session_dead" && p.disk_full) {
+        const before = db
+          .query<{ data: string }, [number, number, string, string]>(
+            "SELECT e.data FROM outbox o JOIN events e ON o.idempotency_key = 'alert:' || e.id WHERE o.task_id = ?2 AND o.adapter_id = ?3 AND json_extract(o.payload, '$.external_id') = ?4 AND e.kind = 'alert.session_dead' AND e.id > (SELECT ifnull(max(id), 0) FROM events WHERE subject_type = 'task' AND subject_id = ?2 AND id < ?1 AND kind IN ('task.reopened', 'task.in_review'))",
+          )
+          .all(e.id, taskId, ref.system, ref.external_id)
+          .map((r) => JSON.parse(r.data) as Alert);
+        if (before.some((was) => clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
+      }
       const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
       queued++;

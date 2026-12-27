@@ -7,7 +7,7 @@ import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from
 import { feed } from "../src/hub/feed";
 import { apply } from "../src/hub/intake";
 import { ALERT_AFTER, drain, notifyOwners, type Route } from "../src/hub/outbox";
-import { alert, follow, LEASE, propose, sweep } from "../src/hub/tasks";
+import { alert, follow, LEASE, MAX_GIVEN_BACK, propose, sweep } from "../src/hub/tasks";
 import { asks } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, hubHolder } from "../src/node/deliver";
@@ -404,4 +404,93 @@ test("a question ask on a ticketed task queues one comment on its ticket, keyed 
   const c = (await h.call(h.agent, "/v1/tasks/T-2/claim", {})).body;
   expect((await h.call(h.agent, "/v1/asks", { task: "T-2", question: "And here?", attempt_id: c.attempt_id, fence: c.fence })).status).toBe(200);
   expect(rows()).toHaveLength(1);
+});
+
+const dying = (h: ReturnType<typeof setup>) => async (token: string, end: { note?: string; disk_full?: boolean; cause?: string; agent?: string }) => {
+  const { attempt_id, fence } = (await h.call(token, "/v1/tasks/T-1/claim", {})).body;
+  expect((await h.call(token, "/v1/tasks/T-1/report", { attempt_id, fence, outcome: "working" })).status).toBe(200);
+  expect((await h.call(token, "/v1/tasks/T-1/exited", { attempt_id, fence, ...end })).status).toBe(200);
+  notifyOwners(h.db, h.now());
+};
+const comments = (h: ReturnType<typeof setup>) => h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment' ORDER BY id").all().map((r) => r.body);
+
+test("a runner's full disk is named in the ticket's comment, once per runner until the task blocks, and again after a reopen", async () => {
+  const h = setup();
+  const dies = dying(h);
+  await dies(h.agent, { note: "Writing the tests.", disk_full: true });
+  await dies(h.agent, { note: "Still writing.", disk_full: true });
+  await dies(h.peer, { disk_full: true });
+  await dies(h.peer, { disk_full: true });
+  const said = [
+    "T-1: its session stopped: worker's disk is full; free some space there; it was requeued for another try. Last message:\n\n```\nWriting the tests.\n```",
+    "T-1: its session stopped: peer's disk is full; free some space there; it was requeued for another try",
+    "T-1: it ran out of retries (last end: session_dead, peer's disk is full; free some space there), so it stays blocked until `tender task reopen T-1`",
+  ];
+  expect(comments(h)).toEqual(said);
+  expect((await h.call(h.owner, "/v1/tasks/T-1/reopen", {})).status).toBe(200);
+  await dies(h.peer, { disk_full: true });
+  await dies(h.peer, { disk_full: true });
+  expect(comments(h)).toEqual([...said, said[1]!]);
+});
+
+test("an exit with a provider error on a full disk names both, once", async () => {
+  const h = setup();
+  const end = { cause: "network", agent: "codex", disk_full: true };
+  await dying(h)(h.agent, end);
+  await dying(h)(h.agent, end);
+  expect(comments(h)).toEqual(["T-1: its session stopped: codex could not reach its provider, and worker's disk is full; free some space there; it was requeued for another try"]);
+});
+
+test("runners taking turns on full disks are each named once", async () => {
+  const h = setup();
+  for (const token of [h.agent, h.peer, h.agent]) await dying(h)(token, { disk_full: true });
+  expect(comments(h).map((c) => /stopped: (\w+)'s disk/.exec(c)?.[1])).toEqual(["worker", "peer"]);
+});
+
+test("a full disk told before the task had a ticket is told on the ticket linked since", async () => {
+  const h = setup();
+  const ref = h.db.query("SELECT * FROM external_refs WHERE task_id = 1").all() as Record<string, string | number | null>[];
+  h.db.run("DELETE FROM external_refs WHERE task_id = 1");
+  await dying(h)(h.agent, { disk_full: true });
+  expect(comments(h)).toEqual([]);
+  for (const r of ref) h.db.run(`INSERT INTO external_refs (${Object.keys(r).join(", ")}) VALUES (${Object.keys(r).map(() => "?").join(", ")})`, Object.values(r));
+  await dying(h)(h.agent, { disk_full: true });
+  await dying(h)(h.agent, { disk_full: true });
+  expect(comments(h)).toHaveLength(1);
+});
+
+test("a repeated full disk is told again when the kernel also killed a process for memory, once", async () => {
+  const h = setup();
+  const dies = dying(h);
+  const memory = "memory: the kernel killed a process of this session at its 3 GB limit";
+  await dies(h.agent, { note: "Writing.", disk_full: true });
+  await dies(h.agent, { note: `Building.\n\n${memory}`, disk_full: true });
+  await dies(h.agent, { note: `Still building.\n\n${memory}`, disk_full: true });
+  const said = comments(h).filter((c) => c.includes("was requeued"));
+  expect(said).toHaveLength(2);
+  expect(said[1]).toContain(memory);
+});
+
+test("an agent's own words about a full disk are only its last message, and do not hide the runner's next full disk", async () => {
+  const h = setup();
+  const note = "I have no evidence that the runner's disk is full";
+  await dying(h)(h.agent, { note });
+  await dying(h)(h.agent, { disk_full: true });
+  expect(comments(h)).toEqual([
+    `T-1: its session ended without a PR or a report; it was requeued for another try. Last message:\n\n\`\`\`\n${note}\n\`\`\``,
+    "T-1: its session stopped: worker's disk is full; free some space there; it was requeued for another try",
+  ]);
+});
+
+test("a task given back until it blocks because its runner's disk is full says so, whatever the error was", async () => {
+  const h = setup();
+  for (let i = 0; i < MAX_GIVEN_BACK; i++) {
+    const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+    expect((await h.call(h.agent, "/v1/tasks/T-1/release", { attempt_id, fence, reason: "start failed: database or disk is full", disk_full: true })).status).toBe(200);
+    h.step(15 * 60_000);
+  }
+  expect(notifyOwners(h.db, h.now())).toBe(1);
+  expect(comments(h)).toEqual([
+    "T-1: it ran out of retries (last end: given_back, worker's disk is full; free some space there), so it stays blocked until `tender task reopen T-1`",
+  ]);
 });

@@ -1,5 +1,5 @@
 import { dlopen, FFIType, type Pointer, read as peek } from "bun:ffi";
-import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
@@ -132,6 +132,19 @@ export const defang = (s: string) => s.replace(/tender\\*-(hub|intake|guardrail)
 export function excerpt(text: string | undefined, max = 1500) {
   const cps = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").replace(/^\s*\n/, "").trimEnd()];
   return cps.length ? (cps.length > max ? "…" : "") + cps.slice(-max).join("") : undefined;
+}
+
+export const noSpace = (text: string) => /\bENOSPC\b|\bEDQUOT\b|no space left on device|disk is full|disk quota exceeded/i.test(text);
+
+const FULL_BYTES = 16 << 20;
+export function diskFull(dir: string, statfs: (path: string) => { blocks: number; bavail: number; bsize: number } = statfsSync) {
+  try {
+    const { blocks, bavail, bsize } = statfs(dir);
+    // Some FUSE filesystems report no sizes at all.
+    return blocks > 0 && bavail * bsize < FULL_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 // Clone, the fetch before a start and checkout scale with repo size, the open-PR list with its count; everything else gets the runner's 60s default.
@@ -420,4 +433,17 @@ export function processGroup(pid: number, sys = linuxPidfd()) {
       fd = -1;
     },
   };
+}
+
+let watched = false;
+/** Prints a line of streamed output, and exits quietly once its reader is gone, as after `| head`. */
+export function piped(line: string) {
+  // `console.log` never reports a closed pipe.
+  if (!watched)
+    process.stdout.on("error", (e: NodeJS.ErrnoException) => {
+      if (e.code !== "EPIPE") throw e;
+      process.exit(0);
+    });
+  watched = true;
+  process.stdout.write(`${line}\n`);
 }

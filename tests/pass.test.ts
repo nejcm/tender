@@ -1,4 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1773,6 +1774,47 @@ test("a failed start releases the task, which starts in its kept clone next poll
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
 });
 
+test("a full disk that stopped a start, its claim's record or a session is told to the hub; the error is kept", async () => {
+  worktree("gh-2");
+  const { tr, calls, db, wire } = fakeTracker({ ready: [ticket(1)], inProgress: [ticket(2)] });
+  const sent: object[] = [];
+  wire.cut = async (r, go) => (/\/(release|exited)$/.test(r.url) && sent.push(await r.clone().json()), go());
+  const { io, logs } = fakeIo((a) => (a[1] === "new-window" ? { code: 1, err: "write failed: No space left on device" } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const statfs = spyOn(fs, "statfsSync").mockImplementation((() => ({ blocks: 1 << 20, bavail: 1, bsize: 4096 })) as unknown as typeof fs.statfsSync);
+  try {
+    await pass(config(), io, () => tr, tenderFixture());
+  } finally {
+    statfs.mockRestore();
+  }
+  expect(sent).toHaveLength(2);
+  expect(sent).toContainEqual(expect.objectContaining({ reason: "session not started", disk_full: true }));
+  expect(logs.some((l) => /start gh-1 failed: .*No space left on device/.test(l))).toBe(true);
+  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toMatch(/^comment gh-2 T-\d+: its session stopped: \S+'s disk is full; free some space there; it was requeued for another try/);
+
+  sent.length = 0;
+  const run = Database.prototype.run;
+  const full = spyOn(Database.prototype, "run").mockImplementation(function (this: Database, sql: string, ...v: any[]) {
+    if (sql.startsWith("INSERT OR REPLACE INTO attempts")) throw new Error("database or disk is full");
+    return run.call(this, sql, ...v);
+  } as typeof run);
+  try {
+    await pass(config(), io, () => tr, tenderFixture());
+  } finally {
+    full.mockRestore();
+  }
+  expect(sent[0]).toMatchObject({ reason: "start failed: database or disk is full", disk_full: true });
+  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toContainEqual({ reason: "start failed: database or disk is full" });
+});
+
+test("a launch error that only speaks of a full disk is not reported as the runner's", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.exit"), "cut line\nthe runner's disk is full\nexit status 1\n");
+  const { tr, calls } = fakeTracker({ inProgress: [ticket(2)] });
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toContain("its session ended without a PR or a report");
+});
+
 test("a claim left unsent is retried while its node holds the task and the session lives, then not again", async () => {
   worktree("gh-7");
   writeFileSync(join(root, "acme/web/gh-7.claim"), "");
@@ -3102,6 +3144,54 @@ test("in-progress: a pushed PR file opens the PR and moves to review in the same
   expect(logs.filter((l) => l === "[tender] open pr gh-2 failed: gh api pulls: gh: HTTP 502")).toHaveLength(1);
   expect(logs.filter((l) => l === "[tender] open pr gh-3 failed: pr.md: agent/gh-3 is not pushed")).toHaveLength(1);
   expect(cmds.some((x) => x.includes("refs/heads/agent/gh-4") || x.includes("head=agent/gh-4"))).toBe(false);
+});
+
+const opening = (n: number) => {
+  const dir = join(root, "acme/web");
+  worktree(`gh-${n}`);
+  mkdirSync(join(dir, `gh-${n}/.tender/run`), { recursive: true });
+  writeFileSync(join(dir, `gh-${n}/.tender/run/pr.md`), "fix: x\n\nWhy.\n");
+  return { url: `https://github.com/acme/web/pull/${n}`, open: (io: Io, r = web(config())) => openPr(r, { ...ticket(n), repo: "acme/web" }, io, dir), marker: join(dir, `gh-${n}.unlabeled`) };
+};
+const pushed = (a: string[]) => (a[3] === "ls-remote" ? { out: `${"b".repeat(40)}\t${a.at(-1)}\n` } : undefined);
+const labelled = (cmds: string[]) => cmds.filter((x) => x.endsWith("labels[]=tender"));
+
+test("a runner killed while opening a PR or before labeling it adds the label once it runs again, and never to a person's PR", async () => {
+  const killAt: Record<number, (a: string[]) => boolean> = { 1: (a) => a.at(-1) === "labels[]=tender", 2: (a) => a[4] === "repos/acme/web/pulls", 3: (a) => a[4] === "repos/acme/web/pulls" };
+  const bodies: Record<string, { title: string; body: string }> = {};
+  for (const n of [1, 2, 3]) {
+    const { url, open, marker } = opening(n);
+    const { io } = fakeIo((a) => pushed(a) ?? (prBranch(a) ? prRows() : a[4] === "repos/acme/web/pulls" ? { out: JSON.stringify({ number: n, html_url: url }) } : undefined));
+    await new Promise<void>((killed) => void open({ ...io, run: (a, ...rest) => {
+      const field = (k: string) => a.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1) ?? "";
+      if (a[4] === "repos/acme/web/pulls") bodies[n] = { title: field("title"), body: field("body").replaceAll("\n", "\r\n") };
+      return killAt[n]!(a) ? (killed(), new Promise<never>(() => {})) : io.run(a, ...rest);
+    } }));
+    expect(existsSync(marker)).toBe(true);
+  }
+  // A person opened the PR of gh-3's branch before tender's request got through.
+  bodies[3] = { title: "fix: x", body: "Mine." };
+  const { tr } = fakeTracker({ inProgress: [ticket(1), ticket(2), ticket(3)] });
+  const { io, cmds } = fakeIo((a) => {
+    const n = /^agent\/gh-(\d)$/.exec(prBranch(a) ?? "")?.[1];
+    const read = /^repos\/acme\/web\/pulls\/(\d)$/.exec(a[2] ?? "")?.[1];
+    return n ? prRows(`https://github.com/acme/web/pull/${n}`) : read ? { out: JSON.stringify(bodies[read]) } : pushed(a);
+  });
+  await pass(config(), io, () => tr, tenderFixture());
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(labelled(cmds).sort()).toEqual([1, 2].map((n) => `gh api -X POST repos/acme/web/issues/${n}/labels -f labels[]=tender`));
+  for (const n of [1, 2, 3]) expect(existsSync(join(root, `acme/web/gh-${n}.unlabeled`))).toBe(false);
+});
+
+test("a PR tender could not open leaves nothing that labels the next PR on its branch", async () => {
+  const cases = [{ r: { ...web(config()), baseBranch: "main" }, error: "HTTP 502" }, { r: web(config()), error: "default branch unknown" }];
+  for (const [i, { r, error }] of cases.entries()) {
+    const { open, marker } = opening(i + 1);
+    canonCache.clear();
+    const { io } = fakeIo((a) => pushed(a) ?? (prBranch(a) ? prRows() : a[4] === "repos/acme/web/pulls" ? { code: 1, err: "gh: HTTP 502" } : a[2] === "view" ? { out: JSON.stringify({ nameWithOwner: "acme/web" }) } : undefined));
+    await expect(open(io, r)).rejects.toThrow(error);
+    expect(existsSync(marker)).toBe(false);
+  }
 });
 
 test("a fresh start drops the last run's PR file and its record", async () => {

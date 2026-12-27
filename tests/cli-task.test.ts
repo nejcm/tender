@@ -259,6 +259,21 @@ test("an interactive token claims only tasks reserved for its owner; --for me re
   await expect(run("new", ["acme/web", "X"], { "--for": "ana" })).rejects.toThrow('hub: bad_request: for must be "me"');
 });
 
+test("a following feed exits quietly once its reader is gone", async () => {
+  let id = 0;
+  const s = Bun.serve({ port: 0, fetch: async () => (await Bun.sleep(20), Response.json({ events: [{ id: ++id, kind: "task.created", subject_type: "task", subject_id: 1 }], next: id })) });
+  try {
+    const cfg = join(root, "tender.json");
+    const tokenFile = join(root, "node.token");
+    writeFileSync(tokenFile, "tdr_x");
+    writeFileSync(cfg, JSON.stringify(raw({ runner: { hub: s.url.origin, token: `file:${tokenFile}` } })));
+    const p = Bun.spawn(["bash", "-c", 'bun "$1" feed --after 0 --config "$2" | head -n 1 >/dev/null; exit "${PIPESTATUS[0]}"', "bash", resolve(import.meta.dir, "../tender.ts"), cfg], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    expect([await p.exited, await new Response(p.stderr).text()]).toEqual([0, ""]);
+  } finally {
+    s.stop(true);
+  }
+}, 15_000);
+
 test("feed --task prints one line per event of that task, and exits 3, 4 and 6 for a bad, revoked and replaced token", async () => {
   const db = memoryDb();
   const s = serve(db, "127.0.0.1", 0, () => {});

@@ -79,5 +79,7 @@ export type HubStatus = {
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];
   logins?: Record<string, HubLoginState>;
   judge?: HubJudge;
+  /** Whether a `tender node` follows the feed as the caller. */
+  following?: boolean;
   token_expires_at?: number;
 };

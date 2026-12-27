@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
+import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, tenderVersion, writeRun } from "../src/util";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -20,6 +20,12 @@ test("writeRun / removeRun: write, overwrite and remove a file in .tender/run", 
   writeRun(root, "answer.md", "again");
   expect(readRun(root, "answer.md", 100)).toBe("again");
   expect(existsSync(join(root, "elsewhere"))).toBe(false);
+});
+
+test("diskFull: next to nothing free for this user; a filesystem with no sizes or no answer is not full", () => {
+  const free = (bavail: number, blocks = 1 << 20) => diskFull(root, () => ({ blocks, bavail, bsize: 4096 }));
+  expect([free(0), free(4095), free(4096), free(0, 0)]).toEqual([true, true, false, false]);
+  expect(diskFull(join(root, "gone"))).toBe(false);
 });
 
 test("fdPath names an open file through /proc, on macOS by its device and inode", () => {

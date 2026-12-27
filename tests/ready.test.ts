@@ -74,6 +74,24 @@ test("ready to merge: held back by each unmet condition; new feedback moves it b
   expect(d.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new feedback: ${URL}`]);
 });
 
+test("ready to merge: feedback that parks the ticket moves it back too, on a red head someone else pushed and at the rounds limit", async () => {
+  const red = { statusCheckRollup: [{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE" }], headRefOid: "b" };
+  const foreign = gateRig({ readyToMerge: true });
+  await foreign.round();
+  foreign.gh.pr = prView(red);
+  await foreign.round();
+  await foreign.round();
+  expect(foreign.f.calls).toEqual([`ready gh-1 ready to merge: ${URL}`, `review gh-1 back in review, new feedback: ${URL}`, "park gh-1", expect.stringContaining("comment gh-1 PR feedback waiting: ")]);
+  expect([readyHead(foreign.db, 1), foreign.t.labels]).toEqual([null, expect.arrayContaining(["needs-human"])]);
+
+  const cap = gateRig({ readyToMerge: true, maxRounds: 1 });
+  await cap.round();
+  cap.db.run("UPDATE tasks SET feedback_cursor = json_set(feedback_cursor, '$.rounds', 1) WHERE id = 1");
+  cap.gh.pr = prView({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date(Date.now() - 600_000).toISOString() }] });
+  await cap.round();
+  expect(cap.f.calls.slice(1)).toEqual([`review gh-1 back in review, new feedback: ${URL}`, "park gh-1", expect.stringContaining("comment gh-1 PR feedback stopped after 1 rounds")]);
+});
+
 test("ready to merge: a ticket whose tracker has no Ready to merge status queues nothing", async () => {
   const d = gateRig({ readyToMerge: false });
   await d.round();

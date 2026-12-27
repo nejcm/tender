@@ -72,7 +72,7 @@ type Answer = { task?: { id: string }; leases?: { task: string; error?: string }
 // `secret`: a write whose answer is never stored for replay.
 // `scope`: refuses a repo or task named outside the path; it runs before `run`, and before a replay with the stored answer.
 type Route = { method: "GET" | "POST"; path: string; action?: string; secret?: true; scope?: (c: Ctx, stored?: Answer) => void; run: (c: Ctx) => unknown };
-type Waiter = { caller: Caller; after: number; done: (p: Page) => void };
+type Waiter = { caller: Caller; follows: boolean; after: number; done: (p: Page) => void };
 
 const bad = (message: string) => new HubError("bad_request", 400, message);
 const str = (b: Body, k: string) => {
@@ -210,6 +210,10 @@ const failureIn = (b: Body, at: number): Exit | undefined => {
   refuseTokens([agent], () => "agent");
   const model = optStr(b, "model");
   return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redact(strip(model)), 100) || undefined };
+};
+const diskFull = (b: Body) => {
+  if (b.disk_full !== undefined && typeof b.disk_full !== "boolean") throw bad("disk_full must be a boolean");
+  return b.disk_full;
 };
 const prUrl = (b: Body) => {
   const v = optStr(b, "pr");
@@ -378,7 +382,7 @@ const SESSION_ROUTES = new Map([
   ["POST /v1/tasks/:id/artifacts", ["kind", "body"]],
   ["GET /v1/asks", ["task", "state"]],
   ["POST /v1/tasks/propose", ["repo", "title", "body", "areas", "paths"]],
-  ["GET /v1/feed", ["after", "wait"]],
+  ["GET /v1/feed", ["after", "wait", "presence"]],
 ]);
 const SESSION_TOKEN_LIFE = { idle: 30 * 86_400_000, ttl: 30 * 86_400_000 };
 const bounded = (b: Body, k: string, max: number) => {
@@ -560,6 +564,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       const abort = () => w.done(page);
       const w: Waiter = {
         caller: c.caller,
+        follows: !c.caller.bound && c.query.get("presence") !== "0",
         after,
         done: (p) => {
           clearTimeout(timer);
@@ -939,7 +944,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const raw = str(c.body, "reason");
         if (raw.length > MAX_NOTE) throw bad(`reason must be at most ${MAX_NOTE} characters`);
         const reason = redact(raw);
-        if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason }, outage ? "login_outage" : paused && "agent_paused");
+        if (!c.body.park) return release(db, c.at, c.caller.identityId, { ...h, reason, diskFull: diskFull(c.body) }, outage ? "login_outage" : paused && "agent_paused");
         notIntake(c);
         if (!grants(c.caller.scopes.actions, "tasks:tracker")) throw new HubError("scope_denied", 403, "this token does not cover action tasks:tracker");
         if (freeAttempt(db, h.attemptId)) throw new HubError("forbidden", 403, "a human or session claim cannot park through release");
@@ -953,7 +958,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
       },
     },
-    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at)) },
+    { method: "POST", path: "/v1/tasks/:id/exited", action: "tasks:claim", run: (c) => exited(db, c.at, c.caller.identityId, hold(c), sessionNote(c.body.note), loginOutage(c.caller.identityId, c.at), failureIn(c.body, c.at), diskFull(c.body)) },
     {
       method: "POST",
       path: "/v1/tasks/:id/github-token",
@@ -1117,7 +1122,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "status:read",
       run: (c) => {
         // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
-        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
+        const following = new Set([...waiters].filter((w) => w.follows).map((w) => w.caller.identityId));
+        const s = { ...status(db, c.at, c.caller, following), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");
