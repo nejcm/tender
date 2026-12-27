@@ -15,8 +15,8 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes.filter((n) => n.following).length);
 
 /** A `local` hub, opened in-process by this command, never sees the feed polls of the process serving it, so its `following` is unknown (`null`). */
-export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false): Promise<HubView> =>
-  call(io, node, "GET", "/v1/status", undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
+export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false, queue = false): Promise<HubView> =>
+  call(io, node, "GET", `/v1/status${queue ? "?queue=1" : ""}`, undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
     (e) => ({ error: (e as Error).message }),
   );
@@ -147,6 +147,7 @@ export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | {
   return [
     `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}${expiry(h.token_expires_at)}`,
     ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.accept?.from === "owner" ? "  owner's tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${expiry(n.token_expires_at)}${authLine(n.auth)}`),
+    ...Object.entries(h.queue?.repos ?? {}).map(([repo, q]) => `queue ${clean(repo, 80)}  ${q.ready} ready  oldest ${dur(q.oldest_ready_ms)}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),

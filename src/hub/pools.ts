@@ -74,11 +74,14 @@ export function pools(db: Database, at: number) {
     .map(({ id, scopes, ...p }) => ({ ...p, scopes: JSON.parse(scopes) as typeof ALL, instances: db.query<{ name: string; last_seen_at: number | null }, [number, number]>(`SELECT i.name, i.last_seen_at FROM identities i WHERE i.pool_id = ?1 AND ${listed("?2")} ORDER BY i.name`).all(id, at) }));
 }
 
+/** SQL: pool `p` is owned by human ?3, or its repos meet the caller's (?1/?2). */
+export const POOL_SHOWN = "(p.owner_id = ?3 OR ?1 OR EXISTS (SELECT 1 FROM json_each(p.scopes, '$.repos') r WHERE r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))";
+
 export const instances = (db: Database, at: number, me: number | null, repos: string[]) =>
   db
     .query<{ name: string; owner: string; pool: string; last_seen_at: number | null }, [number, string, number, number]>(
       `SELECT i.name, o.name AS owner, p.name AS pool, i.last_seen_at FROM identities i JOIN pools p ON p.id = i.pool_id JOIN identities o ON o.id = p.owner_id
-       WHERE ${listed("?4")} AND (p.owner_id = ?3 OR ?1 OR EXISTS (SELECT 1 FROM json_each(p.scopes, '$.repos') r WHERE r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))
+       WHERE ${listed("?4")} AND ${POOL_SHOWN}
        ORDER BY i.last_seen_at DESC, i.name LIMIT 500`,
     )
     .all(...scoped(repos), me ?? 0, at);

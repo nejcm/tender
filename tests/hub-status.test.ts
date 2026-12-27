@@ -548,3 +548,30 @@ test("a paused agent shows its end in status, and a pause stored with no end, wh
   expect((await renew({ claude: { source: "token", status: "broken", reason: `rejected ${secret}` }, codex: { source: "login", status: "paused", reason: `limit ${secret}`, until: T0 + 60_000 } })).status).toBe(200);
   expect(JSON.stringify(mine().nodes[0]!.auth)).not.toContain(secret);
 });
+
+test("a node shows when it last asked for work, from its first claim-next this hub run", async () => {
+  const h = hubWithWork();
+  const api = hub(h.db, () => T0 + MIN);
+  const get = async (path: string) => (await api.fetch(new Request(`http://hub${path}`, { headers: { authorization: `Bearer ${h.owner}` } }))).json();
+  const before = await get("/v1/status");
+  await api.fetch(new Request("http://hub/v1/claim-next", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "pull" }, body: "{}" }));
+  const after = await get("/v1/status");
+  expect(after.nodes[0]).toMatchObject({ name: "claude", last_pull_at: T0 + MIN });
+  const { last_pull_at: _, ...claude } = after.nodes[0];
+  expect({ ...after, nodes: [{ ...claude, last_seen_at: T0, token_expires_at: before.nodes[0].token_expires_at }, ...after.nodes.slice(1)] }).toEqual(before);
+});
+
+test("tender status asks for the queue and prints a line per repo with waiting work", async () => {
+  const h = hubWithWork();
+  propose(h.db, T0, h.agentId, { repo: "acme/web", title: "Waits" });
+  propose(h.db, T0 + MIN, h.agentId, { repo: "acme/web", title: "Waits too" });
+  const api = hub(h.db, () => T0 + 3 * MIN);
+  const node = { hub: "http://hub.test", tokenFile: `${root}/node.token` };
+  await Bun.write(node.tokenFile, `${h.owner}\n`);
+  const urls: string[] = [];
+  const io = { fetch: ((r: Request) => (urls.push(r.url), api.fetch(r))) as typeof fetch };
+  const lines = hubLines(node.hub, await hubStatus(io, node, false, true), T0 + 3 * MIN);
+  expect(lines.filter((l) => l.startsWith("queue"))).toEqual(["queue acme/web  2 ready  oldest 3m"]);
+  await hubStatus(io, node);
+  expect(urls).toEqual(["http://hub.test/v1/status?queue=1", "http://hub.test/v1/status"]);
+});

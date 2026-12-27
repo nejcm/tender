@@ -28,6 +28,7 @@ import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
 import { presence, type Reported, report as reportPresence, STALE_MS } from "./presence";
 import { record, type RunEvent, runs } from "./runs";
+import { noRunnerCheck, queue } from "./queue";
 import { inbox, status, tokenEnd } from "./status";
 import { IN_SCOPE, inScopes, ROUTED, whoIs } from "./routing";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, startup, type Task, UNREAD, unpark, unread } from "./tasks";
@@ -453,6 +454,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
   const waiters = new Set<Waiter>();
   const pulls = new Set<() => void>();
+  const pulled = new Map<number, number>();
   const closing = new AbortController();
   const writes = new Map<number, { window: number; n: number }>();
   const slug = (repoId: number) => db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(repoId)!.slug;
@@ -1126,9 +1128,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/status",
       action: "status:read",
       run: (c) => {
+        const asked = c.query.get("queue");
+        if (asked !== null && asked !== "1") throw bad("queue must be 1");
         // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
         const following = new Set([...waiters].filter((w) => w.follows).map((w) => w.caller.identityId));
-        const s = { ...status(db, c.at, c.caller, following), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
+        const s = { ...status(db, c.at, c.caller, following, pulled), ...(asked && { queue: queue(db, c.at, c.caller, { pace, ticketHold }) }), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");
@@ -1371,6 +1375,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
     const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
+    if (m.route.path === "/v1/claim-next") pulled.set(caller.identityId, at);
     return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, beat, (stored) => m.route.scope?.(c, stored));
   };
 
@@ -1393,5 +1398,5 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     for (const [url, f] of failed) if (f.until <= at - HOUR) failed.delete(url);
     return Promise.all(unlinked(db).map(recheck()));
   };
-  return { fetch, notify, reconcile, writes, close: () => closing.abort(), routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
+  return { fetch, notify, reconcile, checkRunners: noRunnerCheck(db, { pace, ticketHold }), writes, close: () => closing.abort(), routes: routes.map(({ method, path, action }) => ({ method, path, action: action! })) };
 }
