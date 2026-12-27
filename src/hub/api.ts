@@ -1117,7 +1117,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "status:read",
       run: (c) => {
         // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
-        const s = { ...status(db, c.at, c.caller, new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId))), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
+        const following = new Set([...waiters].filter((w) => !w.caller.bound).map((w) => w.caller.identityId));
+        const s = { ...status(db, c.at, c.caller, following), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");

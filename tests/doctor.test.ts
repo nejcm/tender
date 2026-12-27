@@ -10,6 +10,9 @@ import { findBun, TENDER_DIR } from "../src/util";
 import * as oncue from "@nejcm/oncue";
 import { runnerPath } from "../src/service";
 import type { HubJudge } from "../src/protocol";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { join as joinHub, newAgent, ownerToken } from "../src/hub/auth";
 import { spawnRun, TIMEOUT } from "../src/run";
 import { NO_APP, noneWarnings } from "../src/config/config";
 
@@ -601,6 +604,31 @@ test("preflight warns for the remote hub's judge api-key on this runner's none r
   };
   expect(await judged({ agent: "antigravity", repos: ["acme/web"] })).toEqual(['WARN antigravity api-key: the judge\'s calls for sandbox "none" repos (acme/web) see the real key']);
   expect(await judged()).toEqual([]);
+});
+
+test("preflight: a runner whose hub sees no tender node following is told what to run, failing nothing", async () => {
+  const db = memoryDb();
+  const tokenFile = join(root, "node.token");
+  ownerToken(db, Date.now(), "nejc");
+  writeFileSync(tokenFile, joinHub(db, Date.now(), newAgent(db, Date.now(), "host-a")).token);
+  const api = hub(db, Date.now);
+  const said = async (over: { runner?: object; dev?: object }) => {
+    const { io } = fakeIo();
+    io.fetch = ((r: Request) => api.fetch(r)) as typeof fetch;
+    const out: string[] = [];
+    const ok = await preflight(config({ hub: undefined, runner: undefined, ...(over.dev && { repos: [] }), ...over }), io, async () => {}, (m) => out.push(m));
+    return { ok, warned: out.filter((l) => l.includes("tender node")) };
+  };
+  const node = { hub: "http://hub.test", token: `file:${tokenFile}` };
+  const warn = "WARN tender node is not following the hub for this runner, so its sessions get no hub messages: start `tender node`, or install it with `tender service node`";
+  const before = await said({ runner: node });
+  expect(before.warned).toEqual([warn]);
+  expect((await said({ dev: node })).warned).toEqual([]);
+  const stop = new AbortController();
+  const wait = api.fetch(new Request(`http://hub.test/v1/feed?wait=30&after=${db.query<{ id: number }, []>("SELECT max(id) AS id FROM events").get()!.id}`, { headers: { authorization: `Bearer ${readFileSync(tokenFile, "utf8")}` }, signal: stop.signal }));
+  expect(await said({ runner: node })).toEqual({ ok: before.ok, warned: [] });
+  stop.abort();
+  await wait;
 });
 
 test("preflight: on a host with node, one read-only hub call checks the hub's URL and token", async () => {

@@ -272,6 +272,8 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
       ? "`tender hub owner-token <name>` and save the token it prints in that file"
       : "`tender agent new <name> --force` with every --interactive, --repos, --kinds and --labels the agent was made with (left out, the new token is not limited by them); here, stop `tender runner run` if it runs, then `tender join <code>`";
     if (due) say(`WARN ${held}: expires ${due}; on the hub host, run ${renew}`);
+    if (cfg.runner && !cfg.node!.local && hub.following === false)
+      say("WARN tender node is not following the hub for this runner, so its sessions get no hub messages: start `tender node`, or install it with `tender service node`");
   }
   await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
