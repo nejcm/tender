@@ -240,7 +240,7 @@ The hub is a single instance on a local SQLite file: no failover, and recovery i
 | `tracker` | a polled source, or the forge's PR feed, had no good poll for over 5 minutes, counted from the hub's start at first. GitHub fails only when no repo could be read. Webhook-only sources are not checked |
 | `backup` | `<store>.bak` is over 3 hours old, dated over a minute in the future, missing, empty, or not a readable file, so install the hourly [backup](#backups) first |
 
-It also answers 503 when the checks themselves last ran over a minute ago. The route needs no token, so it names no source, path or error: `hub serve` logs those, one `health: <check> failing: <why>` line when a check starts failing and one `health: <check> recovered`.
+It also answers 503 when the checks themselves last ran over a minute ago. The route needs no token, so it names no source, path or error: `hub serve` logs those, one `health: <check> failing: <why>` line when a check starts failing and one `health: <check> recovered`. After such a stop it logs `health: the loop stood still for <n> s and runs again`.
 
 - **Alerts:** set [`hub.heartbeat`](config.md#hub) to the ping URL of a dead man's switch service that expects a ping every minute; the first goes out 10 seconds after a start. The hub pings only while every check passes, so the service alerts on a failed check and on a dead host, process or network alike. A ping that fails (no answer in 10 seconds, or not a 2xx; redirects are not followed) is logged once as `health: heartbeat failing` and affects nothing else.
 - **Kubernetes:** never use `?full=1` as a readiness or liveness probe: a tracker outage or a stale backup would take a working hub out of service. Use plain `/v1/health`.

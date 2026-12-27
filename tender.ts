@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { allowedRepo, attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, NO_APP, originRepo, parseConfig } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
 import { bareKeyWarnings, doctor, preflight } from "./src/doctor";
-import { events, hubFile, openHubDb, StoreRefused } from "./src/db";
+import { checkSqlite, events, hubFile, openHubDb, StoreRefused } from "./src/db";
 import { firstTask } from "./src/first-task";
 import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
 import { notifying, notifyTest } from "./src/notify";
@@ -372,6 +372,8 @@ async function hubServe(cfg: Config, hubDb: string, path: string) {
   const log = (m: string) => logErr(stamped(m));
   mkdirSync(dirname(hubDb), { recursive: true });
   lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
+  // Its warning comes once, so this must run before anything opens the store.
+  opened(path, () => checkSqlite(log));
   migrateAtStart(hubDb, true, log);
   const db = opened(path, () => openHubDb(hubDb));
   const io: Io = { ...cliIo(), log, event: hubEvents(db, cfg.host, log) };
@@ -480,7 +482,10 @@ async function main(argv: string[]) {
   const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins, ignored } = args;
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
-  if (ignored) console.error("./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one");
+  if (ignored) {
+    const line = "./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one";
+    console.error(cmd === "hub" && id === "serve" ? stamped(line) : line);
+  }
   // `bun run build` turns bun's own loading off, since it reads the `.env` of any directory.
   if (COMPILED && same(".", dirname(path)) && existsSync(".env")) process.loadEnvFile(".env");
   // Off argv, where any process on the host could read it.

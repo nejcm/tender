@@ -26,7 +26,14 @@ const world = (watches: Watch[] = [], heartbeat?: typeof fetch) => {
   const logs: string[] = [];
   const health = hubHealth(db, watches, (m) => logs.push(m), heartbeat && { url: URL_, fetch: heartbeat }, { wall: () => clock.now, elapsed: () => clock.up });
   copied(clock.now);
-  const after = (ms: number) => ((clock.now += ms), (clock.up += ms), health.tick(), health.report());
+  // A tick at least once a minute, so a long wait is no stopped loop.
+  const after = (ms: number): ReturnType<typeof health.report> => {
+    const step = Math.min(ms, MIN);
+    clock.now += step;
+    clock.up += step;
+    health.tick();
+    return ms > step ? after(ms - step) : health.report();
+  };
   return { clock, db, logs, health, after };
 };
 
@@ -121,14 +128,17 @@ test("a source whose reads fail or throw for over 5 minutes fails; one good poll
   expect(w.logs).toEqual(Array(2).fill(["health: tracker failing: no good poll of lin for 5 minutes", "health: tracker recovered"]).flat());
 });
 
-test("a loop that stopped ticking fails the whole answer until it ticks again", () => {
+test("a loop that stopped ticking fails the whole answer until it ticks again, which logs the gap once", () => {
   const w = world();
   w.after(0);
   w.clock.up += MIN;
   expect(w.health.report().ok).toBe(true);
-  w.clock.up += 1;
+  w.clock.up += 1000;
   expect(w.health.report().ok).toBe(false);
+  expect(w.logs).toEqual([]);
   expect(w.after(0).ok).toBe(true);
+  w.after(MIN);
+  expect(w.logs).toEqual(["health: the loop stood still for 61 s and runs again"]);
 });
 
 test("the heartbeat pings once a minute only while every check passes, and its failures never show the URL", async () => {
@@ -257,6 +267,17 @@ test("loops counts each good poll and keeps checking when the sweep and the aler
   } finally {
     await stop();
   }
+});
+
+test("loops logs a health check that throws and goes on", async () => {
+  const w = world();
+  const tick = () => {
+    throw new Error("probe broke");
+  };
+  const stop = loops(w.db, hub(w.db), (m) => w.logs.push(m), { route: () => undefined, watches: [], gate: async () => 0, gateMs: MIN, health: { tick, read: () => {} } });
+  await Bun.sleep(0);
+  await stop();
+  expect(w.logs).toEqual(["health failed: probe broke"]);
 });
 
 test("a local hub's loops probe nothing, and its API answers ?full=1 as plain health", async () => {

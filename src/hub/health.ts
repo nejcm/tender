@@ -82,6 +82,8 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
         copiedAt = undefined;
         copyError = printable(e);
       }
+      const gap = ticked === undefined ? 0 : elapsed() - ticked;
+      if (gap > LOOP_STALE) log(`health: the loop stood still for ${Math.round(gap / 1000)} s and runs again`);
       ticked = elapsed();
       const { ok, checks } = report();
       const late = [...polled].filter(([, at]) => ticked! - at > TRACKER_STALE).map(([w]) => w.adapter);

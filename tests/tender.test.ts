@@ -987,6 +987,27 @@ test("hub serve stamps every line of a message that has several", async () => {
   }
 }, CLI_TIMEOUT);
 
+test("hub serve stamps the line about a tender.json it ignores", async () => {
+  localCli();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  const [user, project] = [join(root, ".config", "tender"), join(root, "project")];
+  for (const dir of [user, project]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(user, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [] } })));
+  writeFileSync(join(project, "tender.json"), "{}");
+  const p = Bun.spawn([process.execPath, resolve(import.meta.dir, "../tender.ts"), "hub", "serve"], { cwd: project, env: { ...process.env, HOME: root, PATH: `${join(root, "bin")}:${process.env.PATH}` }, stderr: "pipe" });
+  try {
+    let err = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of p.stderr) if (/hub on .*\n/.test((err += decoder.decode(chunk, { stream: true })))) break;
+    expect(unstamped(err.slice(0, err.lastIndexOf("\n") + 1))).toStartWith(`./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one\nhub on http://${listen}`);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
+}, CLI_TIMEOUT);
+
 test("hub serve refuses an older store with clashing runner names, naming them and the store, and keeps it and a backup", async () => {
   const t = localCli();
   const store = join(root, "tender.db");

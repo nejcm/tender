@@ -65,6 +65,11 @@ test("a SQLite before 3.51.3 on macOS is warned about once and used", () => {
   check();
   sqliteCheck("3.51.3", "darwin", (line) => lines.push(line))();
   expect(lines).toEqual(["WARN SQLite 3.51.0 has a bug that can corrupt a store two processes write (https://sqlite.org/wal.html#walresetbug); 3.51.3 fixes it: bun uses the one macOS ships, so update macOS"]);
+  const said: string[] = [];
+  const checked = sqliteCheck("3.51.0", "darwin", (line) => lines.push(line));
+  checked((line) => said.push(line));
+  checked();
+  expect([said, lines.length]).toEqual([[lines[0]!], 1]);
 });
 
 test("a store at schema 1, from before the pause flag, is refused", () => {

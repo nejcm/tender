@@ -59,7 +59,7 @@ export type SeenPr = { repo: string; url: string; state: "open" | "closed" | "me
 
 export interface PrFeed {
   /** Same-repo PRs (open, merged or closed unmerged) changed since `cursor` (opaque; unset on the first poll; `at` is the caller's clock), with no tickets or comments, and the cursor for the next call; a repo that failed keeps its old place. */
-  changes(cursor?: string, at?: number): Promise<Changes & { prs: SeenPr[]; cursor: string }>;
+  changes(cursor?: string, at?: number): Promise<Changes & { prs: SeenPr[]; cursor: string; failed?: boolean }>;
   pr(url: string): Promise<SeenPr | undefined>;
   /** Reads a clone, so the request's body stays unread. */
   verifyWebhook(req: Request): Promise<boolean>;

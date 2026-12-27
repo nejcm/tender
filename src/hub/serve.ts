@@ -59,7 +59,14 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   let draining = false;
   const tick = () => {
     // Queued, so it runs whatever throws below, and at start after `hub serve` printed its start lines but before any request.
-    if (health) queueMicrotask(() => stopped || health.tick());
+    if (health)
+      queueMicrotask(() => {
+        try {
+          if (!stopped) health.tick();
+        } catch (e) {
+          log(`health failed: ${printable(e)}`);
+        }
+      });
     try {
       const r = sweep(db, now());
       if (r.orphaned.length || r.requeued.length || r.blocked.length) api.notify();
