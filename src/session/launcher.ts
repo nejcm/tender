@@ -10,11 +10,11 @@ import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone } from "./dispose";
-import { historyFrame } from "./question";
+import { historyFrame, paneCommand } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
 import { cloneState, dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, stopScope, waitingFile, windows, winName } from "./windows";
 import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
@@ -121,6 +121,10 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // No swap, or a runaway fills the host's before it is killed.
   const memory = `${memoryGb ? ` -p MemoryMax=${memoryGb}G -p MemorySwapMax=0` : ""} -p OOMPolicy=continue`;
   const expand = !systemd ? "" : `expand=${quote(`--expand-environment=no${memory}`)}; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
+  // tmux moves each new pane into its own scope, sometimes after this script has started, and the later of two moves wins. Until then the pane shares the tmux server's cgroup; a tmux with no session bus or built without systemd never moves it.
+  // An `if`, so the line leaves status 0: a hang-up after it would else have the EXIT trap write `<ID>.exit`.
+  const unmoved = '[[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]]';
+  const moved = !systemd ? "" : `if ${unmoved} && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; ${unmoved} || break; done; fi\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
@@ -134,7 +138,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt, systemd ? memoryLine(memoryGb) : "")}; exit $s`), "tender-session"];
-  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}${moved}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
 }
 
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
@@ -174,7 +178,8 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   // Past every comment read here, so none is re-sent as a message; a round's start past those it carries, so one made while it waited still is.
   const seen = after ?? cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes });
+  const dropped = (n: number) => tr.comment(t, `PR feedback round: ${n} uncommitted file${n === 1 ? "" : "s"} in the last session's clone ${n === 1 ? "was" : "were"} dropped, as a round starts from the pushed branch; the runner's log names them`).catch((e) => io.log(`${t.id}: dropped files comment failed: ${e.message}`));
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes, dropped });
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
@@ -262,7 +267,7 @@ async function launch(...a: Parameters<typeof seedAndOpen>) {
   }
 }
 
-async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string }) {
+async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: (vars: Record<string, string>) => string, tenderDir: string, held: Held, fresh?: { source: string; type: TaskType; seen: number; history?: string; feedback?: string; bounds?: Bounds; notes?: string; dropped: (n: number) => Promise<unknown> }) {
   const { type, history, feedback, bounds, notes } = fresh ?? {};
   const dir = repoDir(cfg, r.key);
   const wt = join(dir, id);
@@ -361,9 +366,12 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   let from: string | undefined;
   if (feedback !== undefined && existsSync(wt)) {
     from = await fetchBranch(io, r, branch);
-    await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
+    const dirty = await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
+    if (dirty.length) io.log(`${id}: the feedback round drops ${dirty.length} uncommitted file${dirty.length === 1 ? "" : "s"}: ${clean(dirty.slice(0, 20).join(", "), 1000)}${dirty.length > 20 ? ", …" : ""}`);
     io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
     if (!io.dry) await rm(wt, { recursive: true, force: true });
+    // Only once deleted: a retried launch then finds no clone, so it tells nothing twice.
+    if (dirty.length) await fresh?.dropped(dirty.length);
   }
   const newClone = !existsSync(wt);
   if (!newClone) io.log(`reuse ${wt}`);
@@ -385,7 +393,6 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     remove(io, waitingFile(dir, id));
     clearParked(io, dir, id);
     remove(io, join(dir, `${id}.prfile`));
-    remove(io, join(dir, `${id}.unlabeled`));
     put(io, join(dir, `${id}.steer`), JSON.stringify({ seq: fresh.seen }));
   }
   put(io, join(dir, `${id}.agent`), r.model || r.effort ? JSON.stringify({ name: r.agent, model: r.model, effort: r.effort }) : r.agent);
@@ -442,7 +449,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, memoryGb: cfg.sessionMemoryGb, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
-  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), script]));
+  const open = () => ours("tmux", write(io, ["tmux", "new-window", "-d", "-t", `=${cfg.tmuxSession}:`, "-n", winName(r.key, id), paneCommand(script)]));
   if (await held(open)) return;
   if (fresh !== undefined) remove(io, join(dir, `${id}.claim`));
   // A clone made for this start goes too, so the next one is not taken for a rerun.

@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { judgeOf } from "../src/config/config";
 import { configCache, parseRepoConfig } from "../src/config/repo-config";
@@ -15,7 +14,7 @@ import type { Line } from "../src/ui/spans";
 import type { Config } from "../src/types";
 import { TENDER_DIR } from "../src/util";
 import { spawnRun } from "../src/run";
-import { checkoutCopy, config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
+import { bunHome, checkoutCopy, config, fakeIo, fakeTracker, IN_NONO, repoFiles, root, src, useTempRoot, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -749,7 +748,7 @@ console.log(JSON.stringify({ key: "live-1", title: "Live check", body: "ran in n
     fetch: (() => Promise.reject(new Error("no fetch"))) as unknown as typeof fetch,
     dry: false,
     log: () => {},
-    home: homedir(),
+    home: bunHome(),
   };
   const res = await runOperatorRule(cfg, io, TENDER_DIR, cfg.intake!.rules![0]!, "host:acme/web:live", []);
   expect("findings" in res, "error" in res ? res.error : "").toBe(true);

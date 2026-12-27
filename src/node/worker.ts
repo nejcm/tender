@@ -147,6 +147,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     for (const e of failed) io.log(`${r.repo}/${r.ticket}: stopped, but its files were not cleared: ${e.message}`);
     expiry.delete(winName(r.repo, r.ticket));
   };
+  const stopLost = (r: Row) => stopHeld(r).then(() => mark(r, "lost"), (e: Error) => io.log(`stop ${r.repo}/${r.ticket} failed: ${e.message}`));
   const prove = async (r: Row, why: string, ms?: number, shutdown = false) => {
     let to: Row["state"] = "lost";
     try {
@@ -476,7 +477,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       }
       // Another runner took its next round: no exit proof is owed; a failed stop is tried again at the next check.
       if (live.state === "ended" && s.as === "stale" && task.attempt_id !== live.attempt_id)
-        return void (await stopHeld(live).then(() => mark(live, "lost"), (e: Error) => io.log(`stop ${t.repo}/${t.id} failed: ${e.message}`)));
+        return void (await stopLost(live));
       // An ended attempt left no session to stop.
       if (live.state === "held" || !free) await lose(live, `no longer held: ${task.state}, fence ${task.fence}`);
     });
@@ -742,6 +743,23 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
           }
         }
         await giveBackAgain();
+        // No renew asks about a claim with no window, so one whose report's answer was lost before a restart is found here.
+        await Promise.all(
+          db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all().filter((r) => !alive(r, wins)).map(async (r) => {
+            const got = await send("GET", fenced(r), undefined, undefined, retryMs).catch(() => undefined);
+            const as = (got?.standing as Standing | undefined)?.as;
+            // Another runner took its next round, so the hub never says `review` for this attempt again.
+            const taken = as === "stale" && got!.task.attempt_id !== r.attempt_id;
+            if (as !== "review" && !taken) return;
+            await serial(async () => {
+              const now = row(r.repo, r.ticket);
+              if (now?.state !== "held" || now.attempt_id !== r.attempt_id) return;
+              if (taken) return void (await stopLost(now));
+              mark(now, "ended");
+              await stopEnded(now);
+            });
+          }),
+        );
         for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state != 'held'").all()) unloginLater(r);
         for (const r of db.query<Row, []>("SELECT * FROM attempts WHERE state = 'ended'").all()) if (wins.has(winName(r.repo, r.ticket)) || unstopped.has(winName(r.repo, r.ticket)) || minted(r))
             // A round may have been claimed for this window since the read.

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -75,6 +75,70 @@ test("a feedback round goes to the next runner that asks, with the feedback, and
   await a.run(tr);
   expect(h.state()).toBe("in_review");
   expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
+});
+
+// A forge that opens PR 7 for runner `a` and answers no label call while `down`.
+function labelForge(a: ReturnType<ReturnType<typeof nodeSetup>["node"]>) {
+  const run0 = a.io.run;
+  let text = "";
+  const forge = { down: true, labels: [] as string[] };
+  a.io.run = async (argv, ...rest) => {
+    const field = (k: string) => argv.find((x) => x.startsWith(`${k}=`))!.slice(k.length + 1);
+    const ok = (out = "") => ({ code: 0, out, err: "" });
+    if (argv.includes("ls-remote")) return ok(`${PUSHED}\t${argv.at(-1)}\n`);
+    if (argv[4] === "repos/acme/web/pulls") return (text = JSON.stringify({ title: field("title"), body: field("body") })), (a.live.pr = PR), ok(JSON.stringify({ number: 7, html_url: PR }));
+    if (argv[2] === "repos/acme/web/pulls/7") return ok(text);
+    if (argv.at(-1) === "labels[]=tender") return forge.down ? { code: 1, out: "", err: "gh: HTTP 502" } : (forge.labels.push(argv[4]!), ok());
+    return run0(argv, ...rest);
+  };
+  return forge;
+}
+
+test("a tender label that failed is still added to the PR after a feedback round starts", async () => {
+  const h = nodeSetup();
+  const a = h.node("a");
+  const forge = labelForge(a);
+  const { tr } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  const pr = join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run/pr.md");
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  expect(h.state()).toBe("in_review");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  forge.down = false;
+  writeFileSync(pr, "fix: x\n\nWhy.\n");
+  await a.run(tr);
+  await a.run(tr);
+  expect([h.state(), forge.labels]).toEqual(["in_review", ["repos/acme/web/issues/7/labels"]]);
+});
+
+test("a tender label that failed is still added when the PR report's answer was lost and another runner finished the next round", async () => {
+  const h = nodeSetup();
+  const [a, b] = [h.node("a"), h.node("b")];
+  const forge = labelForge(a);
+  const { tr } = fakeTracker({ ready: [t1()] });
+  await a.run(tr);
+  writeFileSync(join(repoDir(a.cfg, "acme/web"), "gh-1", ".tender/run/pr.md"), "fix: x\n\nWhy.\n");
+  a.live.drop = "/report";
+  await a.run(tr);
+  expect([h.state(), a.rows().map((r) => r.state)]).toEqual(["in_review", ["held"]]);
+  a.live.drop = "";
+  a.live.down = true;
+  await openRound(h);
+  await b.run(tr);
+  expect(b.starts()).toBe(1);
+  writeFileSync(join(repoDir(b.cfg, "acme/web"), "gh-1", ".tender/run/pr.md"), "fix: x\n\nWhy.\n");
+  b.live.wins = ["acme/web/gh-1"];
+  b.live.pr = PR;
+  await b.run(tr);
+  expect([h.state(), b.rows().map((r) => r.state)]).toEqual(["in_review", ["ended"]]);
+  a.live.down = false;
+  forge.down = false;
+  await a.w.tick();
+  await a.run(tr);
+  expect([a.rows().map((r) => r.state), forge.labels]).toEqual([["lost"], ["repos/acme/web/issues/7/labels"]]);
 });
 
 test("a round whose PR closed before the gate noticed opens no new PR, even once the agent writes pr.md", async () => {
@@ -479,6 +543,90 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
   expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
 }, CLI_TIMEOUT);
 
+const NOTICE = (n: string) => `comment gh-1 PR feedback round: ${n} dropped, as a round starts from the pushed branch; the runner's log names them`;
+const notices = (calls: string[]) => calls.filter((c) => c.startsWith("comment gh-1 "));
+
+test("a feedback round logs the uncommitted files it drops and puts their count on the ticket once, also when its start is retried", async () => {
+  const { h, a, tr, calls, wt } = await realGitRound();
+  writeFileSync(join(wt, ".gitignore"), "node_modules\n");
+  for (const f of ["edited.txt", "staged.txt"]) writeFileSync(join(wt, f), "pushed");
+  runGit(wt, "add", ".gitignore", "edited.txt", "staged.txt");
+  runGit(wt, "commit", "-q", "-m", "files");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  for (const f of ["edited.txt", "staged.txt"]) writeFileSync(join(wt, f), "changed");
+  runGit(wt, "add", "staged.txt");
+  for (const d of ["new", "node_modules"]) mkdirSync(join(wt, d));
+  for (const f of ["new/one.txt", "new/two.txt", "node_modules/dep.js", ".tender/run/leftover"]) writeFileSync(join(wt, f), "x");
+  rmSync(join(wt, ".tender/run/.gitignore"), { force: true });
+  runGit(wt, "config", "status.showUntrackedFiles", "no");
+  await openRound(h);
+  const run0 = a.io.run;
+  a.io.run = async (argv, ...rest) => (argv.includes("--shared") ? { code: 128, out: "", err: "fatal: disk full" } : run0(argv, ...rest));
+  await a.run(tr);
+  expect([a.starts(), existsSync(wt)]).toEqual([1, false]);
+  a.io.run = run0;
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(notices(calls)).toEqual([NOTICE("4 uncommitted files in the last session's clone were")]);
+  expect(a.logs.filter((l) => l.includes("the feedback round drops"))).toEqual(["[tender] gh-1: the feedback round drops 4 uncommitted files: edited.txt, staged.txt, new/one.txt, new/two.txt"]);
+}, CLI_TIMEOUT);
+
+test("a file taken out of the index but left on disk counts as one dropped file", async () => {
+  const { h, a, tr, calls, wt } = await realGitRound();
+  writeFileSync(join(wt, "note.txt"), "pushed");
+  runGit(wt, "add", "note.txt");
+  runGit(wt, "commit", "-q", "-m", "note");
+  runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+  runGit(wt, "rm", "-q", "--cached", "note.txt");
+  await openRound(h);
+  await a.run(tr);
+  expect(a.starts()).toBe(2);
+  expect(notices(calls)).toEqual([NOTICE("1 uncommitted file in the last session's clone was")]);
+  expect(a.logs.filter((l) => l.includes("the feedback round drops"))).toEqual(["[tender] gh-1: the feedback round drops 1 uncommitted file: note.txt"]);
+}, CLI_TIMEOUT);
+
+test("a feedback round over a clean clone says nothing about dropped files", async () => {
+  const { h, a, tr, calls } = await realGitRound();
+  await openRound(h);
+  await a.run(tr);
+  expect([a.starts(), notices(calls), a.logs.filter((l) => l.includes("the feedback round drops"))]).toEqual([2, [], []]);
+}, CLI_TIMEOUT);
+
+for (const broken of ["git status", "the ticket notice"])
+  test(`a feedback round over uncommitted files still starts, with no park, when ${broken} fails`, async () => {
+    const { h, a, tr, calls, wt } = await realGitRound();
+    writeFileSync(join(wt, "new.txt"), "x");
+    const [run0, fetch0] = [a.io.run, a.io.fetch];
+    if (broken === "git status") a.io.run = async (argv, ...rest) => (argv.includes("status") && argv.includes("--porcelain") ? { code: 128, out: "", err: "fatal: bad index" } : run0(argv, ...rest));
+    else a.io.fetch = (async (r: Request) => (r.method === "POST" && (await r.clone().text()).includes("uncommitted file") ? Promise.reject(new Error("connection reset")) : fetch0(r))) as typeof fetch;
+    await openRound(h);
+    await a.run(tr);
+    expect([a.starts(), notices(calls), calls.includes("park gh-1")]).toEqual([2, [], false]);
+    expect(a.logs).toContainEqual(expect.stringContaining(broken === "git status" ? "clone check failed: " : "gh-1: dropped files comment failed: "));
+  }, CLI_TIMEOUT);
+
+for (const way of ["pushing the work to another branch", "deleting the clone"])
+  test(`a round parked over a clone whose PR branch moved on starts after ${way} and removing the park`, async () => {
+    const { h, a, tr, calls, origin, wt } = await realGitRound();
+    const other = join(root, "other");
+    expect(sh(undefined, "git", "clone", "-q", "-b", "agent/gh-1", origin, other).exitCode).toBe(0);
+    runGit(other, "commit", "-q", "--allow-empty", "-m", "from someone else");
+    runGit(other, "push", "-q", "origin", "HEAD:refs/heads/agent/gh-1");
+    runGit(wt, "commit", "-q", "--allow-empty", "-m", "never pushed");
+    const push = (to: string) => sh(undefined, "git", "-C", wt, "-c", "protocol.file.allow=always", "push", "origin", `HEAD:refs/heads/${to}`);
+    await openRound(h);
+    await a.run(tr);
+    expect(a.starts()).toBe(1);
+    expect(calls.filter((c) => c.startsWith("comment gh-1 "))).toEqual(["comment gh-1 PR feedback waiting: kept clone on a (1 local commit never pushed); to keep its local work, push it to another branch, not the PR's; then delete the clone and remove the park to resume"]);
+    expect(push("agent/gh-1").stderr.toString()).toContain("[rejected]");
+    if (way.startsWith("push")) expect(push("mine").exitCode).toBe(0);
+    else rmSync(wt, { recursive: true });
+    h.db.run("UPDATE tasks SET labels = '[]' WHERE id = 1");
+    await a.run(tr);
+    expect(a.starts()).toBe(2);
+    expect(sh(undefined, "git", "-C", wt, "log", "-1", "--format=%s").stdout.toString()).toBe("from someone else\n");
+  }, CLI_TIMEOUT);
+
 test("a feedback round on a hub-only task with unpushed commits pauses it until unparked", async () => {
   const h = nodeSetup();
   propose(h.db, h.now(), 1, { repo: "acme/web", title: "Hub only" });
@@ -501,7 +649,7 @@ test("a feedback round on a hub-only task with unpushed commits pauses it until 
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   };
   cancel(h.db, h.now(), 1, 1);
-  const { tr } = fakeTracker({});
+  const { tr, calls } = fakeTracker({});
   await a.run(tr);
   const wt = join(repoDir(a.cfg, "acme/web"), "T-2");
   runGit(wt, "commit", "-q", "--allow-empty", "-m", "pushed");
@@ -517,9 +665,12 @@ test("a feedback round on a hub-only task with unpushed commits pauses it until 
   expect(h.db.query<{ paused: number; state: string }, []>("SELECT paused, state FROM tasks WHERE id = 2").get()).toEqual({ paused: 1, state: "open" });
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(1);
   runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "origin", "HEAD:refs/heads/agent/T-2");
+  writeFileSync(join(wt, "new.txt"), "x");
   unpark(h.db, h.now(), 1, 2);
   await a.run(tr);
   expect(a.cmds.filter((c) => c.startsWith("tmux new-window -d -t =tender: -n acme/web/T-2"))).toHaveLength(2);
+  expect(a.logs).toContain("[tender] T-2: the feedback round drops 1 uncommitted file: new.txt");
+  expect(calls.filter((c) => c.startsWith("comment "))).toEqual([]);
 }, CLI_TIMEOUT);
 
 test("release with park: true validates inputs/scope, holds claim-next before drain and drops as superseded if canceled before drain", async () => {
