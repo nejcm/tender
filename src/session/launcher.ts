@@ -121,6 +121,8 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // No swap, or a runaway fills the host's before it is killed.
   const memory = `${memoryGb ? ` -p MemoryMax=${memoryGb}G -p MemorySwapMax=0` : ""} -p OOMPolicy=continue`;
   const expand = !systemd ? "" : `expand=${quote(`--expand-environment=no${memory}`)}; if help=$(systemd-run --help 2>/dev/null) && [[ $help != *--expand-environment=* ]]; then expand=; fi\n`;
+  // tmux moves each new pane into its own scope, sometimes after this script has started, and the later of two moves wins. Until then the pane shares the tmux server's cgroup; a tmux built without systemd never moves it.
+  const moved = !systemd ? "" : `for ((i = 0; i < 50; i++)); do [[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]] && grep -q tmux-spawn- /proc/$PPID/exe || break; sleep 0.1; done 2>/dev/null\n`;
   const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
@@ -134,7 +136,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   const command = authCommand(auth?.sources ?? [], cmd, quote);
   // A bash inside the scope writes it once the agent returns, so the pane's process stays the scope's and a hang-up writes nothing; the trap covers failures before the `exec`, which a hang-up's status 0 is not.
   const exitWriter = ["bash", "-c", quote(`"$@"; s=$?; ${exitWrite(wt, systemd ? memoryLine(memoryGb) : "")}; exit $s`), "tender-session"];
-  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
+  return `#!/usr/bin/env bash\ntrap ${quote(`s=$?; ((s)) && ${exitWrite(wt)}`)} EXIT\necho\ncd ${quote(wt)} || exit 1\nunset ${[...secretEnv(), ...(auth?.secrets ?? [])].join(" ")}\n${up}export TMPDIR=${quote(tmp)} TMP=${quote(tmp)} TEMP=${quote(tmp)}\n${vars}${box}${auth?.shellEnv ?? ""}${env}\n${author}${expand}${pty}${moved}exec ${[...scope, ...exitWriter, ...boxed, ...shim, ...command].join(" ")}\n`;
 }
 
 // The whole config, so a type that switches provider never inherits the repo's model or effort.
