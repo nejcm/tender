@@ -2990,6 +2990,18 @@ test("each pass kills this workspace's scopes that hold none of its panes, whate
   expect(calls).toEqual([]);
 });
 
+test("the sweep leaves a scope systemd is still starting and kills a running, abandoned or stopping orphan", async () => {
+  const units = { "gh-1": "inactive dead", "gh-2": "active running", "gh-3": "active abandoned", "gh-4": "deactivating stop-sigterm" };
+  const { io, cmds } = fakeIo((a) => {
+    if (a[2] !== "list-units") return a[1] === "list-panes" ? { out: "11\n" } : undefined;
+    const states = a.find((x) => x.startsWith("--state="))?.slice(8).split(",");
+    const rows = Object.entries(units).filter(([, s]) => !states || states.includes(s.split(" ")[0]!));
+    return { out: rows.map(([id, s]) => `${unit(id)} loaded ${s} x`).join("\n") };
+  });
+  await sweepScopes(config(), io, () => "");
+  expect(cmds.filter((x) => x.startsWith("systemctl --user kill"))).toEqual(["gh-2", "gh-3", "gh-4"].map((id) => `systemctl --user kill --signal=KILL ${unit(id)}`));
+});
+
 test("the sweep takes a scope already gone for stopped and logs any other kill failure", async () => {
   const units = [unit("gh-7"), unit("gh-4")].map((u) => `${u} loaded active running x`).join("\n");
   let err = `Failed to kill unit ${unit("gh-7")}: Unit ${unit("gh-7")} not loaded.`;
