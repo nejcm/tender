@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
-import { clean, flock, json, quote, retryAfter, save, tenderVersion } from "../util";
+import { clean, flock, json, nonEmpty, quote, retryAfter, save, tenderVersion } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller; `session`: inside a live agent session, where a human token refuses hub writes.
@@ -49,6 +49,9 @@ export const sleep: Sleep = (ms, signal) =>
         const timer = setTimeout(() => (signal?.removeEventListener("abort", onAbort), done()), ms);
         signal?.addEventListener("abort", onAbort, { once: true });
       });
+
+/** Full jitter up to `cap` ms, so feed followers do not retry in step after an outage, on top of any Retry-After `e` carries; `setTimeout` fires at once past 2 ** 31 - 1. */
+export const backoff = (cap: number, e: unknown) => Math.min(((e as { retryAfter?: number }).retryAfter ?? 0) * 1000 + Math.round(Math.random() * cap), 2 ** 31 - 1);
 
 /** A refusal that retrying will not fix: a 4xx other than 408/429 (bad token, revoked, unknown cursor). */
 export const fatal = (e: unknown) => {
@@ -95,11 +98,12 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
     })) as Wire;
     if (!res.ok) {
       const secs = ms === undefined ? undefined : Math.ceil(ms / 1000);
-      const message = json.message ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
+      const [code, said] = [json?.error, json?.message].map((v) => (nonEmpty(v) ? v : undefined));
+      const message = said ?? (res.status === 413 ? REQUEST_TOO_LARGE : res.statusText);
       const suffix = (res.status === 429 || res.status === 503) && secs !== undefined ? `, retry in ${secs}s` : "";
-      throw Object.assign(new Error(`hub: ${json.error ?? res.status}: ${message}${suffix}`), {
+      throw Object.assign(new Error(`hub: ${code ?? res.status}: ${message}${suffix}`), {
         status: res.status,
-        code: json.error,
+        code,
         ...(secs !== undefined && { retryAfter: secs }),
       });
     }
@@ -251,12 +255,13 @@ export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, nod
     const q = new URLSearchParams({ wait: String(follow ? FEED_WAIT : 0), presence: "0", ...(cursor !== undefined && { after: String(cursor) }) });
     let page: Wire;
     try {
-      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, { ...callOpts, bearer });
+      page = await call(io, node, "GET", `/v1/feed?${q}`, undefined, { ...callOpts, retry: !retries, bearer });
       if (!Array.isArray(page.events) || typeof page.next !== "number") throw new Error("hub: the feed page was cut off");
     } catch (e) {
       if (!retries || fatal(e)) throw e;
-      (io.log ?? console.error)(`feed: ${(e as Error).message}; retrying in ${retry / 1000}s`);
-      await wait(retry);
+      const ms = backoff(retry, e);
+      (io.log ?? console.error)(`feed: ${(e as Error).message}; retrying in ${ms / 1000}s`);
+      await wait(ms);
       retry = Math.min(retry * 2, MAX_RETRY_MS);
       continue;
     }
