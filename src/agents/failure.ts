@@ -11,6 +11,9 @@ export const SAFEGUARDS = /safeguards flagged/i;
 const WAITS = /^Usage limit reached(?: again)? · set to continue automatically at (\d{1,2}(?::\d{2})? ?[ap]m)$/i;
 const WAIT_OVER = /^Usage limit reset\b/i;
 
+// Codex's `format_retry_timestamp`: the time alone for a reset later today, else the date too.
+const RETRY = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), \d{4} )?(\d{1,2}:\d{2} [ap]m)/i;
+
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const RESETS = /resets (?:([a-z]{3})[a-z]* (\d{1,2}), )?(\d{1,2})(?::(\d{2}))? ?(am|pm) \(([^()\s]{1,64})\)/i;
 // A reset read just after it passed is that one, not the next day's or year's.
@@ -57,10 +60,20 @@ export function resetAt(text: string, at: number): number | undefined {
   return at - last < JUST_PASSED ? at : next(1);
 }
 
+const hostZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/** Reads Codex's `try again at 3:04 PM` and `try again at Oct 12th, 2026 3:04 PM`, times in this host's zone. */
+export function retryAt(text: string, at: number) {
+  const [, month, day, time] = RETRY.exec(text) ?? [];
+  const minute = time && resetAt(`resets ${month === undefined ? "" : `${month} ${day}, `}${time} (${hostZone()})`, at);
+  // Codex drops the seconds, and refuses until they have passed too.
+  return minute ? minute + 60_000 : undefined;
+}
+
 /** The notice leaves its time zone out, so its time is read in this host's zone; null when the notice ends a wait. */
 export function usageWait(text: string, at: number): Failure | null | undefined {
   if (WAIT_OVER.test(text)) return null;
   const time = WAITS.exec(text)?.[1];
-  const until = time && resetAt(`resets ${time} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`, at);
+  const until = time && resetAt(`resets ${time} (${hostZone()})`, at);
   return until ? { cause: "quota", until, waitingSince: at } : undefined;
 }
