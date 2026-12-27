@@ -15,7 +15,7 @@ import { freeAreas, trespass } from "./areas";
 import { printable } from "./intake";
 import { human as humanOf } from "./messages";
 import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
-import { enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
+import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
@@ -474,7 +474,10 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
       // A round dropped by a PR closed and then reopened never reports, so the move to review it cut off is sent from here.
-      if (pr?.state === "open" && v.open && rounds)
+      // A session's PR has no rounds, so only its own attempt's dropped move comes back; one on the session's own branch may not have been read above.
+      const n = !rounds && droppedReview(db, id, rep.attempt) && forgeOf(slug).prNumber(slug, url);
+      const its = pr ?? (n ? await forgeOf(slug).prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined);
+      if (its?.state === "open" && v.open && (rounds || n))
         tx(db, () => {
           const t = db.query<{ fence: number }, [number, number]>("SELECT fence FROM tasks WHERE id = ? AND attempt_id = ? AND state = 'in_review'").get(id, rep.attempt);
           if (t && readyHead(db, id) === null) resumeReview(db, now(), { taskId: id, attemptId: rep.attempt, fence: t.fence });

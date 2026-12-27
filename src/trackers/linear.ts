@@ -155,9 +155,9 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     const d = await gql(`mutation($i: CommentCreateInput!) { commentCreate(input: $i) { success } }`, { i: { issueId: t.ref, body: `tender: ${body}` } }, true);
     if (!io.dry && !d.commentCreate?.success) throw new Error(`linear commentCreate: not successful for ${t.id}`);
   };
-  const move = async (ref: string, state: string, more: object = {}, go?: () => void) => {
+  const move = async (ref: string, state: string, more: object = {}, go?: () => void | Promise<void>) => {
     const id = await stateId(state);
-    go?.();
+    await go?.();
     const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true);
     if (!io.dry && !d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${ref}`);
   };

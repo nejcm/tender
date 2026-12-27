@@ -192,9 +192,10 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     throw new Error(`clickup comments: more than ${max * COMMENT_PAGE} on ${t.id}`);
   };
   // The write follows `go` in the same tick, so the fence cannot lapse between them.
-  const move = async (ref: string, status: string, go?: () => void) => {
+  const move = async (ref: string, status: string, go?: () => void | Promise<void>) => {
     await Promise.all([statuses(), scope(ref)]);
-    go?.();
+    const waiting = go?.();
+    if (waiting) await waiting;
     await api("PUT", task(ref), { status });
   };
   const addLabels = async (t: Ticket, names: string[], go?: () => void | Promise<void>) => {

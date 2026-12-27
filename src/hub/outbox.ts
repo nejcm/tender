@@ -119,6 +119,10 @@ const superseded = (db: Database, at: number, r: Row) => {
 export const resumeReview = (db: Database, at: number, h: Hold) =>
   db.run(`UPDATE outbox SET attempt_id = ?1, fence = ?2, next_try_at = ?3, done_at = NULL, outcome = NULL WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?4 AND op = 'to_review' AND json_extract(payload, '$.ready') IS NULL) AND (outcome = 'superseded' OR (${QUEUED} AND fence IS NOT ?2))`, [h.attemptId, h.fence, at, h.taskId]);
 
+/** Whether the attempt's own first move to review was dropped. */
+export const droppedReview = (db: Database, taskId: number, attemptId: number) =>
+  db.query<{ outcome: Outcome | null }, [number, number]>("SELECT outcome FROM outbox WHERE task_id = ? AND attempt_id = ? AND op = 'to_review' AND json_extract(payload, '$.ready') IS NULL ORDER BY id DESC LIMIT 1").get(taskId, attemptId)?.outcome === "superseded";
+
 /** An undelivered park holds the PR as the label would. */
 export const parkQueued = (db: Database, taskId: number) =>
   !!db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id WHERE o.task_id = ? AND o.op = 'park' AND ${QUEUED} AND o.attempt_id = t.attempt_id AND o.fence = t.fence`).get(taskId);
@@ -171,8 +175,6 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
   if (note !== undefined && r.attempts > 0 && (await landed(tr, t, r.created_at - SKEW, marker))) return;
   const text = `${defang(note ?? "")}\n\n${marker}`;
-  const over = r.op === "to_review" && io && (await shut(db, r, p.closed, io));
-  if (over) throw new Superseded(`outbox ${r.id} (T-${r.task_id} to_review) dropped: ${over}`);
   // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
   const go = () => {
     if (superseded(db, now(), r)) throw new Superseded();
@@ -183,7 +185,12 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     // The runner reads the label from the task, before intake would see it.
     if (hit.label) db.run("UPDATE tasks SET labels = json_insert(labels, '$[#]', ?1) WHERE id = ?2 AND labels IS NOT NULL AND NOT EXISTS (SELECT 1 FROM json_each(labels) WHERE lower(value) = lower(?1))", [hit.label, r.task_id]);
   } else if (r.op === "claim") await tr.claim(t, db.query<{ name: string }, [number | null]>("SELECT name FROM identities WHERE id = ?").get(r.requested_by)?.name);
-  else if (r.op === "to_review") await tr.toReview({ ...t, readyToMerge: p.ready }, text, go);
+  else if (r.op === "to_review")
+    await tr.toReview({ ...t, readyToMerge: p.ready }, text, async () => {
+      const over = io && (await shut(db, r, p.closed, io));
+      if (over) throw new Superseded(`outbox ${r.id} (T-${r.task_id} to_review) dropped: ${over}`);
+      go();
+    });
   else if (r.op === "to_ready") {
     if (!tr.toReadyToMerge) throw new Superseded(skipped(r, `${r.adapter_id} has no Ready to merge status here`), "unsupported");
     await tr.toReadyToMerge(t, text, go);

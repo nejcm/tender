@@ -197,9 +197,10 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     throw new Error(`plane comments: more than ${max * 100} on ${t.id}`);
   };
   // The write follows `go` in the same tick, so the fence cannot lapse between them.
-  const move = async (t: Ticket, status: string, go?: () => void) => {
+  const move = async (t: Ticket, status: string, go?: () => void | Promise<void>) => {
     const [state, u, p] = await Promise.all([states(), uuid(t), proj()]);
-    go?.();
+    const waiting = go?.();
+    if (waiting) await waiting;
     await api("PATCH", `${p}work-items/${u}/`, { state: state(status) });
   };
   const addLabels = async (t: Ticket, names: string[], go?: () => void | Promise<void>) => {

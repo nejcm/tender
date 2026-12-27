@@ -4,7 +4,7 @@ import { configCache } from "../src/config/repo-config";
 import { editedByOther, lineComments } from "../src/forges/github";
 import type { Pr } from "../src/forges/forge";
 import { type FeedbackHold, prFeedback } from "../src/hub/feedback";
-import { apply } from "../src/hub/intake";
+import { apply, linkPr } from "../src/hub/intake";
 import { drain, enqueue, resumeReview, type Route } from "../src/hub/outbox";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent } from "../src/hub/auth";
@@ -867,13 +867,65 @@ test("feedback: a first move dropped for its closed PR is sent once that PR is o
   d.gh.pr = prView({ state: "CLOSED" });
   await sendMoves(d);
   await d.round(false);
-  expect(d.task().state).toBe("blocked");
+  await sendMoves(d);
+  expect([d.task().state, moved(d)]).toEqual(["blocked", []]);
   d.gh.pr = prView();
   for (let i = 0; i < 2; i++) {
     await d.round(false);
     await sendMoves(d);
   }
   expect([d.task().state, moved(d)]).toEqual(["in_review", ["review gh-1 PR: x"]]);
+});
+
+for (const branch of ["mine", "agent/gh-1"])
+  test(`feedback: a session's own first move dropped for its closed PR on ${branch} is sent once that PR is open again`, async () => {
+    const d = await cutOff();
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    await d.round();
+    reopen(d.db, d.clock.now, 1, 1);
+    const { agentId, token } = redeem(d.db, d.clock.now, newAgent(d.db, d.clock.now, "dev"));
+    const c = claim(d.db, d.clock.now, agentId, 1, { session: true });
+    const res = await hub(d.db, () => d.clock.now).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "r1" }, body: JSON.stringify({ attempt_id: c.attemptId, fence: c.fence, outcome: "in_review", pr: NEW_PR }) }));
+    expect(res.status).toBe(200);
+    const pr = (state: "open" | "closed") => {
+      d.gh.pr = prView({ number: 8, url: NEW_PR, headRefName: branch, state: state.toUpperCase() });
+      linkPr(d.db, d.clock.now, 1, { repo: "acme/web", url: NEW_PR, state, branch, draft: false, onBase: true }, () => {});
+    };
+    pr("closed");
+    await sendMoves(d);
+    await d.round(false);
+    await sendMoves(d);
+    expect([d.task().state, moved(d)]).toEqual(["blocked", []]);
+    pr("open");
+    for (let i = 0; i < 2; i++) {
+      await d.round(false);
+      await sendMoves(d);
+    }
+    expect([d.task().state, moved(d)]).toEqual(["in_review", [`review gh-1 PR: ${NEW_PR}`]]);
+  });
+
+// The adapter looks up the ticket before it calls `go`, as Jira does its transitions.
+const during = async (lookup: (d: ReturnType<typeof gateRig>) => void) => {
+  const d = gateRig();
+  const { attempt_id: attemptId, fence } = d.task();
+  tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+  const review = d.f.tr.toReview;
+  d.f.tr.toReview = async (...a) => (lookup(d), review(...a));
+  await sendMoves(d);
+  return [moved(d), d.db.query("SELECT outcome FROM outbox").all()];
+};
+
+test("feedback: a move to review whose PR closes during the tracker's own lookups is dropped", async () => {
+  expect(await during((d) => void (d.gh.pr = prView({ state: "CLOSED" })))).toEqual([[], [{ outcome: "superseded" }]]);
+});
+
+test("feedback: a move to review whose task moves on while its PR is read is dropped", async () => {
+  const taken = (d: ReturnType<typeof gateRig>) => {
+    const run = d.io.run;
+    d.io.run = async (...a) => (d.db.run("UPDATE tasks SET fence = fence + 1, state = 'open' WHERE id = 1"), run(...a));
+  };
+  expect(await during(taken)).toEqual([[], [{ outcome: "superseded" }]]);
 });
 
 for (const state of ["CLOSED", "MERGED"])

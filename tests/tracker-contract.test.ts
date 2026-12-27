@@ -126,6 +126,22 @@ function trackerContract(name: string, make: () => World) {
     expect(w.writes()).toBeGreaterThan(start);
   });
 
+  test(`${name}: toReview waits for an async go after its own reads, sending nothing while it is pending or when it rejects`, async () => {
+    const w = make();
+    const t = await firstReady(w);
+    const start = w.writes();
+    await expect(w.tr.toReview(t, "note", async () => Promise.reject(new Error("stale")))).rejects.toThrow("stale");
+    expect(w.writes()).toBe(start);
+    let open!: () => void;
+    const moved = w.tr.toReview(t, "note", () => new Promise<void>((r) => (open = r)));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await Bun.sleep(5);
+    expect(w.writes()).toBe(start);
+    open();
+    await moved;
+    expect(w.writes()).toBeGreaterThan(start);
+  });
+
   test(`${name}: a ticket's creator is the same tracker user id in changes and in view`, async () => {
     const w = make();
     const t = await firstReady(w);
