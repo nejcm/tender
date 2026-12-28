@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { append, tx } from "../db";
+import { append, tx, txUnsynced } from "../db";
 import { userKey } from "../trackers";
 
 export type Kind = "human" | "agent" | "node" | "adapter";
@@ -159,32 +159,25 @@ function refusal(db: Database, tokenHash: string) {
   return new HubError("token_invalid", 401, "token unknown or expired");
 }
 
-/** The most a caller's saved last use may lag. A write that stores its answer saves it exactly, so a lease it renews never outlives the heartbeat. */
-export const USE_LAG = 10_000;
-/** Slides the token's idle window too; a slow request never moves either back. */
-export const used = (db: Database, at: number, tokenId: number) => void db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, tokenId]);
-
 export function authenticate(db: Database, clock: number | (() => number), token: string, touch?: ((c: Caller, at: number) => void) | false): Caller {
   const time = typeof clock === "number" ? () => clock : clock;
   let at = time();
   const live = () =>
     db
-      .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null; attempt_id: number | null; task_id: number; fence: number; last_used_at: number; last_seen_at: number | null }, [string, number]>(
-        "SELECT t.id, t.identity_id, t.last_used_at, i.last_seen_at, i.kind, i.owner_id, t.scopes, t.session_key, t.attempt_id, a.task_id, a.fence FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = a.token_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL AND (t.attempt_id IS NULL OR (a.id IS NOT NULL AND a.ended_at IS NULL AND p.revoked_at IS NULL AND p.idle_expires_at > ?2 AND p.expires_at > ?2))",
+      .query<{ id: number; identity_id: number; kind: Kind; owner_id: number | null; scopes: string; session_key: string | null; attempt_id: number | null; task_id: number; fence: number }, [string, number]>(
+        "SELECT t.id, t.identity_id, i.kind, i.owner_id, t.scopes, t.session_key, t.attempt_id, a.task_id, a.fence FROM tokens t JOIN identities i ON i.id = t.identity_id LEFT JOIN attempts a ON a.id = t.attempt_id LEFT JOIN tokens p ON p.id = a.token_id WHERE t.hash = ?1 AND t.revoked_at IS NULL AND t.idle_expires_at > ?2 AND t.expires_at > ?2 AND i.disabled_at IS NULL AND (t.attempt_id IS NULL OR (a.id IS NOT NULL AND a.ended_at IS NULL AND p.revoked_at IS NULL AND p.idle_expires_at > ?2 AND p.expires_at > ?2))",
       )
       .get(hash(token), at);
   const row = live();
   if (!row) throw refusal(db, hash(token));
   const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key, bound: row.attempt_id === null ? null : { taskId: row.task_id, attemptId: row.attempt_id, fence: row.fence } };
-  // The two times are apart: a new token's identity may be unseen, and one identity may hold several tokens.
-  const stale = row.last_used_at <= at - USE_LAG || (!!touch && !caller.bound && (row.last_seen_at ?? 0) <= at - USE_LAG);
-  // Only a known token takes the write lock, and its writes commit as one.
-  if (touch !== false && stale)
-    tx(db, () => {
+  // Only a known token takes the write lock, and its writes commit as one; a slow request never moves the idle window back.
+  if (touch !== false)
+    txUnsynced(db, () => {
       // Read again under the write lock: the wait for it may outlast the token's idle window, and another process (a `pool revoke`) may have revoked it.
       at = Math.max(at, time());
       if (!live()) throw refusal(db, hash(token));
-      used(db, at, row.id);
+      db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
       touch?.(caller, at);
     });
   return caller;

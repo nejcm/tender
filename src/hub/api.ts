@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { GLOB_RULES, validGlob, validRepo } from "../config/config";
-import { tx } from "../db";
+import { tx, txUnsynced } from "../db";
 import { MAX_MERGE_BYTES, parseAssessment } from "../review/merge";
 import { type Phase, parsePhases } from "../review/phases";
 import { fileableLabel } from "../review/findings";
@@ -13,7 +13,7 @@ import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, strip } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
-import { authenticate, type Caller, HubError, issue, join, Limited, used } from "./auth";
+import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
 import { board } from "./board";
 import { roundAfter } from "./feedback";
@@ -68,7 +68,7 @@ const MAX_REFUSAL = 2000;
 const MAX_REPO = 140;
 
 type Body = Record<string, unknown>;
-type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]>; silent: boolean; unread?: () => number[] };
+type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]>; unread?: () => number[] };
 type Answer = { task?: { id: string }; leases?: { task: string; error?: string }[] };
 // `secret`: a write whose answer is never stored for replay.
 // `scope`: refuses a repo or task named outside the path; it runs before `run`, and before a replay with the stored answer.
@@ -1242,12 +1242,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
   };
 
-  // A session token is not its runner: it leaves the runner's heartbeat alone.
-  const beat = (who: Caller, at: number) => void (who.bound || heartbeat(db, at, who.identityId));
-
   // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
-  const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false, scope?: (stored: Answer) => void) => {
-    const res = tx(db, () => {
+  const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false, scope?: (stored: Answer) => void, commit = tx) => {
+    const res = commit(db, () => {
       // Again in the write's transaction, and the write's time from here: an await since (a pull's wait, an area lookup) may have outlived a revocation or a lease.
       c.at = now();
       authenticate(db, c.at, c.bearer, false);
@@ -1274,7 +1271,6 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         status = e.status;
         body = failure(e);
       }
-      if (!c.silent) used(db, c.at, c.caller.tokenId), beat(c.caller, c.at);
       db.run("INSERT INTO idempotency (identity_id, key, request_hash, status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", [c.caller.identityId, key, request, status, body, c.at]);
       return { status, body };
     });
@@ -1350,9 +1346,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     // A task read with ?presence=0 (`tender prs`) leaves the caller's heartbeat and idle window as they were; a holder's fenced read (`attempt_id`) and every other route ignore it.
+    // A session token is not its runner: it leaves the runner's heartbeat alone.
     // Nor does a skewed call count: it renews nothing, and a heartbeat would keep the runner's lapsed claims from requeuing and its pool slot taken.
-    const silent = !!skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
-    const caller = authenticate(db, now, bearer, silent ? false : beat);
+    const silent = skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
+    const caller = authenticate(db, now, bearer, silent ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
     // A session token runs its runner's checkout, already checked, and its sandbox may not be able to run `git` for a version.
     if (skew && !caller.bound) throw skew;
     // After the version check: a route only a newer tender knows is that machine's skew, not a 404.
@@ -1371,7 +1368,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
-    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, silent };
+    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       // A feed's wait may have outlived a revocation, so nothing is delivered to a credential refused now.
@@ -1399,8 +1396,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       c.named = (await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`))) || undefined;
     }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
-    const idle = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, idle, (stored) => m.route.scope?.(c, stored));
+    const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, beat, (stored) => m.route.scope?.(c, stored), m.route.path === "/v1/ack" ? txUnsynced : tx);
   };
 
   const fetch = async (req: Request) => {

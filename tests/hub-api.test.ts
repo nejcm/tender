@@ -890,8 +890,13 @@ test("a waiting claim-next holds no transaction, grants as soon as a task opens,
 test("waiting claim-next calls read each unread ticket once per wake, not once per call, and grant one as soon as it is read", async () => {
   const f = fakeTracker({});
   let routed = 0;
-  const h = setup((system, id) => (routed++, system === "github" ? { tracker: f.tr, ticket: { ...ticket(1), externalId: id } } : undefined));
-  for (let i = 1; i <= 5; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}`, refs: [{ system: "github", externalId: `acme/web#${i}`, kind: "ticket" }] });
+  const h = setup((system, id) => {
+    routed++;
+    if (system === "jira") throw new Error("no such site");
+    return { tracker: f.tr, ticket: { ...ticket(1), externalId: id } };
+  });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "unroutable", refs: [{ system: "jira", externalId: "WEB-1", kind: "ticket" }] });
+  for (let i = 1; i <= 4; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}`, refs: [{ system: "github", externalId: `acme/web#${i}`, kind: "ticket" }] });
   h.db.run("UPDATE tasks SET blocked = ?, labels = NULL", [UNREAD]);
   const tokens = [h.agent, ...["b", "c"].map((n) => join(h.db, T0, newAgent(h.db, T0, n)).token)];
   const waiting = tokens.map((t) => h.call(t, "POST", "/v1/claim-next?wait=2"));
@@ -1306,8 +1311,8 @@ test("a mint whose runner token is revoked before the write lock changes nothing
   const runner = authenticate(h.db, T0, h.agent, false);
   const before = h.db.query("SELECT id, revoked_at FROM tokens WHERE attempt_id IS NOT NULL").all();
   let reads = 0;
-  // The third read is the mint's, under the write lock: a concurrent revoke lands just before it.
-  const api = hub(h.db, () => (++reads === 3 && revokeToken(h.db, T0, runner.identityId, runner.tokenId), T0));
+  // The fourth read is the mint's, under the write lock: a concurrent revoke lands just before it.
+  const api = hub(h.db, () => (++reads === 4 && revokeToken(h.db, T0, runner.identityId, runner.tokenId), T0));
   const res = await api.fetch(new Request("http://hub/v1/tasks/T-1/session-token", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "m" }, body: JSON.stringify(h.held) }));
   expect(res.status).toBe(401);
   expect(h.db.query("SELECT id, revoked_at FROM tokens WHERE attempt_id IS NOT NULL").all()).toEqual(before);
