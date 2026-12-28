@@ -475,7 +475,7 @@ export const linearMarkers = (nodes: { url: string; description: string; creator
   (async (_url: string, init: any) => {
     const { query, variables } = JSON.parse(init.body);
     if (query.includes("viewer")) return Response.json({ data: { viewer: { id: "lin-bot" } } });
-    const hit = nodes.filter((n) => n.description.includes(variables.m));
+    const hit = nodes.filter((n) => n.description.includes(variables.m)).map(({ creator, ...n }) => (query.includes("creator { id }") ? { ...n, creator } : n));
     return Response.json({ data: { issues: { nodes: hit.slice(0, 100), pageInfo: { hasNextPage: hit.length > 100 } } } });
   }) as unknown as typeof fetch;
 
