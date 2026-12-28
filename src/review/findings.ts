@@ -47,7 +47,7 @@ export function parseFindings(raw: string, to?: string): Finding[] {
 
 const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex");
 
-// Only saves a call: the hub files each content once whatever is sent.
+// Only saves a call when the hub files: it files each content once whatever is sent. Listed ones are deduplicated only here, so per runner.
 function readSent(dir: string, id: string): string[] {
   const raw = readIn(dir, `${id}.findings`, MAX_SENT_BYTES);
   if (raw === undefined) return [];
@@ -80,12 +80,21 @@ export async function tellUnfiled(t: Ticket, tr: Pick<RunnerTracker, "comment">,
   throw e;
 }
 
-export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach">) {
-  if (!t.hub?.filing) return;
+export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach" | "track">) {
+  if (!t.hub) return;
   const raw = agentFile(() => readRun(join(dir, t.id), "findings.json", MAX_FINDINGS_BYTES));
   if (raw === undefined) return;
   const file = join(dir, `${t.id}.findings`);
   const sent = readSent(dir, t.id);
+  if (!t.hub.filing) {
+    const fresh = [...new Map(agentFile(() => parseFindings(raw)).map((f) => [hashOf(f), f]))].filter(([h]) => !sent.includes(h));
+    const listed = fresh.slice(0, MAX_FINDINGS - sent.length);
+    if (fresh.length > listed.length) io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
+    if (!listed.length) return;
+    const text = listed.map(([, f]) => sanitized(f.title, f.body, t.hub!.system)).map((f) => `**${f.title}**${f.body && `\n\n${f.body}`}`);
+    await worker.track(t.repo, t.id, { op: "comment", body: ["out-of-scope findings from this session, not fixed and not filed as tickets:", ...text].join("\n\n") });
+    return put(io, file, JSON.stringify([...sent, ...listed.map(([h]) => h)]));
+  }
   const labels = savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.labels ?? {};
   for (const { type, ...f } of agentFile(() => parseFindings(raw))) {
     const h = hashOf(f);

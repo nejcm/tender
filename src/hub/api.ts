@@ -429,6 +429,8 @@ export type HubOptions = {
   nodeCap?: { claims: number; is: (identityId: number) => boolean };
   logins?: HubLogins;
   judge?: HubJudge;
+  /** Whether a finding on a task of this repo becomes a ticket; without it, always. */
+  filesFindings?: (repo: string) => boolean;
   version?: string;
   /** Takes an error no route expected. */
   crashed?: (e: unknown) => void;
@@ -436,7 +438,7 @@ export type HubOptions = {
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, version, health, crashed = console.error } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, filesFindings = () => true, version, health, crashed = console.error } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -468,7 +470,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
     const attempts = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(t.id)!.n;
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, url: r.ref.url || r.hit?.ticket?.url || null, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, url: r.ref.url || r.hit?.ticket?.url || null, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket && filesFindings(slug(t.repo_id)), ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const unreadOn = (t: Pick<Task, "blocked" | "labels">, hit: ReturnType<TicketRoute>) => !!hit && ((t.blocked === UNREAD && !!hit.tracker.blockers) || t.labels === null);
@@ -1183,8 +1185,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
         // The runner maps a finding's type to a label from its own config; a session's agent never picks one.
         if (c.caller.bound && a.kind === "finding" && a.body.label !== undefined) throw new HubError("scope_denied", 403, "only the runner labels a finding");
-        const triage = a.kind === "finding" && !!judge && !!safeRouted(db, route, c.task.id)?.hit?.tracker.listRecent;
-        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a }, triage);
+        const files = filesFindings(slug(c.task.repo_id));
+        const triage = files && a.kind === "finding" && !!judge && !!safeRouted(db, route, c.task.id)?.hit?.tracker.listRecent;
+        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a }, triage, files);
       },
     },
     {

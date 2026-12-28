@@ -13,6 +13,8 @@ import { register } from "../src/trackers";
 import { agentSecrets } from "../src/agents";
 import { NO_APP } from "../src/config/config";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
+import { ownerToken } from "../src/hub/auth";
+import { propose } from "../src/hub/tasks";
 import { insert, storeV20 } from "./fixtures/store-v20";
 import { CLI_TIMEOUT, config, fakeIo, flockHolder, raw, root, SECRETS, SETSID, src, useTempRoot, inode, openFds } from "./helpers";
 
@@ -966,6 +968,28 @@ test("hub serve checks machines against its tender version, or warns that it doe
   writeFileSync(join(root, "app.pem"), generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey);
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ hub: { listen, sources: [], githubApp: { id: 1, key: "file:app.pem" } } })));
   expect((await started("", "not refused\n")).err).not.toContain("hub.githubApp");
+}, CLI_TIMEOUT);
+
+test("hub serve takes fileFindings from tender.json: a repo with it off answers filing false", async () => {
+  const t = localCli([], "exit 1", { TENDER_VERSION: "1.0.0" });
+  const store = join(root, "tender.db");
+  const db = openHubDb(store);
+  const token = ownerToken(db, Date.now(), "nejc");
+  for (const repo of ["acme/web", "acme/api"]) propose(db, Date.now(), 1, { repo, title: "Fix", refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] });
+  db.close();
+  const free = Bun.serve({ port: 0, fetch: () => new Response() });
+  const listen = `127.0.0.1:${free.port}`;
+  await free.stop(true);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ repos: [{ name: "acme/web", path: join(root, "src-web"), fileFindings: false }, { name: "acme/api", path: join(root, "src-api") }], hub: { listen } })));
+  const p = t.tender("hub", "serve");
+  try {
+    expect(unstamped(new TextDecoder().decode((await p.stderr.getReader().read()).value))).toStartWith(`hub on http://${listen}`);
+    const filing = async (id: string) => ((await (await fetch(`http://${listen}/v1/tasks/${id}`, { headers: { authorization: `Bearer ${token}`, "tender-version": "1.0.0" } })).json()) as any).task.ticket.filing;
+    expect([await filing("T-1"), await filing("T-2")]).toEqual([false, true]);
+  } finally {
+    p.kill("SIGKILL");
+    await p.exited;
+  }
 }, CLI_TIMEOUT);
 
 test("hub serve stamps every line of a message that has several", async () => {

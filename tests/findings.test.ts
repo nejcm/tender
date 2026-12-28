@@ -79,12 +79,25 @@ test("findings: a malformed UTF-16 label is not sent, and no diagnostic logs a C
   for (const l of said) expect(/[\p{Cc}\u2028\u2029]/u.test(l)).toBe(false);
 });
 
-test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
-  const { sent, worker } = sink();
-  writeFindings("gh-1", [f(1)]);
-  await fileFindings({ ...filing(), hub: { system: "github", phases: true, filing: false } }, fakeIo().io, dir(), worker);
-  await fileFindings({ ...ticket(1), repo: "acme/web" }, fakeIo().io, dir(), worker);
-  expect(sent).toEqual([]);
+test("findings: a hub that does not file for the ticket gets one comment listing the new ones, sent again only if it failed; a hub-only task gets none", async () => {
+  const told: unknown[][] = [];
+  let down = true;
+  const worker = { attach: async () => Promise.reject(new Error("attached")), track: async (...a: unknown[]) => (down ? Promise.reject(new Error("hub down")) : void told.push(a)) } as any;
+  const { io, logs } = fakeIo();
+  const poll = () => fileFindings({ ...filing(), hub: { system: "linear", phases: true, filing: false } }, io, dir(), worker);
+  const comment = (...found: string[]) => ["acme/web", "gh-1", { op: "comment", body: ["out-of-scope findings from this session, not fixed and not filed as tickets:", ...found].join("\n\n") }];
+  writeFindings("gh-1", [f(1), f(1, { type: "bug" }), { title: "@bob see https://linear.app/acme/profiles/bob" }]);
+  await fileFindings({ ...ticket(1), repo: "acme/web" }, io, dir(), worker);
+  await expect(poll()).rejects.toThrow("hub down");
+  down = false;
+  await poll();
+  await poll();
+  expect(told).toEqual([comment("**Bug 1**\n\nwhere 1", "**@\u200bbob see [linear[.]app link removed]**")]);
+  writeFindings("gh-1", [f(1), f(2), f(3), f(4), f(5)]);
+  await poll();
+  expect(told[1]).toEqual(comment(...[2, 3, 4].map((n) => `**Bug ${n}**\n\nwhere ${n}`)));
+  expect(sidecar()).toHaveLength(5);
+  expect(logs.some((l) => l.includes("findings gh-1: 5 already sent"))).toBe(true);
 });
 
 test("findings: at most 5 per ticket for the whole session", async () => {
@@ -216,6 +229,16 @@ test("findings: the hub files them at the review move and links each from its ti
   expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", link("gh-1", 1)]);
 });
 
+test("findings: with fileFindings off the local hub files none, the ticket gets the comment and the prompt says so", async () => {
+  const c = config({ repos: [{ name: "acme/web", fileFindings: false }] });
+  writeFindings("gh-1", [f(1)]);
+  const { tr, calls } = fakeTracker({ ready: [ticket(2)], inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (prBranch(a) === "agent/gh-1" ? prRows("https://pr/1") : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[5] === "--quiet" ? { code: 1 } : undefined));
+  await pass(c, io, () => tr, tenderFixture());
+  expect(calls.some((x) => x.startsWith("file "))).toBe(false);
+  expect(calls.filter((x) => x.startsWith("comment gh-1 out-of-scope"))).toEqual([expect.stringContaining("not filed as tickets:\n\n**Bug 1**\n\nwhere 1")]);
+  expect(readFileSync(join(dir(), "gh-2.prompt.md"), "utf8").replace(/\s+/g, " ")).toContain("Nothing files them as tickets; the tool lists them in a comment on gh-2 for a human to read. At most 5");
+});
 
 test("findings: a hub 400 (its findings cap) is final: logged and recorded, so it is not sent every pass", async () => {
   const { io, logs } = fakeIo();

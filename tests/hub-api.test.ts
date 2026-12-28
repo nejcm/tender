@@ -1270,6 +1270,29 @@ test("a session's writes need a live hold, though its token outlives a lapsed le
   expect(h.count("messages")).toBe(0);
 });
 
+test("a repo whose findings are not filed: its task answers filing false, and a finding artifact is stored with no ticket queued", async () => {
+  const f = fakeTracker({});
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const agent = join(db, T0, newAgent(db, T0, "claude")).token;
+  const route: Route = (system, id) => ({ tracker: f.tr, ticket: { ...ticket(1), externalId: id, repo: id.split("#")[0] } });
+  const api = hub(db, () => T0, [], undefined, { route, judge: { agent: "codex", model: "m" } as never, filesFindings: (repo) => repo !== "acme/web" });
+  const call = async (method: string, url: string, body?: object) => {
+    const res = await api.fetch(new Request(`http://hub${url}`, { method, headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: body && JSON.stringify(body) }));
+    return { status: res.status, body: await res.json() as any };
+  };
+  for (const [i, repo] of ["acme/web", "acme/api"].entries()) {
+    const id = `T-${propose(db, T0, 1, { repo, title: `Fix ${i}`, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] }).task.id}`;
+    const { attempt_id, fence } = (await call("POST", `/v1/tasks/${id}/claim`, {})).body;
+    expect((await call("GET", `/v1/tasks/${id}`)).body.task.ticket.filing).toBe(repo === "acme/api");
+    expect((await call("POST", `/v1/tasks/${id}/artifacts`, { attempt_id, fence, kind: "finding", body: { title: "Bug" } })).status).toBe(200);
+    expect((await call("POST", `/v1/tasks/${id}/artifacts`, { attempt_id, fence, kind: "phases", body: { phases: [{ key: "code", title: "Code", status: "todo" }] } })).status).toBe(200);
+  }
+  expect(db.query("SELECT task_id FROM outbox WHERE op = 'phase' ORDER BY id").all()).toEqual([{ task_id: 1 }, { task_id: 2 }]);
+  expect(db.query("SELECT task_id FROM artifacts WHERE kind = 'finding' ORDER BY id").all()).toEqual([{ task_id: 1 }, { task_id: 2 }]);
+  expect(db.query("SELECT task_id FROM outbox WHERE op = 'file'").all()).toEqual([{ task_id: 2 }]);
+});
+
 test("a session's finding reaches no dependent task, and its feed shows no other task", async () => {
   const h = await sessionSetup();
   const dep = propose(h.db, T0, 1, { repo: "acme/web", title: "Needs it", needs: [1] }).task.id;
