@@ -304,7 +304,7 @@ test("a late PR link on a tracker without linkPr posts no later link's comment a
   for (const n of [5, 6]) trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "link_pr", url: s.pr(n) });
   await s.run(T0);
   down = false;
-  await s.run(T0 + BACKOFF);
+  expect(await s.run(T0 + BACKOFF)).toBe(1);
   expect(await s.run(T0 + 3_600_000)).toBe(0);
   expect(bodies).toEqual([`PR: ${s.pr(6)}`, `PR: ${s.pr(5)}`]);
 });
