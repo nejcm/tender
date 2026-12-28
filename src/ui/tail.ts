@@ -70,6 +70,8 @@ export function lastSay(wt: string, agent: AgentName, since = 0) {
 
 /** Only when no assistant text, tool call or notice that the session goes on follows it. */
 export function lastFailure(wt: string, agent: AgentName, since: number): Failure | undefined {
+  const hooked = AGENTS[agent].hookFailure?.(wt, since, Date.now());
+  if (hooked) return hooked;
   const rs = tailRecords(wt, agent, since) ?? [];
   for (let i = 0; i < rs.length; i++) {
     const f = AGENTS[agent].failure?.(rs[i], since, () => rs.slice(i + 1));

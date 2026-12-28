@@ -926,6 +926,13 @@ export function gateRig(o: { readyToMerge?: boolean; maxRounds?: number; noTicke
 const codexDone = (timestamp: string, message: string, codex_error_info: unknown) => ({ timestamp, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message, codex_error_info } } });
 export const claudeNotice = (timestamp: string, content: string) => ({ type: "system", subtype: "informational", content, isMeta: false, timestamp, level: "notice" });
 const claudeError = (timestamp: string, error: string, text: string, apiErrorStatus?: number) => ({ type: "assistant", timestamp, message: { model: "<synthetic>", role: "assistant", type: "message", content: [{ type: "text", text }] }, error, isApiErrorMessage: true, ...(apiErrorStatus && { apiErrorStatus }) });
+const agyStop = (error: string) => ({ artifactDirectoryPath: "/h/.gemini/antigravity-cli/brain/root", continuationActive: false, conversationId: "root", cwd: "/w/web", error, executionNum: 0, fullyIdle: true, hookEventName: "Stop", lastUserInput: "Reply with the word yes only.", modelName: "claude-sonnet-5-5-low", rootConversationId: "root", terminationReason: "ERROR", transcriptPath: "/h/.gemini/antigravity-cli/brain/root/.system_generated/logs/transcript_full.jsonl", workspacePaths: ["/w/web"] });
+/** Runs the state hook tender seeded for `wt` as agy does, on `input`; answers what it printed. */
+export function agyHook(wt: string, input: { hookEventName: string }) {
+  const hooks = JSON.parse(readFileSync(join(`${wt}.antigravity`, ".gemini/config/hooks.json"), "utf8"))["tender-state"];
+  const r = Bun.spawnSync(["sh", "-c", hooks[input.hookEventName][0].command], { cwd: `${wt}.antigravity`, stdin: Buffer.from(JSON.stringify(input)) });
+  return [r.exitCode, r.stdout.toString(), r.stderr.toString()];
+}
 /** Provider error lines as each CLI writes them: `live` from the owner's own runs (ids and usage dropped), the rest shaped from the CLI's source or this host's transcripts. */
 export const PROVIDER_ERRORS = {
   live: {
@@ -933,6 +940,10 @@ export const PROVIDER_ERRORS = {
     codexModel: { timestamp: "2026-12-15T06:04:11.413Z", ordinal: 10, type: "event_msg", payload: { type: "task_complete", last_agent_message: null, error: { message: "The 'gpt-bogus-0' model is not supported when using Codex with a ChatGPT account.", codex_error_info: "model_not_found" }, started_at: 1797314650, completed_at: 1797314651, duration_ms: 1366 } },
     claudeNetwork: { type: "assistant", timestamp: "2026-12-20T12:41:08.831Z", message: { model: "<synthetic>", role: "assistant", stop_reason: "stop_sequence", type: "message", content: [{ type: "text", text: "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)" }] }, apiError: "connection_failed", apiErrorParams: { connection: "network", connection_code: "ECONNREFUSED" }, error: "server_error", isApiErrorMessage: true },
     claudeRetry: { type: "system", subtype: "api_error", level: "error", error: { message: "Connection error.", formatted: "Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)", connection: { code: "ECONNREFUSED", message: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?", isSSLError: false }, isNetworkDown: true, rateLimits: null, noResponse: null }, retryInMs: 594, retryAttempt: 1, maxRetries: 10, source: "request_retry", timestamp: "2026-12-20T12:38:12.177Z" },
+    // agy 1.6.4's Stop hook input, paths shortened: behind a proxy that answers as nono's does with its network gone, then with no proxy listening, then on an API key behind nono's own 502.
+    agyNetwork: agyStop('generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Upstream connect failed: Network is unreachable (os error 101)'),
+    agyRefused: agyStop('generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": proxyconnect tcp: dial tcp 127.0.0.1:18944: connect: connection refused'),
+    agyGateway: agyStop('generating and executing: Error 502, Message: {"error":"Bad Gateway"}, Status: 502 Bad Gateway, Details: []'),
     claudeModel: { type: "assistant", timestamp: "2026-12-15T06:06:04.953Z", message: { model: "<synthetic>", role: "assistant", stop_reason: "stop_sequence", type: "message", content: [{ type: "text", text: "There's an issue with the selected model (claude-bogus-0). It may not exist or you may not have access to it. Run /model to pick a different model." }] }, error: "model_not_found", isApiErrorMessage: true, apiErrorStatus: 404, apiErrorType: "not_found_error" },
   },
   codexQuota: codexDone("2026-12-15T06:10:00.000Z", "You’ve hit your usage limit. Upgrade to Pro, or try again at 3:04 PM.", "usage_limit_exceeded"),

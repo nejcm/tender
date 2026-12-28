@@ -31,7 +31,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
+import { agyHook, CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
 
 useTempRoot();
 
@@ -2416,19 +2416,25 @@ const FAILING: [label: string, agent: AgentName, lines: object[], cause: string,
   ["Claude connection refused (live capture)", "claude", [E.live.claudeNetwork], "network", true],
   ["Codex connect failure (live capture)", "codex", [E.live.codexNetwork], "network", true],
   ["Codex unknown model (live capture)", "codex", [E.live.codexModel], "model", false],
+  ["Antigravity connection lost (live capture)", "antigravity", [E.live.agyNetwork], "network", true],
   ["Codex usage limit", "codex", [E.codexTokens(Math.trunc(Date.now() / 1000) + 30 * 86_400), E.codexQuota], "quota", true],
   ["Codex usage limit with a fractional reset", "codex", [E.codexTokens(Date.now() / 1000 + 3600.1234567), E.codexQuota], "quota", true],
   ["Codex rate limit", "codex", [E.codexRateLimit], "rate_limit", true],
   ["Codex context overflow", "codex", [E.codexContext], "context", false],
 ];
 
-function failingSession(agent: AgentName, lines: object[]) {
+function failingSession(agent: AgentName, lines: any[]) {
   worktree("gh-1");
   const wt = join(root, "acme/web/gh-1");
   const old = new Date(Date.now() - 60_000);
   writeFileSync(`${wt}.sh`, "");
   utimesSync(`${wt}.sh`, old, old);
   writeFileSync(`${wt}.agent`, JSON.stringify({ name: agent, model: "m-1" }));
+  if (agent === "antigravity") {
+    AGENTS.antigravity.seed(fakeIo().io, wt, wt, { primary: true, nono: true });
+    mkdirSync(join(wt, ".tender/run"), { recursive: true });
+    return void lines.forEach((l) => agyHook(wt, l));
+  }
   const now = new Date().toISOString();
   const stamped = lines.map((l) => JSON.stringify({ ...l, timestamp: now }));
   if (agent === "claude") return void claudeFile(wt, "s.jsonl", ...stamped);
@@ -2440,6 +2446,7 @@ function failingSession(agent: AgentName, lines: object[]) {
 test.each(FAILING.flatMap((f) => [[...f, true] as const, [...f, false] as const]))("%s stops its session and exits with its cause, from a live window and from a dead one", async (label, agent, lines, cause, paused, live) => {
   failingSession(agent, lines);
   fakeApiKey("codex");
+  fakeApiKey("antigravity");
   const cfg = { ...config(), agentAuth: { codex: "api-key" } };
   const { tr, db, calls } = fakeTracker({ inProgress: [ticket(1)] });
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(live ? ["acme/web/gh-1"] : []) : noPr(a)));

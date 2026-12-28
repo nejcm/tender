@@ -383,7 +383,7 @@ test("status --json carries each phase's startedAt and endedAt from <ID>.phase-t
   expect(JSON.parse(JSON.stringify([r1, r2]))).toEqual([r1, r2]);
 });
 
-test("rows populates failure from local claude and codex transcripts, clears it after recovery, and round-trips JSON", () => {
+test("rows populates failure from local claude and codex transcripts and the antigravity state file, clears it after recovery, and round-trips JSON", () => {
   for (const id of ["PER-1", "PER-2", "PER-3", "PER-4"]) worktree(id);
   for (const id of ["PER-1", "PER-2", "PER-3", "PER-4"]) at(join(dir(), `${id}.sh`), T - 600);
   const ts = new Date((T - 60) * 1000).toISOString();
@@ -405,13 +405,15 @@ test("rows populates failure from local claude and codex transcripts, clears it 
   );
 
   writeFileSync(join(dir(), "PER-4.agent"), "antigravity");
+  mkdirSync(join(dir(), "PER-4/.tender/run"), { recursive: true });
+  writeFileSync(join(dir(), "PER-4/.tender/run/antigravity-state.json"), JSON.stringify({ state: "idle", ts: (T - 60) * 1000, failed: "network" }));
 
   const rs = rows(config(), wins("PER-1", "PER-2", "PER-3", "PER-4"), root, T * 1000);
   expect(rs.map((r) => [r.id, r.failure])).toEqual([
     ["PER-1", { cause: "quota" }],
     ["PER-2", null],
     ["PER-3", { cause: "quota" }],
-    ["PER-4", null],
+    ["PER-4", { cause: "network" }],
   ]);
   expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
 });

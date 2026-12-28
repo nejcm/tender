@@ -47,7 +47,7 @@ export interface Row {
   /** How the runner last saw the ticket close (`<ID>.closed`): `merged` is done with its PR merged. */
   closed: Closed | null;
   reason: string | null;
-  /** Provider error the session's newest transcript ends on, from `lastFailure()`; one with `waitingSince` only while the running session waits for it. */
+  /** Provider error the session's newest transcript ends on or its state hook recorded, from `lastFailure()`; one with `waitingSince` only while the running session waits for it. */
   failure: Failure | null;
   transcript: string | null;
   /** tmux window id (`@3`) while `running`. */
@@ -118,7 +118,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const kept = keptOf(dir, id);
       const closed = closedOf(dir, id);
       const agentName = agent ?? DEFAULT_AGENT;
-      const fail = t ? lastFailure(wt, agentName, started ?? 0) : undefined;
+      const fail = lastFailure(wt, agentName, started ?? 0);
       const over = fail?.waitingSince !== undefined && (session !== "running" || fail.until! <= now);
       const failure: Failure | null = fail && !over ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }), ...(fail.waitingSince !== undefined && { waitingSince: fail.waitingSince }) } : null;
       return {
