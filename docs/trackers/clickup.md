@@ -81,4 +81,8 @@ Checked on 2026-12-03 against a Free Forever Workspace with Custom Task IDs off,
 - [ ] How many times ClickUp retries a failed delivery, and that `401`/`410` suspends the webhook (not tried, as above).
 - [x] File, find by marker, list ready, claim, comment, read comments and own comments, park, phases (create, list, close), blockers, reopen, done, `closed` of a deleted task, and the hub poll (first, changed and quiet), as the token's user, through the adapter. `linkPr` was not tried (it needs a URL custom field).
 
+Checked again in December 2026 on tender v0.52.1, with a hub, workers and Claude sessions:
+
+- [x] A task from pickup to a PR and `in review`, a question answered from a task comment, a feedback round from a task comment, and a merged PR that took the hub task to done. `prField` was not set, so `linkPr` was not tried.
+
 To run the smoke test: `TENDER_LIVE=clickup CLICKUP_TEAM=<id> CLICKUP_SPACE=<id> CLICKUP_PREFIX=<KEY> CLICKUP_API_KEY=<token> bun test tests/clickup.test.ts`.

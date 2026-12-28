@@ -87,7 +87,7 @@ On an average task, tender's own prompt instructions and progress, hand-off and 
 
 ## Status
 
-Early and used by one person. Linux only; [macOS](docs/setup.md#1-requirements) is partial and no session was ever run on it. Auto-merge and the sandbox are guard rails, not guarantees: read [Auto-merge](docs/auto-merge.md) before enabling it, and protect `baseBranch` on GitHub. Bugs and ideas: open an issue.
+Early and used by one person. Linux only; [macOS](docs/setup.md#1-requirements) is partial: Claude sessions without the sandbox ran on one Mac; Codex, Antigravity and nono are untested there. Auto-merge and the sandbox are guard rails, not guarantees: read [Auto-merge](docs/auto-merge.md) before enabling it, and protect `baseBranch` on GitHub. Bugs and ideas: open an issue.
 
 tender was inspired by [Vercel Board](https://github.com/vercel/board) and [multica](https://github.com/multica-ai/multica).
 
