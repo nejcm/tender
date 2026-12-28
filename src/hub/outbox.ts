@@ -457,7 +457,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'link_pr' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'link_pr')) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
           .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);

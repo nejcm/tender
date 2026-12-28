@@ -56,7 +56,7 @@ The hub's first poll lists every task, closed ones too, so a closure is not lost
 - Only ClickUp's explicit deleted answer (`404` `Task not found, deleted`) reads a task as deleted, which ends its session. Any other `404`, or the `401` ClickUp gives for an id it does not know, may be a task the token cannot see, so it never ends a session; that session keeps running until a person ends it. A deleted task's hub task stays open, since a deleted task leaves the listing and its webhook reads 404; cancel it by hand (`tender task cancel`).
 - A read or write through a hub ref refuses a task outside the source's Space and `lists` (`not in space …; left alone`), so a key cannot reach a task the source does not cover, except that an open blocker elsewhere is still named by its id; a comment read or a write reads the task first when this process has not seen it yet. A hub task whose ticket moves out of them waits with `blockers unknown`.
 - A task deleted or moved out of the Space while a poll pages through the listing can shift a row past it; that row's change reaches the hub when the task changes again. A claimed ticket's closure is still caught by the pass's fresh `closed` read.
-- `linkPr` needs a URL custom field named in `prField`; without it the PR is posted as a comment.
+- `linkPr` needs a URL custom field named in `prField`; without it the PR is only in the comment tender posts when the task moves to `inReview`.
 - Repo routing by list: a task must name its repo.
 - Intake does not file into ClickUp: `.tender/config.yaml` takes no `tracker.clickup` block, so intake files into a repo's own tracker.
 - OAuth apps; only a personal token of a dedicated user.

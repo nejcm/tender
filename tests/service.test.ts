@@ -24,3 +24,23 @@ test("the service PATH resolves every tool to the copy the installing shell does
   const path = serviceJob("run", ["/bin/tender"], "/c/t.json", "/c", false).env!.PATH!;
   for (const tool of ["bun", "claude", "codex", "gh", "git"]) expect(which(tool, path)).toBe(which(tool, shell)!);
 });
+
+test("the service gets the two CA variables only when set at install, as absolute paths", () => {
+  const vars = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
+  const was = vars.map((k) => process.env[k]);
+  const env = () => serviceJob("run", ["/bin/tender"], "/c/t.json", "/c", false).env!;
+  try {
+    for (const k of vars) delete process.env[k];
+    expect(Object.keys(env())).toEqual(["PATH"]);
+    process.env.NODE_EXTRA_CA_CERTS = "certs/ca.pem";
+    process.env.SSL_CERT_FILE = "";
+    expect(env()).toEqual({ PATH: expect.any(String), NODE_EXTRA_CA_CERTS: join(process.cwd(), "certs/ca.pem") });
+    process.env.SSL_CERT_FILE = "/etc/ssl/bundle.pem";
+    expect(env().SSL_CERT_FILE).toBe("/etc/ssl/bundle.pem");
+    const unit = installService(serviceJob("run", ["/bin/tender"], "/c/t.json", "/c", false), true, () => {}).join("\n");
+    expect(unit).toContain("NODE_EXTRA_CA_CERTS");
+    expect(unit).toContain("/etc/ssl/bundle.pem");
+  } finally {
+    vars.forEach((k, i) => (was[i] === undefined ? delete process.env[k] : (process.env[k] = was[i])));
+  }
+});
