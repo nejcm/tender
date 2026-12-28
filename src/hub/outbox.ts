@@ -22,7 +22,7 @@ const SKEW = 10 * 60_000;
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 export const MOVES = "('claim', 'to_review', 'to_ready')";
-/** Set with `done_at`, and cleared with it when a dropped update files its finding after all. */
+/** Set with `done_at`, and cleared with it when the row is due again. */
 export type Outcome = "sent" | "superseded" | "unsupported" | "unconfirmed" | "triaged" | "skipped";
 export const QUEUED = "done_at IS NULL";
 const HELD = `op = 'file' AND ${QUEUED} AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL`;
@@ -457,7 +457,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'link_pr' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'link_pr')) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
+          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
           .get(at);
         if (!due || !superseded(db, at, due)) {
           if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
@@ -503,6 +503,12 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       const batch = batchOf(r);
       if (batch !== undefined) summarize(db, now(), r.task_id, batch);
       if (outcome !== "sent") return;
+      // A tracker may keep one PR per ticket, so a link that lands late is followed by the newest one again.
+      if (r.op === "link_pr") {
+        const ticket: string = JSON.parse(r.payload).external_id;
+        if (route(r.adapter_id, ticket)?.tracker.linkPr)
+          db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ?1 WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?2 AND id > ?3 AND op = 'link_pr' AND outcome = 'sent' AND adapter_id = ?4 AND json_extract(payload, '$.external_id') = ?5)", [now(), r.task_id, r.id, r.adapter_id, ticket]);
+      }
       if (r.op === "file" && r.result && batch === undefined) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });
     });
