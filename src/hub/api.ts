@@ -13,7 +13,7 @@ import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, strip } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
-import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
+import { authenticate, type Caller, HubError, issue, join, Limited, used } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
 import { board } from "./board";
 import { roundAfter } from "./feedback";
@@ -22,7 +22,7 @@ import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
 import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
-import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, resumeReview, safeRouted, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
+import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, resumeReview, safeRouted, TICKET_ROW, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
 import { enroll, instances } from "./pools";
@@ -68,11 +68,13 @@ const MAX_REFUSAL = 2000;
 const MAX_REPO = 140;
 
 type Body = Record<string, unknown>;
-type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]> };
+type Ctx = { caller: Caller; bearer: string; at: number; body: Body; query: URLSearchParams; task: Task; id?: string; signal: AbortSignal; named?: Record<string, string[]>; silent: boolean; unread?: () => number[] };
 type Answer = { task?: { id: string }; leases?: { task: string; error?: string }[] };
 // `secret`: a write whose answer is never stored for replay.
 // `scope`: refuses a repo or task named outside the path; it runs before `run`, and before a replay with the stored answer.
 type Route = { method: "GET" | "POST"; path: string; action?: string; secret?: true; scope?: (c: Ctx, stored?: Answer) => void; run: (c: Ctx) => unknown };
+type Unread = Pick<Task, "id" | "blocked" | "labels"> & { system: string; external_id: string };
+const UNREAD_TICKETS = `SELECT t.id, t.blocked, t.labels, r.system, r.external_id FROM tasks t JOIN external_refs r ON r.rowid = (${TICKET_ROW("t.id")}) WHERE t.${CLAIMABLE} AND (t.blocked = ? OR t.labels IS NULL)`;
 type Waiter = { caller: Caller; follows: boolean; after: number; done: (p: Page) => void };
 
 const bad = (message: string) => new HubError("bad_request", 400, message);
@@ -458,7 +460,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     return s?.status === "paused" && s.until! > at;
   };
   const waiters = new Set<Waiter>();
-  const pulls = new Set<() => void>();
+  const pulls = new Set<(unread?: () => number[]) => void>();
   const pulled = new Map<number, number>();
   const closing = new AbortController();
   const writes = new Map<number, { window: number; n: number }>();
@@ -469,13 +471,26 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, url: r.ref.url || r.hit?.ticket?.url || null, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
+  const unreadOn = (t: Pick<Task, "blocked" | "labels">, hit: ReturnType<TicketRoute>) => !!hit && ((t.blocked === UNREAD && !!hit.tracker.blockers) || t.labels === null);
   const ticketHold = (t: Task) => {
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: its tracker failed to route it (${printable(r.error)})`);
     const hit = r?.hit;
     if (parkQueued(db, t.id)) return new HubError("paused", 409, `T-${t.id} is held for a human (park queued)`);
-    if (hit && ((t.blocked === UNREAD && hit.tracker.blockers) || t.labels === null)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
+    if (unreadOn(t, hit)) return new HubError("needs_open", 409, `T-${t.id} waits on its ticket: ${UNREAD}`);
     if (hit?.label && hasLabel(JSON.parse(t.labels!), hit.label)) return new HubError("paused", 409, `T-${t.id} is held for a human by its ticket's ${hit.label} label`);
+  };
+  // The tasks `ticketHold` refuses as unread or unroutable, for `claim-next` to pass over; read once per wake, however many pulls it wakes.
+  const unreadHeld = () => {
+    let ids: number[] | undefined;
+    const held = (t: Unread) => {
+      try {
+        return unreadOn(t, route(t.system, t.external_id));
+      } catch {
+        return true;
+      }
+    };
+    return () => (ids ??= db.query<Unread, [string]>(UNREAD_TICKETS).all(UNREAD).filter(held).map((t) => t.id));
   };
   // A token for the live fenced holder's run, which a developer session's claim and an interactive token never get; `allowed` checks the holder again later.
   const minting = (c: Ctx, refused: string) => {
@@ -536,7 +551,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (pulls.size)
       waking ??= setTimeout(() => {
         waking = undefined;
-        for (const wake of pulls) wake();
+        const unread = unreadHeld();
+        for (const wake of pulls) wake(unread);
       }, PULL_RETRY_MS);
     for (const w of waiters) {
       try {
@@ -845,7 +861,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         for (const r of (only ?? []) as string[]) inScope(c.caller, r);
         const reservedOnly = c.caller.scopes.claim === "reserved";
         const runner = c.caller.kind !== "human" && !reservedOnly;
-        const skip = list(c.body, "skip").map(taskId);
+        const skip = [...list(c.body, "skip").map(taskId), ...(runner ? (c.unread ?? unreadHeld())() : [])];
         const kinds = c.body.kinds === undefined ? undefined : list(c.body, "kinds");
         if (kinds?.some((k) => typeof k !== "string")) throw bad("kinds must be an array of strings");
         if (c.body.intake !== undefined && typeof c.body.intake !== "boolean") throw bad("intake must be true or false");
@@ -1226,6 +1242,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
   };
 
+  // A session token is not its runner: it leaves the runner's heartbeat alone.
+  const beat = (who: Caller, at: number) => void (who.bound || heartbeat(db, at, who.identityId));
+
   // Every write runs once per (identity, Idempotency-Key): a retry replays the stored answer; a 429 or 5xx is not stored.
   const write = (c: Ctx, key: string, request: string, run: () => unknown, counted = false, quiet = false, scope?: (stored: Answer) => void) => {
     const res = tx(db, () => {
@@ -1255,6 +1274,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         status = e.status;
         body = failure(e);
       }
+      if (!c.silent) used(db, c.at, c.caller.tokenId), beat(c.caller, c.at);
       db.run("INSERT INTO idempotency (identity_id, key, request_hash, status, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", [c.caller.identityId, key, request, status, body, c.at]);
       return { status, body };
     });
@@ -1268,7 +1288,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const wait = Number(c.query.get("wait") ?? 0);
     if (!(wait >= 0 && wait <= MAX_PULL_WAIT)) throw bad(`wait must be 0 to ${MAX_PULL_WAIT} seconds`);
     let over = wait === 0 || closing.signal.aborted;
-    let wake = () => {};
+    let wake: (unread?: () => number[]) => void = () => {};
     const end = () => ((over = true), wake());
     const timer = setTimeout(end, wait * 1000);
     const abort = () => wake();
@@ -1278,7 +1298,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       for (let counted = false; !c.signal.aborted; counted = true) {
         const res = write(c, key, request, run, counted);
         if (res.status !== 204 || over) return res;
-        await new Promise<void>((resolve) => void pulls.add((wake = resolve)));
+        c.unread = await new Promise((resolve) => void pulls.add((wake = resolve)));
         pulls.delete(wake);
         c.at = now();
       }
@@ -1330,10 +1350,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
     if (!bearer) throw new HubError("token_invalid", 401, "missing bearer token");
     // A task read with ?presence=0 (`tender prs`) leaves the caller's heartbeat and idle window as they were; a holder's fenced read (`attempt_id`) and every other route ignore it.
-    // A session token is not its runner: it leaves the runner's heartbeat alone.
     // Nor does a skewed call count: it renews nothing, and a heartbeat would keep the runner's lapsed claims from requeuing and its pool slot taken.
-    const silent = skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
-    const caller = authenticate(db, now, bearer, silent ? false : (who, at) => who.bound || heartbeat(db, at, who.identityId));
+    const silent = !!skew || (req.method === "GET" && m?.route.path === "/v1/tasks/:id" && url.searchParams.get("presence") === "0" && !url.searchParams.has("attempt_id"));
+    const caller = authenticate(db, now, bearer, silent ? false : beat);
     // A session token runs its runner's checkout, already checked, and its sandbox may not be able to run `git` for a version.
     if (skew && !caller.bound) throw skew;
     // After the version check: a route only a newer tender knows is that machine's skew, not a 404.
@@ -1352,7 +1371,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
-    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
+    const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal, silent };
     if (req.method === "GET") {
       const out = await m.route.run(c);
       // A feed's wait may have outlived a revocation, so nothing is delivered to a credential refused now.
@@ -1380,8 +1399,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       c.named = (await areasOf(areaRepo).catch((e) => void log(`areas of ${areaRepo} unread: ${(e as Error).message}`))) || undefined;
     }
     // An idle runner's empty renew is only its heartbeat, which wakes no waiter.
-    const beat = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
-    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, beat, (stored) => m.route.scope?.(c, stored));
+    const idle = m.route.path === "/v1/renew" && Array.isArray(b.holds) && !b.holds.length;
+    return m.route.path === "/v1/claim-next" ? pull(c, key, hash, () => m.route.run(c)) : write(c, own, hash, () => (caller.bound && holding(db, c.at, caller.identityId, caller.bound), m.route.scope?.(c), m.route.run(c)), looked, idle, (stored) => m.route.scope?.(c, stored));
   };
 
   const fetch = async (req: Request) => {
