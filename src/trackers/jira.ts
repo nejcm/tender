@@ -1,7 +1,7 @@
 import type { Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
-import { restJson, ticketRepo } from "./shared";
+import { type Marked, markOwn, restJson, ticketRepo } from "./shared";
 
 export type JiraSource = SourceBase & {
   tracker: "jira";
@@ -150,6 +150,13 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     return d.key;
   };
   const fields = async (t: Ticket, names: string) => (await api("GET", `${issue(t.ref)}?fields=${names}`)).fields ?? {};
+  // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
+  const markerTickets: Marked = async (_target, marker) => {
+    const words = marker.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const { all, more } = await search(`project = ${l.project} AND description ~ ${jql(`"${words}"`)}`, ["description", "creator"]);
+    const exact = all.filter((i) => typeof i.fields?.description === "string" && hasMarker(i.fields.description, marker));
+    return markOwn(exact.map((i) => ({ url: url(i.key), body: i.fields.description, by: i.fields.creator?.accountId })), viewer, more && `jira: over ${all.length} issues mention ${marker}`);
+  };
   return {
     describe: () => `jira ${l.project}`,
     // Jira answers 404 for a deleted issue and for one out of reach alike, so neither counts as deleted.
@@ -198,14 +205,8 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
       return url(key);
     },
     fileTicket: async (_target, title, description, ls, go) => url(await create({ summary: title, description, ...(ls.length && { labels: ls }) }, false, go)),
-    // Text search drops punctuation, so it looks for the marker's words and then checks for the exact line.
-    async findMarker(_target, marker) {
-      const words = marker.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-      const { all, more } = await search(`project = ${l.project} AND description ~ ${jql(`"${words}"`)}`, ["description"]);
-      const key = all.find((i) => typeof i.fields?.description === "string" && hasMarker(i.fields.description, marker))?.key;
-      if (!key && more) throw new Error(`jira: over ${all.length} issues mention ${marker}, none exactly; cannot rule out a duplicate`);
-      return key && url(key);
-    },
+    markerTickets,
+    findMarker: async (target, marker) => (await markerTickets(target, marker))[0]?.url,
     // Label and bot assignee first: a ticket back in To Do with either could be claimed before the removal lands.
     async reopen(t) {
       await labels(t.ref, "remove", [l.readyLabel]);

@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
-import { restJson, ticketRepo } from "../shared";
+import { type Marked, markOwn, restJson, ticketRepo } from "../shared";
 
 export type PlaneSource = SourceBase & {
   tracker: "plane";
@@ -219,6 +219,12 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     return url(key(d));
   };
   const closedOf = (i: any) => (i?.state?.group === "completed" ? "done" : i?.state?.group === "cancelled" ? "canceled" : undefined);
+  // v1 has no description search, so it reads every listed work item; archived ones are not listed.
+  const markerTickets: Marked = async (_target, marker) => {
+    const { all, more } = await pages();
+    const exact = all.map((i) => ({ url: url(key(i)), body: toText(i.description_html), by: creator(i) })).filter((i) => hasMarker(i.body, marker));
+    return markOwn(exact, me, more && `plane: over ${all.length} work items, not all searched for ${marker}`);
+  };
   const tr: ReturnType<typeof plane> = {
     describe: () => `plane ${l.project}`,
     // Plane answers 404 alike for a deleted, archived, triage or draft item, one in an archived project, or one out of reach, so none counts as deleted.
@@ -260,13 +266,8 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
       const ls = labels.map((n) => labelId(n, known));
       return create({ name: title, description_html: toHtml(description), ...(ls.length && { labels: ls }) }, go);
     },
-    // v1 has no description search, so it reads every listed work item; archived ones are not listed.
-    async findMarker(_target, marker) {
-      const { all, more } = await pages();
-      const hit = all.find((i) => hasMarker(toText(i.description_html), marker));
-      if (!hit && more) throw new Error(`plane: over ${all.length} work items, none mentions ${marker}; cannot rule out a duplicate`);
-      return hit && url(key(hit));
-    },
+    markerTickets,
+    findMarker: async (target, marker) => (await markerTickets(target, marker))[0]?.url,
     // One write: the ready label and bot assignee go with the move, so a ticket back in Todo is never claimable with either.
     async reopen(t) {
       const [r, state, bot, known] = await Promise.all([raw(t), states(), me(), labelIds()]);

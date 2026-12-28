@@ -1,4 +1,4 @@
-import type { Io } from "../types";
+import type { Io, Tracker } from "../types";
 import { defang, retryAfter } from "../util";
 
 const REPO_LINE = /^repo:[ \t]*(.*[^ \t\r\n\u2028\u2029]|)/im;
@@ -12,6 +12,16 @@ function repoLine(t?: string | null) {
 
 /** Untrusted repo string named by the ticket itself: its `repo:` label, else the first `repo:` line of its description. */
 export const ticketRepo = (labels: string[], description?: string | null) => repoLabel(labels) ?? repoLine(description);
+
+export type Marked = NonNullable<Tracker["markerTickets"]>;
+
+/** A cut-off search (`cut` says how) may hide tender's own ticket behind a stranger's, so it throws unless one of tender's was read. */
+export async function markOwn(exact: { url: string; body: string; by?: string }[], viewer: () => Promise<string>, cut?: string | false) {
+  const me = exact.length ? await viewer() : "";
+  const found = exact.map(({ by, ...t }) => ({ ...t, own: by === me }));
+  if (cut && !found.some((t) => t.own)) throw new Error(`${cut}, none read is tender's own; cannot rule out a duplicate`);
+  return found;
+}
 
 const MAX_WAIT_MS = 60_000;
 

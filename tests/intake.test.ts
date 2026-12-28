@@ -12,10 +12,11 @@ import { openDb, openHubDb, recorder } from "../src/db";
 import { createIdentity } from "../src/hub/auth";
 import { claimNext, findTask, propose, report } from "../src/hub/tasks";
 import { adapter, register } from "../src/trackers";
+import { linear, type LinearSource } from "../src/trackers/linear";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Session } from "../src/types";
 import { spawnRun, TIMEOUT } from "../src/run";
-import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, requiredOnly, root, intakeCycle as cycle, runIntakeTasks, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
+import { config, fakeIo, fakeTracker, IN_NONO, repoFiles, requiredOnly, root, intakeCycle as cycle, linearMarkers, runIntakeTasks, setBaseSha, src, useTempRoot, oddAdapter, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -1028,6 +1029,23 @@ test("filing safety: a tracker without markerTickets fails closed on marker hits
     { key: "b", state: "filing", ticket_url: null },
   ]);
   expect(s.logs).toContain(`intake acme/web:errs: b unresolved since 2026-01-01: ${urlB} carries its marker but its author is unknown, so nothing is filed`);
+});
+
+test("filing safety: on Linear a create whose answer was lost is adopted on the next run, and a stranger's copy of its marker is not", async () => {
+  await withLinearKey(async () => {
+    const s = setup(() => ({ out: line("a") }), {}, { hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }, RULE + "tracker:\n  linear:\n    project: Web\n");
+    const nodes: Parameters<typeof linearMarkers>[0] = [];
+    s.tr.markerTickets = linear(s.cfg.sources[0] as LinearSource, { ...s.io, fetch: linearMarkers(nodes) }).markerTickets;
+    let body = "";
+    s.tr.fileTicket = async (_t, _ti, b, _l, go) => (go?.(), (body = b), Promise.reject(new Error("socket hang up")));
+    await s.go();
+    nodes.push({ url: "https://linear.app/acme/issue/ENG-8/err", description: body, creator: { id: "mallory" } });
+    await s.go(T0 + 15 * 60_000);
+    expect(seen()).toEqual([{ key: "a", state: "filing", ticket_url: null }]);
+    nodes.splice(0, 1, { url: "https://linear.app/acme/issue/ENG-7/err", description: body, creator: { id: "lin-bot" } });
+    await s.go(T0 + 30 * 60_000);
+    expect(seen()).toEqual([{ key: "a", state: "open", ticket_url: "https://linear.app/acme/issue/ENG-7/err" }]);
+  });
 });
 
 test("filing safety: tracker lookup exceptions stay in the log and never copy URLs into intake_runs.error (fresh, settlement and between slots)", async () => {

@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, SAFE_ID, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
-import { plainText, restJson, ticketRepo } from "../shared";
+import { type Marked, markOwn, plainText, restJson, ticketRepo } from "../shared";
 
 export type ClickUpSource = SourceBase & {
   tracker: "clickup";
@@ -212,6 +212,12 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
     if (!id) throw new Error(`clickup create: no ${l.prefix ? `${l.prefix}- custom id` : "task id"} returned`);
     return { url: urlOf(l, id), id: String(d.id) };
   };
+  // ClickUp has no description search, so it reads the space's tasks, closed ones included.
+  const markerTickets: Marked = async (_target, marker) => {
+    const { all, more } = await pages([["include_closed", true]]);
+    const exact = all.filter(named).map((i) => ({ url: urlOf(l, keyOf(l, i)!), body: body(i), by: creator(i) })).filter((i) => hasMarker(i.body, marker));
+    return markOwn(exact, me, more && `clickup space ${l.space}: over ${all.length} tasks, not all searched for ${marker}`);
+  };
   const tr: ClickUpTracker = {
     describe: () => `clickup space ${l.space}`,
     // Only an explicit "deleted" 404 counts as deleted; other 404s and 401s may be out of the token's reach.
@@ -254,13 +260,8 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
       go?.();
       return (await create(l.lists[0]!, { ...content(title, description), ...(labels.length && { tags: labels }) })).url;
     },
-    // ClickUp has no description search, so it reads the space's tasks, closed ones included.
-    async findMarker(_target, marker) {
-      const { all, more } = await pages([["include_closed", true]]);
-      const hit = all.filter(named).find((i) => hasMarker(body(i), marker));
-      if (!hit && more) throw new Error(`clickup space ${l.space}: over ${all.length} tasks, none mentions ${marker}; cannot rule out a duplicate`);
-      return hit && urlOf(l, keyOf(l, hit)!);
-    },
+    markerTickets,
+    findMarker: async (target, marker) => (await markerTickets(target, marker))[0]?.url,
     // The ready tag goes first, so a ticket back in the todo status is never claimable with it.
     async reopen(t) {
       const [bot] = await Promise.all([me(), statuses(), scope(t.ref)]);

@@ -7,7 +7,8 @@ import { intake } from "../src/hub/intake-rules";
 import { SPECS } from "../src/intake-protocol";
 import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
-import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withOdd } from "./helpers";
+import { linear, type LinearSource } from "../src/trackers/linear";
+import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, linearMarkers, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -278,6 +279,19 @@ test("a ticket with the marker that tender did not file stops no guardrail; one 
   expect(t.filed()).toEqual([]);
   expect(t.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), fromMarker: true }]);
   expect(t.logs).toContain(`guardrail acme/web#1: none filed, ${url} carries its marker but its author is unknown`);
+});
+
+test("on Linear, tender's own marker ticket stops a guardrail and a stranger's does not", async () => {
+  await withLinearKey(async () => {
+    for (const [by, filed] of [["lin-bot", 0], ["mallory", 1]] as const) {
+      repoFiles["config.yaml"] = "tracker:\n  linear:\n    project: Web\n";
+      const s = setup({ source: { tracker: "linear", team: "ENG" } });
+      const fetch = linearMarkers([{ url: "https://linear.app/acme/issue/ENG-5", description: guardrailMarker("acme/web", 1), creator: { id: by } }]);
+      s.tr.markerTickets = linear(s.cfg.sources[0] as LinearSource, { ...s.io, fetch }).markerTickets;
+      await s.go();
+      expect(s.filed()).toHaveLength(filed);
+    }
+  });
 });
 
 test("a source whose workflow label is guardrail files nothing and makes no call", async () => {
