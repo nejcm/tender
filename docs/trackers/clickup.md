@@ -56,7 +56,7 @@ The hub's first poll lists every task, closed ones too, so a closure is not lost
 - Only ClickUp's explicit deleted answer (`404` `Task not found, deleted`) reads a task as deleted, which ends its session. Any other `404`, or the `401` ClickUp gives for an id it does not know, may be a task the token cannot see, so it never ends a session; that session keeps running until a person ends it. A deleted task's hub task stays open, since a deleted task leaves the listing and its webhook reads 404; cancel it by hand (`tender task cancel`).
 - A read or write through a hub ref refuses a task outside the source's Space and `lists` (`not in space …; left alone`), so a key cannot reach a task the source does not cover, except that an open blocker elsewhere is still named by its id; a comment read or a write reads the task first when this process has not seen it yet. A hub task whose ticket moves out of them waits with `blockers unknown`.
 - A task deleted or moved out of the Space while a poll pages through the listing can shift a row past it; that row's change reaches the hub when the task changes again. A claimed ticket's closure is still caught by the pass's fresh `closed` read.
-- `linkPr` needs a URL custom field named in `prField`; without it the PR is only in the comment tender posts when the task moves to `inReview`.
+- `linkPr` needs a URL custom field (Website in ClickUp's UI) whose id is `prField`; it holds one URL, so a later PR replaces the first. Without the field the PR is only in the comment tender posts when the task moves to `inReview`.
 - Repo routing by list: a task must name its repo.
 - Intake does not file into ClickUp: `.tender/config.yaml` takes no `tracker.clickup` block, so intake files into a repo's own tracker.
 - OAuth apps; only a personal token of a dedicated user.
@@ -79,10 +79,11 @@ Checked on 2026-12-03 against a Free Forever Workspace with Custom Task IDs off,
 - [x] `X-RateLimit-Reset` is a Unix time in seconds (`X-RateLimit-Limit: 100` on Free Forever).
 - [ ] `X-Signature` is the HMAC-SHA256 hex of the raw body bytes; a `taskCommentPosted` delivery's `history_items[0]` carries `id`, `field: "comment"` and `comment`, a retry the same history item id (not tried: receiving a delivery needs a public URL).
 - [ ] How many times ClickUp retries a failed delivery, and that `401`/`410` suspends the webhook (not tried, as above).
-- [x] File, find by marker, list ready, claim, comment, read comments and own comments, park, phases (create, list, close), blockers, reopen, done, `closed` of a deleted task, and the hub poll (first, changed and quiet), as the token's user, through the adapter. `linkPr` was not tried (it needs a URL custom field).
+- [x] File, find by marker, list ready, claim, comment, read comments and own comments, park, phases (create, list, close), blockers, reopen, done, `closed` of a deleted task, and the hub poll (first, changed and quiet), as the token's user, through the adapter. `linkPr` was tried later, see below.
 
 Checked again in December 2026 on tender v0.52.1, with a hub, workers and Claude sessions:
 
-- [x] A task from pickup to a PR and `in review`, a question answered from a task comment, a feedback round from a task comment, and a merged PR that took the hub task to done. `prField` was not set, so `linkPr` was not tried.
+- [x] A task from pickup to a PR and `in review`, a question answered from a task comment, a feedback round from a task comment, and a merged PR that took the hub task to done. `prField` was not set.
+- [x] `linkPr` on v0.53.2 with a Website custom field as `prField`: the PR shows in the field, the same URL again changes nothing, another PR's URL replaces it.
 
 To run the smoke test: `TENDER_LIVE=clickup CLICKUP_TEAM=<id> CLICKUP_SPACE=<id> CLICKUP_PREFIX=<KEY> CLICKUP_API_KEY=<token> bun test tests/clickup.test.ts`.

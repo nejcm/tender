@@ -115,7 +115,7 @@ Spend cap for agent runs: ____
 | Tracker: GitHub | GitHub repo | Phase 1 pickup row | Passes | | |
 | Tracker: Linear | Linear team, `repo:` label | Pickup to PR | States Todo → In Progress → In Review | v0.52.1 (Dec 2026): pass, also a question answered on the ticket and a feedback round from a ticket comment | |
 | Tracker: Jira | Untested unless a test account exists | Pickup to PR | States To Do → In Progress → In Review | | |
-| Tracker: ClickUp | Untested unless a test account exists | Pickup to PR | `in review` status ([ClickUp](trackers/clickup.md)) | v0.52.1 (Dec 2026): pass, also a question answered on the ticket and a feedback round from a ticket comment; `prField` not tried | |
+| Tracker: ClickUp | Untested unless a test account exists | Pickup to PR | `in review` status ([ClickUp](trackers/clickup.md)) | v0.52.1 (Dec 2026): pass, also a question answered on the ticket and a feedback round from a ticket comment; `prField` through the adapter only (v0.53.2) | |
 | Tracker: Plane | Untested unless a test account exists | Pickup to PR | `In Review` state ([Plane](trackers/plane.md)) | Self-hosted, v0.52.1 (Dec 2026): pass, also a question answered on the ticket | |
 | Hub API and feed | `hub serve` and a node | `tender feed` | Events stream ([Feed](hub-api.md#feed)); `task new` and joins are enough | | |
 | Messages | Live session | `tender msg <task> status <body>` | Delivered to the session ([Task messages](hub-api.md#task-messages)); on a local hub through `.tender/run/message.md` at the runner's next pass, not at once | | |
