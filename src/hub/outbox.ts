@@ -507,7 +507,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
       if (r.op === "link_pr") {
         const ticket: string = JSON.parse(r.payload).external_id;
         if (route(r.adapter_id, ticket)?.tracker.linkPr)
-          db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, attempts = 0, next_try_at = ?1 WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?2 AND id > ?3 AND op = 'link_pr' AND outcome = 'sent' AND adapter_id = ?4 AND json_extract(payload, '$.external_id') = ?5)", [now(), r.task_id, r.id, r.adapter_id, ticket]);
+          db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ?1 WHERE id = (SELECT max(id) FROM outbox WHERE task_id = ?2 AND id > ?3 AND op = 'link_pr' AND outcome = 'sent' AND adapter_id = ?4 AND json_extract(payload, '$.external_id') = ?5)", [now(), r.task_id, r.id, r.adapter_id, ticket]);
       }
       if (r.op === "file" && r.result && batch === undefined) enqueue(db, now(), null, r.task_id, { op: "comment", body: `${FILED}\n- ${r.result} ${JSON.parse(r.payload).title}` }, `${r.idempotency_key}:link`);
       append(db, { at: now(), actorId: null, kind: "task.tracker_sent", subjectType: "task", subjectId: r.task_id, payload: { outbox_id: r.id, op: r.op } });

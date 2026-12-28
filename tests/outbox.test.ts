@@ -266,6 +266,7 @@ test("late PR links end on the newest one, also when its second send fails at fi
   await s.run(T0 + BACKOFF);
   expect(s.linked).toEqual([s.pr(7), s.pr(5)]);
   expect(s.ops()).toEqual(["link_pr sent", "link_pr null", "link_pr null"]);
+  expect(s.rows()[2]).toMatchObject({ attempts: 2, next_try_at: T0 + 3 * BACKOFF });
   s.down.clear();
   for (let at = T0 + BACKOFF, i = 0; i < 3; i++) await s.run((at += 3_600_000));
   expect(s.linked.at(-1)).toBe(s.pr(7));
@@ -273,16 +274,21 @@ test("late PR links end on the newest one, also when its second send fails at fi
   expect(await s.run(T0 + 24 * 3_600_000)).toBe(0);
 });
 
-test("a late PR link leaves the later link of another ticket alone", async () => {
+test("a late PR link sends again only the newest sent link of its ticket", async () => {
   const s = reporting(true);
-  s.down.add(s.pr(5));
+  s.down.add(s.pr(5)).add(s.pr(9));
   const route: Route = (_system, id) => ({ tracker: s.f.tr, ticket: { ...TICKET, externalId: id } });
-  for (const [n, id] of [[5, "acme/web#12"], [6, "acme/web#12"], [7, "acme/web#13"]] as const)
-    tx(s.db, () => enqueue(s.db, T0, s.agentId, s.taskId, { op: "link_pr", url: s.pr(n) }, `l${n}`, undefined, { system: "github", external_id: id }));
+  const link = (at: number, n: number, id = "acme/web#12") => tx(s.db, () => enqueue(s.db, at, s.agentId, s.taskId, { op: "link_pr", url: s.pr(n) }, `l${n}`, undefined, { system: "github", external_id: id }));
+  for (const n of [5, 6, 7]) link(T0, n);
+  link(T0, 8, "acme/web#13");
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
   await drain(s.db, () => T0, route, () => {});
-  s.down.clear();
+  link(T0 + 1, 9);
+  await drain(s.db, () => T0 + 1, route, () => {});
+  s.down.delete(s.pr(5));
   await drain(s.db, () => T0 + BACKOFF, route, () => {});
-  expect(s.linked).toEqual([s.pr(6), s.pr(7), s.pr(5), s.pr(6)]);
+  expect(s.linked).toEqual([s.pr(6), s.pr(7), s.pr(8), s.pr(5), s.pr(7)]);
+  expect(s.rows().at(-1)).toMatchObject({ attempts: 1, next_try_at: T0 + 1 + BACKOFF });
 });
 
 test("a late PR link on a tracker without linkPr posts no later link's comment again", async () => {
