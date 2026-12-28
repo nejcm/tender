@@ -89,7 +89,7 @@ test("ready to merge: feedback that parks the ticket moves it back too, on a red
   cap.db.run("UPDATE tasks SET feedback_cursor = json_set(feedback_cursor, '$.rounds', 1) WHERE id = 1");
   cap.gh.pr = prView({ comments: [{ id: "c1", author: { login: "op" }, body: "nit", createdAt: new Date(Date.now() - 600_000).toISOString() }] });
   await cap.round();
-  expect(cap.f.calls.slice(1)).toEqual([`review gh-1 back in review, new feedback: ${URL}`, "park gh-1", expect.stringContaining("comment gh-1 PR feedback stopped after 1 rounds")]);
+  expect(cap.f.calls.slice(1)).toEqual([`review gh-1 back in review, new feedback: ${URL}`, "park gh-1", expect.stringContaining("comment gh-1 PR feedback stopped after 1 round on")]);
 });
 
 test("ready to merge: a ticket whose tracker has no Ready to merge status queues nothing", async () => {
