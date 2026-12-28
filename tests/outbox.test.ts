@@ -233,7 +233,7 @@ test("a feedback round's report links nothing again", async () => {
   expect(s.ops()).toEqual(["to_review sent", "link_pr sent"]);
 });
 
-test("a failing PR link leaves the move to review sent once and the task in review, and a later PR's link waits for it", async () => {
+test("a failing PR link leaves the move to review sent once and the task in review, and only the same task's later link waits for it", async () => {
   const s = reporting(true);
   s.down.add(s.pr(5));
   await s.send(s.hold, s.pr(5));
@@ -245,9 +245,13 @@ test("a failing PR link leaves the move to review sent once and the task in revi
   await s.send(s.reopened(), s.pr(6));
   await s.run(T0);
   expect(s.ops()).toEqual(["to_review sent", "link_pr null", "to_review sent", "link_pr null"]);
+  const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Other" }).task.id;
+  tx(s.db, () => enqueue(s.db, T0, s.agentId, other, { op: "link_pr", url: s.pr(7) }, "other", undefined, { system: "github", external_id: "acme/web#12" }));
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(7)]);
   s.down.clear();
   await s.run(at);
-  expect(s.linked).toEqual([s.pr(5), s.pr(6)]);
+  expect(s.linked).toEqual([s.pr(7), s.pr(5), s.pr(6)]);
 });
 
 test("a comment that landed though its answer was lost is not posted again on the retry", async () => {
