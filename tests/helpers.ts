@@ -704,7 +704,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
     const dir = mkdtempSync(join(tmpdir(), "node-"));
     const ndb = nodeStore(join(dir, "node.db"));
     closers.push(() => rmSync(dir, { recursive: true, force: true }));
-    n = { w: nodeWorker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
+    n = { w: nodeWorker({ ...cfg, node: self }, { ...io, fetch: hubFetch }, ndb, { waitMs: 1 }), event: forward({ fetch: hubFetch }, self, ndb, io.log) };
     workers.set(cfg.workspaceRoot, n);
     return n;
   };

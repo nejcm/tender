@@ -667,6 +667,117 @@ test("a pass that reaches the hub before the renew keeps a session whose claim l
   expect([a.hold().state, h.state(), h.count("alert.session_dead"), kills()]).toEqual(["ended", "in_review", 0, ["tmux kill-window -t @0"]]);
 });
 
+test("a tracker write or artifact on a lapsed lease renews it first, as the report does, also after two unanswered tries", async () => {
+  const h = setup({ waitMs: 1 });
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  h.step(LEASE);
+  h.sweep();
+  await a.w.attach("acme/web", "gh-1", "finding", { title: "Bug 1", body: "" });
+  h.step(LEASE + 1);
+  const real = a.io.fetch;
+  let cut = 2;
+  a.io.fetch = (async (r: Request) => (r.url.endsWith("/tracker") && cut-- > 0 ? new Response("", { status: 502 }) : real(r))) as typeof fetch;
+  await a.w.track("acme/web", "gh-1", { op: "comment", body: "hi" });
+  expect([a.hold().state, h.state(), h.count("task.revived"), h.count("task.artifact")]).toEqual(["held", "working", 1, 1]);
+});
+
+test("a write that renewed its lease is tried again without another renew, so a comment whose reply was lost is posted once", async () => {
+  const h = setup({ waitMs: 1 });
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  h.step(LEASE + 1);
+  const real = a.io.fetch;
+  const keys: (string | null)[] = [];
+  let renews = 0;
+  a.io.fetch = (async (r: Request) => {
+    if (r.url.endsWith("/v1/renew")) renews++;
+    const res = await real(r);
+    if (!r.url.endsWith("/tracker") || !res.ok) return res;
+    if (keys.push(r.headers.get("Idempotency-Key")) < 3) throw new Error("timeout: answer lost");
+    return res;
+  }) as typeof fetch;
+  await a.w.track("acme/web", "gh-1", { op: "comment", body: "hi" });
+  expect([renews, keys.length, new Set(keys).size]).toEqual([1, 3, 1]);
+});
+
+test("a renew the hub does not answer while a write waits on it is tried again with the write, three tries in all", async () => {
+  const h = setup({ waitMs: 1 });
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const real = a.io.fetch;
+  let cut = 2;
+  let renews = 0;
+  a.io.fetch = (async (r: Request) => (r.url.endsWith("/v1/renew") && ++renews && cut-- > 0 ? new Response("", { status: 502 }) : real(r))) as typeof fetch;
+  const finding = (title: string) => a.w.attach("acme/web", "gh-1", "finding", { title, body: "" });
+  h.step(LEASE + 1);
+  await finding("Bug 1");
+  expect([a.hold().state, renews, h.count("task.artifact")]).toEqual(["held", 3, 1]);
+  h.step(LEASE + 1);
+  cut = 3;
+  renews = 0;
+  await expect(finding("Bug 2")).rejects.toThrow("502");
+  expect([a.hold().state, renews, h.count("task.artifact")]).toEqual(["held", 3, 1]);
+});
+
+test("a write whose reply was lost is stored once; one whose every reply was lost is a new write when repeated later, except a comment or claim", async () => {
+  const h = setup({ waitMs: 1 });
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const real = a.io.fetch;
+  let lose = 0;
+  a.io.fetch = (async (r: Request) => {
+    const res = await real(r);
+    if (res.ok && /\/(artifacts|tracker)$/.test(r.url) && lose-- > 0) throw new Error("timeout: answer lost");
+    return res;
+  }) as typeof fetch;
+  lose = 2;
+  await a.w.attach("acme/web", "gh-1", "finding", { title: "Bug 1", body: "" });
+  expect(h.count("task.artifact")).toBe(1);
+  const notes = (handoff: string) => a.w.attach("acme/web", "gh-1", "notes", { handoff });
+  lose = 3;
+  await expect(notes("A")).rejects.toThrow("answer lost");
+  await notes("B");
+  await notes("A");
+  expect(await a.w.notes("acme/web", "gh-1")).toEqual({ handoff: "A" });
+  const queued = (op: string) => h.db.query<{ n: number }, [string]>("SELECT count(*) n FROM outbox WHERE op = ?").get(op)!.n;
+  const [claims, lapse] = [queued("claim"), () => (h.step(LEASE), h.sweep())];
+  for (const [op, before] of [[{ op: "comment", body: "hi" }], [{ op: "comment", body: "on a lapsed lease" }, lapse], [{ op: "claim" }], [{ op: "park" }]] as [{ op: string }, (() => void)?][]) {
+    before?.();
+    lose = 3;
+    await expect(a.w.track("acme/web", "gh-1", op)).rejects.toThrow("answer lost");
+    h.db.run("UPDATE outbox SET done_at = ?", [T0]);
+    await a.w.track("acme/web", "gh-1", op);
+  }
+  expect([queued("comment"), queued("claim") - claims, queued("park")]).toEqual([2, 1, 2]);
+  await a.w.track("acme/web", "gh-1", { op: "comment", body: "hi" });
+  expect(queued("comment")).toBe(3);
+});
+
+test("a write the hub refuses again after a renew is given up, a later one is not answered with that refusal, and a revoked token cuts its wait short", async () => {
+  const h = setup({ waitMs: 60_000 });
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  const real = a.io.fetch;
+  const answer = (status: number, error: string) => Response.json({ error, message: error }, { status });
+  let deny = true;
+  const used: (string | null)[] = [];
+  a.io.fetch = (async (r: Request) => (r.url.endsWith("/tracker") ? (used.push(r.headers.get("idempotency-key")), deny ? answer(403, "forbidden") : real(r)) : real(r))) as typeof fetch;
+  const write = () => a.w.track("acme/web", "gh-1", { op: "comment", body: "hi" });
+  await expect(write()).rejects.toThrow("forbidden");
+  deny = false;
+  await write();
+  expect([used.length, new Set(used).size]).toEqual([3, 3]);
+  let asked = () => {};
+  const sent = new Promise<void>((done) => (asked = done));
+  a.io.fetch = (async (r: Request) => (r.url.endsWith("/tracker") ? (asked(), answer(502, "down")) : answer(401, "token_revoked"))) as typeof fetch;
+  const waiting = write().catch((e: Error) => e.message);
+  await sent;
+  await Bun.sleep(5);
+  await a.w.get("/v1/status").catch(() => {});
+  expect(await Promise.race([waiting.then(() => "over"), Bun.sleep(2_000).then(() => "still waiting")])).toBe("over");
+});
+
 test("a resume of a hand-off whose claim was orphaned meanwhile renews it and opens, rather than stopping it", async () => {
   const h = setup();
   const a = h.node("a");

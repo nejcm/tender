@@ -17,7 +17,7 @@ import { intakeRunner } from "./intake-run";
 import type { Grant } from "./tender";
 import { redact } from "../redact";
 import type { Config, Io, Ticket, TicketComment } from "../types";
-import { call, renewed, type Sent, sleep, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
+import { call, fatal, renewed, type Sent, sleep, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
 import { remove } from "../util";
 
@@ -38,7 +38,7 @@ const HELD: unknown[] = ["broken", "paused"];
 const unknown = (e: { status?: number }) => e.status === undefined || e.status === 408 || e.status >= 500;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database, { callMs = CALL_MS, retryMs = RETRY_MS } = {}) {
+export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: Io, db: Database, { callMs = CALL_MS, retryMs = RETRY_MS, waitMs = 1_000 } = {}) {
   token(cfg.node);
   // Set once the hub refused this node's token (`tender join` refuses while a run lives); every claim then counts as lost.
   let dead: Error | undefined;
@@ -245,11 +245,11 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     return got.state as string;
   };
   // A lapsed lease, or an orphan the hub has not requeued, is renewed before its session is given up; false when the hub refuses it.
-  const revive = async (r: Row) => {
+  const revive = async (r: Row, ms?: number) => {
     if (r.state !== "held" || due(r)) return false;
     const sent = stamp();
     try {
-      leased(r, sent, await renew([claimOf(r)])[0]!);
+      leased(r, sent, await renew([claimOf(r)], ms)[0]!);
       return true;
     } catch (e) {
       if (refused(e)) return false;
@@ -382,23 +382,37 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       const r = row(repo, ticket);
       return r?.state === "held" && confirmed(r, open, "start");
     });
-  // A write sent again unchanged after a failure keeps its key, so the hub replays one whose reply was lost.
+  // A write tried again keeps its key, so the hub replays one whose reply was lost. A tracker write keeps it for later passes too, or its comment would be posted twice; not a park, which may be meant again after an unpark.
   const keys = new Map<string, string>();
-  const track = (repo: string, ticket: string, op: object) =>
+  // Some go out just before a report, with no later pass to send them in, so each gets the report's own renew of a lapsed lease and, when the hub does not answer, two more tries.
+  const holderWrite = async (r: Row, op: string, fields: Record<string, unknown>) => {
+    const body = { ...hold(r), ...fields };
+    const write = `${r.task}\n${JSON.stringify(body)}`;
+    let key = keys.get(write) ?? crypto.randomUUID();
+    for (let tries = 0, revived = false, lost: unknown; ; )
+      try {
+        // Renewed once only: `r` keeps the old lease time, so a second renew could give up a write that already landed.
+        if (lost && !revived && !(revived = await revive(r, tries ? retryMs : undefined))) throw lost;
+        if (op === "tracker" && fields.op !== "park") keys.set(write, key);
+        const got = await post(at(r, op), body, key, tries ? retryMs : undefined);
+        keys.delete(write);
+        return got;
+      } catch (e) {
+        if (fatal(e)) {
+          // A definite refusal is stored under its key, so a retry with it would only replay that.
+          keys.delete(write);
+          key = crypto.randomUUID();
+          if (lost || !refused(e)) throw e;
+          lost = e;
+        } else if (++tries > 2) throw e;
+        else await sleep(tries * waitMs, refusal.signal);
+      }
+  };
+  const track = (repo: string, ticket: string, op: Record<string, unknown>) =>
     serial(async () => {
       const r = row(repo, ticket);
       if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to write its ticket through the hub with`);
-      const body = { ...hold(r), ...op };
-      const write = `${r.task}\n${JSON.stringify(body)}`;
-      const key = keys.get(write) ?? `track:${crypto.randomUUID()}`;
-      keys.set(write, key);
-      await post(at(r, "tracker"), body, key).catch((e) => {
-        const status = (e as { status?: number }).status ?? 0;
-        // A definite refusal is stored under its key, so a retry with it would only replay that.
-        if (status >= 400 && status < 500 && status !== 408 && status !== 429) keys.delete(write);
-        throw e;
-      });
-      keys.delete(write);
+      await holderWrite(r, "tracker", op);
     });
 
   // A release the hub refuses (a lapsed lease, a started claim) falls back to proof of exit, which frees the task at once.
@@ -575,7 +589,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       serial(async () => {
         const r = row(repo, ticket);
         if (!r || r.state === "lost") throw new Error(`${repo}/${ticket}: no claim of this node to attach its ${kind} with`);
-        return (await post(at(r, "artifacts"), { ...hold(r), kind, body })) as { artifact_id: number | null; dropped?: string[] };
+        return (await holderWrite(r, "artifacts", { kind, body })) as { artifact_id: number | null; dropped?: string[] };
       }),
     comments: async (repo: string, ticket: string, after = 0): Promise<TicketComment[]> => {
       const r = row(repo, ticket);

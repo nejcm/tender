@@ -31,7 +31,7 @@ import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
-import { agyHook, CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
+import { agyHook, CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, mirrors, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
 
 useTempRoot();
 
@@ -2168,6 +2168,41 @@ test("ended without a PR: the hand-off file is stored as notes, and the hub's co
     `comment gh-2 T-2: ${ended}. Last message:\n\n\`\`\`\nNeed the API key.\n\`\`\``,
     `comment gh-3 T-3: ${ended}`,
   ]);
+});
+
+const lastSends = [
+  ["a finding", "artifacts", 5, "https://pr/1"],
+  ["the findings comment", "tracker", 0, "https://pr/1"],
+  ["the notice of an unreadable findings file", "tracker", 5, "https://pr/1"],
+  ["the run notes", "artifacts", 5, "https://pr/1"],
+  ["the final phases", "artifacts", 5, "https://pr/1"],
+  ["the run notes of a session that ended without a PR", "artifacts", 5, undefined],
+] as const;
+test.each(lastSends)("%s the hub did not answer is sent again before the report, twice at most; a refused one is not", async (what, op, maxFindings, pr) => {
+  const end = pr ? "report" : "exited";
+  const run = async (answers: number[]) => {
+    const n = answers.length;
+    worktree(`gh-${n}`);
+    const file = (name: string, text: string) => (mkdirSync(join(root, `acme/web/gh-${n}/.tender/run`), { recursive: true }), writeFileSync(join(root, `acme/web/gh-${n}/.tender/run`, name), text));
+    if (what.includes("notes")) file("handoff.md", "Needs a DB.");
+    else if (what.includes("phases")) mirrors(`gh-${n}`), file("phases.json", JSON.stringify([{ key: "a", title: "A", status: "done" }]));
+    else file("findings.json", what.includes("unreadable") ? "{" : '[{"title":"Bug 1"}]');
+    const { tr, wire } = fakeTracker({ inProgress: [ticket(n)] });
+    const { io } = fakeIo((a) => (prBranch(a) ? prRows(...(pr ? [pr] : [])) : a[1] === "list-windows" ? windowsOut(pr ? [`acme/web/gh-${n}`] : []) : undefined));
+    const seen: string[] = [];
+    wire.cut = async (r, send) => {
+      const last = new URL(r.url).pathname.split("/").pop()!;
+      if (r.method !== "POST" || ![op, end].includes(last)) return send();
+      const status = last === op ? answers.shift() : undefined;
+      seen.push(status ? `${last} ${status}` : last);
+      return status ? Response.json({ error: "x", message: "x" }, { status }) : send();
+    };
+    await pass(config({ repos: [{ name: "acme/web", maxFindings }] }), io, () => tr, tenderFixture());
+    return seen;
+  };
+  expect(await run([502])).toEqual([`${op} 502`, op, end]);
+  expect(await run([502, 502, 502])).toEqual([`${op} 502`, `${op} 502`, `${op} 502`, end]);
+  expect(await run([403, 403])).toEqual([`${op} 403`, end]);
 });
 
 test("a session that died at launch: its pane lines and exit status go to the hub's comment and, redacted, to the runner log", async () => {
