@@ -8,7 +8,8 @@ import { backup, restore } from "../src/hub/backup";
 import { apply } from "../src/hub/intake";
 import { drain, enqueue, type Op, type Route } from "../src/hub/outbox";
 import { enroll, newPool, revokePool } from "../src/hub/pools";
-import { claim, findTask, propose, release, report } from "../src/hub/tasks";
+import { ask } from "../src/hub/asks";
+import { claim, exited, findTask, pinned, propose, release, reopen, report, sweep } from "../src/hub/tasks";
 import type { Ticket } from "../src/types";
 import { fakeTracker, root, useTempRoot } from "./helpers";
 
@@ -149,6 +150,8 @@ test("a restore names once each ticket that left Todo since the backup and that 
   take(db, agent, "CLOSED-1");
   take(db, agent, "NOTED-1", [{ op: "comment", body: "a question" }]);
   for (const id of ["BACK-1", "LEFT-1"]) take(db, agent, id);
+  // As a feedback round queues it, with no attempt.
+  tx(db, () => enqueue(db, T0, null, findTask(db, "linear:BACK-1")!.id, { op: "to_review", note: "back in review", ready: true }, "round"));
   await send(db);
   see(db, "CLOSED-1", { state: "closed" });
   for (const id of ["BACK-1", "LEFT-1"]) see(db, id, { otherAssignee: "ana" });
@@ -167,6 +170,48 @@ test("a restore names once each ticket that left Todo since the backup and that 
   expect(["HELD-1", "RAN-1", "OWN-1"].map((id) => stateOf(db, id))).toEqual(["claimed", "open", "open"]);
   for (const id of stuck) see(db, id);
   expect(new Set(stuck.map((id) => stateOf(db, id)))).toEqual(new Set(["open"]));
+  db.close();
+});
+
+test("of the tasks blocked in the backup, a restore names only what intake would block again: one never claimed that waits on another's area", async () => {
+  let db = openHubDb(file());
+  const owner = ownerToken(db, T0, "nejc");
+  const human = authenticate(db, T0, owner).identityId;
+  const agent = runner(db);
+  for (const id of ["HOLDER-1", "SCOPE-1", "SCOPE-2", "ASKED-1", "MODEL-1", "SPENT-1", "PINNED-1"]) see(db, id);
+  const task = (id: string) => findTask(db, `linear:${id}`)!;
+  const area = { paths: ["src/**"], mode: "exclusive" as const };
+  release(db, T0, agent, { ...take(db, agent, "SCOPE-2"), reason: "stopped" });
+  const holder = claim(db, T0, agent, task("HOLDER-1").id, { area });
+  for (const id of ["SCOPE-1", "SCOPE-2"]) expect(() => claim(db, T0, agent, task(id).id, { area })).toThrow("its area overlaps");
+  ask(db, T0, agent, { ...take(db, agent, "ASKED-1"), question: "Which one?" });
+  exited(db, T0, agent, take(db, agent, "MODEL-1"), undefined, false, { cause: "model" });
+  for (let n = 0; n < 2; n++) exited(db, T0, agent, take(db, agent, "SPENT-1"), undefined, false, { cause: "context" });
+  const pr = "https://github.com/acme/web/pull/1";
+  report(db, T0, agent, { ...take(db, agent, "PINNED-1"), outcome: "in_review", pr });
+  pinned(db, T0, task("PINNED-1").id, pr, "closed unmerged");
+  for (const [n, title] of ["Fix the login page", "Fix the login page"].entries()) propose(db, T0, agent, { repo: "acme/web", title, paths: ["web/**"], refs: [{ system: "linear", externalId: `DUPE-${n}`, kind: "ticket" }] });
+  const causes = { "SCOPE-1": "scope", "SCOPE-2": "scope", "ASKED-1": "awaiting_human", "MODEL-1": "agent_model", "SPENT-1": "retries_exhausted", "PINNED-1": "pr_unmergeable", "DUPE-1": "possible_duplicate" };
+  const unlisted = Object.keys(causes).filter((id) => id !== "SCOPE-1");
+  expect(Object.fromEntries(Object.keys(causes).map((id) => [id, String(task(id).block_cause)]))).toEqual(causes);
+  await send(db);
+  backup(file());
+
+  release(db, T0, agent, { taskId: task("HOLDER-1").id, attemptId: holder.attemptId, fence: holder.fence, reason: "stopped" });
+  for (const id of ["MODEL-1", "SPENT-1", "DUPE-1"]) reopen(db, T0, human, task(id).id);
+  for (const id of ["SCOPE-1", "SCOPE-2", "MODEL-1", "SPENT-1", "DUPE-1"]) take(db, agent, id);
+  await send(db);
+  db.close();
+  expect(restored()).toEqual([line("SCOPE-1")]);
+
+  db = openHubDb(file());
+  sweep(db, T0 + 86_400_000);
+  for (const id of ["MODEL-1", "SPENT-1", "DUPE-1"]) reopen(db, T0, human, task(id).id);
+  for (const id of Object.keys(causes)) see(db, id, { state: "open" });
+  expect(task("SCOPE-1")).toMatchObject({ state: "blocked", block_cause: "tracker" });
+  expect(unlisted.filter((id) => task(id).block_cause === "tracker")).toEqual([]);
+  see(db, "SCOPE-1");
+  expect(task("SCOPE-1").state).toBe("open");
   db.close();
 });
 

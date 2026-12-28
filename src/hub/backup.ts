@@ -57,15 +57,15 @@ function broughtBack(old: Database, db: Database, now: number) {
   ];
 }
 
-// GitHub's ready label survives a claim, so its tickets are taken again on their own. The tracker reopens a task when its ticket is back in Todo, so only a later attempt's move counts.
-// A live task of the backup is worked wherever its ticket is, except one intake made and no one claimed: `follow` blocks that one.
+// GitHub's ready label survives a claim, so its tickets are taken again on their own. Only a reopening by the tracker, its ticket back in Todo, names an attempt, so only a later one's move counts.
+// A live task of the backup is worked wherever its ticket is, except one intake made and no one claimed: `follow` blocks that one, also once another task's area frees it.
 function stuckTickets(old: Database, db: Database) {
   const followed = db.query(
-    "SELECT 1 FROM external_refs r JOIN tasks t ON t.id = r.task_id WHERE r.system = ? AND r.external_id = ? AND NOT (t.state = 'canceled' OR t.block_cause IS 'tracker' OR (t.state = 'open' AND t.attempt_id IS NULL AND t.created_by IN (SELECT id FROM identities WHERE kind = 'adapter')))",
+    "SELECT 1 FROM external_refs r JOIN tasks t ON t.id = r.task_id WHERE r.system = ? AND r.external_id = ? AND NOT (t.state = 'canceled' OR t.block_cause IS 'tracker' OR ((t.state = 'open' OR t.block_cause IS 'scope') AND t.attempt_id IS NULL AND t.created_by IN (SELECT id FROM identities WHERE kind = 'adapter')))",
   );
   const stuck = old
     .query<{ system: string; id: string; url: string | null }, []>(
-      `SELECT r.system, r.external_id AS id, r.url FROM tasks t JOIN external_refs r ON r.rowid = (${TICKET_ROW("t.id")}) WHERE r.system <> 'github' AND t.state NOT IN ${inSet(CLOSED)} AND t.block_cause IS NOT 'tracker' AND EXISTS (SELECT 1 FROM outbox o WHERE o.task_id = t.id AND o.op IN ${MOVES} AND o.attempts > 0 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject_type = 'task' AND e.subject_id = t.id AND e.kind = 'task.reopened' AND json_extract(e.data, '$.by') = 'tracker' AND json_extract(e.data, '$.attempt_id') >= o.attempt_id)) ORDER BY t.id`,
+      `SELECT r.system, r.external_id AS id, r.url FROM tasks t JOIN external_refs r ON r.rowid = (${TICKET_ROW("t.id")}) WHERE r.system <> 'github' AND t.state NOT IN ${inSet(CLOSED)} AND t.block_cause IS NOT 'tracker' AND EXISTS (SELECT 1 FROM outbox o WHERE o.task_id = t.id AND o.op IN ${MOVES} AND o.attempts > 0 AND o.attempt_id > ifnull((SELECT max(json_extract(e.data, '$.attempt_id')) FROM events e WHERE e.subject_type = 'task' AND e.subject_id = t.id AND e.kind = 'task.reopened'), 0)) ORDER BY t.id`,
     )
     .all()
     .filter((r) => !followed.get(r.system, r.id));
