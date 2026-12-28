@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Worker } from "../node/worker";
 import { adapter } from "../trackers";
 import { refused, savedType } from "./phases";
-import { MAX_ARTIFACT } from "../protocol";
+import { FINDINGS_CAP, MAX_ARTIFACT, MAX_FINDINGS } from "../protocol";
 import type { Io, RunnerTracker, Ticket } from "../types";
 import { clean, put, readRun, readIn, runMtime, strip } from "../util";
 import { invalidRunFile } from "../warnings";
@@ -14,7 +14,6 @@ export interface Finding {
   /** The agent's classification, unchecked: only a key lookup in the configured types may use it. */
   type?: unknown;
 }
-export const MAX_FINDINGS = 5;
 export const fileableLabel = (l: string) => l.isWellFormed() && l.length >= 1 && l.length <= 100 && l === l.trim() && !/[\p{Cc}\u2028\u2029]/u.test(l);
 const MAX_FINDINGS_BYTES = 64 * 1024;
 
@@ -36,7 +35,7 @@ export function parseFindings(raw: string, to?: string): Finding[] {
     // The parser's own message quotes the agent's text.
     throw new Error("findings: must be JSON");
   }
-  if (!Array.isArray(a) || a.length > MAX_FINDINGS) throw new Error(`findings: must be an array of at most ${MAX_FINDINGS}`);
+  if (!Array.isArray(a) || a.length > FINDINGS_CAP) throw new Error(`findings: must be an array of at most ${FINDINGS_CAP}`);
   return a.flatMap((f, i) => {
     const ok = f && typeof f === "object" && Object.keys(f).every((k) => ["title", "body", "type"].includes(k)) && typeof f.title === "string" && typeof (f.body ?? "") === "string";
     if (!ok) throw new Error(`findings[${i}]: invalid`);
@@ -47,12 +46,12 @@ export function parseFindings(raw: string, to?: string): Finding[] {
 
 const hashOf = (f: Finding) => createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex");
 
-// Only saves a call: the hub files each content once whatever is sent.
+// Only saves a call when the hub files: it files each content once whatever is sent. Listed ones are deduplicated only here, so per runner.
 function readSent(dir: string, id: string): string[] {
   const raw = readIn(dir, `${id}.findings`, MAX_SENT_BYTES);
   if (raw === undefined) return [];
   const a = JSON.parse(raw);
-  if (!Array.isArray(a) || a.length > MAX_FINDINGS || !a.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw new Error(`${id}.findings: invalid`);
+  if (!Array.isArray(a) || a.length > FINDINGS_CAP || !a.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))) throw new Error(`${id}.findings: invalid`);
   return a;
 }
 
@@ -80,17 +79,27 @@ export async function tellUnfiled(t: Ticket, tr: Pick<RunnerTracker, "comment">,
   throw e;
 }
 
-export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach">) {
-  if (!t.hub?.filing) return;
+export async function fileFindings(t: Ticket & { repo: string }, io: Io, dir: string, worker: Pick<Worker, "attach" | "track">) {
+  if (!t.hub) return;
   const raw = agentFile(() => readRun(join(dir, t.id), "findings.json", MAX_FINDINGS_BYTES));
   if (raw === undefined) return;
   const file = join(dir, `${t.id}.findings`);
   const sent = readSent(dir, t.id);
+  if (!t.hub.filing) {
+    const fresh = [...new Map(agentFile(() => parseFindings(raw)).map((f) => [hashOf(f), f]))].filter(([h]) => !sent.includes(h));
+    const listed = fresh.slice(0, Math.max(0, MAX_FINDINGS - sent.length));
+    const over = () => fresh.length > listed.length && io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
+    if (!listed.length) return void over();
+    const text = listed.map(([, f]) => sanitized(f.title, f.body, t.hub!.system)).map((f) => `**${f.title}**${f.body && `\n\n${f.body}`}`);
+    await worker.track(t.repo, t.id, { op: "comment", body: ["out-of-scope findings from this session, not fixed and not filed as tickets:", ...text].join("\n\n"), escape: true });
+    put(io, file, JSON.stringify([...sent, ...listed.map(([h]) => h)]));
+    return void over();
+  }
   const labels = savedType(dir, t.id, invalidRunFile(io, t.repo, t.id, "type"))?.labels ?? {};
   for (const { type, ...f } of agentFile(() => parseFindings(raw))) {
     const h = hashOf(f);
     if (sent.includes(h)) continue;
-    if (sent.length >= MAX_FINDINGS) return io.log(`findings ${t.id}: ${MAX_FINDINGS} already sent, rest ignored`);
+    if (sent.length >= t.hub.filing) return io.log(`findings ${t.id}: ${t.hub.filing} already sent, rest ignored`);
     const typed = typeof type === "string" && Object.hasOwn(labels, type) ? labels[type] : undefined;
     const unfit = typed === undefined ? undefined : !fileableLabel(typed) ? "is not 1-100 trimmed characters of well-formed text without control characters" : JSON.stringify({ ...f, label: typed }).length > MAX_ARTIFACT ? `would take the finding over ${MAX_ARTIFACT} characters of JSON` : undefined;
     const label = unfit ? undefined : typed;

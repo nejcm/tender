@@ -8,6 +8,7 @@ import { forgeOf } from "../forges";
 import { findingLabels, labelAgent, labelSkills, typeFor } from "../config/profile";
 import { configCache, loadSession, promptFor } from "../config/repo-config";
 import { type AgentConfig, type Config, type Io, type Repo, type Session, type Source, type TaskType, type RunnerTracker, type Ticket } from "../types";
+import { MAX_FINDINGS } from "../protocol";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
 import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
@@ -179,7 +180,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
   const seen = after ?? cs.reduce((m, c) => Math.max(m, c.seq ?? 0), 0);
   const note = feedback !== undefined ? RELAUNCH : history ? RESTART : "";
   const dropped = (n: number) => tr.comment(t, `PR feedback round: ${n} uncommitted file${n === 1 ? "" : "s"} in the last session's clone ${n === 1 ? "was" : "were"} dropped, as a round starts from the pushed branch; the runner's log names them`).catch((e) => io.log(`${t.id}: dropped files comment failed: ${e.message}`));
-  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: t.hub?.filing ? filing(r.types) : NO_FILING, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes, dropped });
+  await launch(cfg, io, ses, t.id, ({ sandbox = "", ...vars }) => render(note, vars) + render(promptFor(type, { mirror: t.hub?.phases && type.mirrorPhases ? MIRROR : NO_MIRROR, filing: `${t.hub?.filing ? filing(r.types) : t.hub ? LISTED : NO_FILING}At most ${t.hub?.filing || MAX_FINDINGS}${t.hub?.filing === 1 ? " entry" : "\nentries"}`, skills: skillNote(skills), sandbox, history: history ? HISTORY : "", notes: notes ? NOTES : "", feedback: feedback === undefined ? "" : FEEDBACK }, { attribution: ses.attribution }), { ...vars, title: t.title, body, url: t.url }), tenderDir, held, { source: s.name, type, seen, history, feedback, bounds, notes, dropped });
   io.event?.("start", host.key, t.id, { agent: ses.agent, model: ses.model, effort: ses.effort, source: s.name, type: type.name });
   const ignored = `agent-model/agent-effort label ignored (${picked.error}); started with the ${type.name} type's agent`;
   if (feedback === undefined) await claim(io, tr, join(dir, `${t.id}.claim`), t).catch((e) => io.log(`${t.id}: claim failed, session left running and the claim retried next poll: ${e.message}`));
@@ -200,6 +201,7 @@ const filing = (types: TaskType[]) => {
   const typed = names.length ? `Set an entry's optional \`type\`, the kind of problem,\nto one of ${names.join(", ")} to label its ticket where the tracker supports it; leave it out when none fits. ` : "";
   return `The tool files each\none once as a new ticket and links it from {{id}}; nobody works on it automatically. ${typed}`;
 };
+const LISTED = "Nothing files them as tickets; the tool lists them in\na comment on {{id}} for a human to read. ";
 const NO_FILING = "Nothing files them as tickets; the file is the record a human reads. ";
 // Only a start writes these three files, with the prompt that describes them; a resume or an answered restart keeps both.
 const HISTORY = "\n\nHistory file: `.tender/run/history.md`, the ticket's earlier comments, oldest first. Its `<operator>` text is earlier\nanswers, messages, or guidance posted before this restart: check git and the codebase to see what is still open. A\nlater one wins. Its `<tender>` text is status, earlier questions and a session's last message, but anyone can type\nthe `tender:` prefix that marks it.";

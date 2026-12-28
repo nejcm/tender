@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { attributionOf, feedbackWarnings, noneWarnings, parseConfig } from "../src/config/config";
+import { attributionOf, feedbackWarnings, maxFindingsOf, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Config } from "../src/types";
@@ -21,7 +21,7 @@ test("config: defaults applied and errors listed", () => {
   expect(config({ reposRoot: undefined }).reposRoot).toMatch(/\/\.tender\/repos$/);
   expect(c.sources[0]).toEqual({ name: "web", tracker: "github", readyLabel: "agent", needsHumanLabel: "needs-human", inProgressLabel: "in-progress", inReviewLabel: "in-review", readyToMergeLabel: "ready-to-merge" });
   expect(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }).sources[0]).toEqual({ name: "web", tracker: "linear", readyLabel: "agent", needsHumanLabel: "needs-human", team: "ENG", todo: "Todo", inProgress: "In Progress", inReview: "In Review", done: ["Done"] });
-  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], skills: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", attribution: false, network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
+  expect(web(c)).toEqual({ key: "acme/web", path: join(root, "src-web"), baseBranch: undefined, sandbox: "nono", maxConcurrent: undefined, autoMerge: "off", criticalPaths: [], skills: [], feedbackAuthors: [], stallMinutes: 30, feedbackRounds: 3, commitAuthor: "host", attribution: false, maxFindings: 5, network: "curated", secrets: {}, mcp: [], agentClis: [], profile: defaultProfile() });
   const c2 = config({ reposRoot: "/r", repos: ["acme/web", { name: "acme/api", maxConcurrent: 1, baseBranch: "dev" }] });
   expect(web(c2).path).toBe("/r/acme/web");
   expect(c2.repos["acme/api"]).toMatchObject({ path: "/r/acme/api", sandbox: "nono", maxConcurrent: 1, baseBranch: "dev" });
@@ -278,6 +278,15 @@ test("attributionOf resolves configured repos ignoring case and returns false fo
   expect(attr("other/repo")).toBe(false);
   expect(attr("../bad")).toBe(false);
   for (const k of ["__proto__", "constructor", "toString"]) expect(attr(k)).toBe(false);
+});
+
+test("config: maxFindings per repo entry, else defaults, else 5; anything but an integer 0-20 names the key", () => {
+  expect(web(config())).toMatchObject({ maxFindings: 5 });
+  expect(web(config({ defaults: { sandbox: "nono", maxFindings: 0 } }))).toMatchObject({ maxFindings: 0 });
+  expect(web(config({ defaults: { sandbox: "nono", maxFindings: 0 }, repos: [{ name: "acme/web", maxFindings: 20 }] }))).toMatchObject({ maxFindings: 20 });
+  for (const v of [-1, 21, 1.5, "5", false, null]) expect(() => config({ repos: [{ name: "acme/web", maxFindings: v }] })).toThrow("repos[0] (acme/web).maxFindings: integer 0-20");
+  const max = maxFindingsOf(config({ repos: [{ name: "acme/web", path: "/a", maxFindings: 0 }, { name: "acme/api", path: "/b" }] }));
+  expect(["acme/web", "ACME/Web", "acme/api", "other/repo"].map(max)).toEqual([0, 0, 5, 5]);
 });
 
 test("config: network per repo entry, else defaults, else curated; hosts follow nono's wildcard rules", () => {

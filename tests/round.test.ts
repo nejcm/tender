@@ -668,6 +668,7 @@ test("a feedback round on a hub-only task with unpushed commits pauses it until 
   const { tr, calls } = fakeTracker({});
   await a.run(tr);
   const wt = join(repoDir(a.cfg, "acme/web"), "T-2");
+  expect(readFileSync(`${wt}.prompt.md`, "utf8")).toContain("Nothing files them as tickets; the file is the record a human reads.");
   runGit(wt, "commit", "-q", "--allow-empty", "-m", "pushed");
   runGit(wt, "-c", "protocol.file.allow=always", "push", "-q", "-u", "origin", "HEAD:refs/heads/agent/T-2");
   a.live.wins = ["acme/web/T-2"];

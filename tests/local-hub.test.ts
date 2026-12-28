@@ -846,6 +846,25 @@ test("localHub defaults attribution from cfg ignoring case and forwards an expli
   ]);
 });
 
+test("localHub takes maxFindings from cfg and answers it as filing", async () => {
+  await withOdd(async () => {
+    const ws = join(root, `files-${crypto.randomUUID()}`);
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), maxFindings: 0 }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
+    const local = localHub(cfg, () => {}, fakeIo().io);
+    try {
+      const filing = async (repo: string, n: number) => {
+        const { task } = propose(local.db, Date.now(), 1, { repo, title: `Odd ${n}`, refs: [{ system: "odd", externalId: `ODD-${n}`, kind: "ticket" }] });
+        const token = readFileSync(join(ws, "owner.token"), "utf8").trim();
+        const res = await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${task.id}`, { headers: { authorization: `Bearer ${token}` } });
+        return ((await res.json()) as any).task.ticket.filing;
+      };
+      expect([await filing("acme/web", 1), await filing("acme/api", 2)]).toEqual([0, 5]);
+    } finally {
+      local.db.close();
+    }
+  }, { ...fakeTracker({}).tr, changes: async () => ({ tickets: [], comments: [], cursor: "c" }) });
+});
+
 test("local hub is exempt from the owner-token session refusal: tender msg inside a live session goes through", async () => {
   const h = single(Date.now());
   await h.cli("new", ["acme/web", "Local task"]);

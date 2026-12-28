@@ -96,7 +96,7 @@ test("recording phase times warns for an invalid phase-times and type file, and 
 
   mkdirSync(join(dir(), "gh-1/.tender/run"), { recursive: true });
   writeFileSync(join(dir(), "gh-1/.tender/run/findings.json"), "[]");
-  const t = { id: "gh-1", ref: "gh-1", title: "t", url: "u", labels: [], repo: "acme/web", hub: { system: "github", phases: false, filing: true } } as never;
+  const t = { id: "gh-1", ref: "gh-1", title: "t", url: "u", labels: [], repo: "acme/web", hub: { system: "github", phases: false, filing: 5 } } as never;
   await fileFindings(t, io, dir(), { attach: async () => {} } as never);
   expect(files()).toEqual(["phase-times", "type", "type"]);
 });
@@ -105,7 +105,7 @@ test("syncPhases warns for an invalid type file when no phase time changed", asy
   write("gh-1.type", "{");
   writePhases("gh-1", [phase("fix", "todo")]);
   const { io, events } = capture();
-  const t = { id: "gh-1", ref: "gh-1", title: "t", url: "u", labels: [], repo: "acme/web", hub: { system: "github", phases: true, filing: false } } as never;
+  const t = { id: "gh-1", ref: "gh-1", title: "t", url: "u", labels: [], repo: "acme/web", hub: { system: "github", phases: true, filing: 0 } } as never;
   await syncPhases(t, io, dir(), false, { attach: async () => {} } as never);
   expect(events).toEqual([{ kind: "warning", repo: "acme/web", ticket: "gh-1", data: { code: "run_file.invalid", data: { file: "type" } } }]);
 });

@@ -17,7 +17,7 @@ const writeFindings = (id: string, v: unknown) => {
 };
 const f = (n: number, over: object = {}) => ({ title: `Bug ${n}`, body: `where ${n}`, ...over });
 const hashOf = (n: number) => createHash("sha256").update(`Bug ${n}\nwhere ${n}`).digest("hex");
-const filing = (n = 1) => ({ ...ticket(n), repo: "acme/web", hub: { system: "github", phases: false, filing: true } });
+const filing = (n = 1) => ({ ...ticket(n), repo: "acme/web", hub: { system: "github", phases: false, filing: 5 } });
 const sink = () => {
   const sent: unknown[][] = [];
   return { sent, worker: { attach: async (...a: unknown[]) => void sent.push(a) } as any };
@@ -79,12 +79,42 @@ test("findings: a malformed UTF-16 label is not sent, and no diagnostic logs a C
   for (const l of said) expect(/[\p{Cc}\u2028\u2029]/u.test(l)).toBe(false);
 });
 
-test("findings: nothing is sent when the hub does not file for the ticket's tracker", async () => {
+test("findings: a hub that does not file for the ticket gets one comment listing the new ones, sent again only if it failed; a hub-only task gets none", async () => {
+  const told: unknown[][] = [];
+  let down = true;
+  const worker = { attach: async () => Promise.reject(new Error("attached")), track: async (...a: unknown[]) => (down ? Promise.reject(new Error("hub down")) : void told.push(a)) } as any;
+  const { io, logs } = fakeIo();
+  const poll = () => fileFindings({ ...filing(), hub: { system: "linear", phases: true, filing: 0 } }, io, dir(), worker);
+  const comment = (...found: string[]) => ["acme/web", "gh-1", { op: "comment", body: ["out-of-scope findings from this session, not fixed and not filed as tickets:", ...found].join("\n\n"), escape: true }];
+  writeFindings("gh-1", [f(1), f(1, { type: "bug" }), { title: "@bob see https://linear.app/acme/profiles/bob" }]);
+  await fileFindings({ ...ticket(1), repo: "acme/web" }, io, dir(), worker);
+  await expect(poll()).rejects.toThrow("hub down");
+  down = false;
+  await poll();
+  await poll();
+  expect(told).toEqual([comment("**Bug 1**\n\nwhere 1", "**@\u200bbob see [linear[.]app link removed]**")]);
+  writeFindings("gh-1", [f(1), f(2), f(3), f(4), f(5)]);
+  await poll();
+  expect(told[1]).toEqual(comment(...[2, 3, 4].map((n) => `**Bug ${n}**\n\nwhere ${n}`)));
+  expect(sidecar()).toHaveLength(5);
+  expect(logs.some((l) => l.includes("findings gh-1: 5 already sent"))).toBe(true);
+});
+
+test("findings: a repo's own limit holds for a longer file and across a lowered one, and the comment lists none once 5 are sent", async () => {
   const { sent, worker } = sink();
-  writeFindings("gh-1", [f(1)]);
-  await fileFindings({ ...filing(), hub: { system: "github", phases: true, filing: false } }, fakeIo().io, dir(), worker);
-  await fileFindings({ ...ticket(1), repo: "acme/web" }, fakeIo().io, dir(), worker);
-  expect(sent).toEqual([]);
+  const { io, logs } = fakeIo();
+  const poll = (limit: number) => fileFindings({ ...filing(), hub: { system: "github", phases: false, filing: limit } }, io, dir(), worker);
+  writeFindings("gh-1", [1, 2, 3, 4, 5, 6, 7, 8].map((n) => f(n)));
+  await poll(1);
+  expect(sent).toHaveLength(1);
+  expect(logs.some((l) => l.includes("findings gh-1: 1 already sent"))).toBe(true);
+  await poll(7);
+  expect(sent).toHaveLength(7);
+  await poll(2);
+  writeFindings("gh-1", Array.from({ length: 12 }, (_, n) => f(n + 1)));
+  worker.track = async () => Promise.reject(new Error("listed"));
+  await poll(0);
+  expect(sent).toHaveLength(7);
 });
 
 test("findings: at most 5 per ticket for the whole session", async () => {
@@ -113,7 +143,7 @@ test("findings: a send that fails is not recorded and is sent again on the next 
 test("findings: a tampered sidecar sends nothing", async () => {
   const { sent, worker } = sink();
   writeFindings("gh-1", [f(1)]);
-  for (const bad of [{}, ["x"], ["A".repeat(64)], [1], Array(6).fill("a".repeat(64))]) {
+  for (const bad of [{}, ["x"], ["A".repeat(64)], [1], Array(21).fill("a".repeat(64))]) {
     writeFileSync(join(dir(), "gh-1.findings"), JSON.stringify(bad));
     await expect(fileFindings(filing(), fakeIo().io, dir(), worker)).rejects.toThrow("gh-1.findings: invalid");
   }
@@ -126,7 +156,7 @@ test("findings: a tampered sidecar sends nothing", async () => {
 const GONE = "[linear[.]app link removed]";
 
 test("findings: malformed or oversized input files nothing; text is capped, stripped and mentions neutralized", async () => {
-  for (const bad of ["not json", "{}", [1], [null], [f(1, { extra: 1 })], [f(1, { title: 5 })], [f(1, { body: [] })], [1, 2, 3, 4, 5, 6].map((n) => f(n))])
+  for (const bad of ["not json", "{}", [1], [null], [f(1, { extra: 1 })], [f(1, { title: 5 })], [f(1, { body: [] })], Array.from({ length: 21 }, (_, n) => f(n))])
     expect(() => parseFindings(typeof bad === "string" ? bad : JSON.stringify(bad))).toThrow();
   const [x] = parseFindings(JSON.stringify([{ title: `  @alice and @org/team \x1b[2J${"t".repeat(200)}`, body: `hi @bob, mail a@b.com\n\tline\x07two\n${"b".repeat(5000)}` }, { title: " \n " }]));
   expect(x!.title).toHaveLength(120);
@@ -216,6 +246,26 @@ test("findings: the hub files them at the review move and links each from its ti
   expect(calls.map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "review gh-1 PR: https://pr/1", link("gh-1", 1)]);
 });
 
+test("findings: with maxFindings 0 the local hub files none, the ticket gets the comment and the prompt says so", async () => {
+  const c = config({ repos: [{ name: "acme/web", maxFindings: 0 }] });
+  writeFindings("gh-1", [f(1)]);
+  const { tr, calls } = fakeTracker({ ready: [ticket(2)], inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (prBranch(a) === "agent/gh-1" ? prRows("https://pr/1") : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[5] === "--quiet" ? { code: 1 } : undefined));
+  await pass(c, io, () => tr, tenderFixture());
+  expect(calls.some((x) => x.startsWith("file "))).toBe(false);
+  expect(calls.filter((x) => x.startsWith("comment gh-1 out-of-scope"))).toEqual([expect.stringContaining("not filed as tickets:\n\n**Bug 1**\n\nwhere 1")]);
+  expect(readFileSync(join(dir(), "gh-2.prompt.md"), "utf8").replace(/\s+/g, " ")).toContain("Nothing files them as tickets; the tool lists them in a comment on gh-2 for a human to read. At most 5");
+});
+
+test("findings: with maxFindings 2 the hub files the first 2 and the prompt asks for at most 2", async () => {
+  const c = config({ repos: [{ name: "acme/web", maxFindings: 2 }] });
+  writeFindings("gh-1", [f(1), f(2), f(3)]);
+  const { tr, calls } = fakeTracker({ ready: [ticket(2)], inProgress: [ticket(1)] });
+  const { io } = fakeIo((a) => (prBranch(a) === "agent/gh-1" ? prRows("https://pr/1") : a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a[5] === "--quiet" ? { code: 1 } : undefined));
+  await pass(c, io, () => tr, tenderFixture());
+  expect(calls.filter((x) => x.startsWith("file ")).map((x) => x.split(" | ")[0])).toEqual(["file gh-1 Bug 1", "file gh-1 Bug 2"]);
+  expect(readFileSync(join(dir(), "gh-2.prompt.md"), "utf8")).toContain("At most 2\nentries:");
+});
 
 test("findings: a hub 400 (its findings cap) is final: logged and recorded, so it is not sent every pass", async () => {
   const { io, logs } = fakeIo();
@@ -249,12 +299,12 @@ test("findings: an unfiled file is told once per write of it, again after a fail
   down = false;
   expect([await poll(), await poll()]).toEqual(["findings[0]: invalid", "findings[0]: invalid"]);
   expect(told).toHaveLength(1);
-  write([1, 2, 3, 4, 5, 6].map((n) => f(n)), 2000);
+  write(Array.from({ length: 21 }, (_, n) => f(n)), 2000);
   await poll();
   rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
   symlinkSync("/etc/hostname", join(dir(), "gh-1/.tender/run/findings.json"));
   await poll();
-  expect(told.map((b) => /findings\.json: (.*)\); /.exec(b)![1])).toEqual(["findings[0]: invalid", "must be an array of at most 5", "ELOOP"]);
+  expect(told.map((b) => /findings\.json: (.*)\); /.exec(b)![1])).toEqual(["findings[0]: invalid", "must be an array of at most 20", "ELOOP"]);
   rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
   write([f(1)], 3000);
   expect([await poll(), sent.length]).toEqual(["ok", 1]);

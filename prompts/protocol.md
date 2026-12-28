@@ -53,8 +53,7 @@ change as its own phase. Add steps as they start, including ones a skill shows a
   shorten bodies first.
 - Mark every finished phase `done` before you write the PR file.
 
-Findings file: `.tender/run/findings.json`, problems you notice but do not fix in this change. {{filing}}At most 5
-entries: `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
+Findings file: `.tender/run/findings.json`, problems you notice but do not fix in this change. {{filing}}: `title` one line (max 120 chars), `body` what and where, short (max 4000 chars). Mention no one. Format:
 
 ```json
 [{ "title": "Date parser drops the timezone", "body": "src/date.ts parse() ignores the offset; seen while doing X." }]

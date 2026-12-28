@@ -17,6 +17,10 @@ export const MAX_REQUEST = 1 << 20;
 export const REQUEST_TOO_LARGE = `request body is over ${MAX_REQUEST} bytes; shorten the payload`;
 export const MAX_NOTES_ARTIFACT = 64 * 1024;
 export const MAX_ARTIFACT = 16_000;
+/** Tickets filed from one ticket's findings unless `maxFindings` says otherwise, and the most a comment lists. */
+export const MAX_FINDINGS = 5;
+/** The highest `maxFindings`: findings share a task's artifact quota with its phases and notes. */
+export const FINDINGS_CAP = 20;
 export const NATIVE_ID = /^T-\d+$/;
 
 export const COMMENTS_PAGE = 500;

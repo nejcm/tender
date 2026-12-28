@@ -29,6 +29,8 @@ export interface Repo {
   /** Who session commits name as author: the host's git identity, or tender's agent identity with the agent and model. */
   commitAuthor: "host" | "agent";
   attribution: boolean;
+  /** The most tickets filed from one ticket's findings; with 0 a comment lists them. Read on the hub's host. */
+  maxFindings: number;
   /** Session egress: `closed` the forge's and agent CLIs' `sessionHosts` plus provider, hub and credential routes; `curated` those plus `CURATED` and the forge's `contentHosts`, read-only; a list, curated plus these hosts, read-only; `open` any host but `DENY`. */
   network: "curated" | "open" | "closed" | string[];
   /** API keys by env var: under nono a phantom that the proxy swaps for the file's value on requests to `url`; under none the launch script exports the file's value. */
@@ -223,8 +225,8 @@ export interface Ticket {
   attempted?: boolean;
   /** Its hub task is a PR feedback round, so its PR exists and a new one is never opened. */
   round?: boolean;
-  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it and files findings on it, and the PR body line that closes it on merge. */
-  hub?: { system: string; phases: boolean; filing: boolean; closes?: string };
+  /** A hub task's ticket: its tracker, whether the hub mirrors phases to it, the most findings it files for the task, and the PR body line that closes it on merge. */
+  hub?: { system: string; phases: boolean; filing: number; closes?: string };
 }
 
 export interface TicketComment {
