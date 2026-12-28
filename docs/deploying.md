@@ -70,11 +70,13 @@ One recorded run of `scripts/bench-hub.ts` on 2026-12-28, against the hub of com
 - **Length:** 8 minutes a run, 14 runs, each on a fresh store with 2000 finished tasks. Simulated sessions lasted 1 to 6.4 minutes, and 5 to 20 seconds in the tracker runs.
 - **Repeat it** (Linux, about 2 hours): `bun scripts/bench-hub.ts --workers 10,50,200 --scenario all --minutes 8 --seed 1`. It prints more columns than shown here, then every sample as JSON.
 
-What it means for sizing:
+The hub has since stopped waiting for the disk on [a request's last use and an `ack`](hub-api.md#requests), and waiting workers no longer try tickets whose blockers are unread, so with many workers it now has more room than these numbers show. In 3-minute `tracker` runs with 200 workers and a tracker that answers in 50 ms, five each before and after, median hub CPU went from 55% to 29% and the median write from 551 to 47 ms. Grants stayed limited by the blocker reads.
+
+What the recorded run means for sizing:
 
 - **New tracker tickets: about 15 a minute per tracker system.** The hub reads the blockers of 5 tickets every 20 seconds (4 new ones while others wait on open blockers), and that was the first limit on new work: 200 workers had free slots all the while. A tracker that allows few requests lowers it further. To keep `S` slots busy with sessions of `M` minutes you need `S / M` tasks a minute. New tickets of one tracker supply at most 15; feedback rounds and tasks made on the hub do not wait for that read.
 - **Tasks already on the hub: free slots limited the grants.** In `backlog` and `mixed`, grants grew with the workers, and a free slot got its task in under 0.8 seconds even with 200. That is not spare room on the hub.
-- **Host: with 200 busy workers the hub was nearly full.** Its one main thread does the work and waits for commits to reach the disk (at that commit for every one, now not for a request's last use or an `ack`), so about 60% CPU (of one core) can already be a full hub: in a repeat of `burst` with 200 workers (commit `ed8c1660`), a hub at 55% or more was computing in 101 of 193 one-second samples, waiting for the disk in 91 and idle in 1. No renewal was missed; latency rises first (median grant in `backlog`: 12 ms with 50 workers, 337 ms with 200). Give the store a fast disk as well as a fast core.
+- **Host: with 200 busy workers the hub was nearly full.** Its one main thread does the work and waits for commits to reach the disk, so about 60% CPU (of one core) can already be a full hub: in a repeat of `burst` with 200 workers (commit `ed8c1660`), a hub at 55% or more was computing in 101 of 193 one-second samples, waiting for the disk in 91 and idle in 1. No renewal was missed; latency rises first (median grant in `backlog`: 12 ms with 50 workers, 337 ms with 200). Give the store a fast disk as well as a fast core.
 - **Memory and connections:** memory peaked at 123 MB. Each worker keeps two long polls open; its `node` and `runner run` also open connections for their other calls, which the simulated workers shared, so allow about four per worker in the limits of the host and any proxy.
 - **Order:** claims go by priority, then age, so later tasks wait however many workers there are. In `mixed` with 200 workers, the repo queued first got 510 of its 960 tasks granted, the one queued last 32 of 240.
 
@@ -98,7 +100,7 @@ What it means for sizing:
 Three figures are p50 / p95 / max, two are mean / max. Grant latency counts from when a worker was asking and a task was free to claim. No task was granted twice, and no request failed on a busy store or a timeout.
 
 - **429** is the limit of 120 writes a minute per worker, met mostly by feed acknowledgements. The worker tries again later, and no lease was lost to it.
-- **Unanswered** requests were over a second late when the run ended. The 163 all began in the last 30 seconds, long after the outage, when writes took up to 5.2 seconds; the slowest read of the run took 7.7. The repeat had 1, and no write over 0.9 seconds. The cause was not recorded.
+- **Unanswered** requests were over a second late when the run ended. The 163 all began in the last 30 seconds, long after the outage, when writes took up to 5.2 seconds; the slowest read of the run took 7.7. The repeat had 1, and no write over 0.9 seconds. The cause was not recorded; slow disk syncs are the likely one, since 5 ms added to each sync gave the same slow writes at low CPU.
 - **After the outage** in `burst` with 200 workers, tasks waited 21 / 172 / 186 seconds, mostly for a free slot. Hub events reached some workers up to 61 seconds after the hub was back, because a worker that lost the hub waits longer between tries, up to a minute.
 
 **Tracker throughput.** 115 tickets become ready at once on a fake Plane, with 200 workers (400 slots); figures cover the 7 minutes after that, hub CPU the whole 8-minute run.
