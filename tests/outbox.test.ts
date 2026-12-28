@@ -233,7 +233,7 @@ test("a feedback round's report links nothing again", async () => {
   expect(s.ops()).toEqual(["to_review sent", "link_pr sent"]);
 });
 
-test("a failing PR link leaves the move to review sent once and the task in review, and only the same task's later link waits for it", async () => {
+test("a failing PR link leaves the move to review sent once and the task in review, and no later link waits for it", async () => {
   const s = reporting(true);
   s.down.add(s.pr(5));
   await s.send(s.hold, s.pr(5));
@@ -244,14 +244,63 @@ test("a failing PR link leaves the move to review sent once and the task in revi
   expect(s.db.query("SELECT state, paused FROM tasks").get()).toEqual({ state: "in_review", paused: 0 });
   await s.send(s.reopened(), s.pr(6));
   await s.run(T0);
-  expect(s.ops()).toEqual(["to_review sent", "link_pr null", "to_review sent", "link_pr null"]);
+  expect(s.ops()).toEqual(["to_review sent", "link_pr null", "to_review sent", "link_pr sent"]);
   const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Other" }).task.id;
   tx(s.db, () => enqueue(s.db, T0, s.agentId, other, { op: "link_pr", url: s.pr(7) }, "other", undefined, { system: "github", external_id: "acme/web#12" }));
   await s.run(T0);
-  expect(s.linked).toEqual([s.pr(7)]);
+  expect(s.linked).toEqual([s.pr(6), s.pr(7)]);
   s.down.clear();
   await s.run(at);
-  expect(s.linked).toEqual([s.pr(7), s.pr(5), s.pr(6)]);
+  expect(s.linked).toEqual([s.pr(6), s.pr(7), s.pr(5), s.pr(6)]);
+  expect(await s.run(at + 3_600_000)).toBe(0);
+});
+
+test("late PR links end on the newest one, also when its second send fails at first", async () => {
+  const s = reporting(true);
+  for (const n of [5, 6, 7]) trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "link_pr", url: s.pr(n) });
+  s.down.add(s.pr(5)).add(s.pr(6));
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(7)]);
+  s.down.delete(s.pr(5));
+  s.down.add(s.pr(7));
+  await s.run(T0 + BACKOFF);
+  expect(s.linked).toEqual([s.pr(7), s.pr(5)]);
+  expect(s.ops()).toEqual(["link_pr sent", "link_pr null", "link_pr null"]);
+  s.down.clear();
+  for (let at = T0 + BACKOFF, i = 0; i < 3; i++) await s.run((at += 3_600_000));
+  expect(s.linked.at(-1)).toBe(s.pr(7));
+  expect(s.ops()).toEqual(["link_pr sent", "link_pr sent", "link_pr sent"]);
+  expect(await s.run(T0 + 24 * 3_600_000)).toBe(0);
+});
+
+test("a late PR link leaves the later link of another ticket alone", async () => {
+  const s = reporting(true);
+  s.down.add(s.pr(5));
+  const route: Route = (_system, id) => ({ tracker: s.f.tr, ticket: { ...TICKET, externalId: id } });
+  for (const [n, id] of [[5, "acme/web#12"], [6, "acme/web#12"], [7, "acme/web#13"]] as const)
+    tx(s.db, () => enqueue(s.db, T0, s.agentId, s.taskId, { op: "link_pr", url: s.pr(n) }, `l${n}`, undefined, { system: "github", external_id: id }));
+  await drain(s.db, () => T0, route, () => {});
+  s.down.clear();
+  await drain(s.db, () => T0 + BACKOFF, route, () => {});
+  expect(s.linked).toEqual([s.pr(6), s.pr(7), s.pr(5), s.pr(6)]);
+});
+
+test("a late PR link on a tracker without linkPr posts no later link's comment again", async () => {
+  const s = reporting(false);
+  const { comment } = s.f.tr;
+  const bodies: string[] = [];
+  let down = true;
+  s.f.tr.comment = async (t, b) => {
+    if (down && b.includes(s.pr(5))) throw new Error("refused");
+    bodies.push(b.split("\n")[0]!);
+    await comment(t, b);
+  };
+  for (const n of [5, 6]) trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "link_pr", url: s.pr(n) });
+  await s.run(T0);
+  down = false;
+  await s.run(T0 + BACKOFF);
+  expect(await s.run(T0 + 3_600_000)).toBe(0);
+  expect(bodies).toEqual([`PR: ${s.pr(6)}`, `PR: ${s.pr(5)}`]);
 });
 
 test("a comment that landed though its answer was lost is not posted again on the retry", async () => {
