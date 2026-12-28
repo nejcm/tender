@@ -254,6 +254,18 @@ export const openNodeDb = (file: string) => openDb(file, HUB_BUSY_MS, NODE_SCHEM
 
 export const tx = <T>(db: Database, fn: () => T): T => db.transaction(fn).immediate();
 
+/** `tx` whose commit does not wait for the disk, so a power cut may lose it: only for last-use times and acks, which then merely look older, and which the next synced commit (a claim, a renew) makes durable too. */
+export function txUnsynced<T>(db: Database, fn: () => T): T {
+  // SQLite refuses the switch inside a transaction, whose own commit then decides.
+  if (db.inTransaction) return tx(db, fn);
+  db.run("PRAGMA synchronous = NORMAL");
+  try {
+    return tx(db, fn);
+  } finally {
+    db.run("PRAGMA synchronous = FULL");
+  }
+}
+
 type HubEvent = { at: number; actorId: number | null; kind: string; subjectType: string; subjectId: number; payload?: object; once?: string; repo?: string };
 
 /** Unlike `recorder`, throws on any failure, a repeated `kind` and `once` included. */

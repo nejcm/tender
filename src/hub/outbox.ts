@@ -43,8 +43,10 @@ export const hubMarker = (taskId: number, key: string) => `tender-hub: T-${taskI
 export const fromHub = (body: string) => body.split("\n").some((l) => /^tender-hub: T-\d+ \S+$/.test(l.trim()));
 const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_BACKOFF);
 
+/** SQL: the rowid of the ref that is a task's ticket. */
+export const TICKET_ROW = (id: string) => `SELECT rowid FROM external_refs WHERE task_id = ${id} AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1`;
 export const ticketRef = (db: Database, taskId: number) =>
-  db.query<{ system: string; external_id: string; url: string | null; completed: number | null }, [number]>("SELECT system, external_id, url, completed FROM external_refs WHERE task_id = ? AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1").get(taskId);
+  db.query<{ system: string; external_id: string; url: string | null; completed: number | null }, [number]>(`SELECT system, external_id, url, completed FROM external_refs WHERE rowid = (${TICKET_ROW("?")})`).get(taskId);
 
 export const routed = (db: Database, route: Route, taskId: number) => {
   const ref = ticketRef(db, taskId);

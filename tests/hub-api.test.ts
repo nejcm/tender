@@ -887,6 +887,53 @@ test("a waiting claim-next holds no transaction, grants as soon as a task opens,
   expect((await h.call(h.agent, "POST", "/v1/claim-next?wait=0.01", {}, "again")).status).toBe(204);
 });
 
+test("waiting claim-next calls read each unread ticket once per wake, not once per call, and grant one as soon as it is read", async () => {
+  const f = fakeTracker({});
+  let routed = 0;
+  const h = setup((system, id) => {
+    routed++;
+    if (system === "jira") throw new Error("no such site");
+    return { tracker: f.tr, ticket: { ...ticket(1), externalId: id } };
+  });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "unroutable", refs: [{ system: "jira", externalId: "WEB-1", kind: "ticket" }] });
+  for (let i = 1; i <= 4; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}`, refs: [{ system: "github", externalId: `acme/web#${i}`, kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET blocked = ?, labels = NULL", [UNREAD]);
+  const tokens = [h.agent, ...["b", "c"].map((n) => join(h.db, T0, newAgent(h.db, T0, n)).token)];
+  const waiting = tokens.map((t) => h.call(t, "POST", "/v1/claim-next?wait=2"));
+  await Bun.sleep(20);
+  routed = 0;
+  h.api.notify();
+  await Bun.sleep(200);
+  expect(routed).toBe(5);
+  h.db.run("UPDATE tasks SET blocked = NULL, labels = '[]' WHERE id = 4");
+  h.api.notify();
+  const granted = (await Promise.race(waiting)).body.grants;
+  expect(granted.map((g: { task: { id: string } }) => g.task.id)).toEqual(["T-4"]);
+  h.api.close();
+  expect((await Promise.all(waiting)).map((r) => r.status).sort()).toEqual([200, 204, 204]);
+});
+
+test("claim-next passes over an unread ticket only where a direct claim is refused for it", async () => {
+  const { blockers: _, ...noBlockers } = fakeTracker({}).tr;
+  const h = setup((system, id) => {
+    if (system === "jira") throw new Error("no such site");
+    return system === "github" ? { tracker: fakeTracker({}).tr, ticket: { ...ticket(1), externalId: id } } : system === "linear" ? { tracker: noBlockers, ticket: { ...ticket(1), externalId: id } } : undefined;
+  });
+  const add = (title: string, system: string, blocked: string | null, labels: string | null) => {
+    const t = propose(h.db, T0, 1, { repo: "acme/web", title, refs: [{ system, externalId: `${title}#1`, kind: "ticket" }] }).task;
+    h.db.run("UPDATE tasks SET blocked = ?, labels = ? WHERE id = ?", [blocked, labels, t.id]);
+  };
+  add("blockers-unread", "github", UNREAD, "[]");
+  add("labels-unread", "linear", null, null);
+  add("unroutable", "jira", UNREAD, null);
+  add("no-blockers-read", "linear", UNREAD, "[]");
+  add("unrouted", "sentry", UNREAD, null);
+  const pulled = (await h.call(h.agent, "POST", "/v1/claim-next", { max: 9 })).body.grants;
+  expect(pulled.map((g: { task: { title: string } }) => g.task.title)).toEqual(["no-blockers-read", "unrouted"]);
+  for (const t of ["T-1", "T-2", "T-3"]) expect((await h.call(h.agent, "POST", `/v1/tasks/${t}/claim`)).body.error).toBe("needs_open");
+  expect((await h.call(h.owner, "POST", "/v1/claim-next", { max: 9 })).body.grants).toHaveLength(3);
+});
+
 test("claim-next with wait=25 answers 204 after 25 s of nothing", async () => {
   jest.useFakeTimers();
   try {
