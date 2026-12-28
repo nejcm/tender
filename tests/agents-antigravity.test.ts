@@ -14,8 +14,9 @@ import { runJudge } from "../src/session/intake";
 import { launcher, resume, start } from "../src/session/launcher";
 import { hostCli, isolated, nonoAuthProfile, PTY_BOX, refuseLoginGrants } from "../src/session/grants";
 import { dropLogins, scopeUnit } from "../src/session/windows";
+import { lastFailure } from "../src/ui/tail";
 import { TENDER_DIR } from "../src/util";
-import { agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, withEnv, worktree, hostLauncher } from "./helpers";
+import { agyHook, agyJudge, config, FAKE_API_KEY, fakeApiKey, fakeHeld, fakeIo, gh, hubPass as pass, hubTracker as fakeTracker, noPr, onPath, repoFiles, root, tenderFixture, ticket, useTempRoot, web, windowsOut, withEnv, worktree, hostLauncher, PROVIDER_ERRORS } from "./helpers";
 
 useTempRoot();
 
@@ -200,6 +201,45 @@ test("the seeded state hooks record the session's own turns, never a subagent's,
   symlinkSync(join(root, "run"), join(wt, ".tender/run"));
   fire("PreInvocation");
   expect(JSON.parse(readFileSync(join(root, "run/antigravity-state.json"), "utf8")).state).toBe("idle");
+});
+
+test("a Stop whose turn found no connection records a network failure until the session goes on; any other stop records none", () => {
+  const { agyNetwork: lost, agyRefused, agyGateway } = PROVIDER_ERRORS.live;
+  const wt = join(root, "it's gh-1");
+  agy.seed(fakeIo().io, wt, wt, { primary: true, nono: true });
+  mkdirSync(join(wt, ".tender/run"), { recursive: true });
+  const after = (o: object) => {
+    expect(agyHook(wt, { ...lost, ...o })).toEqual([0, "{}\n", ""]);
+    return lastFailure(wt, "antigravity", 0);
+  };
+  const network = { cause: "network" } as const;
+  const going = { hookEventName: "PreInvocation" };
+  const post = (why: string) => ({ error: `generating and executing: request failed: Post "https://h/v1?a=1&b=2": ${why}` });
+  expect(after({})).toEqual(network);
+  expect(after({ ...going, conversationId: "child" })).toEqual(network);
+  expect(after(going)).toBeUndefined();
+  expect(after({ conversationId: "child" })).toBeUndefined();
+  expect(after({ error: agyRefused.error })).toEqual(network);
+  expect(after({ terminationReason: "NO_TOOL_CALL", error: "" })).toBeUndefined();
+  expect(after({ error: agyGateway.error })).toEqual(network);
+  expect(after({ error: "Error 502, Message: <html>Bad Gateway</html>, Status: 502 Bad Gateway, Details: []" })).toBeUndefined();
+  expect(after(post("dial tcp: lookup h: no such host"))).toEqual(network);
+  expect(after({ terminationReason: "USER_CANCELED" })).toBeUndefined();
+  expect(after(post("context canceled"))).toBeUndefined();
+  expect(after({ error: "Error 429, Message: quota", lastUserInput: JSON.stringify(lost) })).toBeUndefined();
+  expect(after({ terminationReason: "NO_TOOL_CALL", error: "", lastUserInput: JSON.stringify(lost), pad: "x".repeat(1 << 21) })).toBeUndefined();
+});
+
+test("a state file yields no failure but its one cause: not from before this launch, malformed, oversized or with another text", () => {
+  const wt = join(root, "gh-1");
+  mkdirSync(join(wt, ".tender/run"), { recursive: true });
+  const since = 1_000_000;
+  const read = (text: string) => (writeFileSync(join(wt, ".tender/run/antigravity-state.json"), text), lastFailure(wt, "antigravity", since));
+  const state = (o: object) => read(JSON.stringify({ state: "idle", ts: since, failed: "network", ...o }));
+  expect(state({ until: 9e15, waitingSince: 1 })).toEqual({ cause: "network" });
+  expect([state({ ts: since - 1 }), state({ ts: Date.now() + 120_000 }), state({ state: "working" }), state({ pad: "x".repeat(4096) })]).toEqual([undefined, undefined, undefined, undefined]);
+  for (const failed of ["auth", "quota", "\u001b[31mnetwork", ["network"], { cause: "network" }, true, null]) expect(state({ failed })).toBeUndefined();
+  for (const text of ["", "{", "null", "[]", '"network"']) expect(read(text)).toBeUndefined();
 });
 
 test("seed links the host's mise, git and gh config into the sidecar where the host has them, never agy's own login", () => {

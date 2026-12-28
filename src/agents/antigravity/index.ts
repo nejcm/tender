@@ -1,6 +1,6 @@
 import { closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { type Agent, type AuthHealth, type AuthSource, type AuthTarget, files, hookState, tmpHome, UUID } from "../agent";
+import { type Agent, type AuthHealth, type AuthSource, type AuthTarget, files, hookFailure, hookState, tmpHome, UUID } from "../agent";
 import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
@@ -226,11 +226,15 @@ const nodeHook = (command: string) => {
 const STATE_FILE = "antigravity-state.json";
 const STATE_HOOK = "tender-state";
 // agy runs a hook in the config dir, so the clone's path is absolute. A subagent's events carry its own conversationId, and the prompt can be idle while one works.
-const ROOT_EVENT = `[ "$(grep -oE '"(rootC|c)onversationId":"[^"]*"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
+const ROOT_EVENT = `[ "$(printf '%s\\n' "$i" | grep -E '^"(rootC|c)onversationId"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
+// Go's error for a request that got no connection; when nono cannot reach the host its proxy answers `Upstream connect failed`, or on a key route a 502 with that JSON. A quote inside a JSON string is escaped, so quoted text never matches a key.
+const NO_CONNECTION = String.raw`"error":"([^"\\]|\\.)*(Post \\"[^"]*\\": (Upstream connect failed: |(proxyconnect tcp: )?dial tcp[ :])|Error 502, Message: [{]\\"error\\":\\"Bad Gateway\\"[}])`;
+const FIELDS = `i=$(grep -oE '"(rootC|c)onversationId":"[^"]*"|"terminationReason":"ERROR"|${NO_CONNECTION}')`;
+const FAILED = `f=; [ "$(printf '%s\\n' "$i" | grep -cE '^"(error|terminationReason)"')" -eq 2 ] && f=',"failed":"network"'`;
 const record = (wt: string, state: "working" | "idle") =>
-  `[ -d ${wt}/.tender/run ] && cd ${wt} && [ ! -L .tender ] && [ ! -L .tender/run ] && t=$(mktemp .tender/run/${STATE_FILE}.XXXXXX) && printf '{"state":"${state}","ts":%s000}' "$(date +%s)" > "$t" && mv -f "$t" .tender/run/${STATE_FILE}`;
+  `[ -d ${wt}/.tender/run ] && cd ${wt} && [ ! -L .tender ] && [ ! -L .tender/run ] && t=$(mktemp .tender/run/${STATE_FILE}.XXXXXX) && printf '{"state":"${state}","ts":%s000%s}' "$(date +%s)" "$f" > "$t" && mv -f "$t" .tender/run/${STATE_FILE}`;
 const stateHooks = (wt: string) => {
-  const on = (state: "working" | "idle") => [{ type: "command", command: `${ROOT_EVENT} && ${record(quote(wt), state)}; echo '{}'`, timeout: 10 }];
+  const on = (state: "working" | "idle") => [{ type: "command", command: `${FIELDS}; ${FAILED}; ${ROOT_EVENT} && ${record(quote(wt), state)}; echo '{}'`, timeout: 10 }];
   return { [STATE_HOOK]: { PreInvocation: on("working"), Stop: on("idle") } };
 };
 
@@ -251,6 +255,7 @@ export const antigravity: Agent = {
   cwd: () => undefined,
   nested: () => false,
   live: async () => (wt, since, now) => hookState(wt, STATE_FILE, since, now),
+  hookFailure: (wt, since, now) => hookFailure(wt, STATE_FILE, since, now),
   noTranscript: "agy's format is not readable",
   stateFile: STATE_FILE,
   interrupt: "Escape",

@@ -19,7 +19,7 @@ export type Lookup = (wt: string, since: number, now: number) => Live | undefine
 const HOOK_STATES = new Set<unknown>(["working", "waiting", "idle", "ended"]);
 const MAX_STATE_FILE = 4096;
 
-export function hookState(wt: string, file: string, since: number, now: number): Live | undefined {
+function readState(wt: string, file: string, since: number, now: number) {
   let o: any;
   try {
     o = JSON.parse(readRun(wt, file, MAX_STATE_FILE) ?? "");
@@ -28,7 +28,19 @@ export function hookState(wt: string, file: string, since: number, now: number):
   }
   // The hook stamps whole seconds, so a state written in the launch second can predate the launcher's mtime.
   const ok = o && typeof o === "object" && HOOK_STATES.has(o.state) && typeof o.ts === "number" && o.ts >= since - 1000 && o.ts <= now + 60_000;
-  return ok ? { state: o.state, since: o.ts, waitingFor: o.state === "waiting" ? "permission" : null } : undefined;
+  return ok ? o : undefined;
+}
+
+export function hookState(wt: string, file: string, since: number, now: number): Live | undefined {
+  const o = readState(wt, file, since, now);
+  return o && { state: o.state, since: o.ts, waitingFor: o.state === "waiting" ? "permission" : null };
+}
+
+/** The connection failure a state hook recorded for the turn that ended last. */
+export function hookFailure(wt: string, file: string, since: number, now: number): Failure | undefined {
+  const o = readState(wt, file, since, now);
+  // Exact, unlike the state: a turn fails only after minutes of retries, so an earlier stamp is a previous launch's.
+  return o?.state === "idle" && o.ts >= since && o.failed === "network" ? { cause: "network" } : undefined;
 }
 
 export type AuthHealth = { status: "ok"; warning?: string } | { status: "expiry"; expiresAt: number; renews?: true; warning?: string } | { status: "broken"; reason: string };
@@ -169,6 +181,8 @@ export interface Agent {
   say(o: any): string;
   /** The provider error one transcript line written at or after `since` (ms) reports, null when it says the session went on after one; `earlier` gives the lines before it in the transcript's tail, newest first. */
   failure?(o: any, since: number, earlier: () => any[]): Failure | null | undefined;
+  /** As `failure`, from its hooks' state file, for a CLI whose transcript tender cannot read. */
+  hookFailure?(wt: string, since: number, now: number): Failure | undefined;
   /** A transcript path relative to the store's subdir; the capture is the session id `resume` takes. */
   transcriptId: RegExp;
   resume(session: string | undefined, prompt: string): string[];
