@@ -130,7 +130,7 @@ function reviewing(db: Database, t: Task) {
   if (cur?.hold?.by === "foreign") out.push({ code: "feedback", text: `PR feedback waiting: its branch changed by someone else (now at ${cur.hold.head.slice(0, 12)}): a human is needed` });
   else if (cur?.hold?.by === "cap") out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds} round${cur.rounds === 1 ? "" : "s"}: a human is needed` });
   else if (cur?.hold?.by === "red") out.push({ code: "feedback", text: "its PR's checks fail or it conflicts with its base, and no further feedback round is scheduled: a human is needed" });
-  else if (cur?.rounds) out.push({ code: "feedback", text: `${cur.rounds} PR feedback rounds used; it waits for new feedback` });
+  else if (cur?.rounds) out.push({ code: "feedback", text: `${cur.rounds} PR feedback round${cur.rounds === 1 ? "" : "s"} used; it waits for new feedback` });
   return out;
 }
 

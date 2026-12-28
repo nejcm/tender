@@ -251,6 +251,8 @@ test("held, stalled, feedback, gate, orphaned, verifying and done each say so", 
   expect(review.reasons[2].text).toContain("checks failed");
   h.db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 3, hold: { by: "cap" } })]);
   expect((await h.why()).reasons[3].text).toContain("a human is needed");
+  h.db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 1 })]);
+  expect((await h.why()).reasons[3].text).toBe("1 PR feedback round used; it waits for new feedback");
   h.db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 1, hold: { by: "cap" } })]);
   expect((await h.why()).reasons[3].text).toBe("PR feedback stopped after 1 round: a human is needed");
   h.db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = 1", [JSON.stringify({ rounds: 1, hold: { by: "red" } })]);
