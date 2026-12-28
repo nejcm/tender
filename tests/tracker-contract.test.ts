@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config/config";
 import { adapter, invalidTracker, makeTracker, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
-import { github } from "../src/trackers/github";
+import { github, type GitHubSource } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { clickup, type ClickUpSource } from "../src/trackers/clickup";
 import { plane, type PlaneSource, toHtml } from "../src/trackers/plane";
@@ -308,6 +308,11 @@ const byId = (by: Marker["by"], bot: string) => ({ tender: bot, stranger: "someo
 
 // Each lists its tickets in order, numbered from 1, and cuts its search off at `limit`.
 const searches: [name: string, limit: number, make: (ms: Marker[]) => Tracker][] = [
+  ["github", 100, (ms) => {
+    const all = ms.map((m, i) => ({ url: `https://github.com/acme/web/issues/ENG-${i + 1}`, body: m.body, author: m.by === "nobody" ? null : { login: byId(m.by, "tender") } }));
+    const { io } = fakeIo((a) => (a[2] === "user" ? { out: "tender\n" } : a[2] === "list" ? { out: JSON.stringify(all.filter((i) => !a.some((x) => x.endsWith(" author:tender")) || i.author?.login === "tender").slice(0, 100)) } : undefined));
+    return github(config().sources[0] as GitHubSource, io, ["acme/web"]);
+  }],
   ["linear", 100, (ms) => linear(lin(two(), 1), { ...fakeIo().io, fetch: linearMarkers(ms.map((m, i) => ({ url: `https://linear.app/acme/issue/ENG-${i + 1}`, description: m.body, creator: m.by === "nobody" ? null : { id: byId(m.by, "lin-bot")! } }))) })],
   ["jira", 1000, (ms) => {
     const { io } = fakeIo();

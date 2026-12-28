@@ -3,6 +3,7 @@ import { FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
+import { type Marked, markOwn } from "./shared";
 
 export type GitHubSource = SourceBase & {
   tracker: "github";
@@ -86,6 +87,19 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
     );
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
   const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
+  const markerTickets: Marked = async (target, marker) => {
+    const search = async (by = "") => {
+      const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body${by}`, "--json", "url,body,author"]));
+      const exact = found.filter((i) => typeof i.body === "string" && typeof i.url === "string" && hasMarker(i.body, marker));
+      return { full: found.length >= 100, exact: exact.map((i) => ({ url: i.url, body: i.body, by: String(i.author?.login ?? "").toLowerCase() })) };
+    };
+    const { full, exact } = await search();
+    if (!full) return markOwn(exact, viewer);
+    // Anyone can fill a page with the marker, so tender's own tickets are then searched for alone.
+    const me = await viewer();
+    const mine = await search(` author:${me}`);
+    return markOwn([...exact.filter((t) => t.by !== me), ...mine.exact], viewer, mine.full && `gh issue list: 100 issues by ${me} mention ${marker}`);
+  };
   return {
     describe: () => "github (all repos)",
     async closed(id, repo) {
@@ -167,20 +181,8 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       }
       return withLabels(target.repo, labels, async () => (await write(io, ["gh", "issue", "create", "--repo", target.repo, ...labels.flatMap((x) => ["--label", x]), "--title", title, "--body", body])).trim());
     },
-    async markerTickets(target, marker) {
-      const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body,author"]));
-      const exact = found.filter((i) => typeof i.body === "string" && typeof i.url === "string" && hasMarker(i.body, marker));
-      if (!exact.length && found.length >= 100) throw new Error(`gh issue list: 100 issues mention ${marker}, none exactly; cannot rule out a duplicate`);
-      const me = exact.length ? await viewer() : "";
-      return exact.map((i) => ({ url: i.url, body: i.body, own: String(i.author?.login ?? "").toLowerCase() === me }));
-    },
-    async findMarker(target, marker) {
-      const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body`, "--json", "url,body"]));
-      const url = found.find((i) => typeof i.body === "string" && hasMarker(i.body, marker))?.url;
-      // A full page without the exact line may hide it on the next one; filing then could duplicate.
-      if (!url && found.length >= 100) throw new Error(`gh issue list: 100 issues mention ${marker}, none exactly; cannot rule out a duplicate`);
-      return url;
-    },
+    markerTickets,
+    findMarker: async (target, marker) => (await markerTickets(target, marker))[0]?.url,
     // Label first: a reopened ticket that still had it could be claimed before the removal lands.
     async reopen(t) {
       await write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--remove-label", l.readyLabel]);

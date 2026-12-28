@@ -236,10 +236,10 @@ test("github adapter: blockers are read fresh; open, cross-repo and closed read 
 test("github adapter: intake files with labels, finds a marker only in a body that holds it, reopens without the ready label", async () => {
   const m = "tender-intake: acme/web:errs:a";
   const found = [{ url: "https://github.com/acme/web/issues/1", body: "mentions tender intake acme web errs a" }, { url: "https://github.com/acme/web/issues/4", body: `x\n${m}bc` }, { url: "https://github.com/acme/web/issues/5", body: `quoted ${m} inline` }, { url: "https://github.com/acme/web/issues/2", body: `x\n${m}` }];
-  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(found) } : a[2] === "create" ? { out: "https://github.com/acme/web/issues/3\n" } : undefined));
+  const { io, cmds } = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(found) } : a[2] === "create" ? { out: "https://github.com/acme/web/issues/3\n" } : a[2] === "user" ? { out: "tender\n" } : undefined));
   const tr = github(gh(), io, ["acme/web"]);
   expect(await tr.findMarker({ repo: "acme/web" }, m)).toBe("https://github.com/acme/web/issues/2");
-  expect(cmds.at(-1)).toBe(`gh issue list --repo acme/web --state all --limit 100 --search "${m}" in:body --json url,body`);
+  expect(cmds[0]).toBe(`gh issue list --repo acme/web --state all --limit 100 --search "${m}" in:body --json url,body,author`);
   expect(await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["agent", "host:box"])).toBe("https://github.com/acme/web/issues/3");
   expect(cmds.at(-1)).toBe("gh issue create --repo acme/web --label agent --label host:box --title T --body B");
   await tr.fileTicket({ repo: "acme/web" }, "T", "B", ["sentry"]);
@@ -274,8 +274,22 @@ test("github adapter: intake files with labels, finds a marker only in a body th
   const failing = fakeIo((a) => (a[2] === "edit" ? { code: 1 } : undefined));
   await expect(github(gh(), failing.io, ["acme/web"]).reopen({ ...ticket(3), repo: "acme/web" })).rejects.toThrow();
   expect(failing.cmds.some((c) => c.includes("reopen"))).toBe(false);
-  const many = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ url: `u${i}`, body: `${m}${i}` }))) } : undefined));
+  const many = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ url: `u${i}`, body: `${m}${i}` }))) } : a[2] === "user" ? { out: "tender\n" } : undefined));
   await expect(github(gh(), many.io, ["acme/web"]).findMarker({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
+});
+
+test("github adapter: a page full of strangers' markers does not hide tender's own ticket", async () => {
+  const m = "tender-guardrail: acme/web#7";
+  const spam = Array.from({ length: 100 }, (_, i) => ({ url: `https://github.com/acme/web/issues/${i + 2}`, body: m, author: { login: "mallory" } }));
+  const lookup = async (mine: object[]) => {
+    const { io, cmds } = fakeIo((a) => (a[2] === "user" ? { out: "Tender\n" } : a[2] === "list" ? { out: JSON.stringify(a.some((x) => x.endsWith(" author:tender")) ? mine : spam) } : undefined));
+    return { found: await github(gh(), io, ["acme/web"]).markerTickets!({ repo: "acme/web" }, m), cmds };
+  };
+  const { found, cmds } = await lookup([{ url: "https://github.com/acme/web/issues/1", body: m, author: { login: "Tender" } }]);
+  expect(found.filter((t) => t.own).map((t) => t.url)).toEqual(["https://github.com/acme/web/issues/1"]);
+  expect(found).toHaveLength(101);
+  expect(cmds.at(-1)).toBe(`gh issue list --repo acme/web --state all --limit 100 --search "${m}" in:body author:tender --json url,body,author`);
+  expect((await lookup([])).found.some((t) => t.own)).toBe(false);
 });
 
 test("github adapter: markerTickets lists exact-line matches with authorship by the gh login; fileTicket runs go after the labels exist", async () => {
@@ -288,7 +302,7 @@ test("github adapter: markerTickets lists exact-line matches with authorship by 
     { url: "https://github.com/acme/web/issues/3", body: `${m}\n`, own: false },
   ]);
   expect(cmds[0]).toBe(`gh issue list --repo acme/web --state all --limit 100 --search "${m}" in:body --json url,body,author`);
-  const many = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ url: `u${i}`, body: `${m}${i}` }))) } : undefined));
+  const many = fakeIo((a) => (a[2] === "list" ? { out: JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ url: `u${i}`, body: `${m}${i}` }))) } : a[2] === "user" ? { out: "tender\n" } : undefined));
   await expect(github(gh(), many.io, ["acme/web"]).markerTickets!({ repo: "acme/web" }, m)).rejects.toThrow("cannot rule out a duplicate");
   const order: string[] = [];
   const labels = fakeIo((a) => (order.push(a.slice(0, 3).join(" ")), a[1] === "api" && a[2] === "repos/acme/web/labels/no-automerge" ? { code: 1, err: "HTTP 404" } : a[2] === "create" ? { out: "https://github.com/acme/web/issues/7\n" } : undefined));
