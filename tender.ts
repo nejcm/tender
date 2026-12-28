@@ -108,7 +108,7 @@ export const hubPolicy = (cfg: Config, io: Io, mints = true) => {
     app = gh && { id: gh.id, key: readFileSync(gh.keyFile, "utf8"), fetch };
     if (app) createPrivateKey(app.key);
   } catch (e) {
-    console.error(`hub.githubApp.keyFile ${gh!.keyFile}: ${(e as Error).message}`);
+    console.error(`hub.githubApp.key ${gh!.keyFile}: ${(e as Error).message}`);
     process.exit(1);
   }
   // One fetch serves every request that names areas of a repo while it runs and for a while after.
