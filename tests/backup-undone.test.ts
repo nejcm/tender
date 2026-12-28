@@ -1,17 +1,22 @@
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openHubDb } from "../src/db";
+import { openHubDb, tx } from "../src/db";
 import { ALL, authenticate, issue, join as redeem, linkHuman, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
 import { backup, restore } from "../src/hub/backup";
+import { apply } from "../src/hub/intake";
+import { drain, enqueue, type Op, type Route } from "../src/hub/outbox";
 import { enroll, newPool, revokePool } from "../src/hub/pools";
-import { root, useTempRoot } from "./helpers";
+import { claim, findTask, propose, release, report } from "../src/hub/tasks";
+import type { Ticket } from "../src/types";
+import { fakeTracker, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const file = () => join(root, "hub.db");
-const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
+const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub. Tickets outside GitHub claimed since may sit in progress or in review, where the restored hub does not take them: look for them in the tracker and, once the hub runs, move them back to Todo without a needs-human label";
 
 function restored() {
   const lines: string[] = [];
@@ -101,4 +106,91 @@ test("a restore over a missing or unreadable store goes through with a general w
   writeFileSync(file(), "not a database");
   expect(restored()).toEqual([UNREAD]);
   openHubDb(file()).close();
+});
+
+const see = (db: Database, id: string, o: object = {}, system = "linear") =>
+  tx(db, () => apply(db, T0, { adapter: system, system }, { tickets: [{ id, ref: id, repo: "acme/web", externalId: id, title: `Fix ${id}`, body: "", url: `https://x/${id}`, state: "ready", ...o }], comments: [] }, () => {}));
+const stateOf = (db: Database, id: string) => findTask(db, `linear:${id}`)?.state;
+const runner = (db: Database) => redeem(db, T0, newAgent(db, T0, "runner", "nejc")).agentId;
+function take(db: Database, agent: number, id: string, ops: Op[] = [{ op: "claim" }], system = "linear") {
+  const taskId = findTask(db, `${system}:${id}`)!.id;
+  const { attemptId, fence } = claim(db, T0, agent, taskId);
+  const hold = { taskId, attemptId, fence };
+  for (const [i, op] of ops.entries()) tx(db, () => enqueue(db, T0, agent, taskId, op, `${taskId}-${attemptId}-${i}`, hold));
+  return hold;
+}
+const send = (db: Database, tracker = fakeTracker({}).tr) => drain(db, () => T0, ((_: string, id: string) => ({ tracker, ticket: { id, ref: id, repo: "acme/web" } as Ticket })) as Route, () => {});
+const line = (...ids: string[]) => `WARN ${ids.length} ticket${ids.length === 1 ? "" : "s"} claimed since this backup left Todo, so the restored hub will not take them; once it runs, move each back to Todo without a needs-human label: ${ids.map((id) => `linear:${id} https://x/${id}`).join("; ")}`;
+
+test("a restore names once each ticket that left Todo since the backup and that the restored hub takes only from Todo, and no other", async () => {
+  let db = openHubDb(file());
+  ownerToken(db, T0, "nejc");
+  const agent = runner(db);
+  for (const id of ["OPEN-1", "TAKEN-1", "CANCELED-1", "HELD-1", "RAN-1", "IDLE-1"]) see(db, id);
+  see(db, "TAKEN-1", { otherAssignee: "ana" });
+  see(db, "CANCELED-1", { state: "closed" });
+  propose(db, T0, agent, { repo: "acme/web", title: "Theirs", refs: [{ system: "linear", externalId: "OWN-1", kind: "ticket" }] });
+  take(db, agent, "HELD-1");
+  const ran = take(db, agent, "RAN-1");
+  release(db, T0, agent, { ...ran, reason: "stopped" });
+  await send(db);
+  backup(file());
+
+  for (const id of ["NEW-1", "REVIEW-1", "FAILED-1", "UNSURE-1", "UNSENT-1", "NOTED-1", "CLOSED-1", "BACK-1", "LEFT-1", "TAKEN-1", "CANCELED-1"]) see(db, id);
+  see(db, "acme/web#1", {}, "github");
+  const bare = propose(db, T0, agent, { repo: "acme/web", title: "No ticket at all" }).task;
+  claim(db, T0, agent, bare.id);
+  for (const id of ["OPEN-1", "TAKEN-1", "CANCELED-1", "RAN-1", "OWN-1", "NEW-1"]) take(db, agent, id);
+  take(db, agent, "acme/web#1", [{ op: "claim" }], "github");
+  const review = take(db, agent, "REVIEW-1", [{ op: "claim" }, { op: "to_review", note: "PR" }]);
+  report(db, T0, agent, { ...review, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" });
+  release(db, T0, agent, { ...take(db, agent, "FAILED-1", []), reason: "stopped" });
+  take(db, agent, "FAILED-1");
+  take(db, agent, "CLOSED-1");
+  take(db, agent, "NOTED-1", [{ op: "comment", body: "a question" }]);
+  for (const id of ["BACK-1", "LEFT-1"]) take(db, agent, id);
+  await send(db);
+  see(db, "CLOSED-1", { state: "closed" });
+  for (const id of ["BACK-1", "LEFT-1"]) see(db, id, { otherAssignee: "ana" });
+  see(db, "BACK-1");
+  take(db, agent, "UNSURE-1");
+  await send(db, { ...fakeTracker({}).tr, claim: () => Promise.reject(new Error("timed out")) });
+  take(db, agent, "UNSENT-1");
+  db.close();
+
+  const stuck = ["OPEN-1", "TAKEN-1", "CANCELED-1", "NEW-1", "REVIEW-1", "FAILED-1", "UNSURE-1"];
+  expect(restored()).toEqual([line(...stuck)]);
+
+  db = openHubDb(file());
+  for (const id of [...stuck, "HELD-1", "RAN-1", "OWN-1"]) see(db, id, { state: "open" });
+  expect(stuck.map((id) => stateOf(db, id))).toEqual(["blocked", "blocked", "canceled", undefined, undefined, undefined, undefined]);
+  expect(["HELD-1", "RAN-1", "OWN-1"].map((id) => stateOf(db, id))).toEqual(["claimed", "open", "open"]);
+  for (const id of stuck) see(db, id);
+  expect(new Set(stuck.map((id) => stateOf(db, id)))).toEqual(new Set(["open"]));
+  db.close();
+});
+
+test("a ticket back in Todo and claimed again since is named", async () => {
+  const db = openHubDb(file());
+  ownerToken(db, T0, "nejc");
+  const agent = runner(db);
+  backup(file());
+  see(db, "ENG-1");
+  take(db, agent, "ENG-1");
+  see(db, "ENG-1", { otherAssignee: "ana" });
+  see(db, "ENG-1");
+  take(db, agent, "ENG-1");
+  await send(db);
+  db.close();
+  expect(restored()).toEqual([line("ENG-1")]);
+});
+
+test("a replaced store whose tickets cannot be read still names its revokes, and says to look for tickets", () => {
+  const db = openHubDb(file());
+  ownerToken(db, T0, "nejc");
+  backup(file());
+  revokeTokensOf(db, T0, "human", "nejc");
+  db.run("ALTER TABLE outbox RENAME TO gone");
+  db.close();
+  expect(restored()).toEqual(["WARN 1 token and 0 pool secrets revoked since this backup work again; before you start the hub, revoke them: tender hub revoke-owner nejc", UNREAD]);
 });

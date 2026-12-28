@@ -3,9 +3,10 @@ import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mk
 import { dirname, join } from "node:path";
 import { openExisting, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { links, type Trust, unlink } from "./auth";
-import { TASK_HEAD } from "./tasks";
-import { ID_GAP } from "../protocol";
-import { flock } from "../util";
+import { MOVES, TICKET_ROW } from "./outbox";
+import { inSet, TASK_HEAD } from "./tasks";
+import { CLOSED, ID_GAP } from "../protocol";
+import { clean, flock } from "../util";
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
@@ -28,7 +29,7 @@ const liveHead = (file: string) => ofReplaced(file, (old) => ({ events: headOf(o
 
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
-const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub";
+const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub. Tickets outside GitHub claimed since may sit in progress or in review, where the restored hub does not take them: look for them in the tracker and, once the hub runs, move them back to Todo without a needs-human label";
 
 function broughtBack(old: Database, db: Database, now: number) {
   // Each enrollment of a pool instance revokes its last token; only `pool revoke` disables it.
@@ -54,6 +55,21 @@ function broughtBack(old: Database, db: Database, now: number) {
       return w && (w.name !== l.name || w.trust === "other" || (w.trust === "allowlisted" && l.trust === "owner")) ? [`WARN ${l.tracker} user ${l.user} is linked to ${l.name} again, trust ${l.trust} (was ${w.name}, ${w.trust}); ${unlink(l)}`] : [];
     }),
   ];
+}
+
+// GitHub's ready label survives a claim, so its tickets are taken again on their own. The tracker reopens a task when its ticket is back in Todo, so only a later attempt's move counts.
+// A live task of the backup is worked wherever its ticket is, except one intake made and no one claimed: `follow` blocks that one.
+function stuckTickets(old: Database, db: Database) {
+  const followed = db.query(
+    "SELECT 1 FROM external_refs r JOIN tasks t ON t.id = r.task_id WHERE r.system = ? AND r.external_id = ? AND NOT (t.state = 'canceled' OR t.block_cause IS 'tracker' OR (t.state = 'open' AND t.attempt_id IS NULL AND t.created_by IN (SELECT id FROM identities WHERE kind = 'adapter')))",
+  );
+  const stuck = old
+    .query<{ system: string; id: string; url: string | null }, []>(
+      `SELECT r.system, r.external_id AS id, r.url FROM tasks t JOIN external_refs r ON r.rowid = (${TICKET_ROW("t.id")}) WHERE r.system <> 'github' AND t.state NOT IN ${inSet(CLOSED)} AND t.block_cause IS NOT 'tracker' AND EXISTS (SELECT 1 FROM outbox o WHERE o.task_id = t.id AND o.op IN ${MOVES} AND o.attempts > 0 AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject_type = 'task' AND e.subject_id = t.id AND e.kind = 'task.reopened' AND json_extract(e.data, '$.by') = 'tracker' AND json_extract(e.data, '$.attempt_id') >= o.attempt_id)) ORDER BY t.id`,
+    )
+    .all()
+    .filter((r) => !followed.get(r.system, r.id));
+  return stuck.length ? [`WARN ${many(stuck.length, "ticket")} claimed since this backup left Todo, so the restored hub will not take them; once it runs, move each back to Todo without a needs-human label: ${stuck.map((r) => clean(`${r.system}:${r.id}${r.url ? ` ${r.url}` : ""}`, 500)).join("; ")}`] : [];
 }
 
 // A rename is durable only once its directory is synced too.
@@ -252,7 +268,8 @@ export function restore(from: string, file: string, now = Date.now(), warn: (lin
     let warnings: string[];
     try {
       id = tx(db, () => prepare(db, from, live, now));
-      warnings = ofReplaced(file, (old) => broughtBack(old, db, now)) ?? [UNREAD];
+      // Read apart, so a store too old to name its tickets still names its revokes.
+      warnings = [...new Set([broughtBack, stuckTickets].flatMap((f) => ofReplaced(file, (old) => f(old, db, now)) ?? [UNREAD]))];
       // Back out of WAL, so the renamed file holds every page and leaves no -wal behind.
       db.run("PRAGMA journal_mode = DELETE");
     } finally {
