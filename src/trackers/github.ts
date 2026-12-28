@@ -281,6 +281,7 @@ export const githubAdapter: Adapter<GitHubSource> = {
   system: "github",
   parse: parseGitHub,
   repoNative: true,
+  staysReady: true,
   make: (s, c) => github(s, c.io, c.repos, c.bases),
   ticket(_s, externalId) {
     const m = ISSUE_REF.exec(externalId);

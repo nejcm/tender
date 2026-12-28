@@ -56,6 +56,7 @@ Plugins import the types from `src/trackers/adapter.ts` by path from the tender 
 | `escape(text)` | no | neutralizes text this tracker would turn into a mention or link, applied only to text sent there |
 | `closes(t)` | no | the PR body line that closes `t` on merge |
 | `stableAuthor` | no | `true` when a comment's `author` is a handle only its user holds (a login, an email), so a repo's `feedbackAuthors` may name it; unset, the hub trusts a ticket comment only through a [`hub link`](config.md#cli) mapping, and logs at start when the source has none |
+| `staysReady` | no | `true` when a claimed or in-review ticket still lists as ready (readiness is a label the claim keeps, not a status), so a restored hub takes it again on its own; unset, `hub restore` lists it as one to [move back to Todo](deploying.md#backups) |
 | `user` | no | `normalize(id)` and an optional `lookup(io, login)`, for `hub link` and trust; without it the tracker cannot be `hub link`ed |
 
 `Tracker` (`src/types.ts`) has a required core: `describe`, `closed`, `claim`, `toReview`, `done`, `park`, `parked`, `comment`, `comments`, `view`. Phases and intake require every member of their group, and tender checks each single capability independently.

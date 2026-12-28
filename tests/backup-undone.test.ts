@@ -10,14 +10,15 @@ import { drain, enqueue, type Op, type Route } from "../src/hub/outbox";
 import { enroll, newPool, revokePool } from "../src/hub/pools";
 import { ask } from "../src/hub/asks";
 import { claim, exited, findTask, pinned, propose, release, reopen, report, sweep } from "../src/hub/tasks";
+import { register } from "../src/trackers";
 import type { Ticket } from "../src/types";
-import { fakeTracker, root, useTempRoot } from "./helpers";
+import { fakeTracker, oddAdapter, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
 const T0 = Date.UTC(2026, 10, 1);
 const file = () => join(root, "hub.db");
-const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub. Tickets outside GitHub claimed since may sit in progress or in review, where the restored hub does not take them: look for them in the tracker and, once the hub runs, move them back to Todo without a needs-human label";
+const UNREAD = "WARN the replaced store is missing, could not be read or does not continue this backup: tokens revoked and tracker users unlinked since this backup may count again; revoke and unlink them before you start the hub. Tickets claimed since may sit in progress or in review, where the restored hub does not take them unless they stay ready, as GitHub's do: look for them in the tracker and, once the hub runs, move them back to Todo without a needs-human label";
 
 function restored() {
   const lines: string[] = [];
@@ -228,6 +229,25 @@ test("a ticket back in Todo and claimed again since is named", async () => {
   await send(db);
   db.close();
   expect(restored()).toEqual([line("ENG-1")]);
+});
+
+test("the adapter says whether a claimed ticket stays ready, and a ticket of one that does not or of an unknown tracker is named", async () => {
+  const db = openHubDb(file());
+  ownerToken(db, T0, "nejc");
+  const agent = runner(db);
+  backup(file());
+  for (const system of ["labelled", "odd", "removed"]) {
+    see(db, "ODD-1", {}, system);
+    take(db, agent, "ODD-1", undefined, system);
+  }
+  await send(db);
+  db.close();
+  const offs = [register({ ...oddAdapter(), system: "labelled", staysReady: true }), register(oddAdapter())];
+  try {
+    expect(restored()).toEqual([expect.stringMatching(/^WARN 2 tickets claimed .*: odd:ODD-1 https:\/\/x\/ODD-1; removed:ODD-1 https:\/\/x\/ODD-1$/)]);
+  } finally {
+    for (const off of offs) off();
+  }
 });
 
 test("a replaced store whose tickets cannot be read still names its revokes, and says to look for tickets", () => {
