@@ -345,7 +345,7 @@ const prIo = (over: (a: string[]) => { code?: number; out?: string; err?: string
     if (prBranch(a)) return prRows();
   }, dry);
 const dirOf = () => join(root, "acme/web");
-const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: true, closes: "Closes #1" } });
+const t1 = () => ({ ...ticket(1), repo: "acme/web", hub: { system: "github", phases: true, filing: 5, closes: "Closes #1" } });
 
 test("openPr: posts the sanitized PR file with tender's footer, records it, labels it, and opens it once per file version", async () => {
   const c = config();
@@ -471,7 +471,7 @@ test("openPr: the closing line is the hub's, from the ticket's own tracker; a ru
   for (const closes of ["Fixes ENG-4", undefined]) {
     rmSync(join(dirOf(), "ENG-4.prfile"), { force: true });
     const { io, cmds } = prIo();
-    await openPr(web(c), { ...t1(), id: "ENG-4", ref: "ENG-4", hub: { system: "plug-only-on-the-hub", phases: false, filing: false, ...(closes && { closes }) } }, io, dirOf());
+    await openPr(web(c), { ...t1(), id: "ENG-4", ref: "ENG-4", hub: { system: "plug-only-on-the-hub", phases: false, filing: 0, ...(closes && { closes }) } }, io, dirOf());
     const post = cmds.find((x) => x.startsWith("gh api -X POST repos/acme/web/pulls"))!;
     expect(post.split("\n").includes("Fixes ENG-4")).toBe(!!closes);
   }

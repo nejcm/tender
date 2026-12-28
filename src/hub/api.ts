@@ -34,7 +34,7 @@ import { IN_SCOPE, inScopes, ROUTED, whoIs } from "./routing";
 import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, spellings, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
+import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_FINDINGS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -180,7 +180,10 @@ const note = (b: Body, k: string) => {
 const trackerOp = (b: Body): Op => {
   const op = str(b, "op");
   if (op === "park" || op === "claim") return { op };
-  if (op === "comment") return { op, body: note(b, "body") };
+  if (op === "comment") {
+    if (b.escape !== undefined && b.escape !== true) throw bad("escape must be true when set");
+    return { op, body: note(b, "body"), ...(b.escape === true && { escape: true as const }) };
+  }
   if (op === "to_ready") return { op, note: note(b, "note"), head: bounded(b, "head", 64) };
   if (op === "to_review") {
     if (b.ready !== undefined && b.ready !== true) throw bad("ready must be true when set");
@@ -429,8 +432,8 @@ export type HubOptions = {
   nodeCap?: { claims: number; is: (identityId: number) => boolean };
   logins?: HubLogins;
   judge?: HubJudge;
-  /** Whether a finding on a task of this repo becomes a ticket; without it, always. */
-  filesFindings?: (repo: string) => boolean;
+  /** The most tickets filed from the findings of one task of this repo; `MAX_FINDINGS` without it. */
+  maxFindings?: (repo: string) => number;
   version?: string;
   /** Takes an error no route expected. */
   crashed?: (e: unknown) => void;
@@ -438,7 +441,7 @@ export type HubOptions = {
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, filesFindings = () => true, version, health, crashed = console.error } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, maxFindings = () => MAX_FINDINGS, version, health, crashed = console.error } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -470,7 +473,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const wire = (t: Task) => {
     const r = safeRouted(db, route, t.id);
     const attempts = db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM attempts WHERE task_id = ? AND end_reason IS NOT 'given_back'").get(t.id)!.n;
-    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, url: r.ref.url || r.hit?.ticket?.url || null, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: !!r.hit?.tracker.createTicket && filesFindings(slug(t.repo_id)), ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
+    return { ...t, id: `T-${t.id}`, repo: slug(t.repo_id), attempts, parent_id: t.parent_id && `T-${t.parent_id}`, labels: t.labels && (JSON.parse(t.labels) as string[]), park_queued: parkQueued(db, t.id), ticket: r ? { ...r.ref, url: r.ref.url || r.hit?.ticket?.url || null, id: r.hit?.ticket?.id ?? null, label: r.hit?.label ?? null, phases: !!r.hit && has(r.hit.tracker, ...PHASES), filing: r.hit?.tracker.createTicket ? maxFindings(slug(t.repo_id)) : 0, ready: !!r.hit?.tracker.toReadyToMerge, ready_head: readyHead(db, t.id), closes: (r.hit && adapter(r.ref.system)?.closes?.(r.hit.ticket)) || null } : null };
   };
   // A runner waits for the first blocker read only where a tracker can give one, and for a routed ticket's first labels; the pass clears the rest.
   const unreadOn = (t: Pick<Task, "blocked" | "labels">, hit: ReturnType<TicketRoute>) => !!hit && ((t.blocked === UNREAD && !!hit.tracker.blockers) || t.labels === null);
@@ -1185,9 +1188,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (c.caller.bound && a.kind === "phases" && a.body.final) throw new HubError("scope_denied", 403, "only the runner sends final phases");
         // The runner maps a finding's type to a label from its own config; a session's agent never picks one.
         if (c.caller.bound && a.kind === "finding" && a.body.label !== undefined) throw new HubError("scope_denied", 403, "only the runner labels a finding");
-        const files = filesFindings(slug(c.task.repo_id));
-        const triage = files && a.kind === "finding" && !!judge && !!safeRouted(db, route, c.task.id)?.hit?.tracker.listRecent;
-        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a }, triage, files);
+        const limit = maxFindings(slug(c.task.repo_id));
+        const triage = limit > 0 && a.kind === "finding" && !!judge && !!safeRouted(db, route, c.task.id)?.hit?.tracker.listRecent;
+        return attach(db, c.at, c.caller.identityId, { ...hold(c), ...a }, triage, limit);
       },
     },
     {

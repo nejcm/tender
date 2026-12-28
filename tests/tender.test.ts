@@ -970,7 +970,7 @@ test("hub serve checks machines against its tender version, or warns that it doe
   expect((await started("", "not refused\n")).err).not.toContain("hub.githubApp");
 }, CLI_TIMEOUT);
 
-test("hub serve takes fileFindings from tender.json: a repo with it off answers filing false", async () => {
+test("hub serve takes maxFindings from tender.json and answers it as filing", async () => {
   const t = localCli([], "exit 1", { TENDER_VERSION: "1.0.0" });
   const store = join(root, "tender.db");
   const db = openHubDb(store);
@@ -980,12 +980,12 @@ test("hub serve takes fileFindings from tender.json: a repo with it off answers 
   const free = Bun.serve({ port: 0, fetch: () => new Response() });
   const listen = `127.0.0.1:${free.port}`;
   await free.stop(true);
-  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ repos: [{ name: "acme/web", path: join(root, "src-web"), fileFindings: false }, { name: "acme/api", path: join(root, "src-api") }], hub: { listen } })));
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw({ repos: [{ name: "acme/web", path: join(root, "src-web"), maxFindings: 0 }, { name: "acme/api", path: join(root, "src-api") }], hub: { listen } })));
   const p = t.tender("hub", "serve");
   try {
     expect(unstamped(new TextDecoder().decode((await p.stderr.getReader().read()).value))).toStartWith(`hub on http://${listen}`);
     const filing = async (id: string) => ((await (await fetch(`http://${listen}/v1/tasks/${id}`, { headers: { authorization: `Bearer ${token}`, "tender-version": "1.0.0" } })).json()) as any).task.ticket.filing;
-    expect([await filing("T-1"), await filing("T-2")]).toEqual([false, true]);
+    expect([await filing("T-1"), await filing("T-2")]).toEqual([0, 5]);
   } finally {
     p.kill("SIGKILL");
     await p.exited;

@@ -8,7 +8,7 @@ export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "
 export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
 export const NATIVE_DESCRIBE = "hub tasks in the repos this host serves";
 
-export type HubTicket = { system: string; external_id: string; url: string | null; completed: number | null; id: string | null; label: string | null; phases: boolean; filing: boolean; ready: boolean; ready_head: string | null; closes: string | null };
+export type HubTicket = { system: string; external_id: string; url: string | null; completed: number | null; id: string | null; label: string | null; phases: boolean; filing: number; ready: boolean; ready_head: string | null; closes: string | null };
 export type Task = { id: string; repo: string; title: string; body: string; kind: string; state: State; attempt_id: number | null; attempts: number; paused: number; labels: string[] | null; park_queued: boolean; priority: number | null; feedback?: string | null; ticket: HubTicket | null };
 
 const PAGE = 500;

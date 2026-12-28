@@ -166,15 +166,15 @@ test("a served hub refuses a proposal for a configured repo in another case", as
   }
 });
 
-test("a served hub answers filing false for a repo whose findings are not filed", async () => {
+test("a served hub answers each repo's maxFindings as filing", async () => {
   const db = memoryDb();
   const token = ownerToken(db, Date.now(), "nejc");
   const route: Route = (_s, id) => ({ tracker: fakeTracker({}).tr, ticket: { ...ticket(1), externalId: id } });
   for (const repo of ["acme/web", "acme/api"]) propose(db, 0, 1, { repo, title: repo, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] });
-  const s = serve(db, "127.0.0.1", 0, () => {}, { route, filesFindings: (repo) => repo !== "acme/web" });
+  const s = serve(db, "127.0.0.1", 0, () => {}, { route, maxFindings: (repo) => (repo === "acme/web" ? 0 : 3) });
   try {
     const filing = async (id: string) => (await call({ fetch }, { hub: s.url.origin, tokenFile: "" }, "GET", `/v1/tasks/${id}`, undefined, { bearer: token })).task.ticket.filing;
-    expect([await filing("T-1"), await filing("T-2")]).toEqual([false, true]);
+    expect([await filing("T-1"), await filing("T-2")]).toEqual([0, 3]);
   } finally {
     await s.stop();
   }

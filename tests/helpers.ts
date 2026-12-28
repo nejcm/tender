@@ -17,7 +17,7 @@ import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
 import { TENDER_DIR, GIT, hasLabel, procStat, warned } from "../src/util";
-import { filesFindings, repoDir } from "../src/config/config";
+import { maxFindingsOf, repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { gate } from "../src/hub/gate";
@@ -691,7 +691,7 @@ export function onHub(f: ReturnType<typeof fakeTracker>, label = "needs-human") 
   const extOf = (t: Ticket) => t.externalId ?? `${t.repo ?? "acme/web"}#${t.ref}`;
   const route: Route = (system, ext) => (system === "github" && known.has(ext) ? { tracker: f.tr, ticket: known.get(ext)!, label } : undefined);
   let ran: Config | undefined;
-  const api = hub(db, Date.now, [], () => {}, { route, filesFindings: (repo) => !ran || filesFindings(ran)(repo) });
+  const api = hub(db, Date.now, [], () => {}, { route, maxFindings: (repo) => (ran ? maxFindingsOf(ran)(repo) : 5) });
   const workers = new Map<string, { w: Worker; event: NonNullable<Io["event"]> }>();
   const wire: { cut?: (r: Request, send: () => Promise<Response>) => Promise<Response> } = {};
   const hubFetch = ((r: Request) => (wire.cut ? wire.cut(r, () => api.fetch(r)) : api.fetch(r))) as typeof fetch;

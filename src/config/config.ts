@@ -14,7 +14,7 @@ import { GIT, localGit, validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";
 import { NAME as AGENT_NAME } from "../hub/auth";
-import type { HubJudge } from "../protocol";
+import { FINDINGS_CAP, type HubJudge, MAX_FINDINGS } from "../protocol";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const INTAKE_NAME = NAME;
@@ -27,9 +27,9 @@ export const attributionOf = (cfg: Config) => (repo: string) => {
   const key = allowedRepo(cfg, repo);
   return key ? cfg.repos[key]!.attribution : false;
 };
-export const filesFindings = (cfg: Config) => (repo: string) => {
+export const maxFindingsOf = (cfg: Config) => (repo: string) => {
   const key = allowedRepo(cfg, repo);
-  return key ? cfg.repos[key]!.fileFindings : true;
+  return key ? cfg.repos[key]!.maxFindings : MAX_FINDINGS;
 };
 
 export const originRepo = (dir: string, cfg: Pick<Config, "sshAliases"> = {}) => {
@@ -101,7 +101,7 @@ export const TOP_KEYS = ["host", "workspaceRoot", "reposRoot", "defaults", "repo
 export const HUB_KEYS = ["listen", "db", "gateSeconds", "limits", "mention", "githubApp", "sources", "intake", "judge", "prs", "heartbeat"];
 export const RUNNER_KEYS = ["hub", "token", "pollIntervalMs", "tmuxSession", "maxConcurrent", "maxInReview", "sessionMemoryGb", "notify", "notifyOn", "notifyQuestion", "startWindow", "releaseWaitingAfter", "auth", "accept", "intakeSecrets"];
 export const DEV_KEYS = ["hub", "token", "share", "sshAliases"];
-export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "fileFindings", "network", "secrets", "mcp", "agentClis"];
+export const REPO_KEYS = ["path", "baseBranch", "sandbox", "maxConcurrent", "maxInReview", "autoMerge", "criticalPaths", "skills", "feedbackAuthors", "stallMinutes", "feedback", "profile", "commitAuthor", "attribution", "maxFindings", "network", "secrets", "mcp", "agentClis"];
 const MCP_KEYS = ["command", "args", "env", "url", "headers", "domains", "read", "allow"];
 const SECRET_KEYS = ["file", "url", "header", "format"];
 const MCP_NAME = /^[A-Za-z0-9_-]{1,64}$/;
@@ -267,7 +267,7 @@ export function parseConfig(raw: any, base: string): Config {
       feedbackRounds: v.feedback === undefined ? 3 : v.feedback?.maxRounds,
       commitAuthor: or(v.commitAuthor, "host"),
       attribution: or(v.attribution, false),
-      fileFindings: or(v.fileFindings, true),
+      maxFindings: or(v.maxFindings, MAX_FINDINGS),
       network: or(v.network, "curated"),
       secrets: obj(v.secrets) ? Object.fromEntries(Object.entries(v.secrets).map(([k, x]) => [k, obj(x) && str(x.file) ? { ...x, file: expand(x.file, base) } : x])) : or(v.secrets, {}),
       mcp: or(v.mcp, []),
@@ -284,7 +284,7 @@ export function parseConfig(raw: any, base: string): Config {
     check(v.stallMinutes === undefined || posInt(r.stallMinutes), `${at}.stallMinutes: positive integer`);
     check(["host", "agent"].includes(r.commitAuthor), `${at}.commitAuthor: "host" | "agent"`);
     check(typeof r.attribution === "boolean", `${at}.attribution: true or false`);
-    check(typeof r.fileFindings === "boolean", `${at}.fileFindings: true or false`);
+    check(Number.isInteger(r.maxFindings) && r.maxFindings >= 0 && r.maxFindings <= FINDINGS_CAP, `${at}.maxFindings: integer 0-${FINDINGS_CAP}`);
     check(["curated", "open", "closed"].includes(r.network) || (Array.isArray(r.network) && r.network.length > 0 && r.network.every(validHost)), `${at}.network: "curated" | "open" | "closed" | non-empty array of lowercase hosts: "host", "*.host" (subdomains, no other "*"), or "a.*.host" ("*" as one whole label after the first)`);
     check(obj(r.secrets), `${at}.secrets: object of env var name to { file, url, header?, format? }`);
     for (const [k, x] of Object.entries(obj(r.secrets) ? r.secrets : {})) {

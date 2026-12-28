@@ -846,10 +846,10 @@ test("localHub defaults attribution from cfg ignoring case and forwards an expli
   ]);
 });
 
-test("localHub takes fileFindings from cfg: a repo with it off answers filing false", async () => {
+test("localHub takes maxFindings from cfg and answers it as filing", async () => {
   await withOdd(async () => {
     const ws = join(root, `files-${crypto.randomUUID()}`);
-    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), fileFindings: false }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
+    const cfg = config({ workspaceRoot: ws, repos: [{ name: "acme/web", path: join(root, "src-web"), maxFindings: 0 }, { name: "acme/api", path: join(root, "src-api") }], hub: { sources: [src({ name: "odd", tracker: "odd", space: "x" })] } });
     const local = localHub(cfg, () => {}, fakeIo().io);
     try {
       const filing = async (repo: string, n: number) => {
@@ -858,7 +858,7 @@ test("localHub takes fileFindings from cfg: a repo with it off answers filing fa
         const res = await local.route(fetch)(`${LOCAL_HUB}/v1/tasks/T-${task.id}`, { headers: { authorization: `Bearer ${token}` } });
         return ((await res.json()) as any).task.ticket.filing;
       };
-      expect([await filing("acme/web", 1), await filing("acme/api", 2)]).toEqual([false, true]);
+      expect([await filing("acme/web", 1), await filing("acme/api", 2)]).toEqual([0, 5]);
     } finally {
       local.db.close();
     }

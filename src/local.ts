@@ -12,7 +12,7 @@ import { notifying } from "./notify";
 import { ownLabels } from "./intake";
 import { adapter, invalidTracker, makeTracker, refRouter, watches } from "./trackers";
 import { sessionOf } from "./config/repo-config";
-import { allowedRepo, attributionOf, filesFindings, judgeOf } from "./config/config";
+import { allowedRepo, attributionOf, judgeOf, maxFindingsOf } from "./config/config";
 import { cloned } from "./session/clone";
 import type { Config, Io, Session } from "./types";
 import { save } from "./util";
@@ -125,7 +125,7 @@ export function localHub(cfg: Config, log: (m: string) => void, io: Io, { node =
   }
   const old = new Set<string>();
   const nodeCap = { claims: cfg.maxConcurrent, is: (identityId: number) => identityId === nodeHeld?.agentId };
-  const api = hub(db, now, ws, log, { areasOf, hopLimit: cfg.hub?.hopLimit, pace, spelled: (r) => allowedRepo(cfg, r), route: tickets, app, nodeCap, judge: judgeOf(cfg), filesFindings: filesFindings(cfg) });
+  const api = hub(db, now, ws, log, { areasOf, hopLimit: cfg.hub?.hopLimit, pace, spelled: (r) => allowedRepo(cfg, r), route: tickets, app, nodeCap, judge: judgeOf(cfg), maxFindings: maxFindingsOf(cfg) });
   // A node token is a session token, dead once idle or as old as SESSION_LIFE allows; a long run re-mints it, and callers holding an old one (the feed) get the new one.
   const fresh = (bearer: string) => {
     if (nodeHeld === undefined || (bearer !== nodeHeld.token && !old.has(bearer))) return bearer;

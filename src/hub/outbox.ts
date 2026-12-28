@@ -2,13 +2,13 @@ import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { foreignPr, forgeOf, prThread } from "../forges";
 import { createHash } from "node:crypto";
-import { MAX_FINDINGS, sanitized, unmention } from "../review/findings";
+import { sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
 import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
 import { plugins } from "../trackers/plugins";
 import { markerLookup, ownLabels } from "../intake";
-import { CLOSED } from "../protocol";
+import { CLOSED, MAX_FINDINGS } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, LAST_REVIEW, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
@@ -19,7 +19,7 @@ const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
 const SKEW = 10 * 60_000;
 
-export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
+export type Op = { op: "comment"; body: string; branch?: string; escape?: true } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
 export const MOVES = "('claim', 'to_review', 'to_ready')";
 /** Set with `done_at`, and cleared with it when the row is due again. */
@@ -98,7 +98,9 @@ export const trackerWrite = (db: Database, at: number, actor: number, h: Hold & 
     }
     // Ready to merge and back flip in turn: a retried move, or a move back from a move never queued, is no write.
     if ((op.op === "to_ready" || (op.op === "to_review" && op.ready)) && (readyHead(db, taskId) !== null) === (op.op === "to_ready")) return null;
-    return enqueue(db, at, actor, taskId, op as Op, crypto.randomUUID(), { taskId, attemptId, fence });
+    // Only the hub has every plugin loaded, so a runner cannot escape agent text for the ticket's tracker itself.
+    const sent: Op = op.op === "comment" ? { op: "comment", body: op.escape ? unmention(op.body, ticketRef(db, taskId)?.system) : op.body } : (op as Op);
+    return enqueue(db, at, actor, taskId, sent, crypto.randomUUID(), { taskId, attemptId, fence });
   });
 
 // The standings of its attempt a holder's park or to_review still goes out under; comments always go. An orphan the renew may still revive holds.
@@ -269,7 +271,7 @@ async function created(db: Database, r: Row, name: string, create: (go: () => vo
 const skipped = (r: Row, why: string) => `outbox ${r.id} (T-${r.task_id} ${r.op}) skipped: ${why}`;
 
 /** A phase's status never moves back, and a `done` is held at `in-progress` until `final`. */
-export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }, triage = false) {
+export function mirror(db: Database, at: number, actor: number, h: Hold & { kind: string; body: Record<string, unknown> }, triage = false, limit = MAX_FINDINGS) {
   const out = { dropped: [] as string[], sent: 0 };
   const ref = ticketRef(db, h.taskId);
   if (!ref) return out;
@@ -279,7 +281,7 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
     const f = sanitized(h.body.title as string, (h.body.body as string | undefined) ?? "", ref.system);
     const key = `finding:T-${h.taskId}:${createHash("sha256").update(`${f.title}\n${f.body}`).digest("hex")}`;
     if (!f.title || queued(key)) return out;
-    if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= MAX_FINDINGS) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${MAX_FINDINGS} findings`);
+    if (count("SELECT count(*) AS n FROM outbox WHERE task_id = ? AND op = 'file'") >= limit) throw new HubError("bad_request", 400, `T-${h.taskId} files at most ${limit} finding${limit === 1 ? "" : "s"}`);
     const id = enqueue(db, at, actor, h.taskId, { op: "file", ...f, ...(typeof h.body.label === "string" && { label: h.body.label }), ...(triage && { triage: true as const }) }, key, h, ref);
     if (triage) db.run("UPDATE outbox SET next_try_at = ? WHERE id = ?", [at + HOLD_MS, id]);
     return { ...out, sent: 1 };

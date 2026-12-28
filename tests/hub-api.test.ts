@@ -12,7 +12,7 @@ import type { Route } from "../src/hub/outbox";
 import { LEASE, propose, REVOKED_SESSION_KEEP, sweep, UNREAD } from "../src/hub/tasks";
 import { COMMENTS_PAGE, INTAKE_KIND, MAX_AREA_PATHS, MAX_REQUEST, START_LEASE } from "../src/protocol";
 import type { Config } from "../src/types";
-import { FAKE_TOKEN, fakeTracker, fast, ticket } from "./helpers";
+import { FAKE_TOKEN, fakeTracker, fast, requiredOnly, ticket, withOdd } from "./helpers";
 
 const T0 = Date.UTC(2026, 10, 1);
 
@@ -584,7 +584,7 @@ test("a task answers its labels, priority, ticket and blockers; a runner's claim
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 1", labels: ["agent", "priority:high"], priority: 2, refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket", url: "https://github.com/acme/web/issues/1" }] });
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix 2" });
   h.db.run("UPDATE tasks SET blocked = 'blocked by acme/web#9' WHERE id = 1");
-  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", completed: null, id: "gh-1", label: null, phases: true, filing: true, ready: false, ready_head: null, closes: "Closes #1" } };
+  const facts = { labels: ["agent", "priority:high"], priority: 2, blocked: "blocked by acme/web#9", ticket: { system: "github", external_id: "acme/web#1", url: "https://github.com/acme/web/issues/1", completed: null, id: "gh-1", label: null, phases: true, filing: 5, ready: false, ready_head: null, closes: "Closes #1" } };
   expect((await h.call(h.agent, "GET", "/v1/tasks/T-1")).body.task).toMatchObject(facts);
   expect((await h.call(h.agent, "GET", "/v1/tasks")).body.tasks.map((t: { labels: string[]; ticket: object | null }) => [t.labels, t.ticket])).toEqual([[facts.labels, facts.ticket], [[], null]]);
   expect((await h.call(h.agent, "POST", "/v1/tasks/T-1/claim")).body).toMatchObject({ error: "needs_open", message: "T-1 waits on its ticket: blocked by acme/web#9" });
@@ -1270,13 +1270,31 @@ test("a session's writes need a live hold, though its token outlives a lapsed le
   expect(h.count("messages")).toBe(0);
 });
 
-test("a repo whose findings are not filed: its task answers filing false, and a finding artifact is stored with no ticket queued", async () => {
+test("a tracker without createTicket answers filing 0, and a comment sent with escape goes through its adapter's escape", async () => {
+  await withOdd(async () => {
+    const db = memoryDb();
+    ownerToken(db, T0, "nejc");
+    const agent = join(db, T0, newAgent(db, T0, "claude")).token;
+    const api = hub(db, () => T0, [], undefined, { route: (_s, id) => ({ tracker: requiredOnly(fakeTracker({}).tr), ticket: { ...ticket(1), externalId: id } }) });
+    const call = async (method: string, url: string, body?: object) => {
+      const res = await api.fetch(new Request(`http://hub${url}`, { method, headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: body && JSON.stringify(body) }));
+      return { status: res.status, body: await res.json() as any };
+    };
+    propose(db, T0, 1, { repo: "acme/web", title: "Odd", refs: [{ system: "odd", externalId: "ODD-1", kind: "ticket" }] });
+    expect((await call("GET", "/v1/tasks/T-1")).body.task.ticket.filing).toBe(0);
+    const { attempt_id, fence } = (await call("POST", "/v1/tasks/T-1/claim", {})).body;
+    for (const [escape, status] of [[undefined, 200], [true, 200], ["yes", 400]] as const) expect((await call("POST", "/v1/tasks/T-1/tracker", { attempt_id, fence, op: "comment", body: "@bob NEEDLE", escape })).status).toBe(status);
+    expect(db.query<{ payload: string }, []>("SELECT payload FROM outbox WHERE op = 'comment' ORDER BY id").all().map((r) => JSON.parse(r.payload))).toEqual([{ external_id: "ODD-1", body: "@bob NEEDLE" }, { external_id: "ODD-1", body: "@\u200bbob [odd escaped]" }]);
+  });
+});
+
+test("a repo whose findings are not filed: its task answers filing 0, and a finding artifact is stored with no ticket queued; another repo files up to its limit", async () => {
   const f = fakeTracker({});
   const db = memoryDb();
   ownerToken(db, T0, "nejc");
   const agent = join(db, T0, newAgent(db, T0, "claude")).token;
   const route: Route = (system, id) => ({ tracker: f.tr, ticket: { ...ticket(1), externalId: id, repo: id.split("#")[0] } });
-  const api = hub(db, () => T0, [], undefined, { route, judge: { agent: "codex", model: "m" } as never, filesFindings: (repo) => repo !== "acme/web" });
+  const api = hub(db, () => T0, [], undefined, { route, judge: { agent: "codex", model: "m" } as never, maxFindings: (repo) => (repo === "acme/web" ? 0 : 1) });
   const call = async (method: string, url: string, body?: object) => {
     const res = await api.fetch(new Request(`http://hub${url}`, { method, headers: { authorization: `Bearer ${agent}`, "idempotency-key": crypto.randomUUID() }, body: body && JSON.stringify(body) }));
     return { status: res.status, body: await res.json() as any };
@@ -1284,10 +1302,12 @@ test("a repo whose findings are not filed: its task answers filing false, and a 
   for (const [i, repo] of ["acme/web", "acme/api"].entries()) {
     const id = `T-${propose(db, T0, 1, { repo, title: `Fix ${i}`, refs: [{ system: "github", externalId: `${repo}#1`, kind: "ticket" }] }).task.id}`;
     const { attempt_id, fence } = (await call("POST", `/v1/tasks/${id}/claim`, {})).body;
-    expect((await call("GET", `/v1/tasks/${id}`)).body.task.ticket.filing).toBe(repo === "acme/api");
+    expect((await call("GET", `/v1/tasks/${id}`)).body.task.ticket.filing).toBe(repo === "acme/api" ? 1 : 0);
     expect((await call("POST", `/v1/tasks/${id}/artifacts`, { attempt_id, fence, kind: "finding", body: { title: "Bug" } })).status).toBe(200);
     expect((await call("POST", `/v1/tasks/${id}/artifacts`, { attempt_id, fence, kind: "phases", body: { phases: [{ key: "code", title: "Code", status: "todo" }] } })).status).toBe(200);
   }
+  const last = db.query<{ a: number; f: number }, []>("SELECT attempt_id AS a, fence AS f FROM tasks WHERE id = 2").get()!;
+  expect(await call("POST", "/v1/tasks/T-2/artifacts", { attempt_id: last.a, fence: last.f, kind: "finding", body: { title: "Second" } })).toMatchObject({ status: 400, body: { message: "T-2 files at most 1 finding" } });
   expect(db.query("SELECT task_id FROM outbox WHERE op = 'phase' ORDER BY id").all()).toEqual([{ task_id: 1 }, { task_id: 2 }]);
   expect(db.query("SELECT task_id FROM artifacts WHERE kind = 'finding' ORDER BY id").all()).toEqual([{ task_id: 1 }, { task_id: 2 }]);
   expect(db.query("SELECT task_id FROM outbox WHERE op = 'file'").all()).toEqual([{ task_id: 2 }]);
