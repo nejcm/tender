@@ -371,6 +371,9 @@ test("a stall alert on a task with no ticket names the command that lets it cont
   tx(h.db, () => alert(h.db, T0, 1, 2, "stall", { quiet_minutes: 31 }, "s1"));
   expect(notifyOwners(h.db, T0)).toBe(1);
   expect(h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment'").all().map((o) => o.body)).toEqual(["T-2: its session had no activity for 31 minutes and was parked; run `tender task unpark T-2` to let it continue"]);
+  tx(h.db, () => alert(h.db, T0, 1, 2, "stall", { quiet_minutes: 1 }, "s2"));
+  notifyOwners(h.db, T0);
+  expect(h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment' ORDER BY rowid DESC").get()!.body).toContain("no activity for 1 minute and was parked");
 });
 
 test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {
