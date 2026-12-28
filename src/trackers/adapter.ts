@@ -50,6 +50,8 @@ export type Adapter<S extends SourceBase = SourceBase> = {
   closes?(t: Ticket): string | undefined;
   /** A comment's `author` is a handle only its user holds (a login, an email), so a repo's `feedbackAuthors` may name it. */
   stableAuthor?: true;
+  /** A claimed or in-review ticket still lists as ready, so a restored hub that lost its task takes it again. */
+  staysReady?: true;
   user?: { normalize(id: string): string; lookup?(io: Io, login: string): Promise<string> };
   /** Environment names this adapter reads secrets from, webhook secrets included; never passed to scripts or sessions. */
   secretEnv: string[];

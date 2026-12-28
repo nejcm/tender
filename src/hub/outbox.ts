@@ -21,7 +21,7 @@ const SKEW = 10 * 60_000;
 
 export type Op = { op: "comment"; body: string; branch?: string } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
-const MOVES = "('claim', 'to_review', 'to_ready')";
+export const MOVES = "('claim', 'to_review', 'to_ready')";
 /** Set with `done_at`, and cleared with it when a dropped update files its finding after all. */
 export type Outcome = "sent" | "superseded" | "unsupported" | "unconfirmed" | "triaged" | "skipped";
 export const QUEUED = "done_at IS NULL";

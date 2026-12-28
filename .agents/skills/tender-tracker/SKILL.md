@@ -19,7 +19,7 @@ Research the tracker's API from its primary docs (the vendor's API reference, no
 | Contract | <tracker> API |
 |---|---|
 | ids | `id`, `externalId`, `ref`; `id` must match `[A-Za-z0-9][A-Za-z0-9-]{0,63}` |
-| `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` `await go?.()` right before it, after their own reads |
+| `claim` / `toReview` / `done` | the status write; `toReview`, `toReadyToMerge` and `park` `await go?.()` right before it, after their own reads; set `staysReady: true` on the adapter only when a claimed or in-review ticket still lists as ready: `hub restore` then does not name it among the tickets to move back to Todo |
 | `park` / `parked` | the needs-human label |
 | `missingLabels` | on the adapter, optional: the label list, only where a claim or move fails on a label that does not exist yet; `tender runner doctor` warns with its lines |
 | `closed` | done, canceled, `"deleted"` when gone, `undefined` while open |
