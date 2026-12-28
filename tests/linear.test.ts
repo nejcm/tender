@@ -543,6 +543,7 @@ test("linear adapter: intake markers match whole lines only; reopen drops the re
   io.fetch = (async (_url: string, init: any) => {
     const b = JSON.parse(init.body);
     bodies.push(b);
+    if (b.query.includes("viewer")) return Response.json({ data: { viewer: { id: "u-bot" } } });
     if (b.query.includes("description: { contains")) return Response.json({ data: { issues: { nodes: [{ url: "u-abc", description: `${m}bc` }, { url: "u-quoted", description: `see ${m}` }, ...(more ? [] : [{ url: "u-a", description: `x\n${m}` }])], pageInfo: { hasNextPage: more } } } });
     if (b.query.includes("issueLabels")) return Response.json({ data: { issueLabels: { nodes: [{ id: "l-agent", parent: null }] } } });
     if (b.query.includes("issueRemoveLabel")) return Response.json({ data: { issueRemoveLabel: { success: removed } } });

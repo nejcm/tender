@@ -9,11 +9,11 @@ import { loadPlugins } from "../src/trackers/plugins";
 import { github } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { clickup, type ClickUpSource } from "../src/trackers/clickup";
-import { plane, type PlaneSource } from "../src/trackers/plane";
+import { plane, type PlaneSource, toHtml } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
 import { restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { clickupWorld, config, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, oddAdapter, PLANE, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot } from "./helpers";
+import { clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, linearMarkers, oddAdapter, PLANE, PLANE_BOT, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -298,6 +298,70 @@ trackerContract("clickup", () => {
   const c = clickupConfig();
   return { tr: clickup(c.sources[0] as ClickUpSource, w.io, ["acme/web"]), done: ["ENG-13", "acme/web"], canceled: ["ENG-14", "acme/web"], system: "clickup", cfg: c, sign: (b, s = ENV.CLICKUP_WEBHOOK_SECRET) => ({ "x-signature": hmac(s, b) }), writes: w.writes };
 });
+
+type Marker = { body: string; by: "tender" | "stranger" | "nobody" };
+const MARK = "tender-hub: T-1 k-1";
+const OWN: Marker = { body: `x\n\n${MARK}`, by: "tender" };
+const THEIRS: Marker = { ...OWN, by: "stranger" };
+const NEAR: Marker = { body: `see ${MARK}`, by: "tender" };
+const byId = (by: Marker["by"], bot: string) => ({ tender: bot, stranger: "someone-else", nobody: undefined })[by];
+
+// Each lists its tickets in order, numbered from 1, and cuts its search off at `limit`.
+const searches: [name: string, limit: number, make: (ms: Marker[]) => Tracker][] = [
+  ["linear", 100, (ms) => linear(lin(two(), 1), { ...fakeIo().io, fetch: linearMarkers(ms.map((m, i) => ({ url: `https://linear.app/acme/issue/ENG-${i + 1}`, description: m.body, creator: m.by === "nobody" ? null : { id: byId(m.by, "lin-bot")! } }))) })],
+  ["jira", 1000, (ms) => {
+    const { io } = fakeIo();
+    io.fetch = (async (url: string, init: any) => {
+      if (url.endsWith("/myself")) return Response.json({ accountId: "bot-1" });
+      const { fields, nextPageToken = "0" } = JSON.parse(init.body);
+      const at = Number(nextPageToken);
+      const issues = ms.slice(at, at + 100).map((m, i) => ({ key: `ENG-${at + i + 1}`, fields: { ...(fields.includes("description") && { description: m.body }), ...(fields.includes("creator") && { creator: m.by === "nobody" ? null : { accountId: byId(m.by, "bot-1") } }) } }));
+      return Response.json({ issues, ...(ms.length > at + 100 && { nextPageToken: String(at + 100) }) });
+    }) as any;
+    return jira(jiraConfig().sources[0] as JiraSource, io);
+  }],
+  ["plane", 10_000, (ms) => {
+    const { io } = planeWorld(ms.map((m, i) => ({ seq: i + 1, description_html: toHtml(m.body), creator: byId(m.by, PLANE_BOT) })));
+    const all = io.fetch;
+    // The world gives an item with no creator its default author.
+    io.fetch = (async (url: string, init: any) => {
+      const r = await all(url, init);
+      if (!url.includes("/work-items/?")) return r;
+      const d: any = await r.json();
+      return Response.json({ ...d, results: d.results.map((x: any) => (ms[x.sequence_id - 1]!.by === "nobody" ? { ...x, created_by: null } : x)) });
+    }) as any;
+    return plane(planeConfig().sources[0] as PlaneSource, io);
+  }],
+  ["clickup", 1000, (ms) => {
+    const { io } = clickupWorld(ms.map((m, i) => ({ n: i + 1, status: "complete", markdown: m.body, creator: m.by === "tender" ? CU_BOT : 7 })));
+    const all = io.fetch;
+    io.fetch = (async (url: string, init: any) => {
+      const r = await all(url, init);
+      if (!url.includes("/task?")) return r;
+      const d: any = await r.json();
+      return Response.json({ tasks: d.tasks.map((x: any) => (ms[Number(x.custom_id.slice(4)) - 1]!.by === "nobody" ? { ...x, creator: null } : x)) });
+    }) as any;
+    return clickup(clickupConfig().sources[0] as ClickUpSource, io);
+  }],
+];
+for (const [name, limit, make] of searches) {
+  const found = async (ms: Marker[]) => (await make(ms).markerTickets!({ repo: "acme/web" }, MARK)).map((t) => [/ENG-\d+/.exec(t.url)![0], t.own, t.body]);
+
+  test(`${name}: markerTickets lists whole-line matches, each tender's own only by its creator's id`, async () => {
+    expect(await found([NEAR, OWN])).toEqual([["ENG-2", true, OWN.body]]);
+    expect(await found([THEIRS, { ...OWN, by: "nobody" }, OWN])).toEqual([["ENG-1", false, OWN.body], ["ENG-2", false, OWN.body], ["ENG-3", true, OWN.body]]);
+    expect(await found([NEAR])).toEqual([]);
+    expect(await make([NEAR, THEIRS]).findMarker!({ repo: "acme/web" }, MARK)).toContain("ENG-2");
+  });
+
+  test(`${name}: a marker search cut off before tender's own ticket throws, even with a stranger's match in hand`, async () => {
+    const near = Array<Marker>(limit).fill(NEAR);
+    await expect(found([...near, OWN])).rejects.toThrow("cannot rule out a duplicate");
+    await expect(found([THEIRS, ...near])).rejects.toThrow("cannot rule out a duplicate");
+    expect(await found([OWN, ...near])).toEqual([["ENG-1", true, OWN.body]]);
+    expect(await found([THEIRS, ...near.slice(2)])).toEqual([["ENG-1", false, OWN.body]]);
+  });
+}
 
 function adapterContract(name: string, make: () => Half) {
   test(`${name} adapter: ticket, ownsId and fromUrl agree on one ticket, and label shows it`, async () => {

@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
-import { ticketRepo } from "./shared";
+import { type Marked, markOwn, ticketRepo } from "./shared";
 
 export type LinearSource = SourceBase & {
   tracker: "linear";
@@ -193,6 +193,12 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     const d = await gql(`mutation($id: String!, $l: String!) { issueRemoveLabel(id: $id, labelId: $l) { success } }`, { id: t.ref, l: await labelId(name) }, true);
     if (!io.dry && !d.issueRemoveLabel?.success) throw new Error(`linear issueRemoveLabel: not successful for ${t.id}`);
   };
+  const markerTickets: Marked = async (_target, marker) => {
+    const q = `query($t: String!, $m: String!) { issues(filter: { team: { key: { eq: $t } }, description: { contains: $m } }, first: 100, includeArchived: true) { nodes { url description creator { id } } pageInfo { hasNextPage } } }`;
+    const { nodes, pageInfo } = (await gql(q, { t: l.team, m: marker })).issues;
+    const exact = nodes.filter((i: any) => typeof i.description === "string" && hasMarker(i.description, marker));
+    return markOwn(exact.map((i: any) => ({ url: i.url, body: i.description, by: i.creator?.id })), viewer, pageInfo?.hasNextPage && `linear: over 100 issues mention ${marker}`);
+  };
   return {
     describe: () => `linear ${l.team}`,
     async closed(id) {
@@ -245,13 +251,8 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
       const labelIds = await Promise.all(labels.map(labelId));
       return (await create({ title, description, ...(projectId && { projectId }), ...(labelIds.length && { labelIds }) }, go)).url;
     },
-    async findMarker(_target, marker) {
-      const q = `query($t: String!, $m: String!) { issues(filter: { team: { key: { eq: $t } }, description: { contains: $m } }, first: 100, includeArchived: true) { nodes { url description } pageInfo { hasNextPage } } }`;
-      const { nodes, pageInfo } = (await gql(q, { t: l.team, m: marker })).issues;
-      const url = nodes.find((i: any) => typeof i.description === "string" && hasMarker(i.description, marker))?.url;
-      if (!url && pageInfo?.hasNextPage) throw new Error(`linear: over 100 issues mention ${marker}, none exactly; cannot rule out a duplicate`);
-      return url;
-    },
+    markerTickets,
+    findMarker: async (target, marker) => (await markerTickets(target, marker))[0]?.url,
     // Label first: a ticket back in Todo that still had it could be claimed before the removal lands.
     async reopen(t) {
       await removeLabel(t, l.readyLabel);

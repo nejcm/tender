@@ -470,6 +470,15 @@ export async function envOf(match: (argv: string[]) => boolean, fn: (io: Io) => 
   return seen;
 }
 
+/** Linear's marker search over `nodes`, one page of 100, read as the user `lin-bot`. */
+export const linearMarkers = (nodes: { url: string; description: string; creator: { id: string } | null }[]) =>
+  (async (_url: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (query.includes("viewer")) return Response.json({ data: { viewer: { id: "lin-bot" } } });
+    const hit = nodes.filter((n) => n.description.includes(variables.m));
+    return Response.json({ data: { issues: { nodes: hit.slice(0, 100), pageInfo: { hasNextPage: hit.length > 100 } } } });
+  }) as unknown as typeof fetch;
+
 export const PLANE = "https://plane.acme.test";
 export const PLANE_PID = "00000000-0000-4000-8000-0000000000aa";
 export const PLANE_BOT = "00000000-0000-4000-8000-0000000000b0";
@@ -533,7 +542,7 @@ export function planeWorld(items: PlaneItem[], notes: Record<number, PlaneNote[]
     if (path === `${pp}labels/`) return Response.json({ error: "You don't have the required permissions." }, { status: 403 });
     if (path === `${pp}work-items/` && init.method === "GET") return page([...items].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? "")).map((i) => bean(i, expand)), q);
     if (path === `${pp}work-items/`) {
-      const i: PlaneItem = { seq: 100 + items.length, name: body.name, description_html: body.description_html, labels: (body.labels ?? []).map(nameOf), state: "Backlog" };
+      const i: PlaneItem = { seq: 100 + items.length, name: body.name, description_html: body.description_html, labels: (body.labels ?? []).map(nameOf), state: "Backlog", creator: PLANE_BOT };
       items.push(i);
       return Response.json(bean(i, []), { status: 201 });
     }
@@ -633,7 +642,7 @@ export function clickupWorld(tasks: ClickUpTask[], notes: Record<number, ClickUp
     }
     const made = /^list\/(\d+)\/task$/.exec(path);
     if (made && init.method === "POST") {
-      const t: ClickUpTask = { n: 100 + ++state.created, name: body.name, markdown: body.markdown_content, tags: body.tags ?? [], list: made[1], ...(body.parent && { parent: tasks.find((x) => cuId(x.n) === body.parent)!.n }) };
+      const t: ClickUpTask = { n: 100 + ++state.created, name: body.name, markdown: body.markdown_content, tags: body.tags ?? [], creator: CU_BOT, list: made[1], ...(body.parent && { parent: tasks.find((x) => cuId(x.n) === body.parent)!.n }) };
       tasks.push(t);
       return Response.json(bean(t, false));
     }
