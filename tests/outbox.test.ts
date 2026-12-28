@@ -175,6 +175,85 @@ test("drain sends each op once with the hub marker and records it sent", async (
   expect(linked).toEqual(["gh-12 https://github.com/acme/web/pull/6"]);
 });
 
+const reporting = (link: boolean) => {
+  const s = setup();
+  const linked: string[] = [];
+  const down = new Set<string>();
+  if (link)
+    s.f.tr.linkPr = async (_t, url) => {
+      if (down.has(url)) throw new Error("link refused");
+      linked.push(url);
+    };
+  const api = hub(s.db, () => T0, [], () => {}, { route: s.route });
+  const pr = (n: number) => `https://github.com/acme/web/pull/${n}`;
+  const send = async (h: typeof s.hold, url: string) => {
+    const body = JSON.stringify({ attempt_id: h.attemptId, fence: h.fence, outcome: "in_review", pr: url });
+    expect((await api.fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${s.agent}`, "idempotency-key": crypto.randomUUID() }, body }))).status).toBe(200);
+  };
+  const reopened = () => {
+    s.db.run("UPDATE tasks SET state = 'open', claimed_by = NULL");
+    const c = claim(s.db, T0, s.agentId, s.taskId);
+    return { taskId: s.taskId, attemptId: c.attemptId, fence: c.fence };
+  };
+  const ops = () => s.db.query<{ op: string; outcome: string | null }, []>("SELECT op, outcome FROM outbox ORDER BY id").all().map((r) => `${r.op} ${r.outcome}`);
+  return { ...s, linked, down, pr, send, ops, reopened, run: (at: number) => drain(s.db, () => at, s.route, () => {}) };
+};
+
+test("a reported PR is linked once per PR on a tracker with linkPr, after the move to review", async () => {
+  const s = reporting(true);
+  await s.send(s.hold, `${s.pr(5)}/files`);
+  await s.send(s.hold, s.pr(5));
+  expect(s.ops()).toEqual(["to_review null", "link_pr null"]);
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(5)]);
+  expect(s.f.calls).toEqual([expect.stringMatching(/^review gh-12 PR: /)]);
+  await s.send(s.reopened(), s.pr(5));
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(5)]);
+  await s.send(s.reopened(), s.pr(6));
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(5), s.pr(6)]);
+});
+
+test("a tracker without linkPr gets no link row and no second comment for a reported PR", async () => {
+  const s = reporting(false);
+  await s.send(s.hold, s.pr(5));
+  await s.run(T0);
+  expect(s.ops()).toEqual(["to_review sent"]);
+  expect(s.f.calls).toEqual([expect.stringMatching(/^review gh-12 PR: /)]);
+});
+
+test("a feedback round's report links nothing again", async () => {
+  const s = reporting(true);
+  await s.send(s.hold, s.pr(5));
+  await s.run(T0);
+  s.db.run("UPDATE tasks SET state = 'working', feedback = '{}', lease_expires_at = ? WHERE id = 1", [T0 + LEASE]);
+  s.db.run("UPDATE attempts SET ended_at = NULL, end_reason = NULL");
+  await s.send(s.hold, s.pr(5));
+  expect(s.ops()).toEqual(["to_review sent", "link_pr sent"]);
+});
+
+test("a failing PR link leaves the move to review sent once and the task in review, and only the same task's later link waits for it", async () => {
+  const s = reporting(true);
+  s.down.add(s.pr(5));
+  await s.send(s.hold, s.pr(5));
+  let at = T0;
+  for (let i = 0; i < ALERT_AFTER; i++, at += 3_600_000) await s.run(at);
+  expect(s.ops()).toEqual(["to_review sent", "link_pr null"]);
+  expect(s.f.calls).toEqual([expect.stringMatching(/^review gh-12 PR: /)]);
+  expect(s.db.query("SELECT state, paused FROM tasks").get()).toEqual({ state: "in_review", paused: 0 });
+  await s.send(s.reopened(), s.pr(6));
+  await s.run(T0);
+  expect(s.ops()).toEqual(["to_review sent", "link_pr null", "to_review sent", "link_pr null"]);
+  const other = propose(s.db, T0, s.agentId, { repo: "acme/web", title: "Other" }).task.id;
+  tx(s.db, () => enqueue(s.db, T0, s.agentId, other, { op: "link_pr", url: s.pr(7) }, "other", undefined, { system: "github", external_id: "acme/web#12" }));
+  await s.run(T0);
+  expect(s.linked).toEqual([s.pr(7)]);
+  s.down.clear();
+  await s.run(at);
+  expect(s.linked).toEqual([s.pr(7), s.pr(5), s.pr(6)]);
+});
+
 test("a comment that landed though its answer was lost is not posted again on the retry", async () => {
   const s = setup();
   trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });

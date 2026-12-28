@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { capturePath, install, render, which, type Job, type Schedule } from "@nejcm/oncue";
 import { AGENT_NAMES, AGENTS } from "./agents";
 import { forgeOf } from "./forges";
@@ -41,6 +41,9 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
   },
 };
 
+// Bun reads NODE_EXTRA_CA_CERTS only from the environment it starts with, never from `.env`.
+const CA_VARS = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
+
 const mac = process.platform === "darwin";
 
 export function runnerPath() {
@@ -59,7 +62,7 @@ export function serviceJob(name: string, tender: [string, ...string[]], config: 
     description: spec.description,
     command: [...tender, ...(spec.args ?? [name]), "--config", config, ...(plugins ? [] : ["--no-plugins"])],
     cwd,
-    env: { PATH: runnerPath() },
+    env: { PATH: runnerPath(), ...Object.fromEntries(CA_VARS.flatMap((k) => (process.env[k] ? [[k, resolve(process.env[k])]] : []))) },
     schedule: spec.schedule,
     // On Linux tmux and each agent run in their own scopes, so a restart may kill everything left in the unit's cgroup, intake commands included.
     ...(name === "run" && mac && { leaveChildrenOnStop: true }),

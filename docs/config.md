@@ -180,7 +180,7 @@ A ClickUp source polls one Space of a ClickUp Workspace (API v2) and tracks stat
 | `readyToMerge` | status name | unset | unset keeps tickets In Review |
 | `done` | non-empty array of status names | `["complete"]` | |
 | `canceled` | array of status names | unset | statuses that mean canceled; any other `done` or `closed` type status is done |
-| `prField` | custom field id (a UUID) | unset | a URL field tender sets to the PR; unset, the PR is posted as a comment |
+| `prField` | custom field id (a UUID) | unset | a URL field tender sets to the PR; unset, the PR is only in the comment tender posts when the task moves to `inReview` |
 
 A key the source's tracker doesn't use (e.g. `team` on a GitHub source) is rejected at startup.
 

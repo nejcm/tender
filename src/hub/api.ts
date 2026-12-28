@@ -956,7 +956,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const moves = outcome === "in_review" && !REVIEWING.includes(was);
           // A feedback round's ticket never left review.
           if (moves && feedback !== null) resumeReview(db, c.at, hold(c));
-          else if (moves && ticketOf(db, c.task.id)) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
+          else if (moves && ticketOf(db, c.task.id)) {
+            enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "to_review", note: `PR: ${pr}` }, crypto.randomUUID(), hold(c));
+            const url = reportedPr(db, hold(c))!;
+            // Only where the tracker can link: elsewhere `link_pr` posts a comment, and the move's note already names the PR.
+            if (safeRouted(db, route, c.task.id)?.hit?.tracker.linkPr) enqueue(db, c.at, c.caller.identityId, c.task.id, { op: "link_pr", url }, `link:T-${c.task.id}:${url}`);
+          }
           return outcome === "working" ? lease(db, c.at, c.task.id) : out;
         });
       },
