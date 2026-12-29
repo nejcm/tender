@@ -274,6 +274,7 @@ export function argSummary(input: unknown): string {
 export const textOf = (c: unknown): string => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (typeof b?.text === "string" ? b.text : "")).join(" ") : "");
 
 const TAIL_CHUNK = 256 * 1024;
+const TAIL_MAX = 16 * TAIL_CHUNK;
 
 // Transcript dirs are agent-writable: never follow a symlink or block on a FIFO; undefined if gone, unreadable or not a regular file.
 export function withFile<T>(path: string, fn: (fd: number, st: Stats) => T): T | undefined {
@@ -316,6 +317,20 @@ export const recent = (paths: string[], since: number) =>
 export const ownedTranscript = (a: Agent, wt: string, home: string, since: number) =>
   recent(a.transcripts(wt, home), since).find((p) => withFile(p, (fd) => fdCwd(fd, a.cwd, a.nested)) === wt);
 
+/** The bytes from the start of a line at or after `pos` to `size`: the last TAIL_CHUNK, or up to TAIL_MAX when lines too long for one, as a screenshot's, fill it. */
+export function lastLines(fd: number, size: number, pos = 0): { from: number; bytes: Buffer } | undefined {
+  for (let span = TAIL_CHUNK; ; span *= 2) {
+    const at = Math.max(pos, size - span - 1);
+    const buf = Buffer.alloc(size - at);
+    const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, at));
+    const skip = at > pos ? b.indexOf(10) + 1 : 0;
+    let short = 0;
+    for (let i = skip, nl; (nl = b.indexOf(10, i)) >= 0; i = nl + 1) if (nl - i < TAIL_CHUNK) short += nl - i;
+    if (at > pos && short < TAIL_CHUNK / 4 && span < TAIL_MAX) continue;
+    return at > pos && !skip ? undefined : { from: at + skip, bytes: b.subarray(skip) };
+  }
+}
+
 export function readTail(a: Agent, wt: string, since: number): { records: any[]; mtimeMs: number } | undefined {
   const p = ownedTranscript(a, wt, "", since);
   if (!p) return undefined;
@@ -329,13 +344,10 @@ export function readTail(a: Agent, wt: string, since: number): { records: any[];
   // One open: where the fd really points and what it records, so a dir swapped in after the lookup is refused.
   return withFile(p, (fd, st) => {
     if (!realpathSync(fdPath(fd)).startsWith(own) || fdCwd(fd, a.cwd, a.nested) !== wt) return undefined;
-    const from = Math.max(0, st.size - TAIL_CHUNK - 1);
-    const buf = Buffer.alloc(st.size - from);
-    const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
-    const nl = from > 0 ? b.indexOf(10) : -1;
-    if (from > 0 && nl < 0) return undefined;
-    const records = b
-      .toString("utf8", nl + 1)
+    const last = lastLines(fd, st.size);
+    if (!last) return undefined;
+    const records = last.bytes
+      .toString("utf8")
       .split("\n")
       .reverse()
       .flatMap((l) => {

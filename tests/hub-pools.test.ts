@@ -253,7 +253,7 @@ test("POST /v1/enroll needs no Idempotency-Key; live instances show in team and 
   const api = hub(db, () => clock);
   const io = { fetch: ((r: Request) => api.fetch(r)) as typeof fetch };
   const node = { hub: "http://hub.test", tokenFile: join(root, "pod.token") };
-  expect(await joinHub(io, node, secret, undefined, "pod-a")).toBeGreaterThan(0);
+  expect(await joinHub(io, node, secret, undefined, "pod-a")).toBe("pod-a");
   expect(readFileSync(node.tokenFile, "utf8")).toStartWith("tdr_");
   await expect(joinHub(io, { ...node, tokenFile: join(root, "b.token") }, secret)).rejects.toThrow("hub: bad_name");
   clock += 60_000;

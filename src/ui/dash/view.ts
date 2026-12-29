@@ -375,7 +375,7 @@ const home = (p: string, h: string) => (h && (p === h || p.startsWith(h + "/")) 
 export const when = (ms: number, now: number) => {
   const d = new Date(ms);
   const t = d.toTimeString().slice(0, 5);
-  return Math.abs(now - ms) < 20 * 3600_000 ? t : `${d.toISOString().slice(5, 10)} ${t}`;
+  return Math.abs(now - ms) < 20 * 3600_000 ? t : `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${t}`;
 };
 const pct = (done: number, total: number) => (total ? Math.round((done / total) * 100) : 0);
 

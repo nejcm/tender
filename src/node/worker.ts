@@ -144,7 +144,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     await stopHeld(r);
     // Refused while it stopped: `halt` proves this row after every other stop.
     if (dead) return;
-    await prove(r, why, ms);
+    await prove(r, why, ms).catch((e: Error) => {
+      throw new Error(`its session is stopped, but the hub has not heard so: ${e.message}`, { cause: e });
+    });
   };
   const stopHeld = async (r: Row) => {
     const wins = await windows(cfg, io);

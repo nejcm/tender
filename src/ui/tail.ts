@@ -2,13 +2,11 @@ import { existsSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentName, AGENTS, recordedAgent } from "../agents";
-import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, recent, withFile } from "../agents/agent";
+import { type Agent, fdCwd, jsonl, lastLines, ownedTranscript, readTail, recent, withFile } from "../agents/agent";
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
 import { clean, diskRepos, mtime, runMtime, SAFE_ID, truncate } from "../util";
-
-const CHUNK = 256 * 1024;
 
 const seg = new Intl.Segmenter();
 
@@ -27,16 +25,12 @@ export function fit(s: string, w: number) {
   return out + "…" + " ".repeat(w - 1 - n);
 }
 
-/** Capped to the last CHUNK bytes; `next` is where the following read starts. */
+/** The last whole lines, as `lastLines` caps them; `next` is where the following read starts. */
 export function lines(fd: number, size: number, pos: number) {
-  const from = Math.max(pos, size - CHUNK - 1);
-  const buf = Buffer.alloc(size - from);
-  const b = buf.subarray(0, readSync(fd, buf, 0, buf.length, from));
-  const nl = b.indexOf(10);
-  if (from > pos && nl < 0) return { text: "", next: pos };
-  const begin = from > pos ? nl + 1 : 0;
-  const end = Math.max(begin, b.lastIndexOf(10) + 1);
-  return { text: b.toString("utf8", begin, end), next: from + end };
+  const r = lastLines(fd, size, pos);
+  if (!r) return { text: "", next: pos };
+  const end = r.bytes.lastIndexOf(10) + 1;
+  return { text: r.bytes.toString("utf8", 0, end), next: r.from + end };
 }
 
 export const KIND = 6;

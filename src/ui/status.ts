@@ -109,7 +109,7 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const t = transcript(wt, agent, home, started) ?? null;
       const session = cloneState(dir, id, wins.has(winName(r.key, id)));
       const ended = session === "ended" ? mtime(join(dir, `${id}.ended`)) : undefined;
-      const idleMs = t ? Math.max(0, now - (stamp(wt, agent, home, started) ?? now)) : null;
+      const idleMs = t ? Math.max(0, Math.round(now - (stamp(wt, agent, home, started) ?? now))) : null;
       const resolved = resolve(session, session === "running" && agent ? feeds[agent]?.(wt, started ?? 0, now) : undefined, idleMs, now);
       const pr = savedPr(dir, id);
       // Answers are only delivered before a PR exists, so an open question after it is not news.
@@ -131,8 +131,8 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
         stateSince: live.since,
         waitingFor: live.waitingFor,
         tool,
-        startedAt: started ?? null,
-        runtimeMs: started === undefined ? null : Math.max(0, (ended ?? now) - started),
+        startedAt: started === undefined ? null : Math.round(started),
+        runtimeMs: started === undefined ? null : Math.max(0, Math.round((ended ?? now) - started)),
         idleMs,
         phases: progress(dir, id),
         pr,
@@ -226,12 +226,14 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   const [all, here] = wins.listed || wins.absent ? [running(wins), running(wins, key)] : [];
   const full = all !== undefined && (all >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
   const closed = closedNote(cfg.startWindow, Date.now());
+  // A pass counts only while some limit is set.
+  const limited = cfg.maxInReview !== undefined || Object.values(cfg.repos).some((x) => x.maxInReview !== undefined);
   const reviewFull = (Number(counts[key]) || 0) >= (r.maxInReview ?? Infinity) || reviewing >= (cfg.maxInReview ?? Infinity);
   const waits = task && taskWaits(cfg, wins, task);
   return [
     ...(waits ? [{ code: waits, text: WAITS[waits] }] : []),
     all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})` },
-    { code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in review, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` },
+    ...(limited ? [{ code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in work or in review toward maxInReview, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` }] : []),
     ...(closed ? [{ code: "outside_window", text: closed }] : []),
   ];
 }
@@ -252,7 +254,7 @@ export function table(rs: Row[], { all = false } = {}) {
   if (!rs.length) return "no worktrees";
   const shown = all ? rs : rs.filter((r) => !finished(r));
   const hidden = rs.length - shown.length;
-  const hiddenLine = hidden ? `${hidden} ended row${hidden === 1 ? "" : "s"} hidden; pass --all to show` : "";
+  const hiddenLine = hidden ? `${hidden} ended row${hidden === 1 ? "" : "s"} hidden; tender status --all shows ${hidden === 1 ? "it" : "them"}` : "";
   if (!shown.length) return `no active worktrees (${hiddenLine})`;
   const cells = shown.map((r) => [
     r.id,
@@ -266,8 +268,8 @@ export function table(rs: Row[], { all = false } = {}) {
     prLabel(r),
   ]);
   const grid = [["ID", "REPO", "AGENT", "SESSION", "STATE", "RUNTIME", "IDLE", "PHASES", "PR"], ...cells].map((c) => c.map((x, i) => clean(x, i === 4 ? 100 : 80)));
-  const w = grid[0]!.map((_, i) => Math.max(...grid.map((c) => c[i]!.length)));
-  const lines = grid.map((c) => c.map((x, i) => x.padEnd(w[i]!)).join("  ").trimEnd());
+  const w = grid[0]!.map((_, i) => Math.max(...grid.map((c) => Bun.stringWidth(c[i]!))));
+  const lines = grid.map((c) => c.map((x, i) => x + " ".repeat(w[i]! - Bun.stringWidth(x))).join("  ").trimEnd());
   const notes = [
     ...(shown.some((r) => r.session !== "running" && r.kept) ? ["kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files"] : []),
     ...(hiddenLine ? [hiddenLine] : []),

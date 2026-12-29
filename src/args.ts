@@ -112,6 +112,8 @@ export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
 export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];
 const FLAGS = ["--config", "--no-plugins", ...Object.values(CMD_FLAGS).flat()];
 const TARGETED: Record<string, string> = { join: "a <code>", why: "a <task>" };
+// `setInterval` fires at once past 2 ** 31 - 1 ms.
+const MAX_INTERVAL = Math.floor((2 ** 31 - 1) / 1000);
 const TRUSTS = ["owner", "allowlisted", "other"];
 export const USER_CONFIG = ".config/tender/tender.json";
 const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
@@ -230,7 +232,7 @@ export function parseArgs(argv: string[]) {
   const tool = vals.get("--tool");
   if (tool !== undefined && !toolNames().includes(tool)) return fail(`--tool must be one of ${toolNames().join(", ")}`);
   const interval = Number(vals.get("--interval") ?? 2);
-  if (!/^\d+(\.\d+)?$/.test(vals.get("--interval") ?? "2") || !Number.isFinite(interval) || interval < 1) return fail("--interval must be a number of seconds, at least 1");
+  if (!/^\d+(\.\d+)?$/.test(vals.get("--interval") ?? "2") || interval < 1 || interval > MAX_INTERVAL) return fail(`--interval must be a number of seconds from 1 to ${MAX_INTERVAL}`);
   const n = Number(vals.get("-n") ?? 20);
   if (!count(vals.get("-n"), 1, 10_000)) return fail("-n must be an integer from 1 to 10000");
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);

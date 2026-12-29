@@ -6,7 +6,7 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, mintJoinCode, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
 import { enroll, newPool } from "../src/hub/pools";
 import { serve } from "../src/hub/serve";
-import { exited, reportAuth } from "../src/hub/tasks";
+import { exited, propose, reportAuth } from "../src/hub/tasks";
 import { parseConfig } from "../src/config/config";
 import { asks, call, feed, joinHub, OWNER_TOKEN_REFUSAL, say, sleep, task, thread, tokenLock, why, type Sleep } from "../src/node/cli";
 import { sessionCommand } from "../src/node/session";
@@ -149,7 +149,7 @@ test("join saves a private session token that works; a used code is refused", as
   const code = newAgent(db, Date.now(), "claude");
   expect(code).toStartWith("tdj_");
   const agent = { ...node, tokenFile: join(root, "agent", "node.token") };
-  expect(await joinHub(io, agent, code)).toBeGreaterThan(0);
+  expect(await joinHub(io, agent, code)).toBe("claude");
   expect(statSync(agent.tokenFile).mode & 0o777).toBe(0o600);
   expect(readFileSync(agent.tokenFile, "utf8")).toStartWith("tdr_");
   expect(JSON.parse(await task(io, agent, "new", ["acme/web", "From the agent"], {})).task.created_by).toBeGreaterThan(1);
@@ -571,13 +571,13 @@ test("a join holds the token's lock through saving it: a second join to the same
   const first = joinHub(held, node, a, config);
   await expect(joinHub(io, node, b, config)).rejects.toThrow(/another join holds \S+\.token-[0-9a-f]{16}\.lock/);
   release();
-  expect(await first).toBeGreaterThan(0);
+  expect(await first).toBe("a");
   expect(readFileSync(config.path, "utf8")).toBe("{}\n");
   expect(statSync(config.path).mode & 0o777).toBe(0o600);
   expect(statSync(node.tokenFile).mode & 0o777).toBe(0o600);
   expect(statSync(tokenLock(node.tokenFile)).mode & 0o777).toBe(0o600);
   await expect(joinHub(io, node, b, config)).rejects.toThrow("tender.json exists");
-  expect(await joinHub(io, node, b)).toBeGreaterThan(0);
+  expect(await joinHub(io, node, b)).toBe("b");
 });
 
 test("a join to a read-only token directory, such as a Secret mount, is refused before it spends the code", async () => {
@@ -599,7 +599,7 @@ test("a lock file left by a killed join does not block the next: the flock died 
   const node = { hub: "http://hub.test", tokenFile: join(root, "stale", "node.token") };
   mkdirSync(dirname(node.tokenFile), { recursive: true });
   writeFileSync(tokenLock(node.tokenFile), "");
-  expect(await joinHub(io, node, newAgent(db, Date.now(), "a"))).toBeGreaterThan(0);
+  expect(await joinHub(io, node, newAgent(db, Date.now(), "a"))).toBe("a");
 });
 
 test("a save that fails after the code is spent says how to recover: the token itself, or the config text", async () => {
@@ -633,7 +633,7 @@ test("a bootstrap whose --config is the token file is refused unspent; a symlink
   const first = joinHub({ fetch: (async (r: Request) => (await gate, io.fetch(r))) as typeof fetch }, node, code);
   await expect(joinHub(io, { ...node, tokenFile: join(root, "alias", "node.token") }, newAgent(db, Date.now(), "b"))).rejects.toThrow("another join holds");
   release();
-  expect(await first).toBeGreaterThan(0);
+  expect(await first).toBe("a");
   expect(readFileSync(node.tokenFile, "utf8")).toStartWith("tdr_");
 });
 
@@ -693,7 +693,7 @@ test("why says that this host stopped the task's session until its answer, and o
   writeFileSync(join(dir, "gh-12.question"), JSON.stringify({ hash: "h", postedAt: 1, askId: 1, answerId: "7" }));
   expect(await said()).toContain("  answered: answered, waiting for a slot");
   expect((await said(wins("acme/web/gh-12"))).some((l) => texts.test(l))).toBe(false);
-  expect(hostWhy(cfg, wins(), "acme/web", "T-2").map((r) => r.code)).toEqual(["sessions", "in_review"]);
+  expect(hostWhy(cfg, wins(), "acme/web", "T-2").map((r) => r.code)).toEqual(["sessions"]);
   ndb.run("UPDATE attempts SET state = 'lost'");
   expect((await said()).some((l) => texts.test(l))).toBe(false);
 });
@@ -739,7 +739,7 @@ test("hostWhy names a repo this host does not serve, its sessions against maxCon
   writeFileSync(join(cfg.workspaceRoot, ".in-review"), JSON.stringify({ "acme/web": 3 }));
   expect(hostWhy(cfg, wins(["acme/web/gh-1"]), "acme/web")).toEqual([
     { code: "at_cap", text: "this host runs 1 sessions (maxConcurrent 2), 1 in acme/web (cap 1)" },
-    { code: "review_cap", text: "its last pass counted 3 in review, 3 in acme/web (host cap 3, repo no cap)" },
+    { code: "review_cap", text: "its last pass counted 3 in work or in review toward maxInReview, 3 in acme/web (host cap 3, repo no cap)" },
   ]);
   expect(hostWhy(cfg, wins([], false), "acme/web")[0]!.text).toContain("could not be listed");
   expect(hostWhy(cfg, Object.assign(wins([], false), { absent: true }), "acme/web")[0]).toEqual({ code: "sessions", text: "this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (cap 1)" });
@@ -750,10 +750,10 @@ test("hostWhy says when new sessions start while the start window is closed, and
   const wins = Object.assign(new Map<string, string>(), { listed: true, absent: false, activity: new Map<string, number>() });
   try {
     setSystemTime(Date.UTC(2026, 11, 23, 12));
-    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions", "in_review", "outside_window"]);
+    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions", "outside_window"]);
     expect(hostWhy(cfg, wins, "acme/web").at(-1)!.text).toBe("new sessions start at 22:00 (Europe/Ljubljana)");
     setSystemTime(Date.UTC(2026, 11, 23, 21));
-    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions", "in_review"]);
+    expect(hostWhy(cfg, wins, "acme/web").map((r) => r.code)).toEqual(["sessions"]);
   } finally {
     setSystemTime();
   }
@@ -1136,4 +1136,36 @@ test("hub.heartbeat takes an https URL only, and a refusal never shows the value
     expect(said).toContain("hub.heartbeat: an https:// URL");
     expect(said).not.toContain("uuid");
   }
+});
+
+test("a hub that never answers ends a command on time, a write saying it may have landed; a socket error drops the advice meant for fetch's caller", async () => {
+  const { node } = setup();
+  const hang = { fetch: ((r: Request) => new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)))) as unknown as typeof fetch };
+  await expect(call(hang, node, "GET", "/v1/tasks", undefined, { timeout: 20 })).rejects.toThrow(/^hub http:\/\/hub.test: no answer in time$/);
+  await expect(call(hang, node, "POST", "/v1/tasks/propose", {}, { timeout: 20 })).rejects.toThrow("hub http://hub.test: no answer in time; it may still have taken this, so look before you repeat it");
+  const cut = { fetch: (async (r: Request) => new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode("{")), r.signal.addEventListener("abort", () => c.error(r.signal.reason))) }))) as unknown as typeof fetch };
+  await expect(call(cut, node, "GET", "/v1/tasks", undefined, { timeout: 20 })).rejects.toThrow("no answer in time");
+  const refused = { fetch: (async () => Promise.reject(Object.assign(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" }))) as unknown as typeof fetch };
+  await expect(call(refused, node, "GET", "/v1/tasks")).rejects.toThrow(/^hub http:\/\/hub.test: The socket connection was closed unexpectedly\.$/);
+});
+
+test("every command gives its hub call a limit, and a followed feed one longer than its own wait", async () => {
+  const { node } = setup();
+  const limits: number[] = [];
+  using _ = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (limits.push(ms), new AbortController().signal));
+  const io = { fetch: (async () => Response.json({}, { status: 404 })) as unknown as typeof fetch };
+  for (const run of [() => task(io, node, "ls", [], {}), () => say(io, node, "T-1", "status", "x"), () => why(io, node, "T-1", false), () => asks(io, node, undefined, []), () => feed(io, node, 1, true)]) await expect(run()).rejects.toThrow("hub: 404");
+  expect(limits).toEqual([30_000, 30_000, 30_000, 30_000, 55_000]);
+});
+
+test("task ls lists every task, past the hub's page of 500", async () => {
+  const { db, io, node } = setup();
+  for (let i = 1; i <= 1001; i++) propose(db, Date.now(), 1, { repo: "acme/web", title: `Task ${i}` });
+  const lines = (await task(io, node, "ls", [], {})).split("\n");
+  expect([lines.length, new Set(lines).size, lines.at(-1)]).toEqual([1001, 1001, "T-1001\topen\tacme/web\tTask 1001"]);
+});
+
+test("a local hub's missing token names what brings it back, since join refuses there", async () => {
+  const { io, node } = setup();
+  await expect(task(io, { ...node, tokenFile: join(root, "missing"), local: true }, "ls", [], {})).rejects.toThrow(/no hub token at .*missing; run this again, which writes a new one$/);
 });

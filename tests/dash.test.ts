@@ -165,14 +165,13 @@ test("watch picks the dashboard only on a TTY without --plain, and falls back wh
       calls.push("dash");
       if (fail) throw new Error("no native lib\x1b[2J");
     },
-    fallback: async () => void calls.push("plain"),
-    warn: (m: string) => void calls.push(m),
+    fallback: async (why?: string) => void calls.push(why ?? "plain"),
   });
   await watch(o(false, true));
   await watch(o(true, true));
   await watch(o(false, false));
   await watch(o(false, true, true));
-  expect(calls).toEqual(["dash", "plain", "plain", "dash", "tender: dashboard unavailable (no native lib), using plain output", "plain"]);
+  expect(calls).toEqual(["dash", "plain", "plain", "dash", "dashboard unavailable (no native lib), using plain output"]);
 });
 
 test.skipIf(IN_NONO || !Bun.which("tmux"))("dashboard starts, moves and quits cleanly in a tmux pty", async () => {

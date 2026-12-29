@@ -41,7 +41,7 @@ test("running, ended and orphan rows with runtime, idle, phases and PR", () => {
   expect(t[0]).toMatch(/^ID\s+REPO\s+AGENT\s+SESSION\s+STATE\s+RUNTIME\s+IDLE\s+PHASES\s+PR$/);
   expect(t[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+unknown\s+1h00m\s+30s\s+1\/3\s+#4$/);
   expect(t[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
-  expect(t.slice(3)).toEqual(["", "1 ended row hidden; pass --all to show"]);
+  expect(t.slice(3)).toEqual(["", "1 ended row hidden; tender status --all shows it"]);
   const all = table(rs, { all: true }).split("\n");
   expect(all[2]).toMatch(/^PER-2\s+acme\/web\s+claude\s+ended\s+ended\s+9m\s+-\s+-\s+held$/);
   expect(all[3]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
@@ -273,7 +273,7 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   expect(def.slice(5)).toEqual([
     "",
     "kept clones: push or discard the work, then delete <ID>.kept to retry cleanup at the next poll (else hourly), or rm -rf the clone and its <ID>.* files",
-    "2 ended rows hidden; pass --all to show",
+    "2 ended rows hidden; tender status --all shows them",
   ]);
   expect(table(rs)).not.toContain("PER-2");
   expect(table(rs)).not.toContain("PER-4");
@@ -284,8 +284,8 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   expect(table(rs, { all: true })).not.toContain("ended row");
 
   const onlyFinished = rs.filter((r) => r.id === "PER-2" || r.id === "PER-4");
-  expect(table(onlyFinished)).toBe("no active worktrees (2 ended rows hidden; pass --all to show)");
-  expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 ended row hidden; pass --all to show)");
+  expect(table(onlyFinished)).toBe("no active worktrees (2 ended rows hidden; tender status --all shows them)");
+  expect(table(onlyFinished.slice(0, 1))).toBe("no active worktrees (1 ended row hidden; tender status --all shows it)");
 });
 
 test("closed tickets read merged #n or closed, an orphan one stays shown; a running session with no plan reads no plan yet", () => {
@@ -323,7 +323,7 @@ test("closed tickets read merged #n or closed, an orphan one stays shown; a runn
   expect(def[2]).toMatch(/^CLO-3\s+acme\/web\s+claude\s+orphan\s+merged #337, cleanup blocked: 2 local commits not on any remote branch\s+.*\s2\/2\s+#337$/);
   expect(def[3]).toMatch(/^CLO-5\s+acme\/web\s+claude\s+orphan\s+closed\s/);
   expect(def[4]).toMatch(/^CLO-7\s+acme\/web\s+claude\s+orphan\s+process gone\s/);
-  expect(def.at(-1)).toBe("3 ended rows hidden; pass --all to show");
+  expect(def.at(-1)).toBe("3 ended rows hidden; tender status --all shows them");
 
   const all = table(rs, { all: true }).split("\n");
   expect(all[2]).toMatch(/^CLO-2\s+acme\/web\s+claude\s+ended\s+merged #312\s+9m\s+-\s+-\s+#312$/);
@@ -460,4 +460,18 @@ test("a session stopped until its answer says so, parked or not; a window, an en
   const [, one, two] = table(rs).split("\n");
   expect(one).toMatch(/^PER-1\s+acme\/web\s+claude\s+awaiting\s+waiting for your answer \(session stopped, slot free\)\s/);
   expect(two).toMatch(/^PER-2\s+acme\/web\s+claude\s+answered\s+answered, waiting for a slot\s/);
+});
+
+test("times in a row are whole milliseconds, and columns line up by display width", () => {
+  worktree("PER-1");
+  worktree("PER-2");
+  at(join(dir(), "PER-1.sh"), T - 60.4567);
+  const s = claudeFile(join(dir(), "PER-1"), "s.jsonl", '{"type":"assistant"}');
+  utimesSync(s, T - 2.4096, T - 2.4096);
+  writeFileSync(join(dir(), "PER-1.kept"), "修正 😀");
+  const [r, other] = rows(config(), wins(), root, T * 1000);
+  expect([r!.idleMs, r!.startedAt, r!.runtimeMs]).toEqual([2410, T * 1000 - 60457, 60457]);
+  const lines = table([r!, other!]).split("\n").slice(0, 3);
+  const col = (l: string, cell: RegExp) => Bun.stringWidth(l.slice(0, l.search(cell)));
+  expect(new Set([col(lines[0]!, /RUNTIME/), col(lines[1]!, /1m/), col(lines[2]!, /\d+m|\d+h|\d+d|\d+s/)]).size).toBe(1);
 });
