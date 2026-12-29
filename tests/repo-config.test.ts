@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cloneAll } from "../src/session/clone";
 import type { Pr } from "../src/forges/forge";
@@ -672,4 +672,21 @@ test("tender check says when it read no config.yaml or the origin is no configur
   expect(run()).toEqual([0, "", true]);
   writeFileSync(join(root, "tender.json"), JSON.stringify(raw()));
   expect(run("--config", join(root, "tender.json"))[1]).toContain(`WARN the origin of ${root} matches no repo in this config's repos`);
+  writeFileSync(join(root, ".tender/config.yml"), "autoMerge: all\n");
+  rmSync(join(root, ".tender/config.yaml"));
+  symlinkSync("/nope", join(root, ".tender/config.yaml"));
+  const bad = Bun.spawnSync(["bun", tender, "check", root], { env: { ...process.env, HOME: root } });
+  expect([bad.exitCode, bad.stderr.toString()]).toEqual([1, expect.stringMatching(/^\S+\/\.tender: invalid:/)]);
+}, CLI_TIMEOUT);
+
+test("tender check without the checkout's profile says so on one line, a dev-only config included", () => {
+  const copy = join(root, "copy");
+  mkdirSync(join(root, "repo"));
+  for (const f of ["tender.ts", "src", "package.json"]) cpSync(join(TENDER_DIR, f), join(copy, f), { recursive: true });
+  symlinkSync(join(TENDER_DIR, "node_modules"), join(copy, "node_modules"));
+  writeFileSync(join(root, "dev.json"), JSON.stringify({ host: "laptop", dev: { hub: "http://127.0.0.1:1", token: "file:node.token" } }));
+  for (const argv of [[], ["--config", join(root, "dev.json")]]) {
+    const r = Bun.spawnSync(["bun", join(copy, "tender.ts"), "check", join(root, "repo"), ...argv], { env: { ...process.env, HOME: root } });
+    expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringMatching(/^(\S+: invalid:\n  )?\S+\/profile is missing: [^\n]+\n$/)]);
+  }
 }, CLI_TIMEOUT);

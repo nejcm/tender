@@ -6,10 +6,10 @@ import { OUTCOMES } from "./hub/tasks";
 import { AGENT_NAMES, DEVICE_AUTH, EXPIRES, type AgentName } from "./agents";
 import { toolNames } from "./handoff/registry";
 import { DEFAULT_DAYS } from "./stats";
-import { TENDER_DIR } from "./util";
+import { clean, COMPILED, TENDER_DIR } from "./util";
 
 const AUTH_USAGE = `auth ${AGENT_NAMES.join(" | ")} | auth ${DEVICE_AUTH.join(" | ")} --device-auth | auth --env [${AGENT_NAMES.join(" | ")}]`;
-export const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--no-plugins]
+const USAGE = `usage: ${COMPILED ? "tender" : "bun tender.ts"} <command> [--config tender.json] [--no-plugins]
   runner run
   runner tail <ID | owner/repo/ID> [-n 20] [--no-follow]
   runner open <ID | owner/repo/ID> [--tool ${toolNames().join("|")}] [--exec]
@@ -46,10 +46,18 @@ export const USAGE = `usage: bun tender.ts <command> [--config tender.json] [--n
   team [--json]
   why <T-12 | system:id> [--json]
   node
-  private | share
+  private
+  share
   hook ${AGENT_NAMES.join(" | ")} [--print]
   hook install ${AGENT_NAMES.join(" | ")}
-  service run | intake | prs | hub | node | backup [--print]`;
+  service run | intake | prs | hub | node | backup [--print]
+  --version
+  --help, or <command> --help`;
+export const usageOf = (cmd?: string) => {
+  const [head, ...lines] = USAGE.split("\n");
+  const own = cmd === undefined ? [] : lines.filter((l) => l.split(" ")[2] === cmd);
+  return [head, ...(own.length ? own : lines)].join("\n");
+};
 export const VALUED = ["--config", "--interval", "-n", "--tool", "--days", "--by", "--owner", "--body", "--body-file", "--ticket", "--ref", "--state", "--repo", "--attempt", "--fence", "--pr", "--after", "--for", "--task", "--areas", "--paths", "--hub", "--max", "--repos", "--kinds", "--labels", "--reply-to", "--mention", "--expires"];
 export const CMD_FLAGS: Record<string, string[]> = {
   runner: [],
@@ -107,7 +115,7 @@ const TARGETED: Record<string, string> = { join: "a <code>", why: "a <task>" };
 const TRUSTS = ["owner", "allowlisted", "other"];
 export const USER_CONFIG = ".config/tender/tender.json";
 const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
-const count = (v: string | undefined, min: number) => v === undefined || (/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v) >= min);
+const count = (v: string | undefined, min: number, max = Number.MAX_SAFE_INTEGER) => v === undefined || (/^\d+$/.test(v) && Number(v) >= min && Number(v) <= max);
 
 export const same = (a: string, b: string) => {
   try {
@@ -128,28 +136,45 @@ export const configPath = (vals: Map<string, string>, cwd = ".", tenderDir = TEN
   return { path: resolve(vals.get("--config") ?? (found ? here : user)), configured, found, plugins: !found && !vals.has("--no-plugins"), ignored: present && !found && !same(here, user) };
 };
 
-export function parseArgs(argv: string[]) {
-  const fail = (error: string) => ({ error });
+function scan(argv: string[]) {
   const pos: string[] = [];
+  let bad: string | undefined;
+  let help = false;
   const vals = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
+    if (a === "--") {
+      pos.push(...argv.slice(i + 1));
+      break;
+    }
     if (!a.startsWith("-")) pos.push(a);
+    else if (a === "--help" || a === "-h") help = true;
     // Its name only: an inline value may be a secret.
     else if (!FLAGS.includes(a)) {
       const name = a.replace(/=.*/s, "");
-      if (!FLAGS.includes(name)) return fail(`unknown flag ${name}`);
-      return fail(`use \`${name}${VALUED.includes(name) ? " <value>" : ""}\`; \`=\` values are not supported`);
+      bad ??= FLAGS.includes(name) ? `use \`${name}${VALUED.includes(name) ? " <value>" : ""}\`; \`=\` values are not supported` : `unknown flag ${name}${/^--?[\w-]+$/.test(name) ? "" : "; put -- before text that starts with a dash"}`;
     }
     else if (!VALUED.includes(a)) vals.set(a, "");
-    else if (!argv[i + 1] || FLAGS.includes(argv[i + 1]!.replace(/=.*/s, ""))) return fail(`${a} needs a value`);
+    else if (!argv[i + 1] || FLAGS.includes(argv[i + 1]!.replace(/=.*/s, ""))) bad ??= `${a} needs a value`;
     else vals.set(a, argv[++i]!);
   }
+  return { pos, vals, help, bad };
+}
+/** The command `argv` names, also when its arguments are refused. */
+export const commandOf = (argv: string[]) => scan(argv).pos[0];
+
+export function parseArgs(argv: string[]) {
+  const { pos, vals, help, bad } = scan(argv);
   const [cmd, id, ...extra] = pos;
+  const fail = (error: string) => ({ error: clean(error, 1000) });
   // Before any diagnostic that echoes an argument: on join anything like a pool secret, elsewhere an issued one.
   if (argv.some((a) => (cmd === "join" ? /(^|=)tdp_/ : /(^|=)tdp_[\w-]{32}$/).test(a))) return fail("a pool secret is never an argument: pass it in TENDER_POOL_SECRET or on stdin to tender join --pool");
+  if (cmd === "help") return { help: true as const, cmd: id };
+  // `CMD_FLAGS` also keys the subcommands, as "task ls".
+  if (cmd !== undefined && (cmd.includes(" ") || !Object.hasOwn(CMD_FLAGS, cmd))) return fail(`unknown command ${cmd}`);
+  if (help) return { help, cmd };
+  if (bad) return fail(bad);
   if (!cmd) return fail("missing <command>");
-  if (!CMD_FLAGS[cmd]) return fail(`unknown command ${cmd}`);
   // Never echoes an operand: one may be a secret.
   if (cmd === "auth" && (pos.length > 2 || (id === undefined ? !vals.has("--env") : !Object.hasOwn(SUBCOMMANDS.auth!, id)))) return fail(`usage: ${AUTH_USAGE}`);
   if (cmd === "auth" && vals.has("--device-auth") && (!DEVICE_AUTH.includes(id as AgentName) || vals.has("--env"))) return fail(`--device-auth takes only \`auth ${DEVICE_AUTH.join(" | ")}\`, without --env`);
@@ -171,7 +196,7 @@ export function parseArgs(argv: string[]) {
     if (want![0] === "<task>" && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
     if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
-    if (id === "status" && !extra.at(-1)!.trim()) return fail("usage: task status [<task>] <text>");
+    if (id === "status" && (!extra.at(-1)!.trim() || (extra.length === 1 && /^T-\d+$/.test(target!)))) return fail("usage: task status [<task>] <text>");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
@@ -182,7 +207,7 @@ export function parseArgs(argv: string[]) {
   if (cmd === "msg") {
     const all = pos.slice(id === "ls" ? 2 : 1);
     const max = id === "ls" ? 1 : 3;
-    if (all.length < max - 1 || all.length > max) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
+    if (all.length < max - 1 || all.length > max || (id !== "ls" && all.length === 2 && TASK_REF.test(all[0]!))) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
     if (all.length === max && !TASK_REF.test(all[0]!)) return fail(`${all[0]}: a task is T-<n> or <system>:<external id>`);
   }
   if (cmd === "pool" && id === "new" && !(vals.has("--max") && count(vals.get("--max"), 1))) return fail("pool new needs --max <n>, 1 or more");
@@ -205,11 +230,11 @@ export function parseArgs(argv: string[]) {
   const tool = vals.get("--tool");
   if (tool !== undefined && !toolNames().includes(tool)) return fail(`--tool must be one of ${toolNames().join(", ")}`);
   const interval = Number(vals.get("--interval") ?? 2);
-  if (!Number.isFinite(interval) || interval < 1) return fail("--interval must be a number of seconds, at least 1");
+  if (!/^\d+(\.\d+)?$/.test(vals.get("--interval") ?? "2") || !Number.isFinite(interval) || interval < 1) return fail("--interval must be a number of seconds, at least 1");
   const n = Number(vals.get("-n") ?? 20);
-  if (!Number.isInteger(n) || n < 1 || n > 10_000) return fail("-n must be an integer from 1 to 10000");
+  if (!count(vals.get("-n"), 1, 10_000)) return fail("-n must be an integer from 1 to 10000");
   const days = Number(vals.get("--days") ?? DEFAULT_DAYS);
-  if (!Number.isInteger(days) || days < 1 || days > 3650) return fail("--days must be an integer from 1 to 3650");
+  if (!count(vals.get("--days"), 1, 3650)) return fail("--days must be an integer from 1 to 3650");
   if (vals.has("--by") && !["type", "agent"].includes(vals.get("--by")!)) return fail("--by takes type or agent");
   return { cmd, id, interval, n, days, tool, name: subs ? extra[0] : undefined, args: extra, opts: Object.fromEntries(vals), owner: vals.get("--owner"), ...configPath(vals) };
 }

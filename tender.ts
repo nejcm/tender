@@ -19,7 +19,7 @@ import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
 import { serve } from "./src/hub/serve";
-import { asks, feed, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
+import { asks, feed, hasOwnerToken, joinHub, refuseOwnerWrite, say, thread, token, TOKEN_EXIT, task, tokenLock, why } from "./src/node/cli";
 import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, holdQueued, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
@@ -55,7 +55,7 @@ import type { Config, Io, Profile, Repo, RepoConfig } from "./src/types";
 import type { HubJudge } from "./src/protocol";
 import { COMPILED, dur, flock, json, passLocked, piped, printable, quote, stamped, SYSTEMD, TENDER_DIR, tenderVersion } from "./src/util";
 import { spawnRun } from "./src/run";
-import { CMD_FLAGS, parseArgs, same, USAGE, USER_CONFIG, VALUED } from "./src/args";
+import { commandOf, parseArgs, same, usageOf, USER_CONFIG } from "./src/args";
 
 const logOut = (m: string) => console.log(printable(m));
 const logErr = (m: string) => console.error(printable(m));
@@ -503,23 +503,20 @@ async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | u
 }
 
 async function main(argv: string[]) {
-  const first = argv.find((a, i) => !a.startsWith("-") && !VALUED.includes(argv[i - 1]!));
-  if (first && first !== "help" && !CMD_FLAGS[first]) {
-    console.error(`unknown command ${first}\n${USAGE}`);
-    process.exit(2);
-  }
-  if (first === "help" || argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
+  if (argv.length === 1 && argv[0] === "--version") return console.log(`tender ${tenderVersion() ?? "of an unknown version: no release tag in its checkout, no TENDER_VERSION"}`);
   const args = parseArgs(argv);
+  if ("help" in args) return console.log(usageOf(args.cmd));
   if ("error" in args) {
-    console.error(`${args.error}\n${USAGE}`);
+    console.error(`${args.error}\n${usageOf(commandOf(argv))}`);
     process.exit(2);
   }
   const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins, ignored } = args;
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
   if (cmd === "check" && !configured) {
     const dir = resolve(id ?? ".");
+    if (!check(dir, console.log, logErr)) process.exit(1);
     for (const w of checkNotes(dir)) logErr(w);
-    process.exit(check(dir, console.log, logErr) ? 0 : 1);
+    process.exit(0);
   }
   if (ignored) {
     const line = "./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one";
@@ -577,8 +574,10 @@ async function main(argv: string[]) {
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
   if (cmd === "check") {
     const dir = resolve(id ?? ".");
-    for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg), ...checkNotes(dir, cfg)]) logErr(w);
-    process.exit(check(dir, console.log, logErr, checkTarget(cfg, dir)) ? 0 : 1);
+    for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) logErr(w);
+    if (!check(dir, console.log, logErr, checkTarget(cfg, dir))) process.exit(1);
+    for (const w of checkNotes(dir, cfg)) logErr(w);
+    process.exit(0);
   }
   if (cmd === "auth") return await authCommand(cfg, id, opts);
   if (cmd === "hook") return await hookCommand(cfg, id!, rest, argv, path, plugins);
@@ -850,8 +849,16 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
+  if (cmd !== "run") throw new Error(`${cmd}: no such command`);
+  if (cfg.node) opened(path, () => token(cfg.node!));
   log(startLine("runner", cfg, path));
   return await runLoop(cfg, io, hub);
 }
 
-if (import.meta.main) await main(Bun.argv.slice(2));
+if (import.meta.main)
+  await main(Bun.argv.slice(2)).catch((e) => {
+    // Any other class (TypeError, SQLiteError) is a bug whose stack is wanted, as is whatever ends a service.
+    if (!(e instanceof Error) || e.name !== "Error" || Bun.argv.slice(2).some((a) => a === "run" || a === "serve")) throw e;
+    logErr(e.message);
+    process.exit(1);
+  });

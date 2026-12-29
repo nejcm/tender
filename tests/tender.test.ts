@@ -137,6 +137,35 @@ test("parseArgs says why the arguments are invalid", () => {
   for (const cmd of ["run", "open", "resume", "tail", "doctor"]) expect(parseArgs([cmd, "PER-1"])).toEqual({ error: `unknown command ${cmd}` });
 });
 
+test("-- ends the flags, and text that starts with a dash without it is refused, never dropped", () => {
+  expect(parseArgs(["task", "status", "--", "- did x"])).toMatchObject({ cmd: "task", id: "status", args: ["- did x"] });
+  expect(parseArgs(["msg", "T-1", "finding", "--reply-to", "3", "--", "--help"])).toMatchObject({ cmd: "msg", args: ["finding", "--help"], opts: { "--reply-to": "3" } });
+  expect(parseArgs(["task", "new", "acme/web", "Fix it", "--body", "--help"])).toMatchObject({ opts: { "--body": "--help" } });
+  expect(parseArgs(["task", "status", "- did x"])).toEqual({ error: "unknown flag - did x; put -- before text that starts with a dash" });
+  expect(parseArgs(["msg", "--help"])).toEqual({ help: true, cmd: "msg" });
+});
+
+test("a message or status with a task and no text is refused, not sent as the text", () => {
+  expect(parseArgs(["msg", "T-1", "finding"])).toEqual({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
+  expect(parseArgs(["task", "status", "T-1"])).toEqual({ error: "usage: task status [<task>] <text>" });
+  expect(parseArgs(["task", "status", "blocked: waiting"])).toMatchObject({ args: ["blocked: waiting"] });
+});
+
+test("an argument error shows no escape sequence of an argument, and object built-ins are no commands", () => {
+  expect(parseArgs(["\x1b[31mred"])).toEqual({ error: "unknown command red" });
+  expect(parseArgs(["status", "\x1b]0;t\x07x\ny"])).toEqual({ error: "unexpected argument x y" });
+  for (const cmd of ["constructor", "__proto__", "task ls", "runner tail"]) expect(parseArgs([cmd])).toEqual({ error: `unknown command ${cmd}` });
+});
+
+test("number flags take plain decimal digits only", () => {
+  for (const v of ["0x10", "1e2", "+5", " 7", "5."]) {
+    expect(parseArgs(["stats", "--days", v])).toEqual({ error: "--days must be an integer from 1 to 3650" });
+    expect(parseArgs(["runner", "tail", "PER-1", "-n", v])).toEqual({ error: "-n must be an integer from 1 to 10000" });
+    expect(parseArgs(["watch", "--interval", v])).toEqual({ error: "--interval must be a number of seconds, at least 1" });
+  }
+  expect(parseArgs(["watch", "--interval", "2.5"])).toMatchObject({ interval: 2.5 });
+});
+
 test("help prints usage to stdout and exits 0; bad arguments print a reason and exit 2", () => {
   const tender = resolve(import.meta.dir, "../tender.ts");
   for (const argv of [["--help"], ["-h"], ["help"], ["status", "--help"], ["runner", "tail", "--help"], ["--config", "x.json", "--help"]]) {
@@ -151,6 +180,12 @@ test("help prints usage to stdout and exits 0; bad arguments print a reason and 
   const bad = Bun.spawnSync(["bun", tender, "status", "--bogus"]);
   expect(bad.exitCode).toBe(2);
   expect(bad.stderr.toString()).toStartWith("unknown flag --bogus\nusage: bun tender.ts");
+  expect(bad.stderr.toString()).toEndWith("\n  status [--all] [--json]\n");
+  const valued = Bun.spawnSync(["bun", tender, "--config", "hub", "status", "--bogus"]);
+  expect(valued.stderr.toString()).toEndWith("\n  status [--all] [--json]\n");
+  const proto = Bun.spawnSync(["bun", tender, "constructor"]);
+  expect([proto.exitCode, proto.stderr.toString()]).toEqual([2, expect.stringMatching(/^unknown command constructor\nusage: /)]);
+  expect(Bun.spawnSync(["bun", tender, "--version"], { env: { ...process.env, TENDER_VERSION: "1.2.3" } }).stdout.toString()).toBe("tender 1.2.3\n");
 }, CLI_TIMEOUT);
 
 test("watch --plain exits quietly once its reader is gone", () => {
@@ -407,7 +442,7 @@ const localCli = (sources: object[] = [], tmux = "exit 1", vars: Record<string, 
   const done = async (p: ReturnType<typeof tender>) => ({ code: await p.exited, err: await new Response(p.stderr).text() });
   const written = () => LOCAL_FILES.filter((f) => existsSync(join(root, f)));
   const gh = () => (existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "");
-  return { tender, done, written, gh };
+  return { tender, done, written, gh, env, cfg };
 };
 
 test("a hub-only host: check names the store for hub serve, status shows no runner cap and reads the hub in-process", async () => {
@@ -1109,6 +1144,30 @@ test("a run with a hub URL goes on past a store it cannot migrate, which it does
   expect(first).toMatch(/^store not migrated: .*these clash.*; the run goes on, since it works its hub's tasks without this store$/);
   expect({ code, err: rest.join("\n") }).toEqual(without);
   expect(version(store)).toBe(20);
+}, CLI_TIMEOUT);
+
+test("an error that ends a run shows its stack trace, wherever --config stands", async () => {
+  const { env, cfg, done } = localCli();
+  writeFileSync(cfg, JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  writeFileSync(join(root, "node.token"), "tdn_x");
+  const broken = join(root, "broken.ts");
+  writeFileSync(broken, 'globalThis.setInterval = (() => { throw new Error("boom"); }) as never;');
+  for (const argv of [["runner", "run", "--config", cfg], ["--config", cfg, "runner", "run"]])
+    expect(await done(Bun.spawn(["bun", "--preload", broken, resolve(import.meta.dir, "../tender.ts"), ...argv], { env, stdout: "pipe", stderr: "pipe" }))).toEqual({ code: 1, err: expect.stringMatching(/error: boom\n +at /) });
+}, CLI_TIMEOUT);
+
+test("a run whose hub token is missing or cannot be read ends with one line, and so does a service with no readable config", async () => {
+  const t = localCli();
+  writeFileSync(t.cfg, JSON.stringify(raw({ runner: { hub: "http://127.0.0.1:9", token: "file:node.token" } })));
+  const file = join(root, "node.token");
+  expect(await t.done(t.tender("runner", "run"))).toEqual({ code: 1, err: `${t.cfg}: no hub token at ${file}; run \`tender join <code>\`\n` });
+  mkdirSync(file);
+  expect(await t.done(t.tender("runner", "run"))).toEqual({ code: 1, err: expect.stringMatching(/^[^\n]*: hub token [^\n]*node\.token cannot be read: EISDIR[^\n]*\n$/) });
+  rmSync(t.cfg);
+  for (const at of ["not found", "EISDIR"]) {
+    for (const argv of [["runner", "run"], ["hub", "serve"]]) expect(await t.done(t.tender(...argv))).toEqual({ code: 1, err: expect.stringMatching(new RegExp(`^[^\\n]*tender\\.json: ${at}[^\\n]*\\n$`)) });
+    if (at === "not found") mkdirSync(t.cfg);
+  }
 }, CLI_TIMEOUT);
 
 test("hub serve, stats and intake refuse a newer store with its way back, and no stack trace", async () => {

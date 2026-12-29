@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, MODEL } from "../agents";
 import type { AgentConfig, Check, Needs, Profile, TaskType } from "../types";
-import { COMPILED, hasLabel, TENDER_DIR, yaml } from "../util";
+import { hasLabel, TENDER_DIR, yaml } from "../util";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const TYPE_KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends", "mirrorPhases"];
@@ -90,7 +90,7 @@ export function loadProfile(dir: string): Profile {
 let shipped: Profile | undefined;
 export const defaultProfile = () => {
   const dir = join(TENDER_DIR, "profile");
-  if (COMPILED && !shipped && !existsSync(dir)) throw new Error(`${dir} is missing: the tender binary reads its default profile from its checkout, so run it from <checkout>/dist or through a symlink to it there`);
+  if (!shipped && !existsSync(dir)) throw new Error(`${dir} is missing: tender reads its default profile from its checkout, so run a compiled binary from <checkout>/dist or through a symlink to it there`);
   return (shipped ??= loadProfile(dir));
 };
 
