@@ -196,6 +196,8 @@ test("parseVerdict: strict shape, null or absent duplicateOf, unknown refs dropp
   expect(() => agentReply("codex", "Sorry,\n  I can't.")).toThrow("codex answered no JSON: Sorry, I can't.");
   expect(agentReply("claude", JSON.stringify({ structured_output: { worth: 1 } }))).toEqual({ worth: 1 });
   expect(() => agentReply("claude", "Sorry,\n  I can't.")).toThrow("claude answered no JSON: Sorry, I can't.");
+  const error = "foo\x1b[31mAKIA\x1b[0mIOSFODNN7EXAMPLE";
+  for (const [agent, out] of [["codex", error], ["claude", error], ["claude", JSON.stringify({ is_error: true, result: error })], ["antigravity", JSON.stringify({ result: { status: "ERROR", error } })]] as const) expect(() => agentReply(agent, out)).toThrow("foo[redacted]");
   expect(() => parseVerdict({ worth: "1", fixable: 1, size: "m", reason: "" }, [])).toThrow("verdict: must be");
 });
 

@@ -11,6 +11,7 @@ import type { FailureCause } from "../../protocol";
 import type { Session } from "../../node/registry";
 import { withoutTrackerSecrets } from "../../trackers/registry";
 import type { Io } from "../../types";
+import { redact } from "../../redact";
 import { clean, quote } from "../../util";
 
 const QUEUE_SECS = 30;
@@ -96,7 +97,7 @@ export const codex: Agent = {
   judge: {
     off: async (io, exe, env) => {
       const r = await io.run([exe, "--no-daemon", "features", "list"], undefined, QUEUE_SECS, { env });
-      if (r.code) throw new Error(`codex features list exited ${r.code}: ${clean(r.err || r.out, 300)}`);
+      if (r.code) throw new Error(`codex features list exited ${r.code}: ${clean(redact(r.err || r.out), 300)}`);
       return judgeOff(parseFeatures(r.out));
     },
     argv: (exe, model, prompt, dir, _spec, off) => [exe, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-C", join(dir, "cwd"), "-m", model, "--output-schema", join(dir, "home", "schema.json"), "-c", 'web_search="disabled"', ...off.flatMap((f) => ["--disable", f]), "--", prompt],
@@ -108,7 +109,7 @@ export const codex: Agent = {
       try {
         return JSON.parse(out);
       } catch {
-        throw new Error(`codex answered no JSON: ${clean(out)}`);
+        throw new Error(`codex answered no JSON: ${clean(redact(out))}`);
       }
     },
   },

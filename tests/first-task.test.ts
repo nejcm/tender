@@ -52,6 +52,11 @@ test("a first look at a started task shows its whole state", () => {
   expect(progress(leading([row(1)], [event("start", 1), event("claim", 1)])!)).toEqual(["First task: T-1 Task 1", "  ok  claimed", TAIL, "  ..  PR opened"]);
 });
 
+test("the title is printed redacted", () => {
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  expect(progress(leading([row(1, { title: `Rotate ${token} \x1b[1mnow` })], [])!)[0]).toBe("First task: T-1 Rotate [redacted] now");
+});
+
 test("a task in review leads, then the furthest that is not stopped; a done one without a review never does", () => {
   const events = [event("start", 2, 1), event("start", 3, 2)];
   const lead = (tasks: ReturnType<typeof row>[], es = events) => leading(tasks, es)?.id;

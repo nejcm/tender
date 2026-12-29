@@ -10,7 +10,7 @@ import { serve } from "../src/hub/serve";
 import { claim, claimNext, findTask, LEASE, linkRef, ORPHAN_GRACE, propose, report, reserve, startup, sweep } from "../src/hub/tasks";
 import { RENEW_MS } from "../src/node/worker";
 import { INTAKE_CMD_MS } from "../src/session/intake";
-import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseResult } from "../src/intake-protocol";
+import { jsonBytes, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseResult } from "../src/intake-protocol";
 import { answerOf } from "../src/judge";
 import { INTAKE_KIND } from "../src/protocol";
 import { config, FAKE_TOKEN, fakeIo, fakeTracker, repoFiles, root, setBaseSha, useTempRoot, refusal } from "./helpers";
@@ -188,6 +188,27 @@ test("a result's and a verdict's text is stored redacted, the rule's state kept 
   const result = JSON.parse(db.query<{ body: string }, []>("SELECT body FROM artifacts WHERE kind = 'result'").get()!.body);
   expect(result).toMatchObject({ findings: [{ key: "k1", title: "leak [redacted]", body: "body [redacted]", facts: { n: "x [redacted]" } }] });
   expect(db.query("SELECT next_state FROM intake_runs").get()).toEqual({ next_state: AWS });
+});
+
+test("a token split by a color code or control character, or joined to a word, is redacted in a result's and a verdict's errors, details and facts", async () => {
+  const db = memoryDb();
+  const agent = agentToken(db, T0);
+  const call = api(db);
+  const [split, joined] = ["bad ghp_1234\x00567890abcdef1234567890abcdef1234", "foo\x1b[31mAKIA\x1b[0mIOSFODNN7EXAMPLE"];
+  const report = async (body: object) => {
+    const id = propose(db, T0, 1, { repo: "acme/web", title: "x", body: JSON.stringify("verdict" in body ? { ask: "verdict" } : { rule: "acme/web:errs", rechecks: [{ key: "r1" }, { key: "r2" }] }), kind: INTAKE_KIND, dedupeKey: crypto.randomUUID() }).task.id;
+    const g = (await call(agent, "POST", "/v1/claim-next", { intake: true })).body.grants[0];
+    const got = await call(agent, "POST", `/v1/tasks/T-${id}/report`, { attempt_id: g.attempt_id, fence: g.fence, ...body });
+    expect(got.status, JSON.stringify(got.body)).toBe(200);
+    return JSON.parse(db.query<{ body: string }, []>("SELECT body FROM artifacts ORDER BY id DESC").get()!.body);
+  };
+  const rechecks = [{ key: "r1", state: "still", detail: split }, { key: "r2", error: joined }];
+  const hidden = [{ key: "r1", state: "still", detail: "bad [redacted]" }, { key: "r2", error: "foo[redacted]" }];
+  expect(await report({ result: { findings: [{ key: "k1", title: "t", body: "", facts: { a: split, b: joined } }], rechecks } })).toMatchObject({ findings: [{ facts: { a: "bad [redacted]", b: "foo[redacted]" } }], rechecks: hidden });
+  expect(await report({ result: { error: split, rechecks } })).toEqual({ error: "bad [redacted]", rechecks: hidden });
+  expect(await report({ verdict: { error: joined } })).toEqual({ error: "foo[redacted]" });
+  // An operator rule's findings go to the tracker without passing the hub API.
+  expect(parseCollect(JSON.stringify({ key: "k1", title: joined, body: split }))).toMatchObject([{ title: "foo\x1b[31m[redacted]", body: "bad [redacted]" }]);
 });
 
 test("a reported finding's happened is stored as toISOString writes it, and a malformed one refuses the report", async () => {

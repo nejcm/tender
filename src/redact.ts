@@ -1,4 +1,4 @@
-import { excerpt, real, strip } from "./util";
+import { excerpt, printable, real } from "./util";
 
 const REDACTED = "[redacted]";
 
@@ -22,6 +22,7 @@ export const TOKEN_SHAPES = [
   // A file or directory name like `sk-learn-pipeline-2024.ts` or `sk-learn-pipeline/` has no uppercase letter or 20-character run and ends in an extension or `/`.
   atWord(/sk-(?:(?=[A-Za-z0-9_-]{0,200}(?:[A-Z]|[a-z0-9_]{20}))|(?![a-z0-9_-]{0,200}(?:\.[a-z]|\/)))(?![A-Za-z0-9_-]{0,19}-----BEGIN )(?:[A-Za-z0-9_-]{20,}?(?=-----BEGIN )|[A-Za-z0-9_-]{20,})/g),
   atWord(/(?:AKIA|ASIA)[A-Z0-9]{16}\b/g),
+  atWord(/AIza(?![A-Za-z0-9_-]{0,34}-----BEGIN )[A-Za-z0-9_-]{35}/g, `AIza${fullBody("[A-Za-z0-9_-]", 35)}`),
   atWord(/xox[abprs]-(?![A-Za-z0-9-]{0,9}-----BEGIN )(?:[A-Za-z0-9-]{10,}?(?=-----BEGIN )|[A-Za-z0-9-]{10,})/g, `xox[abprs]-${fullBody("[A-Za-z0-9-]", 20)}`),
   atWord(/lin_api_[A-Za-z0-9]{20,}/g, `lin_api_${fullBody("[A-Za-z0-9]", 40)}`),
   atWord(/eyJ[A-Za-z0-9_]{7,}\.[A-Za-z0-9_-]{2,}\.(?![A-Za-z0-9_-]{0,6}-----BEGIN )(?:[A-Za-z0-9_-]{7,}?(?=-----BEGIN )|[A-Za-z0-9_-]{7,})/g),
@@ -78,14 +79,103 @@ function quotedEnd(s: string, start: number, cover: Int32Array, memo: Map<number
   return res;
 }
 
-/** Unknown token formats pass. */
-export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), s);
+// What a reader does not see: escape sequences, and format and control characters but tab and line breaks.
+const UNSEEN = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\](?:[^\x07\x1b]*(?:\x07|\x1b\\)|[^\x07\x1b\n]*)|[@-_])?|[\p{Cf}\p{Variation_Selector}\u{e0000}-\u{e007f}\u034f\0-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]+/gu;
+
+const PREFIX = /gh[pousr]_|github_pat_|sk-|AKIA|ASIA|AIza|xox[abprs]-|lin_api_|eyJ|td[rjpo]_|Authorization/iy;
+const AWS_END = /(?:AKIA|ASIA)[A-Z0-9]{16}$/;
+
+// The shapes found in the text without its unseen characters, as places in `s` itself, by their start.
+function splitSpans(s: string): [start: number, end: number, joined?: boolean][] {
+  const parts: string[] = [];
+  const at = new Int32Array(s.length + 1);
+  const cuts: number[] = [];
+  let [n, from] = [0, 0];
+  const keep = (to: number) => {
+    parts.push(s.slice(from, to));
+    while (from < to) at[n++] = from++;
+  };
+  for (const m of s.matchAll(UNSEEN)) {
+    keep(m.index);
+    if (cuts.at(-1) !== n) cuts.push(n);
+    from = m.index + m[0].length;
+  }
+  if (!from) return [];
+  keep(s.length);
+  const seen = parts.join("");
+  const find = (text: string, of = (i: number) => i) => TOKEN_SHAPES.flatMap((re) => [...text.matchAll(re)].map((m) => [at[of(m.index)]!, at[of(m.index + m[0].length - 1)]! + 1] as [number, number, boolean?]));
+  const spans = find(seen);
+  // Leaving out an unseen character can join a token to the word before or after it, so the text is searched again with a space at each such place.
+  const edges = cuts.filter((c) => {
+    PREFIX.lastIndex = c;
+    return c > 0 && c < seen.length && ((/\w/.test(seen[c - 1] ?? "") && PREFIX.test(seen)) || AWS_END.test(seen.slice(Math.max(0, c - 20), c)));
+  });
+  if (edges.length) {
+    const starts = new Int32Array(edges.map((c, i) => c + i));
+    const spaced = [0, ...edges].map((c, i) => seen.slice(c, edges[i])).join(" ");
+    let k = 0;
+    spans.push(...find(spaced, (i) => {
+      if (k && starts[k - 1]! > i) k = 0;
+      while (k < starts.length && starts[k]! < i) k++;
+      return i - k;
+    }).map(([a, b]) => [a, b, true] as [number, number, boolean]));
+  }
+  return spans.sort((a, b) => a[0] - b[0]);
+}
+
+function redactSplit(s: string) {
+  let [out, end] = ["", 0];
+  for (const [a, b] of splitSpans(s)) {
+    if (a >= end) out += s.slice(end, a) + REDACTED;
+    end = Math.max(end, b);
+  }
+  return out + s.slice(end);
+}
+
+// Noncharacters, which `strip` keeps. They mark a token that stripping would hide for `redactEnv`, which must still read the names and quotes around it.
+const [OPEN, CLOSE] = ["\ufdd0", "\ufdd1"];
+function markSplit(text: string) {
+  const s = text.replace(/[\ufdd0\ufdd1]/g, "\ufffd");
+  let [out, end] = ["", 0];
+  for (const [a, b, joined] of splitSpans(s)) {
+    const t = s.slice(a, b);
+    if (b <= end || (!joined && printable(t) === printable(t.replace(UNSEEN, "")))) continue;
+    out += s.slice(end, Math.max(a, end)) + OPEN + s.slice(Math.max(a, end), b) + CLOSE;
+    end = b;
+  }
+  return out + s.slice(end);
+}
+
+function unmark(s: string): [string, [number, number][]] {
+  if (!/[\ufdd0\ufdd1]/.test(s)) return [s, []];
+  const spans: [number, number][] = [];
+  let out = "";
+  let open: number | undefined;
+  // The text may be cut inside a token, so one left open runs to the end and one never opened from the last close.
+  for (const part of s.split(/([\ufdd0\ufdd1])/)) {
+    if (part === OPEN) open ??= out.length;
+    else if (part === CLOSE) spans.push([open ?? spans.at(-1)?.[1] ?? 0, out.length]), (open = undefined);
+    else out += part;
+  }
+  if (open !== undefined) spans.push([open, out.length]);
+  return [out, spans.filter(([a, b]) => a < b)];
+}
+
+// An escape sequence's text, such as a window title.
+const TITLE = /(?<=\x1b\])[^\x07\x1b]+/g;
+
+/** Unknown token formats pass. A color code or invisible character inside a token does not hide it, and any other stays in the text. */
+export const redact = (s: string) => TOKEN_SHAPES.reduce((t, re) => t.replace(re, REDACTED), redactSplit(s.replace(TITLE, (t) => redactSplit(t))));
+
+/** For text shown stripped: redacted before too, as stripping can join a token to a word or cut it. */
+export const redactPlain = (s: string) => redact(printable(redact(s)));
 
 /** For machine output only: it also hides the value of every `NAME=value` with a secret-like name. */
-export function redactEnv(s: string, values: string[] = []): string {
+export function redactEnv(text: string, values: string[] = []): string {
+  const [s, spans] = unmark(text);
   // Match shapes and assignments against the unmodified string so neither destroys the other's markers; wsEnd keeps unquoted scans O(n).
-  const spans: [number, number][] = [];
   const cover = new Int32Array(s.length);
+  for (const [a, b] of spans) for (let i = a; i < b; i++) cover[i] = Math.max(cover[i]!, b);
   const headerEnds: number[] = [];
   for (const re of TOKEN_SHAPES) {
     re.lastIndex = 0;
@@ -178,18 +268,22 @@ function dropKnown(s: string, known: "" | string[]) {
   }).join("\n");
 }
 
-/** Stripped, redacted and labeled, for a caller that then cuts it. A row of `known` text is left out. */
-export function hide(s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = [], known = "") {
-  const cleaned = (x: string | undefined) => redactEnv(excerpt(x, Infinity) ?? "", values).replace(EMAIL, REDACTED);
+function hideMarked(marked: string, values?: string[], dirs: [dir: string, label: string][] = [], known = "") {
+  const cleaned = (x: string) => redactEnv(excerpt(x, Infinity) ?? "", values).replace(EMAIL, REDACTED);
   // As written too: a wrapped row can hold half of what `known` has redacted.
-  return hideDirs(dropKnown(cleaned(s), known && [known, cleaned(known.replace(PLAN, REDACTED))]), dirs);
+  return hideDirs(dropKnown(cleaned(marked), known && [known, cleaned(markSplit(known.replace(PLAN, REDACTED)))]), dirs);
 }
 
+type HideArgs = [values?: string[], dirs?: [dir: string, label: string][], known?: string];
+/** Stripped, redacted and labeled, for a caller that then cuts it. A row of `known` text is left out. */
+export const hide = (s: string | undefined, ...a: HideArgs) => hideMarked(markSplit(s ?? ""), ...a);
 /** Cut last, so neither an escape code, a label nor the cut can split a secret from its name. */
-export const noteExcerpt = (...a: Parameters<typeof hide>) => excerpt(hide(...a));
+export const noteExcerpt = (s: string | undefined, ...a: HideArgs) => excerpt(hide(s, ...a));
+/** `noteExcerpt` of a captured pane, which can start inside a line. */
+export const paneExcerpt = (rows: string, ...a: HideArgs) => excerpt(hideMarked(paneText(rows), ...a));
 
 /** Redacted before any cut; stripped first, as an invisible character inside a token hides its shape. */
-export const redactedFirstLine = (s: string, values: string[]) => redact(redactEnv(excerpt(s, Infinity) ?? "", values)).split("\n").find((l) => l.trim());
+export const redactedFirstLine = (s: string, values: string[]) => redact(redactEnv(excerpt(markSplit(s), Infinity) ?? "", values)).split("\n").find((l) => l.trim());
 
 const KEY_MARK = /-----(BEGIN|END) ([A-Z ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 
@@ -239,10 +333,10 @@ function dropNonoBanner(s: string) {
   return s.slice(0, head.start) + (next < 0 ? "" : s.slice(next));
 }
 
-/** Without the first row, which may have begun above the capture, cut from its name, and the plan an agent's banner names. */
-export function paneText(rows: string) {
+// Without the first row, which may have begun above the capture, cut from its name, and the plan an agent's banner names; its tokens still marked.
+function paneText(rows: string) {
   // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
-  const pane = rows.split("\n").map(strip).join("\n");
+  const pane = printable(markSplit(rows));
   const lineEnd = (i: number) => pane.indexOf("\n", i) + 1 || pane.length;
   // Markers in order, as the key rule pairs them: an END whose BEGIN is not kept (lost history, the dropped first line) goes with all before it, and a BEGIN not closed by the next marker runs to the end.
   const marks = [...pane.matchAll(KEY_MARK)];

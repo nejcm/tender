@@ -8,6 +8,7 @@ import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
+import { redact } from "../redact";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
 import { clean, findExe, GIT, read, strip } from "../util";
 import { hostCli, isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
@@ -54,7 +55,7 @@ async function runBoxed({ io, dir, cwd, exe, sandbox, id, rule, tenderDir, reche
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...vars };
   const script: Script = async (args, extra) => {
     const res = await io.run([...box, exe, ...rule.args, ...args], cwd, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
-    const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(res.err, 300)}`;
+    const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(redact(res.err), 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   };
@@ -63,7 +64,7 @@ async function runBoxed({ io, dir, cwd, exe, sandbox, id, rule, tenderDir, reche
       rechecks.push({ key, ...parseRecheck(await script(["--recheck", key], { TENDER_DONE_AT: done_at })) });
     } catch (e) {
       if (e instanceof Timeout) throw e;
-      rechecks.push({ key, error: clean((e as Error).message, 500) });
+      rechecks.push({ key, error: clean(redact((e as Error).message), 500) });
     }
   const findings = parseCollect(await script([]));
   const n = statSync(state).size;
@@ -107,7 +108,7 @@ export async function runIntake(cfg: Config, io: Io, tenderDir: string, run: Int
       await scrap(io, dir);
     }
   } catch (e) {
-    return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
+    return { error: clean(redact((e as Error).message), 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   } finally {
     if (io.dry) await scrap(io, work);
   }
@@ -146,7 +147,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
       await scrap(io, dir);
     }
   } catch (e) {
-    return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
+    return { error: clean(redact((e as Error).message), 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), rechecks };
   }
 }
 
@@ -225,7 +226,7 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     if (held.some((x) => texts.some((t) => t.includes(x)))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     // `spawnRun` names a failed command by its first three words, which unboxed are the wrapper script with the key file's path.
     const said = nono ? res.err || res.out : (res.err || res.out).replaceAll(argv.slice(0, 3).join(" "), agent);
-    const why = `${agent} exited ${res.code}: ${clean(said, 300)}`;
+    const why = `${agent} exited ${res.code}: ${clean(redact(said), 300)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   } finally {
@@ -243,7 +244,7 @@ export async function runJudge(cfg: Config, io: Io, tenderDir: string, run: Judg
     if (jsonBytes({ reply }) > MAX_VERDICT) throw new Error(`reply: ${jsonBytes({ reply })} bytes of JSON, at most ${MAX_VERDICT}`);
     return { reply };
   } catch (e) {
-    return { error: clean((e as Error).message, 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }) };
+    return { error: clean(redact((e as Error).message), 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }) };
   }
 }
 

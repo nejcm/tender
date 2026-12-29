@@ -7,6 +7,7 @@ import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT, usageWait } from "../fa
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
+import { redact } from "../../redact";
 import { clean, inDir, procStat, quote, readIn, truncate } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
@@ -162,9 +163,9 @@ export const claude: Agent = {
       try {
         o = JSON.parse(out);
       } catch {
-        throw new Error(`claude answered no JSON: ${clean(out, 200)}`);
+        throw new Error(`claude answered no JSON: ${clean(redact(out), 200)}`);
       }
-      if (o?.is_error) throw new Error(`claude: ${clean(String(o.result ?? o.subtype), 200)}`);
+      if (o?.is_error) throw new Error(`claude: ${clean(redact(String(o.result ?? o.subtype)), 200)}`);
       return o?.structured_output;
     },
   },
