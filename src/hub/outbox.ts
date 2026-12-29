@@ -385,7 +385,13 @@ const CAUSES: Record<string, (p: Alert) => string> = {
 const stopped = (p: Alert) =>
   [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
 const ALERTS: Record<string, (p: Alert) => string> = {
-  stall: (p) => `its session had no activity for ${p.quiet_minutes ?? "some"} minute${p.quiet_minutes === 1 ? "" : "s"} and was parked; ${p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)"} to let it continue`,
+  stall: (p) => {
+    const mins = `${p.quiet_minutes ?? "some"} minute${p.quiet_minutes === 1 ? "" : "s"}`;
+    const unpark = p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)";
+    if (p.at === "idle") return `its agent ended its turn ${mins} ago with no PR file and no question, so it was parked; ${p.thread ? "" : "comment here what it should do, then "}${unpark} to let it go on, or close the ticket if nothing is left to do`;
+    if (p.at === "start") return `its agent did not start within ${mins}, perhaps for want of a network or a login on its runner, so it was parked; once that is fixed, or its agent has started after a login in its window, ${unpark}: it starts again only if it still has not started`;
+    return `its session had no activity for ${mins} and was parked; ${unpark} to let it continue`;
+  },
   gate_failed: (p) => `${p.pr} was not auto-merged: ${p.reason}`,
   retries_exhausted: (p) => {
     const why = stopped({ ...p, cause: String(p.end_reason).replace(/^agent_/, "") });
@@ -448,7 +454,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
           .map((r) => JSON.parse(r.data) as Alert);
         if (before.some((was) => clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
       }
-      const note = NOTES[kind] && typeof p.note === "string" ? quoted(NOTES[kind], p.note, system) : "";
+      const note = NOTES[kind] && typeof p.note === "string" ? quoted(p.at === "idle" ? "Last output" : NOTES[kind], p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);
       queued++;
     }

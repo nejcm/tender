@@ -4,9 +4,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
+import { stamp } from "../ui/tail";
 import { resolve, type State } from "./state";
 import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../types";
-import { attr, INVISIBLE, mtime, strip, put, quote, read, readRun, remove, removeRun, runMtime, SYSTEMD, truncate, write, writeRun } from "../util";
+import { attr, INVISIBLE, mtime, strip, put, quote, read, readRun, remove, removeRun, runMtime, step, SYSTEMD, write, writeRun, truncate } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 export const MAX_QUESTION_CHARS = 8000;
@@ -26,6 +27,8 @@ export interface QuestionSidecar {
   mtime?: number;
   askId?: number;
   answerId?: string;
+  /** Its answer could not be written, which the ticket was told. */
+  unwritten?: boolean;
 }
 
 export function byOperator(authors: string[]) {
@@ -52,7 +55,8 @@ function readSteer(file: string): number {
 
 export const givenComments = (dir: string, id: string) => (existsSync(join(dir, `${id}.steer`)) ? readSteer(join(dir, `${id}.steer`)) : undefined);
 
-const readQuestion = (wt: string) => readRun(wt, "question.md", MAX_QUESTION_BYTES)?.replace(/\r\n?/g, "\n").trim();
+/** Blank counts as none; one that cannot be read throws. */
+export const readQuestion = (wt: string) => readRun(wt, "question.md", MAX_QUESTION_BYTES)?.replace(/\r\n?/g, "\n").trim();
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** An unreadable sidecar counts as none. */
@@ -72,8 +76,22 @@ export async function stillWaits(dir: string, id: string, ms: number, state: () 
   return !!text && hashOf(text) === q.hash && !(await hub(q.askId)) && (await state()) === "idle";
 }
 
+// The hub has the answer and nobody would hear that the session does not, so the ticket is told, once per ask.
+async function writeAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: string, q: QuestionSidecar, text: string) {
+  try {
+    if (!io.dry) writeRun(join(dir, t.id), "answer.md", text);
+  } catch (e) {
+    if (!q.unwritten) {
+      await tr.comment(t, `the answer could not be written to .tender/run/answer.md (${(e as NodeJS.ErrnoException).code ?? (e as Error).message.replace(/^answer\.md: /, "")}); tender tries again at every poll`);
+      put(io, join(dir, `${t.id}.question`), JSON.stringify({ ...q, unwritten: true } satisfies QuestionSidecar));
+    }
+    throw e;
+  }
+}
+
 /** answer.md goes first: once answerId is recorded the hub is not asked again. */
-export async function takeAnswer(io: Io, dir: string, id: string, hub: (askId: number) => Promise<TicketComment | undefined>) {
+export async function takeAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hub: (askId: number) => Promise<TicketComment | undefined>) {
+  const { id } = t;
   const file = join(dir, `${id}.question`);
   const q = readQuestionSidecar(file);
   if (q?.askId === undefined) return false;
@@ -84,7 +102,7 @@ export async function takeAnswer(io: Io, dir: string, id: string, hub: (askId: n
     const a = await hub(q.askId);
     if (!a) return false;
     io.log(`${io.dry ? "dry: " : ""}answer ${id} from ${a.author} to ${wt}/.tender/run/answer.md`);
-    if (!io.dry) writeRun(wt, "answer.md", `${asked ? `<question ticket="${id}">\n${asked.replace(/<(\s*\/?\s*)(question|answer)\b/gi, "&lt;$1$2")}\n</question>\n` : ""}${answerFrame(a, id)}`);
+    await writeAnswer(t, tr, io, dir, q, `${asked ? `<question ticket="${id}">\n${asked.replace(/<(\s*\/?\s*)(question|answer)\b/gi, "&lt;$1$2")}\n</question>\n` : ""}${answerFrame(a, id)}`);
     put(io, file, JSON.stringify({ ...q, answerId: a.id } satisfies QuestionSidecar));
   }
   if (!io.dry && asked) removeRun(wt, "question.md");
@@ -131,12 +149,12 @@ async function unposted(t: Ticket, tr: RunnerTracker, io: Io, dir: string, hash:
   put(io, file, hash);
 }
 
-/** Ask only for a session with a window, which counts as running whatever its markers say. `raw` gives the feed's own state, where a stale `working` stays. */
+/** Ask only for a session with a window, which counts as running whatever its markers say. `raw` gives the feed's own state, where a stale `working` stays; `fresh` reads a feed again that this pass has read. */
 export function liveStates(home = homedir(), prepare = (a: AgentName, wts: string[]) => AGENTS[a].live(home, wts)) {
   const feeds = new Map<string, Promise<Lookup>>();
-  return async (dir: string, id: string, now = Date.now(), raw = false): Promise<State> => {
+  return async (dir: string, id: string, now = Date.now(), raw = false, fresh = false): Promise<State> => {
     const wt = join(dir, id);
-    if (!feeds.has(wt)) {
+    if (fresh || !feeds.has(wt)) {
       const agent = recordedAgent(dir, id);
       feeds.set(wt, agent ? prepare(agent, [wt]) : Promise.resolve(() => undefined));
     }
@@ -145,8 +163,18 @@ export function liveStates(home = homedir(), prepare = (a: AgentName, wts: strin
   };
 }
 
-/** No hook of `agent` has fired since launch, by its `raw` live state: its CLI may be at a sign-in menu, where any key picks an entry. */
-export const unstarted = (agent: AgentName | undefined, raw: State) => raw === "unknown" && !!(agent && AGENTS[agent].stateFile);
+/** The agent has shown no state (`raw`) and written nothing since launch: its CLI may be at a sign-in menu, where any key picks an entry. */
+export function unstarted(dir: string, id: string, raw: State, home = homedir()) {
+  const agent = recordedAgent(dir, id);
+  const wt = join(dir, id);
+  const since = mtime(`${wt}.sh`) ?? mtime(wt) ?? 0;
+  // Only a session seen idle is told anything.
+  return raw === "unknown" && !!agent && !existsSync(`${wt}.told`) && lastWrite(wt, agent, home, since) < since;
+}
+
+/** `stamp` with the agent's stores: Antigravity's hooks may not report, and it reads idle while a subagent works. 0 when there is none. */
+export const lastWrite = (wt: string, agent: AgentName | undefined, home = homedir(), since = 0) =>
+  Math.max(stamp(wt, agent, home, since) ?? 0, ...(agent ? AGENTS[agent].transcripts(wt, home).flatMap((f) => [mtime(f) ?? 0, mtime(`${f}-wal`) ?? 0]) : []));
 
 /** What tmux passes to the user's shell with `-c`. Without `exec`, fish stays as the pane's process outside the session's scope, and sweepScopes takes the session for an orphan. */
 export const paneCommand = (script: string) => `exec ${quote(script)}`;
@@ -167,18 +195,47 @@ export async function agentPane(io: Io, win: string, script: string) {
   return p && !p.copying ? p.pane : undefined;
 }
 
-// A bracketed paste: an agent CLI can read fast typed keys as a paste and turn the Enter after them into a newline.
-export async function paste(io: Io, id: string, pane: string, line: string) {
-  await write(io, ["tmux", "set-buffer", "-b", `tender-${id}`, "--", line]);
-  await write(io, ["tmux", "paste-buffer", "-p", "-d", "-b", `tender-${id}`, "-t", pane]);
-  await write(io, ["tmux", "send-keys", "-t", pane, "Enter"]);
+/** Whether a person pressed a key in the window within `quietMs`; a terminal left attached types nothing. */
+export async function typing(io: Io, win: string, quietMs: number) {
+  const clients = (await read(io, ["tmux", "list-clients", "-F", "#{window_id} #{client_activity}"])).split("\n").map((l) => l.split(" "));
+  return clients.some(([w, at]) => w === win && !(Date.now() - Number(at) * 1000 >= quietMs));
 }
 
-/** A null `pane` is a live inbox waiter, which reads `.tender/run/inbox` even at an idle prompt. */
-export async function nudge(io: Io, id: string, wt: string, pane: string | null, line: string) {
-  if (pane) return paste(io, id, pane, line);
+// A bracketed paste: an agent CLI can read fast typed keys as a paste and turn the Enter after them into a newline.
+export async function paste(io: Io, id: string, pane: string, line: string, ready: () => Promise<boolean> = async () => true) {
+  await write(io, ["tmux", "set-buffer", "-b", `tender-${id}`, "--", line]);
+  if (!(await ready())) return false;
+  await write(io, ["tmux", "paste-buffer", "-p", "-d", "-b", `tender-${id}`, "-t", pane]);
+  await write(io, ["tmux", "send-keys", "-t", pane, "Enter"]);
+  return true;
+}
+
+/** A null `pane` is a live inbox waiter, which reads `.tender/run/inbox` even at an idle prompt. `ready`, asked right before the line can be seen, may still hold it back. */
+export async function nudge(io: Io, id: string, wt: string, pane: string | null, line: string, ready: () => Promise<boolean> = async () => true) {
+  if (pane) return paste(io, id, pane, line, ready);
+  if (!(await ready())) return false;
   io.log(`${io.dry ? "dry: " : ""}inbox ${id}: ${line}`);
   if (!io.dry) writeRun(wt, "inbox", `${line}\n`);
+  return true;
+}
+
+/** Tells an idle session `line` while nobody types in its window; true when it was sent. `mark` records it right before, so a failed send never repeats. */
+export async function tell(io: Io, dir: string, id: string, win: string, unit: string, line: string, quietMs: number, state: () => Promise<State>, mark: () => void) {
+  const wt = join(dir, id);
+  if (!/^@\d+$/.test(win) || (await state()) !== "idle" || (await typing(io, win, quietMs))) return false;
+  const pane = await deliveryPane(io, recordedAgent(dir, id), win, `${wt}.sh`, unit);
+  if (pane === undefined) return false;
+  const sent = await nudge(io, id, wt, pane, line, async () => !(await typing(io, win, quietMs)) && (mark(), true));
+  if (sent) io.log(`tell ${id}: ${line}`);
+  return sent;
+}
+
+/** `tell`, once per launch (`<ID>.told`). */
+export async function tellOnce(io: Io, dir: string, id: string, win: string, unit: string, line: string, quietMs: number, state: () => Promise<State>) {
+  const file = join(dir, `${id}.told`);
+  const told = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
+  const key = hashOf(line);
+  return !told.includes(key) && tell(io, dir, id, win, unit, line, quietMs, state, () => put(io, file, [...told, key].join("\n")));
 }
 
 /** Null when the agent's inbox waiter runs in the session's scope; undefined when the pane is missing or in copy mode. */
@@ -221,8 +278,8 @@ export function notesFrame(n: { handoff: string }, id: string) {
   return `<run-notes ticket="${id}">\n${text}\n</run-notes>\n`;
 }
 
-// answerId is recorded first: a crash or failure after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.
-export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>, busyOk = true) {
+// answerId is recorded right before the paste: a crash or failure before it tries again, one after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.
+export async function deliverAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>, busyOk = true) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
   if (!q || q.askId === undefined || q.answerId !== undefined || !/^@\d+$/.test(win)) return;
@@ -234,14 +291,16 @@ export async function deliverAnswer(t: Ticket, io: Io, dir: string, win: string,
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && AGENTS[agent].inboxWaiter))) return;
   const pane = await deliveryPane(io, agent, win, `${join(dir, t.id)}.sh`, unit);
   if (pane === undefined || (live !== "idle" && pane !== null)) return;
-  put(io, file, JSON.stringify({ ...q, answerId: a.id } satisfies QuestionSidecar));
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);
-  if (!io.dry) writeRun(wt, "answer.md", answerFrame(a, t.id));
+  await writeAnswer(t, tr, io, dir, q, answerFrame(a, t.id));
+  // Before the pointer, as the agent may write its next question right after it. One rewritten since it was posted is a new round; leave it for syncQuestion.
+  await step(io, `question ${t.id}`, async () => {
+    const text = readQuestion(wt);
+    if (!io.dry && text && hashOf(text) === q.hash) removeRun(wt, "question.md");
+  });
+  put(io, file, JSON.stringify({ ...q, answerId: a.id } satisfies QuestionSidecar));
   await nudge(io, t.id, wt, pane, POINTER);
-  // A question rewritten since it was posted is a new round; leave it for syncQuestion.
-  const text = readQuestion(wt);
-  if (!io.dry && text && hashOf(text) === q.hash) removeRun(wt, "question.md");
 }
 
 export type Pending = { list(): { seq: number; text: string }[]; drop(through: number): void };
@@ -266,7 +325,7 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   const cursor = steering ? readSteer(file) : 0;
   const agent = recordedAgent(dir, t.id);
   const live = await state();
-  if (live === "unknown" && unstarted(agent, await state(true))) return false;
+  if (live === "unknown" && unstarted(dir, t.id, await state(true), io.home)) return false;
   // A busy session can still take a `!` comment (interrupt) or, with a live inbox waiter, any message, so the comments are read first.
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && (AGENTS[agent].interrupt || AGENTS[agent].inboxWaiter)))) return false;
   const due = steering ? await undelivered(comments, cursor) : [];
@@ -285,7 +344,8 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   const early = due.length > 0 && prWritten(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}message ${t.id} from ${[...new Set(due.map((c) => c.author)), ...(queued.length ? ["the hub"] : [])].join(", ")} to ${wt}/.tender/run/message.md`);
   try {
-    if (!io.dry) writeRun(wt, "message.md", due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
+    const byDate = due.toSorted((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+    if (!io.dry) writeRun(wt, "message.md", byDate.map((c) => answerFrame(c, t.id, "message")).join("") + queued.map((m) => `${m.text}\n`).join(""));
     // After the key, a pause so the CLI never reads Escape and paste as one Alt+Esc, and a paste, not the inbox: the key may cancel its waiter, and no Stop hook starts another.
     if (key) {
       await write(io, ["tmux", "send-keys", "-t", target!, key]);

@@ -374,6 +374,13 @@ test("a stall alert on a task with no ticket names the command that lets it cont
   tx(h.db, () => alert(h.db, T0, 1, 2, "stall", { quiet_minutes: 1 }, "s2"));
   notifyOwners(h.db, T0);
   expect(h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment' ORDER BY rowid DESC").get()!.body).toContain("no activity for 1 minute and was parked");
+  for (const [at, says] of [["idle", "run `tender task unpark T-2` to let it go on, or close the ticket"], ["start", "once that is fixed, or its agent has started after a login in its window, run `tender task unpark T-2`: it starts again only if it still has not started"]] as const) {
+    tx(h.db, () => alert(h.db, T0, 1, 2, "stall", { quiet_minutes: 31, at }, at));
+    notifyOwners(h.db, T0);
+    const said = h.db.query<{ body: string }, []>("SELECT json_extract(payload, '$.body') AS body FROM outbox WHERE op = 'comment' ORDER BY rowid DESC").get()!.body;
+    expect(said).toContain(says);
+    expect(said).not.toContain("comment here");
+  }
 });
 
 test("parseArgs: asks lists bare, answers and releases by a numeric id", () => {

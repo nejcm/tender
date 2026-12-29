@@ -19,14 +19,14 @@ import { codexRepoMcp } from "../src/agents/codex/mcp";
 import { events, openDb, recorder } from "../src/db";
 import { AGENTS, type AgentName, authState, clearPauses, pauseAgent, recordedAgentConfig } from "../src/agents";
 import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
-import { propose } from "../src/hub/tasks";
+import { propose, sweep } from "../src/hub/tasks";
 import { answer as hubAnswer } from "../src/hub/asks";
 import { linkExternal } from "../src/hub/auth";
 import { lastFailure } from "../src/ui/tail";
-import { idle, RESUME } from "../src/pass";
+import { idle, IDLE, RESUME, UNPARKED } from "../src/pass";
 import { spawnRun } from "../src/run";
 import { openPr, pushPhases } from "../src/session/publish";
-import { liveStates } from "../src/session/question";
+import { liveStates, MESSAGE_POINTER, POINTER } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
 import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD, rmTree } from "../src/util";
@@ -1856,6 +1856,29 @@ test("a failed start whose release the hub never got is released at the next pas
   expect(calls).toEqual(["claim gh-1"]);
 });
 
+test("a release the hub never got is not sent for a later claim of the same ticket", async () => {
+  const { tr, db, wire } = fakeTracker({ ready: [ticket(1)] });
+  let down = true;
+  const wins: string[] = [];
+  const sent: string[] = [];
+  wire.cut = async (r, go) => (sent.push(r.url.split("/").at(-1)!), down && r.url.endsWith("/release") ? Promise.reject(new Error("ECONNRESET")) : go());
+  const { io, logs } = fakeIo((a) => {
+    if (a[1] === "new-window") return down ? { code: 1 } : void wins.push(a[6]!);
+    return a[1] === "list-windows" ? windowsOut(wins) : noPr(a);
+  });
+  const run = () => pass(config(), io, () => tr, tenderFixture());
+  await run();
+  expect(logs.some((l) => l.includes("release gh-1 failed"))).toBe(true);
+  // Lapsed at the hub meanwhile, and claimed again by this runner, whose window then dies.
+  down = false;
+  sweep(db, Date.now() + 60 * 60_000);
+  for (let i = 0; i < 3 && !wins.length; i++) await run();
+  expect(wins).toEqual(["acme/web/gh-1"]);
+  wins.length = sent.length = 0;
+  await run();
+  expect([sent.includes("release"), sent.includes("exited")]).toEqual([false, true]);
+});
+
 test("a full disk that stopped a start, its claim's record or a session is told to the hub; the error is kept", async () => {
   worktree("gh-2");
   const { tr, calls, db, wire } = fakeTracker({ ready: [ticket(1)], inProgress: [ticket(2)] });
@@ -2966,7 +2989,7 @@ test("stall: half way a quiet working session gets exactly one resume prompt, th
   expect(keys()).toEqual([...resume, ...resume]);
 });
 
-test("stall: an antigravity session whose hooks never fired gets no resume prompt but is parked; an unknown state of another agent is neither", async () => {
+test("stall: an antigravity session whose hooks never fired gets no resume prompt but is parked, also with a person's split open beside it; another agent that has written since its launch, its state unknown, is parked as idle", async () => {
   const typed = (cmds: string[]) => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c));
   const sh = join(root, "acme/web/gh-1.sh");
   const d = stall({ agent: "antigravity" });
@@ -2977,12 +3000,14 @@ test("stall: an antigravity session whose hooks never fired gets no resume promp
   expect([d.calls, typed(d.cmds)]).toEqual([[], []]);
   utimesSync(sh, d.old, d.old);
   await d.run();
-  expect(d.calls.map((c) => c.slice(0, 33))).toEqual(["park gh-1", "comment gh-1 T-1: its session had"]);
+  expect(d.calls.map((c) => c.slice(0, 35))).toEqual(["park gh-1", "comment gh-1 T-1: its agent did not"]);
   expect(typed(d.cmds)).toEqual([]);
-  const other = stall({ agent: "codex" });
+  rmSync(join(root, "acme/web/gh-1.stall"));
+  const other = stall({ agent: "claude" });
   other.setState("unknown");
   await other.run();
-  expect([other.calls, typed(other.cmds)]).toEqual([[], []]);
+  expect(other.calls.map((c) => c.slice(0, 42))).toEqual(["park gh-1", "comment gh-1 T-1: its agent ended its turn"]);
+  expect(typed(other.cmds)).toEqual([]);
 });
 
 test("stall: a subagent transcript write is activity, even under an older main transcript than the newest; once it is quiet too, the resume prompt and park come as before", async () => {
@@ -3878,10 +3903,11 @@ const waitingRig = (o: { ids?: number[]; runner?: object; repo?: object; ready?:
     writeFileSync(join(root, "acme/web", `gh-${n}.prompt.md`), `Task ${n}`);
     ask("Which DB?", `gh-${n}`);
   }
-  const f = fakeTracker({ inProgress: ids.map((n) => ticket(n)), ready: o.ready ?? [] });
+  const tickets = ids.map((n) => ticket(n));
+  const f = fakeTracker({ inProgress: tickets, ready: o.ready ?? [] });
   // By window id, which tmux never gives again; "" once closed.
   const wins = ids.map((n) => `acme/web/gh-${n}`);
-  const live = { state: "idle" as State, kill: 0, open: 0, lsRemote: 0, onKill: () => {}, onOpen: () => {}, unlisted: () => false, pr: false };
+  const live = { state: "idle" as State, fresh: undefined as State | undefined, kill: 0, open: 0, lsRemote: 0, onKill: () => {}, onOpen: () => {}, unlisted: () => false, pr: false };
   const { io, cmds, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return live.unlisted() ? { code: 1 } : { out: windowsOut(wins).out.split("\n").filter((l) => !l.endsWith(" ")).join("\n") };
     if (a[1] === "kill-window") {
@@ -3903,11 +3929,11 @@ const waitingRig = (o: { ids?: number[]; runner?: object; repo?: object; ready?:
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), ...o.repo }], runner: { releaseWaitingAfter: 15, ...o.runner } });
   const has = (file: string) => existsSync(join(root, "acme/web", file));
   return {
-    ...f, io, cmds, logs, live, cfg, ask, has, run, events,
+    ...f, tickets, io, cmds, logs, live, cfg, ask, has, run, events,
     wins: () => wins.filter(Boolean),
     die: () => void wins.fill(""),
     sidecar: (id?: string) => JSON.parse(readFileSync(sidecar(id), "utf8")),
-    pass: () => pass(cfg, io, () => f.tr, tenderFixture(), async () => live.state),
+    pass: () => pass(cfg, io, () => f.tr, tenderFixture(), async (_dir, _id, _now, _raw, fresh) => (fresh ? live.fresh : undefined) ?? live.state),
     /** Moves the posting of `id`'s question `minutes` back. */
     age: (minutes: number, id = "gh-1") => writeFileSync(sidecar(id), JSON.stringify({ ...JSON.parse(readFileSync(sidecar(id), "utf8")), postedAt: Date.now() - minutes * 60_000 })),
     answer: (text = "Use Postgres", id = "gh-1") => {
@@ -4243,4 +4269,551 @@ test("a start and a cleanup never delete a session's directories on the event lo
     rm.mockRestore();
   }
   expect(onLoop).toEqual([]);
+});
+
+// Session gh-1, launched `ago` minutes back, whose turn ended then with one message.
+const idleRig = (o: Parameters<typeof waitingRig>[0] & { agent?: string; silent?: boolean; ago?: number } = {}) => {
+  const r = waitingRig(o);
+  rmSync(r.run("gh-1", "question.md"));
+  const wt = join(root, "acme/web/gh-1");
+  writeFileSync(`${wt}.sh`, "");
+  writeFileSync(`${wt}.agent`, o.agent ?? "claude");
+  const say = (text: string) => claudeFile(wt, "s.jsonl", JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
+  const tx = o.silent ? undefined : say("Nothing left to change, ann@example.com.");
+  const back = (minutes: number, ...files: string[]) => files.forEach((f) => utimesSync(f, new Date(Date.now() - minutes * 60_000), new Date(Date.now() - minutes * 60_000)));
+  const idle = (minutes: number) => back(minutes, `${wt}.sh`, ...(tx ? [tx] : []));
+  idle(o.ago ?? 31);
+  const cgroup = `0::/user.slice/${scopeUnit(r.cfg, "acme/web", "gh-1")}`;
+  const over = { ps: `100 1 3000 ${cgroup} sh gh-1.sh\n101 100 2999 ${cgroup} claude\n`, clients: "", split: false, noPs: false, fails: "", on: (_cmd: string) => {} };
+  const { run } = r.io;
+  r.io.run = async (argv, ...rest) => {
+    const cmd = argv[0] === "ps" ? "ps" : argv[1]!;
+    over.on(cmd);
+    if (cmd === over.fails) return { code: 1, out: "", err: "no" };
+    if (cmd === "ps" && over.noPs) return { code: 1, out: "", err: "ps: cgroup:512: keyword not found" };
+    const got = cmd === "ps" ? over.ps : cmd === "list-clients" ? over.clients : cmd === "capture-pane" ? "row above\nSign in to continue\n" : cmd === "list-panes" ? `%5 0 "exec '${wt}.sh'"\n${over.split ? "%6 0 bash\n" : ""}` : undefined;
+    const res = await run(argv, ...rest);
+    return got === undefined ? res : { code: 0, out: got, err: "" };
+  };
+  delete r.io.event;
+  const lines = (cmd: string) => r.cmds.filter((c) => c.startsWith(`tmux ${cmd}`));
+  // What reached the pane, not only the buffer.
+  const typed = () => {
+    let buffer = "";
+    return r.cmds.flatMap((c) => (c.startsWith("tmux set-buffer") ? ((buffer = c.slice("tmux set-buffer -b tender-gh-1 -- ".length)), []) : c.startsWith("tmux paste-buffer") ? [buffer] : []));
+  };
+  const spawn = (args: string) => void (over.ps += `102 101 60 ${cgroup} ${args}\n`);
+  const waited = (minutes = 15) => back(minutes, `${wt}.told`);
+  const typing = () => void (over.clients = `@0 ${Math.floor(Date.now() / 1000) - 60}\n`);
+  // Told, then silent for half of stallMinutes.
+  const park = async () => (await r.pass(), waited(), await r.pass());
+  return { ...r, wt, over, say, spawn, idle, back, lines, typed, typing, waited, park, unpark: () => void (r.tickets[0]!.labels = []), parks: () => r.calls.filter((c) => c.startsWith("park")).length };
+};
+// Its window is never closed and no other session takes its slot.
+const kept = (r: ReturnType<typeof idleRig>) => [r.kills(), r.opens(), r.has("gh-1.waiting"), r.wins().includes("acme/web/gh-1")];
+const KEPT = [0, [], false, true];
+
+test("idle: half way a session whose turn ended with nothing handed in is told once; at the limit it is parked with its last message, its window and slot kept", async () => {
+  const r = idleRig({ ago: 14, runner: { maxConcurrent: 1 }, ready: [ticket(2)] });
+  await r.pass();
+  expect(r.typed()).toEqual([]);
+  r.idle(16);
+  await r.pass();
+  await r.pass();
+  expect([r.typed(), r.calls]).toEqual([[IDLE], []]);
+  r.idle(31);
+  r.waited();
+  await r.pass();
+  expect(r.calls).toEqual(["park gh-1", "comment gh-1 T-2: its agent ended its turn 31 minutes ago with no PR file and no question, so it was parked; comment here what it should do, then remove the park label (`needs-human` by default) to let it go on, or close the ticket if nothing is left to do. Last output:\n\n```\nNothing left to change, [redacted].\n```"]);
+  await r.pass();
+  await r.pass();
+  expect([r.calls.length, r.typed(), kept(r), r.task()]).toMatchObject([2, [IDLE], KEPT, { attempt_id: 1, fence: 1 }]);
+});
+
+test("idle: each removed park is told to a session still idle once, and starts its clock again: it is parked again with a new comment", async () => {
+  const r = idleRig({ ago: 60 });
+  await r.park();
+  for (const parks of [1, 2]) {
+    r.back(200, `${r.wt}.stall`);
+    await r.pass();
+    expect([r.parks(), r.typed().length]).toEqual([parks, parks]);
+    r.unpark();
+    await r.pass();
+    await r.pass();
+    expect([r.parks(), r.typed().length, r.typed().at(-1)]).toEqual([parks, parks + 1, UNPARKED]);
+    r.back(29, `${r.wt}.stall`);
+    await r.pass();
+    expect(r.parks()).toBe(parks);
+    r.back(31, `${r.wt}.stall`);
+    await r.pass();
+    expect([r.parks(), r.calls.filter((c) => c.startsWith("comment")).length]).toEqual([parks + 1, parks + 1]);
+  }
+  expect(kept(r)).toEqual(KEPT);
+});
+
+test("idle: an operator's comment reaches a parked session as any other, and no line about the removed park follows it", async () => {
+  const r = idleRig({ repo: { feedbackAuthors: ["op"] } });
+  writeFileSync(`${r.wt}.steer`, JSON.stringify({ seq: 0 }));
+  r.back(40, `${r.wt}.steer`);
+  await r.park();
+  r.back(5, `${r.wt}.stall`);
+  r.tr.comments = async () => [{ id: "c-9", body: "Use the other table", createdAt: new Date().toISOString(), author: "op" }];
+  r.unpark();
+  for (let i = 0; i < 4; i++) await r.pass();
+  expect(readFileSync(r.run("gh-1", "message.md"), "utf8")).toBe('<message from="op" ticket="gh-1">\nUse the other table\n</message>\n');
+  expect([r.typed(), r.parks()]).toEqual([[IDLE, MESSAGE_POINTER], 1]);
+});
+
+test.each<[string, boolean]>([["with the park still on", false], ["in the pass that sees the park removed", true]])("idle: an answer given %s is the only line sent; none about the park follows it", async (_when, together) => {
+  const r = idleRig();
+  await r.park();
+  r.back(5, `${r.wt}.stall`);
+  r.ask("Which DB?");
+  await r.pass();
+  r.answer();
+  if (together) r.unpark();
+  await r.pass();
+  expect(r.typed()).toEqual([IDLE, POINTER]);
+  r.unpark();
+  for (let i = 0; i < 3; i++) await r.pass();
+  expect([r.typed(), r.parks()]).toEqual([[IDLE, POINTER], 1]);
+});
+
+test("idle: a session at work when its park is removed gets no line, and none later for that park", async () => {
+  const r = idleRig();
+  await r.park();
+  r.unpark();
+  r.live.state = "working";
+  await r.pass();
+  r.live.state = "idle";
+  await r.pass();
+  expect(r.typed()).toEqual([IDLE]);
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void]>([
+  ["a background command runs", (r) => r.spawn("bun test")],
+  ["its question is open", (r) => r.ask("Which DB?")],
+  ["it waits on a prompt", (r) => void (r.live.state = "waiting")],
+  ["a message was just given", (r) => writeFileSync(r.run("gh-1", "message.md"), "x")],
+  ["its question file was just emptied, as while it is written", (r) => r.ask(" \n")],
+  ["the ticket is handed off", (r) => writeFileSync(`${r.wt}.handoff`, "editor\n")],
+  ["its PR file could not be sent yet", (r) => (writeFileSync(r.run("gh-1", "pr.md"), "feat: x"), void (r.live.lsRemote = 1))],
+  ["a person parked it", (r) => void (r.tickets[0]!.labels = ["needs-human"])],
+])("idle: a session is neither parked nor told while %s", async (_why, change) => {
+  const r = idleRig();
+  change(r);
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, []]);
+});
+
+test("idle: a blank question file is no question: its session is told and parked", async () => {
+  const r = idleRig();
+  r.ask(" \n\n");
+  r.back(80, r.run("gh-1", "question.md"));
+  await r.park();
+  expect([r.typed(), r.parks()]).toEqual([[IDLE], 1]);
+});
+
+test("idle: where processes cannot be read, as on macOS, a session is told and parked too", async () => {
+  const r = idleRig();
+  r.over.noPs = true;
+  await r.park();
+  expect([r.typed(), r.parks()]).toEqual([[IDLE], 1]);
+});
+
+test("idle: an Antigravity session whose subagent still writes its conversation store is left alone", async () => {
+  const r = idleRig({ agent: "antigravity", silent: true });
+  const store = `${r.wt}.antigravity/.gemini/antigravity-cli/conversations/5b1c.db`;
+  mkdirSync(join(store, ".."), { recursive: true });
+  writeFileSync(store, "");
+  writeFileSync(`${store}-wal`, "");
+  r.back(40, store);
+  r.back(5, `${store}-wal`);
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, []]);
+  r.back(31, `${store}-wal`);
+  await r.park();
+  expect([r.parks(), r.typed()]).toEqual([1, [IDLE]]);
+});
+
+test("idle: a refused PR file is told to the session once, and named in the park when nothing follows", async () => {
+  const r = idleRig({ ago: 1 });
+  writeFileSync(r.run("gh-1", "pr.md"), "no conventional title");
+  await r.pass();
+  await r.pass();
+  expect(r.typed()).toEqual([expect.stringMatching(/^tender could not open your PR: .+ Fix that, and write \.tender\/run\/pr\.md again/)]);
+  r.idle(31);
+  r.back(31, r.run("gh-1", "pr.md"));
+  r.waited();
+  await r.pass();
+  expect(r.calls.filter((c) => c.startsWith("comment"))).toEqual([expect.stringContaining("tender refused its PR file: ")]);
+  expect(r.typed()).toHaveLength(1);
+});
+
+test("idle: an unreadable phases file is told to the session once", async () => {
+  const r = idleRig({ ago: 1 });
+  writeFileSync(r.run("gh-1", "phases.json"), "{");
+  await r.pass();
+  await r.pass();
+  expect(r.typed()).toEqual([expect.stringMatching(/^tender could not read your phases file: .+ Write \.tender\/run\/phases\.json again\.$/)]);
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void, number]>([
+  ["nothing was handed in", () => {}, 1],
+  ["its PR file was refused", (r) => (writeFileSync(r.run("gh-1", "pr.md"), "\n"), r.back(60, r.run("gh-1", "pr.md"))), 1],
+  ["its phases file was refused too", (r) => writeFileSync(r.run("gh-1", "phases.json"), "{"), 2],
+])("idle: a session told past the limit, as after a sleep, has half of stallMinutes to answer, whether told that %s; it is told once and then parked", async (_what, change, lines) => {
+  const r = idleRig({ ago: 60 });
+  change(r);
+  for (let i = 0; i < 4; i++) await r.pass();
+  expect([r.parks(), r.typed().length]).toEqual([0, lines]);
+  r.waited(14);
+  await r.pass();
+  expect(r.parks()).toBe(0);
+  r.waited(15);
+  await r.pass();
+  expect([r.parks(), r.typed().length]).toEqual([1, lines]);
+});
+
+test("idle: a session told once that works a little and goes idle again is parked at the limit, not told again", async () => {
+  const r = idleRig({ ago: 60 });
+  await r.pass();
+  r.waited(50);
+  r.idle(16);
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, [IDLE]]);
+  r.idle(31);
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([1, [IDLE]]);
+});
+
+test("idle: the park comment names the refused PR file whole, however long the last message is", async () => {
+  const r = idleRig();
+  writeFileSync(r.run("gh-1", "pr.md"), "\n");
+  r.back(31, r.run("gh-1", "pr.md"));
+  r.say("Checked it. ".repeat(200));
+  r.idle(31);
+  await r.park();
+  const comment = r.calls.find((c) => c.startsWith("comment"))!;
+  expect(comment).toContain("tender refused its PR file: pr.md: no title on its first line");
+  expect(comment).toContain("Checked it. Checked it.");
+});
+
+test("idle: a secret at the cut of a long refusal is hidden whole, in the comment and in the line to the session", async () => {
+  const key = join(root, "db-key");
+  writeFileSync(key, "FAKE_PLAIN_SECRET_42\n", { mode: 0o600 });
+  const r = idleRig({ repo: { secrets: { DB_KEY: { file: key, url: "https://db.example.com" } } } });
+  writeFileSync(r.run("gh-1", "pr.md"), "feat: x\n");
+  r.back(31, r.run("gh-1", "pr.md"));
+  const { run } = r.io;
+  r.io.run = async (argv, ...rest) => {
+    const res = await run(argv, ...rest);
+    return argv.includes("ls-remote") ? { code: 0, out: "abc refs/heads/agent/gh-1\n", err: "" } : argv.includes("repos/acme/web/pulls") ? { code: 1, out: "", err: `HTTP 422: ${"x".repeat(251)} FAKE_PLAIN_SECRET_42` } : res;
+  };
+  await r.park();
+  expect([r.parks(), r.typed().length]).toEqual([1, 1]);
+  expect(r.calls.at(-1)).toContain("tender refused its PR file: pr.md: gh api pulls: HTTP 422: xxx");
+  expect([...r.calls, ...r.typed()].join("\n")).not.toContain("FAKE_PLAIN");
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void, number]>([
+  ["a person types in its window", (r) => r.typing(), 0],
+  ["its window has a second pane nobody types in", (r) => void (r.over.split = true), 1],
+  ["a server it started runs", (r) => r.spawn("bun dev"), 1],
+])("idle: while %s, a refused PR or phases file is told only if nobody types", async (_why, change, told) => {
+  for (const file of ["pr.md", "phases.json"]) {
+    const r = idleRig({ ago: 60 });
+    writeFileSync(r.run("gh-1", file), "\n");
+    change(r);
+    await r.pass();
+    await r.pass();
+    expect([file, r.parks(), r.typed().filter((l) => l.startsWith("tender could not")).length]).toEqual([file, 0, told]);
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+});
+
+test.each<[string, string, (r: ReturnType<typeof idleRig>) => void]>([
+  ["the idle line", IDLE, () => {}],
+  ["a refused file's line", "tender could not open your PR: ", (r) => writeFileSync(r.run("gh-1", "pr.md"), "\n")],
+])("idle: a person who starts typing while %s is prepared gets nothing pasted; it is sent once they stopped", async (_what, line, change) => {
+  const r = idleRig();
+  change(r);
+  r.over.on = (cmd) => void (cmd === "set-buffer" && r.typing());
+  await r.pass();
+  expect([r.lines("set-buffer").length, r.typed(), r.lines("send-keys")]).toEqual([1, [], []]);
+  r.over.on = () => {};
+  r.over.clients = "";
+  await r.pass();
+  await r.pass();
+  expect(r.typed()).toEqual([expect.stringContaining(line)]);
+});
+
+test("idle: a line whose buffer could not be set is sent at the next pass; one whose paste failed is not repeated", async () => {
+  for (const [fails, sent] of [["set-buffer", 1], ["paste-buffer", 0]] as const) {
+    const r = idleRig();
+    r.over.fails = fails;
+    await r.pass();
+    r.over.fails = "";
+    r.cmds.length = 0;
+    await r.pass();
+    await r.pass();
+    expect([fails, r.typed().length, r.parks()]).toEqual([fails, sent, 0]);
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+});
+
+test.each(["codex", "claude"])("idle: a %s session that never started gets no keys for a waiting comment and is parked with its pane at the limit; unparked, its window is closed and it starts again on its own prompt, once", async (agent) => {
+  login(Date.now() + 2 * DAY);
+  const r = idleRig({ agent, silent: true, ago: 16, repo: { feedbackAuthors: ["op"] }, runner: { maxConcurrent: 1 }, ready: [ticket(2)] });
+  r.live.state = "unknown";
+  writeFileSync(`${r.wt}.steer`, JSON.stringify({ seq: 0 }));
+  r.back(40, `${r.wt}.steer`);
+  r.tr.comments = async () => [{ id: "c-9", body: "!use the other table", createdAt: new Date(Date.now() - 60_000).toISOString(), author: "op" }];
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, []]);
+  r.idle(31);
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([1, [], KEPT]);
+  expect(r.calls[1]).toContain("its agent did not start within 31 minutes, perhaps for want of a network or a login on its runner");
+  expect(r.calls[1]).toEndWith("```\nSign in to continue\n```");
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.kills(), r.opens(), r.wins(), r.parks(), r.task()]).toMatchObject([1, ["acme/web/gh-1"], ["acme/web/gh-1"], 1, { state: "working", attempt_id: 1 }]);
+  expect(readFileSync(`${r.wt}.prompt.md`, "utf8")).toEndWith("Task 1");
+  expect(readFileSync(`${r.wt}.prompt.md`, "utf8")).not.toContain("You are continuing");
+  // The comment was not taken for delivered: the new session gets it.
+  expect(JSON.parse(readFileSync(`${r.wt}.steer`, "utf8"))).toEqual({ seq: 0 });
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>, on: boolean) => void]>([
+  ["a person types in it", (r, on) => (on ? r.typing() : void (r.over.clients = ""))],
+  ["a second pane is open", (r, on) => void (r.over.split = on)],
+])("idle: an agent that never started is parked also while %s, but its window is closed only afterwards", async (what, use) => {
+  login(Date.now() + 2 * DAY);
+  const r = idleRig({ silent: true });
+  r.live.state = "unknown";
+  use(r, true);
+  await r.pass();
+  expect([r.parks(), r.calls[1]!.includes("A second pane is open in its window")]).toEqual([1, what === "a second pane is open"]);
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), kept(r)]).toEqual([1, KEPT]);
+  use(r, false);
+  await r.pass();
+  expect([r.kills(), r.opens()]).toEqual([1, ["acme/web/gh-1"]]);
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void]>([
+  ["its hooks now report it at work", (r) => void (r.live.fresh = "working")],
+  ["it wrote its conversation store since the launch", (r) => (mkdirSync(join(`${r.wt}.antigravity/.gemini/antigravity-cli/conversations`), { recursive: true }), writeFileSync(`${r.wt}.antigravity/.gemini/antigravity-cli/conversations/5b1c.db`, ""))],
+])("idle: one that started after all, as %s, keeps its window when its park is removed, and its clock starts again", async (_why, change) => {
+  const r = idleRig({ agent: "antigravity", silent: true });
+  r.live.state = "unknown";
+  await r.pass();
+  change(r);
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([1, [], KEPT]);
+  r.live.fresh = undefined;
+  r.idle(100);
+  r.back(31, `${r.wt}.stall`, ...[`${r.wt}.antigravity/.gemini/antigravity-cli/conversations/5b1c.db`].filter(existsSync));
+  await r.pass();
+  expect(r.parks()).toBe(2);
+});
+
+const unstartedRig = async (agent = "codex") => {
+  login(Date.now() + 2 * DAY);
+  const r = idleRig({ agent, silent: true });
+  r.live.state = "unknown";
+  await r.pass();
+  expect(r.calls[0]).toBe("park gh-1");
+  r.unpark();
+  return r;
+};
+const DEAD = "its session ended";
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void, (r: ReturnType<typeof idleRig>) => void, number]>([
+  ["its window cannot be closed", (r) => void (r.live.kill = 1), (r) => void (r.live.kill = 0), 2],
+  ["its base branch cannot be fetched", (r) => void (r.over.fails = "-c"), (r) => void (r.over.fails = ""), 1],
+  ["its new window does not open", (r) => void (r.live.open = 1), (r) => void (r.live.open = 0), 1],
+])("idle: an unparked agent that never started is started again on its claim after a pass in which %s", async (_why, breaks, mends, kills) => {
+  const r = await unstartedRig();
+  breaks(r);
+  await r.pass();
+  mends(r);
+  expect(r.wins()).toEqual(kills === 2 ? ["acme/web/gh-1"] : []);
+  await r.pass();
+  await r.pass();
+  expect([r.wins(), r.kills(), r.has("gh-1.waiting"), r.has("gh-1.ended"), r.parks()]).toEqual([["acme/web/gh-1"], kills, false, false, 1]);
+  expect(r.task()).toMatchObject({ state: "working", attempt_id: 1, fence: 1 });
+  expect(r.calls.filter((c) => c.includes(DEAD))).toEqual([]);
+  expect(readFileSync(`${r.wt}.prompt.md`, "utf8")).not.toContain("You are continuing");
+});
+
+// The runner's disk and windows as a kill right at that command leaves them, restored after the pass it interrupts.
+test.each<[string, "kill-window" | "new-window", boolean]>([
+  ["before its old window is closed", "kill-window", false],
+  ["after its old window is closed", "kill-window", true],
+  ["before its new window opens", "new-window", false],
+  ["after its new window opens", "new-window", true],
+])("idle: a runner killed %s starts an unparked agent that never started again once, on its claim", async (_when, at, done) => {
+  const r = await unstartedRig();
+  const dir = join(root, "acme/web");
+  const saved = join(root, "saved");
+  let shot = false;
+  const { run } = r.io;
+  const over = r.io.run;
+  r.io.run = async (argv, ...rest) => {
+    if (argv[1] !== at || shot) return over(argv, ...rest);
+    shot = true;
+    const res = done ? await run(argv, ...rest) : undefined;
+    fs.cpSync(dir, saved, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    if (res) return res;
+    throw new Error("killed");
+  };
+  await r.pass();
+  expect(shot).toBe(true);
+  rmSync(dir, { recursive: true });
+  fs.cpSync(saved, dir, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  if (at === "kill-window" && done) r.die();
+  const before = r.opens().length;
+  await r.pass();
+  await r.pass();
+  expect([r.wins(), r.opens().length - before]).toEqual([["acme/web/gh-1"], at === "new-window" && done ? 0 : 1]);
+  expect([r.has("gh-1.waiting"), r.has("gh-1.ended"), r.calls.filter((c) => c.includes(DEAD))]).toEqual([false, false, []]);
+  expect(r.task()).toMatchObject({ state: "working", attempt_id: 1, fence: 1 });
+});
+
+test("idle: an unparked agent that never started keeps its window while a command runs in it", async () => {
+  const r = await unstartedRig();
+  r.spawn("bun test");
+  await r.pass();
+  expect(kept(r)).toEqual(KEPT);
+  r.over.ps = r.over.ps.split("\n").slice(0, 2).join("\n");
+  await r.pass();
+  expect([r.kills(), r.opens()]).toEqual([1, ["acme/web/gh-1"]]);
+});
+
+test("idle: an Antigravity session whose hooks do not report but that wrote its store is told nothing and parked as idle, not as one that never started", async () => {
+  const r = idleRig({ agent: "antigravity", silent: true, ago: 90 });
+  r.live.state = "unknown";
+  const store = `${r.wt}.antigravity/.gemini/antigravity-cli/conversations/5b1c.db`;
+  mkdirSync(join(store, ".."), { recursive: true });
+  writeFileSync(store, "");
+  r.back(29, store);
+  await r.pass();
+  expect(r.parks()).toBe(0);
+  r.back(31, store);
+  r.spawn("bun test");
+  await r.pass();
+  expect(r.parks()).toBe(0);
+  r.over.ps = "";
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([1, []]);
+  expect(r.calls[1]).toContain("its agent ended its turn 31 minutes ago");
+});
+
+test.each(["codex", "claude"])("idle: a %s session that wrote its transcript but whose state is unknown is told nothing and parked as idle at the limit, not while it is in use; unparked, it is left alone until its clock runs out again", async (agent) => {
+  const r = idleRig({ agent, silent: true, ago: 90 });
+  r.live.state = "unknown";
+  const sessions = `${r.wt}.codex/sessions`;
+  if (agent === "codex") mkdirSync(sessions, { recursive: true });
+  const tx = agent === "codex" ? join(sessions, "s.jsonl") : claudeFile(r.wt, "s.jsonl");
+  if (agent === "codex") writeFileSync(tx, `${JSON.stringify({ type: "session_meta", payload: { cwd: r.wt } })}\n`);
+  const held = async () => (await r.pass(), expect([r.parks(), r.typed()]).toEqual([0, []]));
+  r.back(29, tx);
+  await held();
+  r.back(31, tx);
+  const ps = r.over.ps;
+  r.spawn("bun test");
+  await held();
+  r.over.ps = ps;
+  r.typing();
+  await held();
+  r.over.clients = "";
+  r.ask("Which DB?");
+  await held();
+  rmSync(r.run("gh-1", "question.md"));
+  rmSync(`${r.wt}.question`, { force: true });
+  writeFileSync(r.run("gh-1", "pr.md"), "feat: x\n");
+  await held();
+  rmSync(r.run("gh-1", "pr.md"));
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([1, []]);
+  expect(r.calls.at(-1)).toContain("its agent ended its turn 31 minutes ago");
+  r.back(60, `${r.wt}.stall`);
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([1, [], KEPT]);
+  r.back(31, `${r.wt}.stall`);
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([2, [], KEPT]);
+});
+
+test("idle: once told, a session is not looked at with ps or tmux again until it can be parked", async () => {
+  const r = idleRig({ ago: 16 });
+  await r.pass();
+  expect(r.typed()).toEqual([IDLE]);
+  const seen: string[] = [];
+  r.over.on = (cmd) => void (["ps", "list-clients"].includes(cmd) && seen.push(cmd));
+  await r.pass();
+  expect(seen).toEqual([]);
+  r.idle(31);
+  r.waited();
+  await r.pass();
+  expect([seen, r.parks()]).toEqual([["ps", "list-clients"], 1]);
+});
+
+test("idle: a command that ends while a session past its limit is looked at does not get it parked untold", async () => {
+  const r = idleRig({ ago: 90 });
+  const idle = r.over.ps;
+  r.spawn("bun test");
+  let reads = 0;
+  r.over.on = (cmd) => void (cmd === "ps" && ++reads > 1 && (r.over.ps = idle));
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, []]);
+  await r.pass();
+  expect([r.parks(), r.typed()]).toEqual([0, [IDLE]]);
+});
+
+test("idle: a dry run logs the restart of an unparked agent that never started, and changes nothing", async () => {
+  const r = await unstartedRig();
+  r.io.dry = true;
+  await r.pass();
+  expect(r.logs.join("\n")).toContain("restarted acme/web/gh-1: it never started");
+  expect(kept(r)).toEqual(KEPT);
+});
+
+test("idle: a session parked idle whose state is lost afterwards is not parked or started again as one that never started", async () => {
+  const r = idleRig({ agent: "antigravity", silent: true });
+  await r.park();
+  expect(r.parks()).toBe(1);
+  r.live.state = "unknown";
+  r.back(60, `${r.wt}.stall`, `${r.wt}.told`);
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([1, [IDLE], KEPT]);
+  r.back(31, `${r.wt}.stall`);
+  await r.pass();
+  expect([r.parks(), r.typed(), kept(r)]).toEqual([2, [IDLE], KEPT]);
+  expect(r.calls.filter((c) => c.includes("did not start"))).toEqual([]);
+});
+
+test.each<[string, (r: ReturnType<typeof idleRig>) => void]>([
+  ["a PR file", (r) => writeFileSync(r.run("gh-1", "pr.md"), "feat: x\n")],
+  ["a question", (r) => r.ask("Which DB?")],
+])("idle: %s written while the park is prepared holds it off", async (_what, write) => {
+  const r = idleRig();
+  await r.pass();
+  r.waited();
+  r.over.on = (cmd) => void (cmd === "list-clients" && write(r));
+  await r.pass();
+  expect(r.parks()).toBe(0);
 });

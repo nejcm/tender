@@ -155,7 +155,7 @@ export async function prFeedback(db: Database, at: () => number, io: Io, t: { id
     return parkFor({ by: "foreign", head: pr.headSha }, "feedback foreign head", why, "foreign");
   }
   const rounds = await h.rounds();
-  if (cur.rounds >= rounds) return parkFor({ by: "cap" }, "feedback rounds", `PR feedback stopped after ${rounds} round${rounds === 1 ? "" : "s"} on ${pr.url}: a human is needed`, "capped");
+  if (cur.rounds >= rounds) return parkFor({ by: "cap" }, "feedback rounds", `PR feedback stopped after ${rounds} round${rounds === 1 ? "" : "s"} on ${pr.url}: a human is needed. Finish it by hand, or remove the park to allow ${rounds} more, starting with the feedback that waits`, "capped");
   const runs = [...new Set(failed.map((c) => c.run).filter((x): x is string => !!x))].slice(0, MAX_RUNS);
   const logs = await Promise.all(runs.map((id) => runLog(io, t.slug, id)));
   // A hand-off or park may have landed while the feedback was read.

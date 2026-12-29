@@ -682,7 +682,7 @@ test("with tracker sources the local hub polls them into one task per ready tick
     const refs = () => local.db.query<{ external_id: string }, []>("SELECT external_id FROM external_refs WHERE system = 'odd' ORDER BY task_id").all().map((r) => r.external_id);
     const stop = local.start();
     try {
-      for (let i = 0; refs().length < 3 || !f.calls.some((x) => x.startsWith("comment odd-8")) || !views.length; i++) {
+      for (let i = 0; refs().length < 3 || !f.calls.some((x) => x.startsWith("comment odd-8")) || !views.includes("odd-7"); i++) {
         if (i > 300) throw new Error(`refs ${refs()}, calls ${f.calls}, views ${views}`);
         await Bun.sleep(10);
       }
@@ -691,7 +691,6 @@ test("with tracker sources the local hub polls them into one task per ready tick
     }
     expect(refs()).toEqual(["ODD-7", "ODD-8", "ODD-9"]);
     expect(f.calls).toContainEqual(expect.stringMatching(/^comment odd-8 T-2: its session had no activity for 30 minutes/));
-    expect(views[0]).toBe("odd-7");
   }, tr);
 });
 

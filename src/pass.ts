@@ -13,10 +13,10 @@ import { claim, newTmux, restart, start } from "./session/launcher";
 import { secretNames } from "./session/grants";
 import { cloneState, dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
 import { MAX_MERGE_BYTES } from "./review/merge";
-import { syncPhases } from "./review/phases";
+import { BadPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
 import { dispose, KeptClone, pushedHead } from "./session/dispose";
-import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, liveStates, notesFrame, nudge, prWritten, stillWaits, syncQuestion, takeAnswer, unstarted } from "./session/question";
+import { agentPane, commentsBeforePr, deliverAnswer, deliverMessages, deliveryPane, givenComments, lastWrite, liveStates, notesFrame, nudge, openQuestion, prWritten, readQuestion, stillWaits, syncQuestion, takeAnswer, tell, tellOnce, typing, unstarted } from "./session/question";
 import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
@@ -25,8 +25,9 @@ import { type HubJudge, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./pro
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
-import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, agentBranch, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, warned, excerpt } from "./util";
+import { exitLines, hide, noteExcerpt, paneText, redactedFirstLine } from "./redact";
+import { TENDER_DIR, agentBranch, clean, diskFull, excerpt, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, runMtime, SAFE_ID, once, step, strip, warned } from "./util";
+import { busy } from "./session/idle";
 import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
@@ -201,42 +202,122 @@ export const RESUME = "If a command is hung (no output and no progress), stop it
 // Transcript writes, not tmux activity: the agent's spinner redraws the pane while it is busy, even when stuck.
 // One resume prompt half way (`<ID>.resumed`, kept until it stops working); `<ID>.stall` holds the stamp reported, so one stall gets one comment.
 // True when the prompt went through `.tender/run/inbox`.
-async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>, about?: NotifyAbout) {
+async function checkStall(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, win: string, state: ReturnType<typeof liveStates>, about: NotifyAbout) {
   const now = Date.now();
   const wt = join(dir, t.id);
   const started = mtime(`${wt}.sh`) ?? mtime(wt) ?? now;
-  const limit = cfg.repos[t.repo!]!.stallMinutes * 60_000;
+  const limit = cfg.repos[t.repo]!.stallMinutes * 60_000;
   const quiet = (since: number, ms = limit) => now - since >= ms;
   const resumed = join(dir, `${t.id}.resumed`);
   if (!quiet(started, limit / 2)) return;
   const agent = recordedAgent(dir, t.id);
-  const live = await state(dir, t.id, now, true);
-  const silent = unstarted(agent, live);
-  if (live !== "working" && !silent) return void remove(io, resumed);
+  if ((await state(dir, t.id, now, true)) !== "working") return void remove(io, resumed);
   const at = Math.max(started, stamp(wt, agent, io.home, started) ?? 0, waitOf(dir, t.id)?.until ?? 0);
   if (!/^@\d+$/.test(win)) return;
   if (!quiet(at)) {
-    if (silent || !quiet(at, limit / 2) || existsSync(resumed)) return;
-    const pane = await deliveryPane(io, agent, win, `${wt}.sh`, scopeUnit(cfg, t.repo!, t.id)).catch(() => undefined);
+    if (!quiet(at, limit / 2) || existsSync(resumed)) return;
+    const pane = await deliveryPane(io, agent, win, `${wt}.sh`, scopeUnit(cfg, t.repo, t.id)).catch(() => undefined);
     if (pane === undefined) return;
     put(io, resumed, String(now));
     io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);
     await nudge(io, t.id, wt, pane, RESUME);
     return pane === null;
   }
-  const file = join(dir, `${t.id}.stall`);
-  if (existsSync(file) && readFileSync(file, "utf8").trim() === String(at)) return;
-  // The launcher's own pane only: a human's split may hold secrets.
+  if (stallOf(dir, t.id) === String(at)) return;
+  await parkQuiet(cfg, s, t, tr, io, dir, String(at), { quietMinutes: Math.floor((now - at) / 60_000) }, await paneNote(cfg, io, dir, t.id, win), about);
+}
+
+const stallOf = (dir: string, id: string) => (existsSync(join(dir, `${id}.stall`)) ? readFileSync(join(dir, `${id}.stall`), "utf8").trim() : undefined);
+
+// The launcher's own pane only: a human's split may hold secrets.
+async function paneNote(cfg: Config, io: Io, dir: string, id: string, win: string) {
+  const wt = join(dir, id);
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
   const prompt = existsSync(`${wt}.prompt.md`) ? readFileSync(`${wt}.prompt.md`, "utf8") : undefined;
-  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io), prompt);
+  return noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io), prompt);
+}
+
+async function parkQuiet(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, stamp: string, data: { quietMinutes: number; at?: "idle" | "start" }, note: string | undefined, about: NotifyAbout) {
   await tr.park(t);
   // The hub comments from the stall event.
-  io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
-  io.event?.("park", t.repo!, t.id, { why: "stall" }, undefined, about);
+  io.event?.("stall", t.repo, t.id, { ...data, ...(note && { note }) }, stamp);
+  io.event?.("park", t.repo, t.id, { why: "stall" }, undefined, about);
   t.labels = [...(t.labels ?? []), s.needsHumanLabel];
-  put(io, file, String(at));
+  put(io, join(dir, `${t.id}.stall`), stamp);
+}
+
+export const IDLE = "Your turn ended, but tender has no PR file and no question from you. If .tender/run/answer.md holds an answer you have not read, go on with it. If the work is done, finish the last steps of your instructions and write .tender/run/pr.md; if nothing needs to change or you cannot go on, say so in .tender/run/question.md.";
+
+export const UNPARKED = "A person removed the park from your ticket, so go on: finish what is left and write .tender/run/pr.md, or say in .tender/run/question.md why you cannot.";
+
+// In `<ID>.waiting` in place of a time: no answer is awaited.
+const NEVER_STARTED = "never started";
+
+// A turn that ended with nothing handed in, or an agent that never started, is parked with its window left open. `<ID>.stall` then holds `idle:` or `start:` until the park is removed and acted on, once, which starts the clock again.
+async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, win: string, wins: Map<string, string>, tenderDir: string, worker: Worker, state: ReturnType<typeof liveStates>, refusal: string | undefined, about: NotifyAbout) {
+  const now = Date.now();
+  const wt = join(dir, t.id);
+  if (!/^@\d+$/.test(win) || asks(wt)) return;
+  const agent = recordedAgent(dir, t.id);
+  const limit = cfg.repos[t.repo]!.stallMinutes * 60_000;
+  const started = mtime(`${wt}.sh`) ?? mtime(wt) ?? now;
+  const why = stallOf(dir, t.id);
+  if (!why && now - started < limit / 2) return;
+  const live = await state(dir, t.id, now, true);
+  // Once parked as idle it did start, whatever its state reads now.
+  const silent = !why?.startsWith("idle:") && unstarted(dir, t.id, live, io.home);
+  const unit = scopeUnit(cfg, t.repo, t.id);
+  const stall = `${wt}.stall`;
+  const goOn = () => put(io, stall, "unparked");
+  if (why?.startsWith("idle:")) {
+    // At work again, or given a comment or an answer since the park, it needs no line; one whose state is lost can get none.
+    if (live === "working" || live === "unknown" || ["steer", "question"].some((x) => (mtime(`${wt}.${x}`) ?? 0) > mtime(stall)!)) return goOn();
+    return void (await tell(io, dir, t.id, win, unit, UNPARKED, limit, () => state(dir, t.id), goOn));
+  }
+  if (why?.startsWith("start:")) {
+    if (!silent || !unstarted(dir, t.id, await state(dir, t.id, Date.now(), true, true), io.home)) return goOn();
+    const auth = brokenLogin(cfg, io, t.repo, dir, t.id);
+    if (auth) throw auth;
+    if ((await split(io, win)) || !(await agentPane(io, win, `${wt}.sh`)) || (await busy(io, agent, unit)) || (await typing(io, win, limit))) return void once(io, `${t.repo}/${t.id} never started; it starts again once nobody uses its window, no second pane is open and no command runs in it`);
+    return reporting(io, "session_start", t.repo, t.id, async () => {
+      put(io, waitingFile(dir, t.id), NEVER_STARTED);
+      await stopSession(cfg, io, t.repo, t.id, wins);
+      await restartStopped(cfg, t, tr, io, dir, wins, tenderDir, worker);
+    });
+  }
+  // One that reports no state shows only by its writes that it started: it can be told nothing, but is parked.
+  if (live !== "idle" && live !== "unknown") return;
+  // An answer or a message just sent counts as activity.
+  const last = () => Math.max(started, lastWrite(wt, agent, io.home, started), waitOf(dir, t.id)?.until ?? 0, ...["question", "steer", "stall"].map((x) => mtime(`${wt}.${x}`) ?? 0), ...["message.md", "pr.md", "question.md"].map((f) => runMtime(wt, f) ?? 0));
+  const at = last();
+  if (now - at < (silent ? limit : limit / 2)) return;
+  // Read once a pass, so a command that ends in between cannot get the session parked untold.
+  let running: Promise<boolean> | undefined;
+  const inUse = () => (running ??= busy(io, agent, unit));
+  if (live === "idle" && !refusal && (await tellOnce(io, dir, t.id, win, unit, IDLE, limit, async () => ((await inUse()) ? "working" : state(dir, t.id))))) return;
+  // One told late, as after a sleep, still has half the limit to answer.
+  if (now - at < limit || now - (mtime(`${wt}.told`) ?? 0) < limit / 2) return;
+  if (!silent && ((await inUse()) || (await typing(io, win, limit)))) return;
+  const said = silent ? undefined : lastMessage(dir, t.id);
+  const note = said === undefined ? await paneNote(cfg, io, dir, t.id, win) : noteExcerpt(said, secretValues(cfg, wt), noteDirs(cfg, io));
+  // The refusal last, as the hub keeps the end of a long note.
+  const all = [note, refusal && `tender refused its PR file: ${refusal}`, silent && (await split(io, win)) && "A second pane is open in its window; close it too, as the session starts again only then."].filter(Boolean).join("\n\n") || undefined;
+  // A PR file, a question or other activity may have come in meanwhile.
+  if (asks(wt) || last() !== at) return;
+  await parkQuiet(cfg, s, t, tr, io, dir, `${silent ? "start" : "idle"}:${at}`, { quietMinutes: Math.floor((now - at) / 60_000), at: silent ? "start" : "idle" }, all, about);
+}
+
+// Closing the window would close a person's shell with it.
+const split = async (io: Io, win: string) => (await read(io, ["tmux", "list-panes", "-t", win, "-F", "#{pane_id}"])).trim().includes("\n");
+
+// One that cannot be read counts: syncQuestion parks for it.
+function asks(wt: string) {
+  try {
+    return !!readQuestion(wt);
+  } catch {
+    return true;
+  }
 }
 
 const waitingClaims = (cfg: Config, worker: Worker) =>
@@ -256,25 +337,32 @@ async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, di
   io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
 }
 
-// The stopped sessions whose answer is here but found no free slot at their last pass; one that failed to restart for another reason holds no slot back.
+// The stopped sessions due to start again that found no free slot at their last pass; one that failed to restart for another reason holds no slot back.
 const queued = new Set<string>();
 
+function brokenLogin(cfg: Config, io: Io, key: string, dir: string, id: string) {
+  const agent = recordedAgent(dir, id);
+  const auth = agent && authState(cfg, io, agent, cfg.repos[key]!.sandbox === "nono");
+  return auth?.status === "broken" || auth?.status === "paused" ? new Kept(new BrokenAuth(agent!, auth.reason!, auth.until).message, `${winName(key, id)}:restart:${auth.until ?? auth.reason}`) : undefined;
+}
+
 // `<ID>.waiting` goes last: until then a crash or a failed launch is tried again next pass.
-async function restartAnswered(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, tenderDir: string, worker: Worker) {
+async function restartStopped(cfg: Config, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, wins: Map<string, string>, tenderDir: string, worker: Worker) {
   const { repo: key, id } = t;
   const win = winName(key, id);
+  const waiting = waitingFile(dir, id);
   queued.delete(win);
-  if (!(await takeAnswer(io, dir, id, (askId) => worker.answer(key, id, askId)))) return;
-  const host = cfg.repos[key]!;
-  const agent = recordedAgent(dir, id);
-  const auth = agent && authState(cfg, io, agent, host.sandbox === "nono");
-  if (auth?.status === "broken" || auth?.status === "paused") throw new Kept(new BrokenAuth(agent!, auth.reason!, auth.until).message, `${win}:restart:${auth.until ?? auth.reason}`);
+  // A dry run wrote no `<ID>.waiting` for one that never started.
+  const answered = existsSync(waiting) && readFileSync(waiting, "utf8") !== NEVER_STARTED;
+  if (answered && !(await takeAnswer(t, tr, io, dir, (askId) => worker.answer(key, id, askId)))) return;
+  const auth = brokenLogin(cfg, io, key, dir, id);
+  if (auth) throw auth;
   if (!hasRoom(cfg, wins, key, worker.intakeRuns())) return void queued.add(win);
-  await restart(cfg, io, host, id, tenderDir, (open) => worker.resumed(key, id, open), () => worker.seated(key, id));
+  await restart(cfg, io, cfg.repos[key]!, id, tenderDir, (open) => worker.resumed(key, id, open), () => worker.seated(key, id), answered);
   launchValues.set(join(dir, id), secretValues(cfg, join(dir, id)));
   wins.set(win, "new");
-  remove(io, waitingFile(dir, id));
-  io.log(`restarted ${win}: its question is answered`);
+  remove(io, waiting);
+  io.log(`restarted ${win}: ${answered ? "its question is answered" : "it never started, and its ticket was unparked"}`);
 }
 
 async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, wins: Map<string, string>, state: ReturnType<typeof liveStates>, tenderDir: string, parks: ParkPoll, worker: Worker) {
@@ -300,6 +388,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (pr) await step(io, `label pr ${t.id}`, () => labelPr(io, dir, key, t.id, pr!));
         // A PR file that could still become a PR holds back the ended notice for that poll.
         let pending = false;
+        const reason = (e: Error) => clean(hide(e.message, secretValues(cfg, join(dir, t.id)), noteDirs(cfg, io)), 300);
+        let refusal: string | undefined;
+        let phases: string | undefined;
         // Read once: a file written after the comments check below waits for the next poll's.
         const written = prWritten(dir, t.id);
         let held = false;
@@ -315,10 +406,15 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
               pr = await openPr(cfg.repos[key]!, w, io, dir, () => worker.fresh(key, t.id));
             } catch (e) {
               pending = !(e instanceof BadPr);
+              if (e instanceof BadPr) refusal = reason(e);
               throw e;
             }
           });
-        await step(io, `phases ${t.id}`, () => syncPhases(w, io, dir, !!pr, worker));
+        await step(io, `phases ${t.id}`, () =>
+          syncPhases(w, io, dir, !!pr, worker).catch((e) => {
+            if (e instanceof BadPhases) phases = reason(e);
+            throw e;
+          }));
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker, secretNames(cfg)));
         // A feedback round ends when the agent writes pr.md again, after its push.
         const round = !!t.round && !written;
@@ -345,13 +441,20 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           const unit = scopeUnit(cfg, key, t.id);
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
           if (sent) return;
-          await step(io, `answer ${t.id}`, () => deliverAnswer(w, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
-          if (pr || pending || held || handedOff(dir, t.id)) return;
-          return step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
+          // An answer just delivered may still lie in the inbox.
+          const asking = openQuestion(dir, t.id);
+          await step(io, `answer ${t.id}`, () => deliverAnswer(w, tr, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
+          const bad = refusal ? `tender could not open your PR: ${refusal}. Fix that, and write .tender/run/pr.md again if its text must change; tender tries again by itself.` : phases && `tender could not read your phases file: ${phases}. Write .tender/run/phases.json again.`;
+          if (bad && !parked && !asking) await step(io, `tell ${t.id}`, async () => void (sent = await tellOnce(io, dir, t.id, win, unit, bad, cfg.repos[key]!.stallMinutes * 60_000, () => state(dir, t.id))));
+          if (sent) return;
+          if (pending || held || handedOff(dir, t.id)) return;
+          if (!pr) await step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
+          if (!asking && !parked && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `idle ${t.id}`, () => checkIdle(cfg, s, w, tr, io, dir, win, wins, tenderDir, worker, state, refusal, about));
+          return;
         }
         const clone = cloneState(dir, t.id, false);
         if (pending || clone === "handoff" || clone === "ended") return;
-        if (clone === "awaiting" || clone === "answered") return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartAnswered(cfg, w, io, dir, wins, tenderDir, worker)));
+        if (clone === "awaiting" || clone === "answered") return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartStopped(cfg, w, tr, io, dir, wins, tenderDir, worker)));
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked) return;
         if (await tr.closed(t.id, key)) return;

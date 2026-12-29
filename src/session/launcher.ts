@@ -242,8 +242,8 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   remove(io, join(dir, `${id}.handoff`));
 }
 
-/** The caller holds the pass lock and has a free slot. */
-export const restart = (cfg: Config, io: Io, host: Repo, id: string, tenderDir: string, held: Held, mint: () => Promise<unknown>) => again(cfg, io, host, id, ANSWERED, tenderDir, held, mint);
+/** The caller holds the pass lock and has a free slot. One not `answered` never started, so its prompt stays as it was. */
+export const restart = (cfg: Config, io: Io, host: Repo, id: string, tenderDir: string, held: Held, mint: () => Promise<unknown>, answered: boolean) => again(cfg, io, host, id, answered ? ANSWERED : "", tenderDir, held, mint);
 
 async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, tenderDir: string, held: Held, mint?: () => Promise<unknown>) {
   const dir = repoDir(cfg, host.key);
@@ -254,7 +254,7 @@ async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, 
   await mint?.();
   const old = readFileSync(saved, "utf8");
   await launch(cfg, io, withAgent(r, recordedAgentConfig(dir, id)), id, (vars) => {
-    const notes = [CONTINUE, RELAUNCH, ANSWERED, HUB].map((n) => render(n, vars));
+    const notes = (note ? [CONTINUE, RELAUNCH, ANSWERED, HUB] : [HUB]).map((n) => render(n, vars));
     let task = old;
     let head: string | undefined;
     while ((head = notes.find((n) => task.startsWith(n)))) task = task.slice(head.length);
@@ -454,6 +454,8 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
     put(io, profile, JSON.stringify(p), 0o600);
   }
   remove(io, `${wt}.exit`);
+  remove(io, `${wt}.told`);
+  remove(io, `${wt}.stall`);
   put(io, script, launcher(r, wt, promptFile, scopeUnit(cfg, r.key, id), tenderDir, bun, { ports, services, memoryGb: cfg.sessionMemoryGb, hub, auth: { profile, shellEnv: [auth[r.agent], ...secrets].map((a) => a?.shellEnv ?? "").join(""), sources, secrets: secretNames(cfg), source: authName(cfg, r.agent), bin: helpers.size > 0 }, exeGrant: grants }), 0o755);
   // Claimed last, so a failed start leaves the ticket ready; `<ID>.claim` goes first, so a claim lost to an error or a crash is retried while the window lives. A round's ticket is never claimed.
   if (fresh !== undefined) feedback === undefined ? put(io, join(dir, `${id}.claim`), new Date().toISOString()) : remove(io, join(dir, `${id}.claim`));
