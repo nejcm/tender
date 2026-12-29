@@ -729,12 +729,13 @@ const orphan = (db: Database, at: number, t: Task) => {
 
 // The claim's heartbeat is its own token's last use, so another token of the identity (a replacement pod's) never holds it;
 // an intake run's grace counts from its lease alone, since its restarted runner keeps the token busy and its commands end within the grace.
+// A use further ahead than a lease was stamped by a clock since set back, and counts for nothing.
 const due = (db: Database, at: number) =>
   db
-    .query<Task, [number, number, string]>(
-      "SELECT t.* FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.state = 'orphaned' AND ?1 >= max(t.lease_expires_at, CASE WHEN t.kind = ?3 THEN 0 ELSE ifnull((SELECT last_used_at FROM tokens WHERE id = a.token_id), 0) END) + ?2",
+    .query<Task, [number, number, string, number]>(
+      "SELECT t.* FROM tasks t JOIN attempts a ON a.id = t.attempt_id WHERE t.state = 'orphaned' AND ?1 >= max(t.lease_expires_at, CASE WHEN t.kind = ?3 THEN 0 ELSE ifnull((SELECT last_used_at FROM tokens WHERE id = a.token_id AND last_used_at <= ?1 + ?4), 0) END) + ?2",
     )
-    .all(at, ORPHAN_GRACE, INTAKE_KIND);
+    .all(at, ORPHAN_GRACE, INTAKE_KIND, LEASE);
 
 /** Their requeue deadline stays. */
 export function fence(db: Database, at: number, holder: number) {

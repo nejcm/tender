@@ -26,16 +26,21 @@ const writeLogin = (file: string, login: string, log: (m: string) => void = cons
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, "wx", 0o600);
   try {
-    writeFileSync(fd, login);
     try {
-      sync(fd);
-    } catch (e) {
-      log(`${file}: written, but not synced: ${(e as Error).message}`);
+      writeFileSync(fd, login);
+      try {
+        sync(fd);
+      } catch (e) {
+        log(`${file}: written, but not synced: ${(e as Error).message}`);
+      }
+    } finally {
+      closeSync(fd);
     }
-  } finally {
-    closeSync(fd);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
   }
-  renameSync(tmp, file);
   try {
     const dir = openSync(dirname(file), "r");
     try {
@@ -60,13 +65,29 @@ export function commitLogin(file: string, login: string, lock: Lock) {
   }
 }
 
-/** Each refresh reads, exchanges and writes under `lock`, so a rotated login is on disk before it is served and `tender auth` waits for it. */
+/** Each refresh reads, exchanges and writes under `lock`, so a rotated login is on disk, or its write has failed, before it is served and `tender auth` waits for it. */
 export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: Pick<Io, "fetch" | "log">, lock: Lock, sync: (fd: number) => void = fsyncSync) {
   const log = io.log;
   const busy = new Map<string, Promise<string | undefined>>();
   // A failed refresh of the same stored login waits an hour; a login stored again is tried at once.
   const failed = new Map<string, { login: string; until: number }>();
-  const read = (agent: string) => readLogin(loginFile(db, agent));
+  // The refresh spent the stored login `over`, so a new one that could not be written lives only here until it is.
+  const unwritten = new Map<string, { over: string; login: string }>();
+  const read = (agent: string) => {
+    const stored = readLogin(loginFile(db, agent));
+    const u = unwritten.get(agent);
+    return u && u.over === stored ? u.login : stored;
+  };
+  const write = (agent: string, over: string, login: string) => {
+    const file = loginFile(db, agent);
+    try {
+      writeLogin(file, login, log, sync);
+      if (unwritten.delete(agent)) log(`${file} written`);
+    } catch (e) {
+      if (!unwritten.has(agent)) log(`WARN ${file} not written: ${(e as Error).message}; the refreshed login is kept in memory, lost if the hub stops now, and written again at every tick`);
+      unwritten.set(agent, { over, login });
+    }
+  };
   const due = (agent: string, login: string, now: number) => {
     const f = failed.get(agent);
     return brokers[agent]!.due(login, now) && !(f?.login === login && now < f.until);
@@ -77,11 +98,15 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
     // `tender auth` is storing a login: served as stored, refreshed at a later tick.
     if (fd === undefined) return read(agent);
     try {
-      const login = readLogin(file);
+      const stored = readLogin(file);
+      const u = unwritten.get(agent);
+      if (u && u.over === stored) write(agent, stored, u.login);
+      else unwritten.delete(agent);
+      const login = u && u.over === stored ? u.login : stored;
       if (login === undefined || !due(agent, login, now)) return login;
       try {
         const next = await brokers[agent]!.refresh(login, io, now);
-        writeLogin(file, next, log, sync);
+        write(agent, unwritten.get(agent)?.over ?? login, next);
         failed.delete(agent);
         log(`${agent} login refreshed`);
         return next;
@@ -96,7 +121,7 @@ export function hubLogins(db: string, brokers: Record<string, LoginBroker>, io: 
   };
   const current = async (agent: string, now: number) => {
     const login = read(agent);
-    if (login === undefined || !due(agent, login, now)) return login;
+    if (!unwritten.has(agent) && (login === undefined || !due(agent, login, now))) return login;
     let p = busy.get(agent);
     if (!p) busy.set(agent, (p = refresh(agent, now).finally(() => busy.delete(agent))));
     return p;

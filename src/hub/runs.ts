@@ -21,12 +21,14 @@ type Attempt = {
   kind: string;
   repo: string;
   ref: string | null;
+  next: number | null;
 };
 type Ev = { kind: string; at: number; op: string | null; by: string | null; attempt: number | null };
 
 const RUN_KINDS = ["task.done", "task.canceled", "task.tracker_queued", "task.parked", "task.feedback", "handoff", "park"];
+// One query for every task: one each blocks the hub for seconds on a long history.
 export const RUN_EVENTS =
-  "SELECT kind, at, json_extract(data, '$.op') AS op, json_extract(data, '$.by') AS by, json_extract(data, '$.attempt_id') AS attempt FROM (SELECT * FROM events WHERE subject_type IN ('task', 'run') AND subject_id = ?1 UNION ALL SELECT e.* FROM attempts a JOIN events e ON e.subject_type = 'attempt' AND e.subject_id = a.id WHERE a.task_id = ?1) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id";
+  "WITH ids AS (SELECT value AS id FROM json_each(?1)) SELECT task, kind, at, json_extract(data, '$.op') AS op, json_extract(data, '$.by') AS by, json_extract(data, '$.attempt_id') AS attempt FROM (SELECT ids.id AS task, e.* FROM ids JOIN events e INDEXED BY events_subject ON e.subject_type IN ('task', 'run') AND e.subject_id = ids.id UNION ALL SELECT ids.id AS task, e.* FROM ids JOIN attempts a ON a.task_id = ids.id JOIN events e INDEXED BY events_subject ON e.subject_type = 'attempt' AND e.subject_id = a.id) e WHERE kind IN (SELECT value FROM json_each(?2)) AND NOT (kind = 'task.tracker_queued' AND EXISTS (SELECT 1 FROM outbox o WHERE o.id = json_extract(e.data, '$.outbox_id') AND o.op = 'park' AND o.outcome = 'superseded')) ORDER BY id";
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
@@ -68,34 +70,22 @@ export function runs(db: Database, since: number, repos: string[]) {
   const rows = db
     .query<Attempt, [number, number, string, string]>(
       `SELECT a.*, t.kind, r.slug AS repo, (SELECT count(*) FROM attempts p WHERE p.task_id = a.task_id AND p.id <= a.id AND p.end_reason IS NOT 'given_back') AS n,
-        (SELECT system || ':' || external_id FROM external_refs WHERE task_id = a.task_id AND kind <> 'pr' ORDER BY role <> 'origin', rowid LIMIT 1) AS ref
+        (SELECT system || ':' || external_id FROM external_refs WHERE task_id = a.task_id AND kind <> 'pr' ORDER BY role <> 'origin', rowid LIMIT 1) AS ref,
+        (SELECT min(started_at) FROM attempts p WHERE p.task_id = a.task_id AND p.id > a.id AND p.end_reason = 'completed') AS next
       FROM attempts a JOIN tasks t ON t.id = a.task_id JOIN repos r ON r.id = t.repo_id
       WHERE a.ended_at IS NOT NULL AND a.end_reason <> 'given_back' AND (a.ended_at >= ?1 OR (a.end_reason = 'completed' AND t.updated_at >= ?1)) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) AND t.kind <> ?4
       ORDER BY a.id`,
     )
     .all(since, repos.includes("*") ? 1 : 0, JSON.stringify(repos), INTAKE_KIND);
-  const byTask = new Map<number, Ev[]>();
-  const events = (task: number) =>
-    byTask.get(task) ??
-    byTask
-      .set(
-        task,
-        db
-          .query<{ kind: string; at: string; op: string | null; by: string | null; attempt: number | null }, [number, string]>(
-            RUN_EVENTS,
-          )
-          .all(task, JSON.stringify(RUN_KINDS))
-          .map((e) => ({ ...e, at: Date.parse(e.at) })),
-      )
-      .get(task)!;
+  const byTask = new Map(rows.map((a) => [a.task_id, [] as Ev[]]));
+  for (const { task, at, ...e } of db.query<Omit<Ev, "at"> & { task: number; at: string }, [string, string]>(RUN_EVENTS).all(JSON.stringify([...byTask.keys()]), JSON.stringify(RUN_KINDS))) byTask.get(task)!.push({ ...e, at: Date.parse(at) });
   return rows
     .flatMap((a) => {
-      const evs = events(a.task_id);
+      const evs = byTask.get(a.task_id)!;
       // A later completed attempt was a feedback round, so this one's run ended at the feedback that opened it.
-      const next = a.end_reason === "completed" ? db.query<{ s: number | null }, [number, number]>("SELECT min(started_at) AS s FROM attempts WHERE task_id = ? AND id > ? AND end_reason = 'completed'").get(a.task_id, a.id)!.s : null;
       const end =
         a.end_reason !== "completed" ? { kind: "", at: a.ended_at }
-        : next !== null ? (evs.findLast((e) => e.kind === "task.feedback" && e.at >= a.ended_at && e.at <= next) ?? { kind: "", at: a.ended_at })
+        : a.next !== null ? (evs.findLast((e) => e.kind === "task.feedback" && e.at >= a.ended_at && e.at <= a.next!) ?? { kind: "", at: a.ended_at })
         : evs.find((e) => (e.kind === "task.done" || e.kind === "task.canceled") && e.at >= a.ended_at);
       if (!end || end.at < since) return [];
       const during = evs.filter((e) => e.at >= a.started_at && e.at <= end.at);

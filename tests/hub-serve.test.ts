@@ -204,3 +204,28 @@ test("a served hub names its version in health and refuses a machine on another 
     expect(await health(origin)).toEqual({ ok: true });
   });
 });
+
+test("on a full disk reads still answer, writes are refused, a revoked token too, and the log says it once", async () => {
+  const db = openHubDb(join(root, "tender.db"));
+  const logs: string[] = [];
+  const s = serve(db, "127.0.0.1", 0, (m) => logs.push(m));
+  const owner = ownerToken(db, Date.now(), "nejc");
+  const agent = redeem(db, Date.now(), newAgent(db, Date.now(), "claude")).token;
+  const get = (token: string) => fetch(`${s.url.origin}/v1/tasks`, { headers: { authorization: `Bearer ${token}` } }).then((r) => r.status);
+  const propose = () => fetch(`${s.url.origin}/v1/tasks/propose`, { method: "POST", headers: { authorization: `Bearer ${owner}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ repo: "acme/web", title: "t".repeat(100), body: "b".repeat(20_000) }) }).then((r) => r.status);
+  try {
+    db.run("UPDATE tokens SET revoked_at = 1 WHERE id = (SELECT max(id) FROM tokens)");
+    db.run("CREATE TABLE filler (x)");
+    db.run("CREATE TRIGGER grow AFTER UPDATE ON tokens BEGIN INSERT INTO filler VALUES (zeroblob(1000000)); END");
+    db.run(`PRAGMA max_page_count = ${db.query<{ page_count: number }, []>("PRAGMA page_count").get()!.page_count}`);
+    logs.length = 0;
+    await Bun.sleep(2);
+    expect([await get(owner), await get(owner), await get(agent)]).toEqual([200, 200, 401]);
+    expect([await propose(), await propose()]).toEqual([500, 500]);
+    expect(logs.filter((l) => !l.startsWith("health: "))).toEqual([`${db.filename}: database or disk is full: writes are refused until there is space`]);
+    db.run("PRAGMA max_page_count = 1000000");
+    expect(await propose()).toBe(200);
+  } finally {
+    await s.stop();
+  }
+});

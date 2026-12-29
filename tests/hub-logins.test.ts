@@ -1,5 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { closeSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENTS } from "../src/agents";
 import { codexBroker, codexHubFile } from "../src/agents/codex/login";
@@ -536,4 +536,33 @@ test("agent-token refuses the attempt once its PR is in review", async () => {
   report(h.db, T0, 2, { taskId: 1, attemptId: h.held.attempt_id, fence: h.held.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/7" });
   const got = await h.call(h.held);
   expect([got.status, got.body.login]).toEqual([409, undefined]);
+});
+
+test("a refreshed login whose write fails is served from memory, refreshed once, and written at a later tick, unless the login was stored again", async () => {
+  for (const again of [false, true]) {
+    const dir = join(root, `full-${again}`);
+    mkdirSync(dir);
+    const db = join(dir, "hub.db");
+    const file = loginFile(db, "codex");
+    writeFileSync(file, stored(T0 + DAY / 2), { mode: 0o600 });
+    const o = openai(() => T0);
+    const logs: string[] = [];
+    const logins = hubLogins(db, { codex: codexBroker }, { fetch: o.fetch, log: (m) => logs.push(m) }, lockFd);
+    // Stands in for a full disk: the temp file cannot replace a directory, nor be renamed over one.
+    const tmp = `${file}.${process.pid}.tmp`;
+    mkdirSync(join(tmp, "full"), { recursive: true });
+    chmodSync(tmp, 0o500);
+    const fresh = await logins.serve("codex", T0);
+    expect(fresh!.expires_at).toBe(T0 + 10 * DAY);
+    expect(logs).toEqual([expect.stringMatching(/^WARN .* not written: .*kept in memory/), "codex login refreshed"]);
+    expect(await logins.serve("codex", T0 + DAY)).toEqual(fresh);
+    expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe("rt-1");
+    if (again) writeFileSync(file, stored(T0 + 9 * DAY, T0, "rt-new"));
+    chmodSync(tmp, 0o700);
+    rmSync(tmp, { recursive: true });
+    await logins.tick(T0 + DAY);
+    expect(JSON.parse(readFileSync(file, "utf8")).tokens.refresh_token).toBe(again ? "rt-new" : "rt-2");
+    expect(o.calls).toHaveLength(1);
+    expect(existsSync(tmp)).toBe(false);
+  }
 });
