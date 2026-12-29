@@ -74,14 +74,14 @@ const opened = <T>(path: string, f: () => T): T => {
   try {
     return f();
   } catch (e) {
-    console.error(`${path}: ${said(e)}`);
+    logErr(`${path}: ${said(e)}`);
     process.exit(1);
   }
 };
 const refusedStore = (path: string) => (e: unknown): never => {
   // A wrong statement or a broken constraint is a bug whose stack is wanted; any other code is the disk's or the file's trouble.
   if (!(e instanceof StoreRefused) && !(e instanceof SQLiteError && !/^SQLITE_(ERROR|CONSTRAINT)/.test(e.code ?? ""))) throw e;
-  console.error(`${path}: ${e.message}`);
+  logErr(`${path}: ${e.message}`);
   process.exit(1);
 };
 
@@ -99,6 +99,11 @@ const localAuth = async (cfg: Config, io: Io, hub: Promise<HubView | undefined>,
 };
 
 const localLine = (cfg: Config) => `hub local  ${cfg.runner ? "in-process with tender runner run" : "for tender hub serve"}, store ${hubFile(cfg)}`;
+
+const NO_HUB_URL = "needs a hub URL: runner.hub and runner.token, or dev.hub and dev.token";
+
+export const startLine = (what: string, cfg: Config, path: string, version = tenderVersion()) =>
+  `${what} as ${cfg.host}, hub ${cfg.node && !cfg.node.local ? cfg.node.hub : `local, store ${hubFile(cfg)}`}, config ${path}, workspace ${cfg.workspaceRoot}${version ? `, tender ${version}` : ""}`;
 
 const AREAS_MS = 10_000;
 
@@ -422,9 +427,10 @@ async function hubServe(cfg: Config, hubDb: string, path: string) {
   return;
 }
 
-async function nodeDaemon(cfg: Config, node: NonNullable<Config["node"]>, fetch: typeof globalThis.fetch) {
+async function nodeDaemon(cfg: Config, path: string, node: NonNullable<Config["node"]>, fetch: typeof globalThis.fetch) {
   const held = join(cfg.workspaceRoot, ".node.lock");
   if (!holdLock(held)) throw new Error(`another tender node holds ${held}`);
+  logErr(startLine("node", cfg, path));
   const db = openNodeDb(join(cfg.workspaceRoot, NODE_DB));
   reap(db, Date.now());
   setInterval(() => {
@@ -535,7 +541,7 @@ async function main(argv: string[]) {
       const agent = await joinHub({ fetch }, node, await credential(), { path, text: `${JSON.stringify(raw, null, 2)}\n` }, raw.host);
       return console.error(`joined as agent ${agent}; token saved to ${node.tokenFile}; wrote ${path}`);
     } catch (e) {
-      console.error(`${path}: ${(e as Error).message}`);
+      logErr(`${path}: ${(e as Error).message}`);
       process.exit(TOKEN_EXIT[(e as { code?: string }).code ?? ""] ?? 1);
     }
   }
@@ -544,24 +550,28 @@ async function main(argv: string[]) {
     cfg = await loadConfig(path, plugins);
   } catch (e) {
     const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
-    console.error(missing ? `${path}: not found; keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
+    logErr(missing ? `${path}: not found; keep it at ~/${USER_CONFIG} or pass --config <path>${cmd === "join" ? ", or pass --hub <url> to write a developer one" : ""}` : `${path}: ${(e as Error).message}`);
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
   if (!Object.keys(cfg.repos).length && ["intake", "prs", "stats"].includes(job)) {
-    console.error(`${path}: ${job} needs repos; this config only joins a hub (a "dev" section and no repos)`);
+    logErr(`${path}: ${job} needs repos; this config only joins a hub (a "dev" section and no repos)`);
     process.exit(1);
   }
   if (!cfg.runner && ["run", "open", "resume"].includes(job)) {
-    console.error(`${path}: runner ${job} needs a "runner" section`);
+    logErr(`${path}: runner ${job} needs a "runner" section`);
     process.exit(1);
   }
   if (!cfg.hub && ["hub", "agent", "pool", "backup", "intake"].includes(job)) {
-    console.error(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
+    logErr(`${path}: ${cmd === "service" ? `service ${job}` : [cmd, id].join(" ")} needs a "hub" section`);
+    process.exit(1);
+  }
+  if (job === "node" && !cfg.node) {
+    logErr(`${path}: ${cmd === "service" ? "service node" : job} ${NO_HUB_URL}`);
     process.exit(1);
   }
   if (found && cmd === "intake" && cfg.intake?.rules?.length) {
-    console.error(`${path}: found in tender's checkout, so its hub.intake.rules never run host scripts; pass --config ${path}`);
+    logErr(`${path}: found in tender's checkout, so its hub.intake.rules never run host scripts; pass --config ${path}`);
     process.exit(1);
   }
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
@@ -573,9 +583,14 @@ async function main(argv: string[]) {
   if (cmd === "auth") return await authCommand(cfg, id, opts);
   if (cmd === "hook") return await hookCommand(cfg, id!, rest, argv, path, plugins);
   if (cmd === "service") {
-    // The compiled binary runs itself; a checkout runs bun from the checkout, where bun reads its bunfig.toml.
-    const tender: [string, ...string[]] = COMPILED ? [process.execPath] : [process.execPath, "--no-env-file", join(TENDER_DIR, "tender.ts")];
-    for (const line of installService(serviceJob(id!, tender, path, COMPILED ? dirname(path) : TENDER_DIR, plugins), argv.includes("--print"))) console.log(line);
+    // The compiled binary runs itself; a checkout runs bun from the checkout, where bun reads its bunfig.toml and `.env`.
+    const tender: [string, ...string[]] = COMPILED ? [process.execPath] : [process.execPath, join(TENDER_DIR, "tender.ts")];
+    try {
+      for (const line of installService(serviceJob(id!, tender, path, COMPILED ? dirname(path) : TENDER_DIR, plugins), argv.includes("--print"))) console.log(line);
+    } catch (e) {
+      logErr(`service ${id}: ${(e as Error).message}`);
+      process.exit(1);
+    }
     return;
   }
   const hubDb = hubFile(cfg);
@@ -599,6 +614,7 @@ async function main(argv: string[]) {
   if (cmd === "hub" || cmd === "agent" || cmd === "pool") {
     // A scope is compared exactly, so it takes the config's spelling.
     if (opts["--repos"]) opts["--repos"] = [...new Set(opts["--repos"].split(",").map((r) => allowedRepo(cfg, r) ?? r))].join(",");
+    if (opts["--repos"]) for (const r of opts["--repos"].split(",")) if (!cfg.repos[r]) logErr(`WARN --repos ${r} is not in this config's repos, so it is saved as typed and the hub compares it exactly`);
     let user = rest[2];
     let note = "";
     try {
@@ -633,13 +649,13 @@ async function main(argv: string[]) {
     const fetch = hub ? hub.route(globalThis.fetch) : globalThis.fetch;
     const node = cfg.node ?? hub?.owner;
     if (!node) {
-      console.error(`${path}: ${cmd} needs a hub URL: runner.hub and runner.token, or dev.hub and dev.token`);
+      logErr(`${path}: ${cmd} ${NO_HUB_URL}`);
       process.exit(1);
     }
     try {
       if (cmd === "join" && opts["--hub"] !== undefined && opts["--hub"].replace(/\/$/, "") !== node.hub) throw new Error(`${path} already names hub ${node.hub}; edit it or pass another --config`);
       if (cmd === "join") return console.error(`joined as agent ${await joinHub({ fetch }, node, await credential(), undefined, cfg.host)}; token saved to ${node.tokenFile}`);
-      if (cmd === "node") return await nodeDaemon(cfg, node, fetch);
+      if (cmd === "node") return await nodeDaemon(cfg, path, node, fetch);
       const nodeDb = join(cfg.workspaceRoot, NODE_DB);
       const withNodeDb = <T>(fn: (db?: ReturnType<typeof openNodeDb>) => T) => {
         if (!existsSync(nodeDb)) return fn();
@@ -665,7 +681,7 @@ async function main(argv: string[]) {
       }
       if (cmd === "team") {
         const t = await team({ fetch }, node);
-        if ("error" in t) throw new Error(teamLines(t)[0]);
+        if ("error" in t) throw Object.assign(new Error(teamLines(t)[0]), { code: t.code });
         const out = argv.includes("--json") ? json(t, 2) : teamLines(t).join("\n");
         return out && console.log(out);
       }
@@ -815,7 +831,9 @@ async function main(argv: string[]) {
     if (!io.dry) lockOrExit(`${hubDb}.admin.lock`, adminRefused(hubDb), true);
     for (const key of intakeRepos(cfg))
       await cloned(cfg, io, cfg.repos[key]!).catch((e) => io.log(`clone ${key} failed: ${e.message}`));
-    return intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) }).catch(refusedStore(path));
+    const ok = await intake(cfg, { ...io, event: events(cfg, dry, log) }, { only: id, runOperator: (op, ruleId, rechecks, state, warnings) => runOperatorRule(cfg, io, TENDER_DIR, op, ruleId, rechecks, state, warnings) }).catch(refusedStore(path));
+    if (!ok) process.exitCode = 1;
+    return;
   }
   if (cmd === "prs") {
     const held = join(cfg.workspaceRoot, ".prs.lock");
@@ -832,6 +850,7 @@ async function main(argv: string[]) {
     const node = own ? hub?.owner : cfg.node;
     return console.log(await prs(cfg, io, { native: node && runsNative(cfg) ? nativeEnds({ ...io, fetch: hub ? hub.route(io.fetch) : io.fetch }, node) : undefined }));
   }
+  log(startLine("runner", cfg, path));
   return await runLoop(cfg, io, hub);
 }
 

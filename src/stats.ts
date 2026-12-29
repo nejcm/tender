@@ -316,7 +316,7 @@ const grid = (rows: string[][]) => {
 
 export function statsTable(r: Awaited<ReturnType<typeof stats>>) {
   const head = ["path", "mode", "merged", "reverted", "rounds", "hours", "shadow"];
-  const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} days), listed ${r.limit} at a time`];
+  const lines = [`tender stats on ${r.host}: agent PRs opened since ${r.since.slice(0, 10)} (${r.days} day${r.days === 1 ? "" : "s"}), listed ${r.limit} at a time`];
   for (const repo of r.repos) {
     lines.push("", repo.repo + (repo.error ? `: skipped, ${repo.error}` : repo.truncated ? `: ${r.limit} or more PRs opened in one second, so some may be missing` : ""));
     const rows = [head, ...repo.paths.map((p) => [p.path, p.mode ?? "-", String(p.merged), String(p.reverted), cell(p.rounds), cell(p.medianHoursToMerge), p.shadow.total ? `${p.shadow.agreed}/${p.shadow.total}` : "-"])];

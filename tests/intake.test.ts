@@ -611,8 +611,34 @@ test("a disabled rule does not run", async () => {
   const off = setup(() => ({ out: line("a") }), {}, { hub: { intake: { enabled: [] } } });
   await off.go();
   expect(off.runs).toEqual([]);
-  await intake(off.cfg, off.io, { now: T0, only: "errs", tracker: () => off.tr });
+  expect(await intake(off.cfg, off.io, { now: T0, only: "errs", tracker: () => off.tr })).toBe(false);
   expect(off.logs.at(-1)).toBe("intake: errs is not enabled in tender.json");
+});
+
+test("a named rule answers false when it fails or its last run did, true once scheduled; a full pass only logs", async () => {
+  const s = setup(() => ({ code: 1, err: "boom" }));
+  const pass = (now: number, only?: string) => intake(s.cfg, s.io, { now, only, tracker: () => s.tr });
+  expect(await pass(T0, "errs")).toBe(true);
+  await runIntakeTasks(s.cfg, s.io, T0);
+  expect(await pass(T0 + HOUR, "errs")).toBe(false);
+  expect(s.logs.at(-2)).toContain("failed: .tender/intake/errs.sh exited 1: boom");
+  await runIntakeTasks(s.cfg, s.io, T0 + HOUR);
+  expect(await pass(T0 + 3 * HOUR)).toBe(true);
+  repoFiles["config.yaml"] = "verify: x\n";
+  setBaseSha("b".repeat(40));
+  expect(await pass(T0 + 4 * HOUR, "errs")).toBe(false);
+  expect(await pass(T0 + 5 * HOUR)).toBe(true);
+});
+
+test("a named rule whose script succeeds answers false when a finding of it could not be filed", async () => {
+  const s = setup(() => ({ out: `${line("a")}\n${line("b")}\n` }));
+  const file = s.tr.fileTicket;
+  s.tr.fileTicket = (...a) => (a[1].includes("b") ? file(...a).then(() => "https://github.com/other/x/pull/1") : file(...a));
+  const pass = (now: number) => intake(s.cfg, s.io, { now, only: "errs", tracker: () => s.tr });
+  await pass(T0);
+  await runIntakeTasks(s.cfg, s.io, T0);
+  expect(await pass(T0 + HOUR)).toBe(false);
+  expect(filings().map((f) => [f.key, f.state])).toEqual([["a", "open"], ["b", "filing"]]);
 });
 
 test("sandbox: nono with the rule's network allowlist, only declared secrets, no tracker key, a scratch state file", async () => {

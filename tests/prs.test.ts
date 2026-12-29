@@ -259,6 +259,22 @@ test("prs: lists up to 1000 open PRs per repo", async () => {
   expect(s.cmds.find((c) => c.startsWith("gh pr list"))).toContain("--state open --limit 1000 ");
 });
 
+test("prs names a repo whose lookup failed or leads elsewhere, instead of reporting nothing", async () => {
+  const was = process.exitCode;
+  const look = async (repo: string, answer: object) => {
+    const cfg = config({ repos: [{ name: repo, path: join(root, repo.replace("/", "-")) }] });
+    return [(await prs(cfg, fakeIo((a) => (a[1] === "repo" ? answer : { out: "[]" })).io)).split("\n").at(-1), process.exitCode];
+  };
+  try {
+    process.exitCode = 0;
+    expect(await look("acme/lost", { code: 1, err: "HTTP 502" })).toEqual(["- acme/lost: repo lookup failed", 1]);
+    process.exitCode = 0;
+    expect(await look("acme/moved", { out: JSON.stringify({ nameWithOwner: "other/moved" }) })).toEqual(["- acme/moved: skipped, GitHub resolves it to another repo", 1]);
+  } finally {
+    process.exitCode = was ?? 0;
+  }
+});
+
 test("prs reports but exits 1 when no repo's PRs could be read, and 0 when one could", async () => {
   const cfg = config({ repos: ["acme/web", "acme/api"].map((name) => ({ name, path: join(root, name.replace("/", "-")) })) });
   const only = (ok?: string) => fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? (a.includes(ok!) ? { out: "[]" } : { code: 1, err: "HTTP 502" }) : undefined)).io;

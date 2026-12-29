@@ -4,12 +4,12 @@ import { writeFileSync } from "node:fs";
 import { memoryDb } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join as redeem, newAgent, ownerToken } from "../src/hub/auth";
-import { task } from "../src/node/cli";
+import { asks, task } from "../src/node/cli";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
-test("cancel and reopen with an agent's token say how to run them as the owner", async () => {
+test("cancel, reopen and asks with an agent's token say how to run them as the owner", async () => {
   const db = memoryDb();
   const api = hub(db);
   const io = { fetch: ((r: Request) => api.fetch(r)) as typeof fetch };
@@ -26,6 +26,12 @@ test("cancel and reopen with an agent's token say how to run them as the owner",
     expect((err as Error).message).toContain("tender hub owner-token");
     expect((err as Error).message).toContain("--config");
     expect(err).toMatchObject({ code: "forbidden", status: 403 });
+  }
+  const refuse = { fetch: (async () => Response.json({ error: "forbidden", message: "only the owner it is for can answer ask 1" }, { status: 403 })) as unknown as typeof fetch };
+  for (const [sub, args, command] of [["answer", ["1", "use mysecret"], "asks answer 1 <text>"], ["release", ["1"], "asks release 1"]] as const) {
+    const err = (await asks(refuse, agent, sub, [...args]).catch((e: Error) => e)) as Error;
+    expect(err.message).toContain(`run \`tender ${command} --config <that file>\``);
+    expect(err.message).not.toContain("mysecret");
   }
   await task(io, owner, "new", ["acme/web", "Other"], { "--ref": "custom:ticket 7" });
   await expect(task(io, agent, "cancel", ["custom:ticket 7"], {})).rejects.toThrow("tender task cancel 'custom:ticket 7' --config");

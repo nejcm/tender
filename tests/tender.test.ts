@@ -4,14 +4,14 @@ import { homedir } from "node:os";
 import { Database } from "bun:sqlite";
 import { expect, setSystemTime, test } from "bun:test";
 import { dirname, join, resolve } from "node:path";
-import { execHandoff, holdLock, hubPolicy, lockFd, sourceLines } from "../tender";
+import { execHandoff, holdLock, hubPolicy, lockFd, sourceLines, startLine } from "../tender";
 import { configPath, parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
 import { cursor, NODE_DB, openNodeDb } from "../src/node/client";
 import { task } from "../src/node/cli";
 import { register } from "../src/trackers";
 import { agentSecrets } from "../src/agents";
-import { NO_APP } from "../src/config/config";
+import { NO_APP, parseConfig } from "../src/config/config";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { ownerToken } from "../src/hub/auth";
 import { propose } from "../src/hub/tasks";
@@ -434,6 +434,41 @@ test("store admin commands and the hub and backup services refuse a config with 
   expect(t.written()).toEqual([]);
   expect(existsSync(join(root, "tender.db.admin.lock"))).toBe(false);
 }, 30_000);
+
+test("service refuses node without a hub URL, reports a config path no unit can hold, and runs a checkout's unit with its .env", async () => {
+  const t = localCli();
+  const cfg = join(root, "tender.json");
+  expect(await t.done(t.tender("service", "node", "--print"))).toEqual({ code: 1, err: `${cfg}: service node needs a hub URL: runner.hub and runner.token, or dev.hub and dev.token\n` });
+  const p = t.tender("service", "hub", "--print");
+  expect(await new Response(p.stdout).text()).not.toContain("--no-env-file");
+  const tabbed = join(root, "a\tb.json");
+  writeFileSync(tabbed, readFileSync(cfg));
+  const r = Bun.spawnSync(["bun", resolve(import.meta.dir, "../tender.ts"), "service", "hub", "--print", "--config", tabbed]);
+  expect([r.exitCode, r.stderr.toString()]).toEqual([1, expect.stringMatching(/^service hub: control or non-XML character in .*\n$/)]);
+}, 30_000);
+
+test("team exits with the code of a refused token, as task and feed do", async () => {
+  const api = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ error: "token_revoked", message: "revoked" }, { status: 401 }) });
+  try {
+    writeFileSync(join(root, "node.token"), "tdr_x\n");
+    writeFileSync(join(root, "tender.json"), JSON.stringify({ host: "h", workspaceRoot: join(root, "ws"), dev: { hub: `http://127.0.0.1:${api.port}`, token: "file:node.token" } }));
+    const p = Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), "team", "--config", join(root, "tender.json")], { stdout: "pipe", stderr: "pipe" });
+    expect([await p.exited, await new Response(p.stderr).text()]).toEqual([4, "hub: token_revoked: revoked\n"]);
+  } finally {
+    await api.stop(true);
+  }
+}, 30_000);
+
+test("intake naming a rule that is not enabled exits 1", async () => {
+  const t = localCli();
+  expect((await t.done(t.tender("intake", "nope"))).code).toBe(1);
+}, 30_000);
+
+test("startLine names the process, its hub or local store, config and workspace", () => {
+  const cfg = parseConfig(raw({ runner: { hub: "https://hub.example", token: "file:node.token" } }), root);
+  expect(startLine("runner", cfg, "/c/tender.json", "1.2.3")).toBe(`runner as ${cfg.host}, hub https://hub.example, config /c/tender.json, workspace ${cfg.workspaceRoot}, tender 1.2.3`);
+  expect(startLine("runner", parseConfig(raw(), root), "/c/tender.json")).toContain(`hub local, store ${join(root, "tender.db")}, config `);
+});
 
 test("status on a hub-only host reads the store with the GitHub App's key missing", async () => {
   const t = localCli();

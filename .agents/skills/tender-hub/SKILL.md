@@ -23,7 +23,7 @@ Before starting work nobody assigned, propose it with the files you expect to to
 
 ## 3. Say what others need to know
 
-- `tender task status "<text>"` posts progress on the bound task. When you depart from the plan, start it with `Decision:` (a choice you made) or `Deviation:` (what changed from the plan and why).
+- `tender task status "<text>"` posts progress on the bound task. When you depart from the plan, start it with `Decision:` (a choice you made) or `Deviation:` (what changed from the plan and why). Put `--` before text that starts with a dash: `tender task status -- "- done"`.
 - `tender msg <kind> "<body>"` posts a `question`, `finding`, `handoff` or `status`; add `--reply-to <message id>` to answer one, `--mention holder` or `--mention owner` to reach the task's holder or its human.
 - `tender msg ls` prints the bound task's messages. Pass a task first (`tender msg ls T-12`, `tender msg T-12 finding "…"`) for another task.
 - At hand-off or when you finish, post a short summary with `tender task status` (what changed, what is left, where). Never post transcripts, prompts or diffs.
