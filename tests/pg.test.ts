@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { lintKey, main as lintMain, type Lint } from "../intake/pg-lint";
 import { main as slowMain, slow, type Snapshot } from "../intake/pg-slow";
 import { sqlOptions, type Open } from "../intake/pg";
 import { SQL } from "bun";
 import { autoLabels } from "../src/intake";
-import { parseCollect, parseRecheck } from "../src/intake-protocol";
+import { MAX_STATE, parseCollect, parseRecheck } from "../src/intake-protocol";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -55,6 +56,12 @@ test("pg-lint: recheck is still while splinter reports the same cache_key, at an
   expect(parseRecheck(await lintMain(["--min-level", "ERROR", "--recheck", lintKey(l)], db.open))).toEqual({ state: "still", detail: "The lint still reports: Table `public.t` has a problem." });
   rows = [lint("unused_index", "INFO", ["PERFORMANCE"], "unused_index_public_other")];
   expect((parseRecheck(await lintMain(["--recheck", lintKey(l)], db.open))).state).toBe("gone");
+});
+
+test("pg-lint: a database without Supabase's roles fails naming both; any other error stays as it is", async () => {
+  const fails = (m: string) => fakeDb(() => { throw new Error(m); });
+  await expect(lintMain([], fails('role "anon" does not exist').open)).rejects.toThrow(`role "anon" does not exist: splinter.sql needs Supabase's roles anon and authenticated`);
+  await expect(lintMain([], fails("connection refused").open)).rejects.toThrow(/^connection refused$/);
 });
 
 test("pg-lint: the vendored splinter.sql names its pinned upstream commit and keeps its license", () => {
@@ -111,6 +118,33 @@ test("pg-slow: first run stores the baseline only; later runs file the delta and
   expect(db.closed()).toBe(3);
 });
 
+test("pg-slow: 5000 statements, the default pg_stat_statements.max, fit the state limit and still diff; far more fail naming a way out", async () => {
+  const id = (n: number) => (BigInt.asIntN(64, BigInt(`0x${createHash("sha256").update(String(n)).digest("hex").slice(0, 16)}`))).toString();
+  let more = 0;
+  const all = (n: number) => Array.from({ length: n }, (_, i) => ({ queryid: id(i), query: `select ${i}`, calls: 1000 + i * 7 + more, total: 1234.567890123 * (i + 1) + more * 200, since: `2026-01-01 00:${String(i % 60).padStart(2, "0")}:12.${String(i).padStart(6, "0")}+00` }));
+  let n = 5000;
+  const db = slowDb(() => "r0", () => all(n));
+  const env = { TENDER_STATE: STATE() };
+  writeFileSync(STATE(), "");
+  expect(await slowMain([], env, db.open)).toBe("");
+  const size = statSync(STATE()).size;
+  expect([size > 0, size <= MAX_STATE]).toEqual([true, true]);
+  more = 60;
+  expect(parseCollect(await slowMain([], env, db.open))).toHaveLength(100);
+  expect(parseRecheck(await slowMain(["--recheck", `pg-slow:${id(4999)}`], { ...env, TENDER_DONE_AT: "2026-01-01T00:00:00Z" }, db.open)).state).toBe("gone");
+  const kept = readFileSync(STATE());
+  n = 30_000;
+  await expect(slowMain([], env, db.open)).rejects.toThrow("30000 statements make a snapshot of");
+  expect(readFileSync(STATE())).toEqual(kept);
+});
+
+test("pg-slow: the state limit counts bytes, so a snapshot of role names outside ASCII is compressed in time", async () => {
+  const users = Array.from({ length: 2000 }, (_, i) => `${i}${"漢".repeat(60)}`);
+  writeFileSync(STATE(), "");
+  await slowMain(users.flatMap((u) => ["--user", u]), { TENDER_STATE: STATE() }, slowDb(() => "r0", () => []).open);
+  expect(statSync(STATE()).size).toBeLessThanOrEqual(MAX_STATE);
+});
+
 test("pg-slow: rows hidden for lack of pg_read_all_stats fail the run, naming the grant", async () => {
   const db = slowDb(() => "r0", () => [{ queryid: null, query: "<insufficient privilege>", calls: 5, total: 5 }]);
   writeFileSync(STATE(), "");
@@ -162,6 +196,8 @@ test("pg-slow: recheck judges only the window since a snapshot taken after the m
   row = { ...row, calls: 120, total: 1200 };
   expect(await recheck()).toMatchObject({ state: "gone" });
   row = { ...row, calls: 100, total: 1000 };
+  expect((await recheck()).detail).toMatch(/^0 calls between .+: under the thresholds\.$/);
+  writeFileSync(STATE(), JSON.stringify(snap("2026-01-02T00:00:00Z", { "9": [100, 1000.7] })));
   expect((await recheck()).detail).toMatch(/^0 calls between .+: under the thresholds\.$/);
   await expect(recheck("2026-01-03T00:00:00Z")).rejects.toThrow("no snapshot since 2026-01-03T00:00:00Z yet");
   row = { ...row, calls: 5, total: 50 };

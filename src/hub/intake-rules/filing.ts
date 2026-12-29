@@ -435,9 +435,9 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
   return errors;
 }
 
-// Statuses with which a tracker creates nothing for certain; gh and Linear give theirs only in the message.
+// Statuses with which a tracker creates nothing for certain; some adapters give theirs only in the message.
 function refusal(e: Error & { response?: { status: number } }) {
-  const status = e.response?.status ?? Number(/\bHTTP (\d{3})\b|^linear (\d{3}):/.exec(e.message)?.slice(1).find(Boolean));
+  const status = e.response?.status ?? Number(/(?:^|[(\n]|: )HTTP (\d{3})\b|^\w+ (\d{3}):/.exec(e.message)?.slice(1).find(Boolean));
   return [401, 403, 422].includes(status) ? status : undefined;
 }
 

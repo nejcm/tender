@@ -12,6 +12,8 @@ let pages: any[][] = [];
 let eventReleases: string[] = [];
 let relPages: any[][] = [];
 let fail = false;
+let latest: Record<string, () => Response> = {};
+let nextHost = "";
 const server = Bun.serve({
   port: 0,
   fetch(req): Response {
@@ -24,11 +26,12 @@ const server = Bun.serve({
       const i = Number(u.searchParams.get("cursor") ?? 0);
       const nextUrl = new URL(u);
       nextUrl.searchParams.set("cursor", String(i + 1));
+      if (nextHost) nextUrl.host = nextHost;
       const next = i + 1 < list.length ? `<${nextUrl}>; rel="next"; results="true"; cursor="${i + 1}"` : `<x>; rel="next"; results="false"`;
       const all = p === "/releases/" && u.searchParams.get("status") !== "" ? (list[i] ?? []).filter((r) => !r.archived) : (list[i] ?? []);
       return Response.json(all, { headers: { link: next } });
     }
-    if (/^\/issues\/\d+\/events\/latest\/$/.test(p)) return Response.json({ release: { version: "web@2" }, entries: [{ type: "exception", data: { values: [{ stacktrace: { frames } }] } }] });
+    if (/^\/issues\/\d+\/events\/latest\/$/.test(p)) return latest[p.split("/")[2]!]?.() ?? Response.json({ release: { version: "web@2" }, entries: [{ type: "exception", data: { values: [{ stacktrace: { frames } }] } }] });
     if (/^\/issues\/\d+\/events\/$/.test(p)) {
       const wanted: string[] = JSON.parse(/^release:(\[.*\])$/.exec(u.searchParams.get("query") ?? "")![1]!);
       return Response.json(eventReleases.filter((v) => wanted.includes(v)).map((v) => ({ tags: [{ key: "release", value: v }] })));
@@ -43,6 +46,8 @@ beforeEach(() => {
   eventReleases = [];
   relPages = [];
   fail = false;
+  latest = {};
+  nextHost = "";
 });
 
 async function run(args: string[], env: Record<string, string> = {}) {
@@ -91,6 +96,44 @@ test("collect: fixes carries the short ID unless --no-fixes or the ID looks wron
   const [a, b] = parseCollect((await run([])).out);
   expect([a!.fixes, b!.fixes]).toEqual(["WEB-1", undefined]);
   expect(parseCollect((await run(["--no-fixes"])).out)[0]!.fixes).toBeUndefined();
+});
+
+test("collect: an issue whose latest event is unreadable or has null parts is still filed, said on stderr, and costs the others nothing", async () => {
+  pages = [[1, 2, 3, 4].map((n) => issue(n, 500 - n, 40))];
+  latest = {
+    "1": () => new Response("gone", { status: 404 }),
+    "2": () => Response.json({ tags: [null], entries: [null, { type: "exception", data: { values: [null, { stacktrace: { frames: [null, { inApp: true, filename: "a.ts", function: "f", lineNo: 1 }] } }] } }] }),
+    "3": () => new Response("<html>"),
+  };
+  const r = await run([]);
+  const found = parseCollect(r.out);
+  expect([r.code, found.map((f) => f.key)]).toEqual([0, ["sentry:1", "sentry:2", "sentry:3", "sentry:4"]]);
+  expect(found.map((f) => [f.body.includes("No latest event could be read"), f.body.includes("- `")])).toEqual([[true, false], [false, true], [true, false], [false, true]]);
+  expect(r.err).toMatch(/^WEB-1: latest event unread: 404 from .*\nWEB-3: latest event unread: .*\n$/);
+});
+
+test("collect: after 3 unreadable events the rest are not asked for", async () => {
+  pages = [[1, 2, 3, 4, 5].map((n) => issue(n, 500 - n, 40))];
+  latest = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, () => new Response("slow down", { status: 429 })]));
+  const r = await run([]);
+  expect([r.code, parseCollect(r.out).length, reqs.filter((u) => u.pathname.endsWith("/latest/")).length]).toEqual([0, 5, 3]);
+});
+
+test("a next page on another host is refused, so the token never leaves --url's host", async () => {
+  let asked = 0;
+  const other = Bun.serve({ port: 0, fetch: () => (asked++, Response.json([])) });
+  try {
+    nextHost = `localhost:${other.port}`;
+    pages = [[issue(1, 500, 40)], [issue(2, 400, 40)]];
+    relPages = [[rel("web@3", 12)], [rel("web@2", 11)]];
+    for (const r of [await run([]), await run(["--recheck", "sentry:7"], { TENDER_DONE_AT: DONE })]) {
+      expect([r.code, r.out]).toEqual([1, ""]);
+      expect(r.err).toContain(`next page on http://${nextHost}, not on --url's host`);
+    }
+    expect(asked).toBe(0);
+  } finally {
+    await other.stop(true);
+  }
 });
 
 test("collect: output is capped at 100 lines", async () => {

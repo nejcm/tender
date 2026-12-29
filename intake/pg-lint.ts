@@ -28,7 +28,10 @@ export const lintKey = (l: Lint) => `pg-lint:${l.name.replace(/[^a-z0-9]/g, "-")
 // splinter.sql sets a transaction-local search_path and setting, so it runs inside a read-only transaction; its rows are the next-to-last result.
 async function lints(q: Query): Promise<Lint[]> {
   const text = await Bun.file(join(import.meta.dir, "splinter.sql")).text();
-  const results = await q(`begin transaction read only;\n${text};\nrollback;`);
+  const results = await q(`begin transaction read only;\n${text};\nrollback;`).catch((e: Error) => {
+    if (/^role "(anon|authenticated)" does not exist/.test(e.message)) throw new Error(`${e.message}: splinter.sql needs Supabase's roles anon and authenticated; on plain Postgres, create them without login`);
+    throw e;
+  });
   return results.at(-2) ?? [];
 }
 

@@ -15,6 +15,8 @@ let pages: any[][] = [];
 let events: any[] = [];
 let fail = false;
 let latest: object | undefined;
+let none = false;
+let unread: string[] = [];
 const server = Bun.serve({
   port: 0,
   async fetch(req): Promise<Response> {
@@ -27,8 +29,9 @@ const server = Bun.serve({
       const i = body.offset / 100;
       return Response.json({ results: pages[i] ?? [], hasMore: i + 1 < pages.length, limit: 100, offset: body.offset, ...(i + 1 < pages.length ? { nextOffset: body.offset + 100 } : {}) });
     }
+    if (unread.includes(body?.issueId)) return new Response("nope", { status: 404 });
     if (path === "/issue_events/" && body.include.includes("stacktrace"))
-      return Response.json({ results: [{ properties: latest ?? { $exception_level: "error", $exception_release: { version: "web@2", timestamp: "2026-01-02T00:00:00Z" }, $exception_list: [{ type: "TypeError", stacktrace: { frames } }] } }], hasMore: false, limit: 1, offset: 0 });
+      return none ? Response.json({ results: [], hasMore: false, limit: 1, offset: 0 }) : Response.json({ results: [{ properties: latest ?? { $exception_level: "error", $exception_release: { version: "web@2", timestamp: "2026-01-02T00:00:00Z" }, $exception_list: [{ type: "TypeError", stacktrace: { frames } }] } }], hasMore: false, limit: 1, offset: 0 });
     if (path === "/issue_events/") {
       const page = events.slice(body.offset, body.offset + body.limit);
       const more = body.offset + body.limit < events.length;
@@ -44,6 +47,8 @@ beforeEach(() => {
   events = [];
   fail = false;
   latest = undefined;
+  unread = [];
+  none = false;
 });
 
 async function run(args: string[], env: Record<string, string> = {}) {
@@ -99,6 +104,22 @@ test("collect: a long name is capped in the body, and a malformed count fails th
     expect([r.code, r.out]).toEqual([1, ""]);
     expect(r.err).toContain(`issue ${uuid(2)}: aggregations.`);
   }
+});
+
+test("collect: an unreadable latest event or a null frame costs that issue its frames only; a recheck still fails on it", async () => {
+  pages = [[issue(1, 500, 40), issue(2, 400, 40)]];
+  latest = { $exception_list: [null, { stacktrace: { frames: [null, { in_app: true, source: "a.ts", line: 1 }] } }] };
+  unread = [uuid(1)];
+  const r = await run([]);
+  const [a, b] = parseCollect(r.out);
+  expect([r.code, r.err]).toEqual([0, `${uuid(1)}: latest event unread: 404 from issue_events: nope\n`]);
+  expect(a!.body).toContain("No latest event could be read");
+  expect(b!.body).toContain("- `a.ts:1` in `?`");
+  [unread, none] = [[], true];
+  const [c] = parseCollect((await run([])).out);
+  expect(c!.body).toContain("PostHog returned no event of the last 14 days, so there are no frames.");
+  unread = [ID];
+  expect((await run(["--recheck", `posthog:${ID}`], { TENDER_DONE_AT: DONE })).code).toBe(1);
 });
 
 test("collect: output is capped at 100 lines", async () => {

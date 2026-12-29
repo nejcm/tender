@@ -40,6 +40,12 @@ test("a malformed spec or argv fails", () => {
   expect(() => main([join(dir, "missing.md")], NOW)).toThrow();
 });
 
+test("CRLF line ends and a BOM read like plain text; a spec without a period says so", () => {
+  const [t] = parseCollect(main([spec(`\ufeff${SPEC.replaceAll("\n", "\r\n")}`)], NOW));
+  expect([t!.title, t!.body]).toEqual(["test: cover risky untested changes (week of 2026-11-23)", "Read the coverage report.\n\nAdd tests."]);
+  expect(() => main([spec(SPEC.replace("Period: week\n", ""))], NOW)).toThrow("Period is missing");
+});
+
 test("a recheck is always gone", () => {
   expect(parseRecheck(main([spec(SPEC), "--recheck", "daily-test-coverage:2026-11-23"], NOW)).state).toBe("gone");
 });

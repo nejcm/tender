@@ -28,11 +28,14 @@ if (!a.org || !a.project) throw new Error("--org and --project are required");
 const token = process.env.SENTRY_TOKEN;
 if (!token) throw new Error("SENTRY_TOKEN is not set");
 const org = `${a.url.replace(/\/$/, "")}/api/0/organizations/${encodeURIComponent(a.org)}`;
+// A rule's whole run has 300 seconds.
+const TIMEOUT_MS = 20_000;
 const env: Record<string, string> = a.environment ? { environment: a.environment } : {};
 
 async function get(path: string, q: Record<string, string> = {}) {
   const url = path.startsWith("http") ? path : `${org}${path}?${new URLSearchParams(q)}`;
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  if (new URL(url).origin !== new URL(org).origin) throw new Error(`next page on ${new URL(url).origin}, not on --url's host, so the token is not sent there`);
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${res.status} from ${url.split("?")[0]}: ${(await res.text()).slice(0, 200).replace(/[\ud800-\udbff]$/, "")}`);
   const next = /<([^>]+)>;\s*rel="next";\s*results="true"/.exec(res.headers.get("link") ?? "")?.[1];
   return { body: (await res.json()) as any, next };
@@ -73,15 +76,18 @@ for (let pages = 1; ; pages++) {
 }
 
 const frame = (f: any) => `- \`${f.module || f.filename || f.absPath || "?"}${f.lineNo ? `:${f.lineNo}` : ""}\` in \`${f.function || "?"}\``.slice(0, 200).replace(/[\ud800-\udbff]$/, "");
+const list = (v: any): any[] => (Array.isArray(v) ? v.filter(Boolean) : []);
+let unread = 0;
 for (const [n, i] of issues.slice(0, 100).entries()) {
-  const ev = n < top ? (await get(`/issues/${i.id}/events/latest/`, env)).body : undefined;
-  const frames = (ev?.entries ?? []).filter((e: any) => e.type === "exception").flatMap((e: any) => e.data?.values ?? []).flatMap((v: any) => v.stacktrace?.frames ?? []);
-  const inApp = frames.filter((f: any) => f.inApp).reverse().slice(0, 10);
-  const release = ev?.release?.version ?? ev?.tags?.find((t: any) => t.key === "release")?.value;
+  // The event is optional detail; after 3 failed reads the rest go without, so a slow Sentry never uses up the run's time.
+  const ev = n < top && unread < 3 ? await get(`/issues/${i.id}/events/latest/`, env).then((r) => r.body).catch((e) => void (unread++, console.error(`${i.shortId ?? i.id}: latest event unread: ${e.message}`))) : undefined;
+  const frames = list(ev?.entries).filter((e) => e.type === "exception").flatMap((e) => list(e.data?.values)).flatMap((v) => list(v.stacktrace?.frames));
+  const inApp = frames.filter((f) => f.inApp).reverse().slice(0, 10);
+  const release = ev?.release?.version ?? list(ev?.tags).find((t) => t.key === "release")?.value;
   const body = [
     `**${i.title}**`,
     i.culprit && `Culprit: \`${i.culprit}\``,
-    inApp.length ? `In-app frames, innermost first:\n${inApp.map(frame).join("\n")}` : ev ? "No in-app frames in the latest event." : undefined,
+    inApp.length ? `In-app frames, innermost first:\n${inApp.map(frame).join("\n")}` : ev ? "No in-app frames in the latest event." : n < top ? "No latest event could be read, so there are no frames." : undefined,
     `${i.count} events from ${i.userCount} users in ${num("period-days")} days${a.environment ? ` (${a.environment})` : ""}. First seen ${i.firstSeen}, last seen ${i.lastSeen}.`,
     release && `Latest event's release: ${release}`,
     i.permalink && `Sentry: ${i.permalink}`,
