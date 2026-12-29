@@ -18,7 +18,7 @@ A runner with no `runner.hub` runs the same API in-process, on no port, as its [
 | Route | Action | Body | Answer |
 |---|---|---|---|
 | `GET /v1/health` | none | | `{ok: true, version?}` (also for `HEAD`, with no body): the hub's tender version, left out when it does not know it. It says only that the process answers |
-| `GET /v1/health?full=1` | none | | `hub serve`'s [health checks](deploying.md#monitoring), 200 when all pass, else 503: `{ok, version?, checks: {store, tracker, backup}}`, each `{ok, age_ms?}`, the time since the last good write, tracker poll (the oldest source's) and backup. `ok` is also false when the checks last ran over a minute ago. Answered from memory. A local hub answers as without `full` |
+| `GET /v1/health?full=1` | none | | `hub serve`'s [health checks](deploying.md#monitoring), 200 when all pass, else 503: `{ok, version?, checks: {store, tracker, backup, writes}}`, each `{ok, age_ms?}`, the time since the last good write, tracker poll (the oldest source's) and backup (`writes` has none). `ok` is also false when the checks last ran over a minute ago. Answered from memory. A local hub answers as without `full` |
 | `POST /v1/join` | none (the code) | `{code}` | `{token, agent_id, agent}`, `agent` its name |
 | `POST /v1/enroll` | none (the pool secret) | `{secret, name}` | `{token, agent_id, agent}`: a token for the [pool](#runner-pools)'s instance `name`; `401 pool_secret_invalid`, `403 instance_revoked`, `409 pool_full` |
 | `GET /v1/feed` | `feed:read` | query `after`, `wait`, `presence=0` (a reader that delivers nothing, as `tender feed`: its long poll does not count as `following`) | `{events: Event[], next}` |
