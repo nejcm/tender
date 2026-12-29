@@ -26,8 +26,11 @@ if (!token) throw new Error("POSTHOG_TOKEN is not set");
 const host = a.url.replace(/\/$/, "");
 const base = `${host}/api/projects/${encodeURIComponent(a.project)}/error_tracking/query`;
 
+// A rule's whole run has 300 seconds.
+const TIMEOUT_MS = 20_000;
+
 async function post(path: "issues" | "issue_events", body: object) {
-  const res = await fetch(`${base}/${path}/`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const res = await fetch(`${base}/${path}/`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${res.status} from ${path}: ${(await res.text()).slice(0, 200).replace(/[\ud800-\udbff]$/, "")}`);
   return (await res.json()) as any;
 }
@@ -83,18 +86,21 @@ for (let offset = 0, pages = 1; ; pages++) {
 // Anyone with the project token writes this text; controls take 6 bytes each in JSON, and over 1 MiB of output fails the run.
 const text = (v: unknown, max: number) => String(v).replace(/[^\P{Cc}\n\t]/gu, " ").slice(0, max).replace(/[\ud800-\udbff]$/, "");
 const frame = (f: any) => text(`- \`${f.source || "?"}${f.line ? `:${f.line}` : ""}\` in \`${f.resolved_name || f.mangled_name || "?"}\``, 200);
+const list = (v: any): any[] => (Array.isArray(v) ? v.filter(Boolean) : []);
+let unread = 0;
 for (const [n, i] of issues.slice(0, 100).entries()) {
-  const ev = n < top ? (await post("issue_events", { issueId: i.id, dateRange, include: ["exception", "stacktrace", "release"], limit: 1 })).results[0] : undefined;
+  // The event is optional detail; after 3 failed reads the rest go without, so a slow PostHog never uses up the run's time.
+  const ev = n < top && unread < 3 ? await post("issue_events", { issueId: i.id, dateRange, include: ["exception", "stacktrace", "release"], limit: 1 }).then((r) => r.results[0] ?? null).catch((e) => void (unread++, console.error(`${i.id}: latest event unread: ${e.message}`))) : undefined;
   const props = ev?.properties ?? {};
-  const frames = (Array.isArray(props.$exception_list) ? props.$exception_list : []).flatMap((x: any) => x?.stacktrace?.frames ?? []);
+  const frames = list(props.$exception_list).flatMap((x) => list(x.stacktrace?.frames));
   // Reversed like PostHog's own top_in_app_frame: the last frame of the list is the innermost.
-  const inApp = frames.filter((f: any) => f.in_app === true).reverse().slice(0, 10);
+  const inApp = frames.filter((f) => f.in_app === true).reverse().slice(0, 10);
   const release = typeof props.$exception_release?.version === "string" ? text(props.$exception_release.version, 200) : undefined;
   const level = typeof props.$exception_level === "string" ? text(props.$exception_level, 200) : undefined;
   const body = [
     `**${text(i.name ?? "Unnamed issue", 300)}**`,
     i.description && `Message: ${text(i.description, 2000)}`,
-    inApp.length ? `In-app frames, innermost first:\n${inApp.map(frame).join("\n")}` : ev ? "No in-app frames in the latest event." : undefined,
+    inApp.length ? `In-app frames, innermost first:\n${inApp.map(frame).join("\n")}` : ev ? "No in-app frames in the latest event." : ev === null ? `PostHog returned no event of the last ${days} days, so there are no frames.` : n < top ? "No latest event could be read, so there are no frames." : undefined,
     `${count(i, "occurrences")} events from ${count(i, "users")} users in ${days} days. First seen ${i.first_seen}, last seen ${i.last_seen}.`,
     release && `Latest event's release: ${release}`,
     `PostHog: ${host}/project/${encodeURIComponent(a.project)}/error-tracking/${i.id}`,

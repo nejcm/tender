@@ -53,7 +53,7 @@ async function stats(q: Query, users: string[]) {
   // Without pg_read_all_stats, other roles' rows come back with a null queryid and `<insufficient privilege>` as text.
   if (rows.some((r) => r.queryid === null)) throw new Error(`cannot read other roles' queries in pg_stat_statements: grant pg_read_all_stats to this role, or pass --user for the roles it may read`);
   const dml = rows.filter((r) => DML.test(r.query));
-  const snap: Snapshot = { at: new Date().toISOString(), reset: info?.reset ?? null, users, q: Object.fromEntries(dml.map((r) => [r.queryid, r.since ? [r.calls, r.total, r.since] : [r.calls, r.total]])) };
+  const snap: Snapshot = { at: new Date().toISOString(), reset: info?.reset ?? null, users, q: Object.fromEntries(dml.map((r) => [r.queryid, r.since ? [r.calls, Math.floor(r.total), r.since] : [r.calls, Math.floor(r.total)]])) };
   return { snap, text: Object.fromEntries(dml.map((r) => [r.queryid, r.query as string])) };
 }
 
@@ -69,9 +69,19 @@ function line(s: Slow, query: string, prev: Snapshot, now: Snapshot) {
   return JSON.stringify({ key: `pg-slow:${s.queryid}`, title: `Slow query, ${s.meanMs} ms mean: ${first}`, body: body.join("\n\n"), facts: { calls: s.calls, meanMs: s.meanMs, totalMs: s.totalMs } });
 }
 
+const MAX_STATE = 256 * 1024;
+
+function store(file: string, s: Snapshot) {
+  const json = Buffer.from(JSON.stringify(s));
+  const state = json.length > MAX_STATE ? Bun.gzipSync(json) : json;
+  if (state.length > MAX_STATE) throw new Error(`${Object.keys(s.q).length} statements make a snapshot of ${state.length} bytes, over tender's ${MAX_STATE}: pass --user for fewer, or lower pg_stat_statements.max`);
+  writeFileSync(file, state);
+}
+
 const load = (file: string): Snapshot | undefined => {
   try {
-    const s = JSON.parse(readFileSync(file, "utf8"));
+    const raw = readFileSync(file);
+    const s = JSON.parse(raw[0] === 0x1f ? new TextDecoder().decode(Bun.gunzipSync(raw)) : raw.toString());
     return s && typeof s.at === "string" && s.q && typeof s.q === "object" ? s : undefined;
   } catch {}
 };
@@ -98,7 +108,9 @@ export async function main(argv: string[], env = process.env, open: Open = openP
     if (!prev || Date.parse(prev.at) < done) throw new Error(`no snapshot since ${env.TENDER_DONE_AT} yet; retried after the next collect`);
     const now = await withDb(open, a.ca, (q) => stats(q, a.user));
     if (!comparable(prev, now.snap)) throw new Error("pg_stat_statements was reset or --user changed since the last snapshot; retried after the next collect");
-    const [pc, pt] = prev.q[id] ?? [0, 0];
+    const [pc, was] = prev.q[id] ?? [0, 0];
+    // Totals are floored, and an older snapshot's may not be.
+    const pt = Math.floor(was);
     // Gone from both snapshots means no calls since the last collect; gone only from now means evicted or filtered, so undecided.
     if (prev.q[id] && !now.snap.q[id]) throw new Error(`queryid ${id} left pg_stat_statements since the last snapshot; retried after the next collect`);
     const [c, t, since] = now.snap.q[id] ?? [0, 0];
@@ -111,7 +123,7 @@ export async function main(argv: string[], env = process.env, open: Open = openP
     return JSON.stringify({ state: "gone", detail: `${dc} calls ${window}${dc ? `, mean ${mean} ms` : ""}: under the thresholds.` });
   }
   const now = await withDb(open, a.ca, (q) => stats(q, a.user));
-  writeFileSync(file, JSON.stringify(now.snap));
+  store(file, now.snap);
   if (!prev) return "";
   return slow(prev, now.snap, min)
     .slice(0, 100)

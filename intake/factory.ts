@@ -8,14 +8,14 @@ const DAY = 864e5;
 
 export const periodStart = (period: string, now: Date) => {
   const back = { day: 0, week: (now.getUTCDay() + 6) % 7 }[period];
-  if (back === undefined) throw new Error(`Period ${period} is not day or week`);
+  if (back === undefined) throw new Error(period ? `Period ${period} is not day or week` : "Period is missing");
   return new Date(now.getTime() - back * DAY).toISOString().slice(0, 10);
 };
 
 export function ticket(path: string, now = new Date()) {
   const entry = basename(path, ".md");
   if (!/^[A-Za-z0-9.-]{1,100}$/.test(entry)) throw new Error(`${path}: the entry name must be [A-Za-z0-9.-], at most 100`);
-  const [first = "", ...rest] = readFileSync(path, "utf8").split("\n");
+  const [first = "", ...rest] = readFileSync(path, "utf8").replace(/^\ufeff/, "").split(/\r?\n/);
   const title = /^# (.+)$/.exec(first)?.[1]?.trim();
   if (!title) throw new Error(`${path}: the first line must be "# <title>"`);
   const blank = rest.indexOf("");
