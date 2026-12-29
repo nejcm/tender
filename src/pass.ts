@@ -6,7 +6,7 @@ import { AGENT_NAMES, AGENTS, type AgentName, authState, BrokenAuth, endWait, pa
 import { configCache } from "./config/repo-config";
 import { tmpHome } from "./agents/agent";
 import { readKey } from "./agents/api-key";
-import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
+import { clearParked, parkPoll, setParked, type ParkPoll, stallOf } from "./session/parked";
 import { forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
 import { claim, newTmux, restart, start } from "./session/launcher";
@@ -219,23 +219,23 @@ async function checkStall(cfg: Config, s: Source, t: Ticket & { repo: string }, 
   if (!quiet(at)) {
     if (!quiet(at, limit / 2) || existsSync(resumed)) return;
     const pane = await deliveryPane(io, agent, win, `${wt}.sh`, scopeUnit(cfg, t.repo, t.id)).catch(() => undefined);
-    if (pane === undefined) return;
+    if (pane === undefined || (pane !== null && (await typing(io, win, limit)))) return;
     put(io, resumed, String(now));
     io.log(`resume ${t.id}: no activity for ${Math.floor((now - at) / 60_000)} min`);
     await nudge(io, t.id, wt, pane, RESUME);
     return pane === null;
   }
   if (stallOf(dir, t.id) === String(at)) return;
-  await parkQuiet(cfg, s, t, tr, io, dir, String(at), { quietMinutes: Math.floor((now - at) / 60_000) }, await paneNote(cfg, io, dir, t.id, win), about);
+  await parkQuiet(cfg, s, t, tr, io, dir, String(at), { quietMinutes: Math.floor((now - at) / 60_000) }, await paneNote(cfg, io, dir, t.id, win, started), about);
 }
 
-const stallOf = (dir: string, id: string) => (existsSync(join(dir, `${id}.stall`)) ? readFileSync(join(dir, `${id}.stall`), "utf8").trim() : undefined);
-
-// The launcher's own pane only: a human's split may hold secrets.
-async function paneNote(cfg: Config, io: Io, dir: string, id: string, win: string) {
+// The launcher's own pane only: a human's split may hold secrets. Nothing of a window a person may have typed in since `started`, as it may show their draft, sent or not.
+async function paneNote(cfg: Config, io: Io, dir: string, id: string, win: string, started: number) {
   const wt = join(dir, id);
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
+  // Asked after the capture, which may hold what a person has just typed.
+  if (rows && (await typing(io, win, Date.now() - started).catch((e) => (io.log(`park ${id}: its pane lines are left out: ${(e as Error).message}`), true)))) return;
   const prompt = existsSync(`${wt}.prompt.md`) ? readFileSync(`${wt}.prompt.md`, "utf8") : undefined;
   return paneExcerpt(rows, secretValues(cfg, wt), noteDirs(cfg, io), prompt);
 }
@@ -255,6 +255,7 @@ export const UNPARKED = "A person removed the park from your ticket, so go on: f
 
 // In `<ID>.waiting` in place of a time: no answer is awaited.
 const NEVER_STARTED = "never started";
+const neverStarted = (dir: string, id: string) => existsSync(waitingFile(dir, id)) && readFileSync(waitingFile(dir, id), "utf8") === NEVER_STARTED;
 
 // A turn that ended with nothing handed in, or an agent that never started, is parked with its window left open. `<ID>.stall` then holds `idle:` or `start:` until the park is removed and acted on, once, which starts the clock again.
 async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, win: string, wins: Map<string, string>, tenderDir: string, worker: Worker, state: ReturnType<typeof liveStates>, refusal: string | undefined, about: NotifyAbout) {
@@ -302,7 +303,7 @@ async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, t
   if (now - at < limit || now - (mtime(`${wt}.told`) ?? 0) < limit / 2) return;
   if (!silent && ((await inUse()) || (await typing(io, win, limit)))) return;
   const said = silent ? undefined : lastMessage(dir, t.id);
-  const note = said === undefined ? await paneNote(cfg, io, dir, t.id, win) : noteExcerpt(said, secretValues(cfg, wt), noteDirs(cfg, io));
+  const note = said === undefined ? await paneNote(cfg, io, dir, t.id, win, started) : noteExcerpt(said, secretValues(cfg, wt), noteDirs(cfg, io));
   // The refusal last, as the hub keeps the end of a long note.
   const all = [note, refusal && `${PR_REFUSED}${refusal}`, silent && (await split(io, win)) && "A second pane is open in its window; close it too, as the session starts again only then."].filter(Boolean).join("\n\n") || undefined;
   // A PR file, a question or other activity may have come in meanwhile.
@@ -355,7 +356,7 @@ async function restartStopped(cfg: Config, t: Ticket & { repo: string }, tr: Hub
   const waiting = waitingFile(dir, id);
   queued.delete(win);
   // A dry run wrote no `<ID>.waiting` for one that never started.
-  const answered = existsSync(waiting) && readFileSync(waiting, "utf8") !== NEVER_STARTED;
+  const answered = existsSync(waiting) && !neverStarted(dir, id);
   if (answered && !(await takeAnswer(t, tr, io, dir, (askId) => worker.answer(key, id, askId)))) return;
   const auth = brokenLogin(cfg, io, key, dir, id);
   if (auth) throw auth;
@@ -456,6 +457,8 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         }
         const clone = cloneState(dir, t.id, false);
         if (pending || clone === "handoff" || clone === "ended") return;
+        // Parked again after a restart that failed: the next unpark starts it.
+        if (parked && neverStarted(dir, t.id)) return void queued.delete(winName(key, t.id));
         if (clone === "awaiting" || clone === "answered") return step(io, `restart ${t.id}`, () => reporting(io, "session_start", key, t.id, () => restartStopped(cfg, w, tr, io, dir, wins, tenderDir, worker)));
         // The in-progress listing can lag a close that cleanup already acted on.
         if (parked) return;

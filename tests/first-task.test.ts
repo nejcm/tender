@@ -266,5 +266,5 @@ test("a first task whose session is stopped until its answer says so, and again 
   question({ answerId: "7" });
   h.clock.at = T0 + 6 * MIN;
   await show();
-  expect(h.logs).toContain("    answered: answered, waiting for a slot");
+  expect(h.logs).toContain("    answered: waiting to start again");
 });

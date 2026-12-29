@@ -473,10 +473,10 @@ test("a session stopped until its answer says so, parked or not; a window, an en
   writeFileSync(join(dir(), "PER-5.handoff"), "claude\n");
   const rs = rows(config(), wins("PER-3"), root, T * 1000);
   expect(rs.map((r) => [r.id, r.session, label(r)])).toEqual([["PER-1", "awaiting", "awaiting"], ["PER-2", "answered", "answered"], ["PER-3", "running", "unknown"], ["PER-4", "ended", "ended"], ["PER-5", "handoff", "handoff"]]);
-  expect(rs.slice(0, 2).map((r) => [r.parked?.reason, r.reason])).toEqual([["label", "waiting for your answer (session stopped, slot free)"], ["label", "answered, waiting for a slot"]]);
+  expect(rs.slice(0, 2).map((r) => [r.parked?.reason, r.reason])).toEqual([["label", "waiting for your answer (session stopped, slot free)"], ["label", "waiting to start again"]]);
   const [, one, two] = table(rs).split("\n");
   expect(one).toMatch(/^PER-1\s+acme\/web\s+claude\s+awaiting\s+waiting for your answer \(session stopped, slot free\)\s/);
-  expect(two).toMatch(/^PER-2\s+acme\/web\s+claude\s+answered\s+answered, waiting for a slot\s/);
+  expect(two).toMatch(/^PER-2\s+acme\/web\s+claude\s+answered\s+waiting to start again\s/);
 });
 
 test("times in a row are whole milliseconds, and columns line up by display width", () => {

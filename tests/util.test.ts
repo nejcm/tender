@@ -179,7 +179,7 @@ test("yaml: refuses a key given twice in one mapping, and only that", () => {
   for (const t of ["a: 1\na: 2\nb: [': [Ss]kip']", "a: 1\na: 2\nb: \": x\"", "'a': ': x'\na: 2", "a: 1 # it's\na: 2 # 'b"]) expect(() => yaml(t)).toThrow("is given twice in one mapping");
   for (const t of ["? a\n: 1\n? a\n: 2"]) expect(() => yaml(t)).toThrow("its keys could not be checked for repeats");
   for (const t of ["a: 1\na: 2", "a          : 1\na: 2", "x: { b: 1, b: 2 }", '{"a":1,"a":2}', "'a' : 1\na: 2", "- x: 1\n  y: 2\n  x: 3", "x: &b {a: 1}\ny:\n  <<: *b\n  a: 2\n  a: 3"]) expect(() => yaml(t)).toThrow("is given twice in one mapping");
-  for (const t of ["a: 1\nb: { a: 1 }", "x: &b {a: 1}\ny:\n  <<: *b\n  a: 2", "a: |\n  k: 1\n  k: 2", "- a: 1\n- a: 2", 'a: "\\"hi\\": k: k:"', "a: &x { b: 1 }\nc: *x\nd: *x", "u: http://x:80\nu__1: 2", "# a: 1\na: 2", "", "a: [': [Ss]kip']", "a: {'b': 'x: y', \"c\":\"d: e\"}", "# it's 'a: 1\nb: 2", "a: |\n  'tis: so\n  \"b: c\nd: 1", "'it''s: x': 1", "a: 'x # y: z' # b: c", "a: >-\n  say \": \"\nb: 2"]) expect(yaml(t)).toEqual(Bun.YAML.parse(t));
+  for (const t of ["a: 1\nb: { a: 1 }", "\uFEFF'a': 1\nb: 2", "x: &b {a: 1}\ny:\n  <<: *b\n  a: 2", "a: |\n  k: 1\n  k: 2", "- a: 1\n- a: 2", 'a: "\\"hi\\": k: k:"', "a: &x { b: 1 }\nc: *x\nd: *x", "u: http://x:80\nu__1: 2", "# a: 1\na: 2", "", "a: [': [Ss]kip']", "a: {'b': 'x: y', \"c\":\"d: e\"}", "# it's 'a: 1\nb: 2", "a: |\n  'tis: so\n  \"b: c\nd: 1", "'it''s: x': 1", "a: 'x # y: z' # b: c", "a: >-\n  say \": \"\nb: 2"]) expect(yaml(t)).toEqual(Bun.YAML.parse(t));
 });
 
 test("parseJson refuses a key given twice in one object, at any depth and however it is spelled", () => {

@@ -695,7 +695,7 @@ test("why says that this host stopped the task's session until its answer, and o
   expect(waiting.find((l) => l.startsWith("  ask_open: "))).toContain("which port?");
   expect(waiting.slice(waiting.indexOf("this host:"))[1]).toBe("  awaiting: waiting for your answer (session stopped, slot free)");
   writeFileSync(join(dir, "gh-12.question"), JSON.stringify({ hash: "h", postedAt: 1, askId: 1, answerId: "7" }));
-  expect(await said()).toContain("  answered: answered, waiting for a slot");
+  expect(await said()).toContain("  answered: waiting to start again");
   expect((await said(wins("acme/web/gh-12"))).some((l) => texts.test(l))).toBe(false);
   expect(hostWhy(cfg, wins(), "acme/web", "T-2").map((r) => r.code)).toEqual(["sessions"]);
   ndb.run("UPDATE attempts SET state = 'lost'");

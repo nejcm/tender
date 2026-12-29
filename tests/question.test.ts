@@ -399,6 +399,57 @@ test("answer: Claude without a waiter (launched before the hook, or its last tur
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
 });
 
+// A person's last key in the session's window.
+function typedAgo(d: ReturnType<typeof deliver>, minutes: number) {
+  const { run } = d.io;
+  const at = Math.floor(Date.now() / 1000) - minutes * 60;
+  d.io.run = async (argv, ...rest) => (argv[2] === "-a" ? { code: 0, out: `@0 1 0 ${at} ${at}\n`, err: "" } : run(argv, ...rest));
+}
+
+test("answer and message: a draft typed in the window in the last 2 minutes holds both back, so it is not sent with them", async () => {
+  const d = deliver();
+  typedAgo(d, 1);
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  await d.run();
+  expect([d.sidecar().answerId, d.keys(), existsSync(answered())]).toEqual([undefined, [], false]);
+  typedAgo(d, 3);
+  await d.run();
+  expect([d.sidecar().answerId, d.keys()]).toEqual(["ask:1", pasted(POINTER)]);
+
+  typedAgo(d, 1);
+  steer(0);
+  listed(d, [c("m1", iso(at + 1000), "op")]);
+  await d.run();
+  expect([seen(), d.keys().length]).toEqual([0, 3]);
+  typedAgo(d, 3);
+  await d.run();
+  expect([seen(), d.keys().slice(3)]).toEqual([seqOf(d, "m1"), pasted(MESSAGE_POINTER)]);
+});
+
+test("a draft holds back neither an interrupt nor a message or answer that goes to a live inbox waiter", async () => {
+  const codex = deliver();
+  typedAgo(codex, 1);
+  steer(0);
+  codex.setState("working");
+  listed(codex, [c("m1", iso(at + 1000), "op", "!stop")]);
+  await codex.run();
+  expect(codex.keys()).toEqual(["tmux send-keys -t %5 Escape", ...pasted(INTERRUPT_POINTER)]);
+  const claude = deliver({ agent: "claude", respond: waiter(true) });
+  typedAgo(claude, 1);
+  ask("Which DB?");
+  await claude.run();
+  claude.answer();
+  await claude.run();
+  expect(readFileSync(inbox(), "utf8")).toBe(`${POINTER}\n`);
+  rmSync(inbox());
+  steer(0);
+  listed(claude, [c("m2", iso(at + 1000), "op")]);
+  await claude.run();
+  expect(readFileSync(inbox(), "utf8")).toBe(`${MESSAGE_POINTER}\n`);
+});
+
 test("answer: answer.md, then the question's removal, then answerId, then the keys", async () => {
   const d = deliver();
   ask("Which DB?");

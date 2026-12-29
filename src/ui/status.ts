@@ -19,7 +19,7 @@ import { lastFailure, stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
 import { clean, dur, mtime, withId } from "../util";
 
-export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "answered, waiting for a slot" };
+export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "waiting to start again" };
 const isWaits = (s: string): s is keyof typeof WAITS => s in WAITS;
 
 export interface Row {
