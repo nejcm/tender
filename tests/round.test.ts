@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -13,7 +13,7 @@ import { drain } from "../src/hub/outbox";
 import { resume } from "../src/session/launcher";
 import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
-import { GIT } from "../src/util";
+import { GIT, rmTree } from "../src/util";
 import { CLI_TIMEOUT, claudeFile, config, fakeHeld, fakeIo, fakeTracker, root, tenderFixture, ticket, ticketComment, useTempRoot, web } from "./helpers";
 import { NEW, nodeSetup, PR, T0, t1 } from "./lifecycle";
 
@@ -540,7 +540,7 @@ test("a report names the commit its session last pushed, and a round that pushed
   expect([h.state(), heads()]).toEqual(["in_review", [pushed, undefined]]);
 }, CLI_TIMEOUT);
 
-test("a feedback round proceeds despite untracked files, a nested repo, and earlier commits overwritten by someone else's force-push", async () => {
+test("a feedback round proceeds despite untracked files, a nested repo, read-only directories, and earlier commits overwritten by someone else's force-push", async () => {
   const { h, a, tr, origin, wt } = await realGitRound();
   const other = join(root, "other");
   expect(sh(undefined, "git", "clone", "-q", origin, other).exitCode).toBe(0);
@@ -552,9 +552,14 @@ test("a feedback round proceeds despite untracked files, a nested repo, and earl
   runGit(wt, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
   writeFileSync(join(wt, "scratch.tmp"), "untracked");
   runGit(wt, "init", "-q", "nested-repo");
+  for (const d of [join(wt, "cache"), `${wt}.tmpdir/cache/mod`]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "f"), "x");
+    chmodSync(d, 0o555);
+  }
   await openRound(h);
   await a.run(tr);
-  expect(a.starts()).toBe(2);
+  expect([a.starts(), existsSync(`${wt}.trash`), existsSync(`${wt}.tmpdir/cache/mod`)]).toEqual([2, false, false]);
   expect(existsSync(join(wt, "forced.txt"))).toBe(true);
   expect(existsSync(join(wt, "scratch.tmp"))).toBe(false);
 }, CLI_TIMEOUT);
@@ -585,6 +590,23 @@ test("a feedback round logs the uncommitted files it drops and puts their count 
   expect(a.starts()).toBe(2);
   expect(notices(calls)).toEqual([NOTICE("4 uncommitted files in the last session's clone were")]);
   expect(a.logs.filter((l) => l.includes("the feedback round drops"))).toEqual(["[tender] gh-1: the feedback round drops 4 uncommitted files: edited.txt, staged.txt, new/one.txt, new/two.txt"]);
+}, CLI_TIMEOUT);
+
+test("a feedback round starts beside an old clone it renamed but could not delete, and parks while an older one there blocks the rename", async () => {
+  const { h, a, tr, wt } = await realGitRound();
+  const run0 = a.io.run;
+  const rm = rmTree(`${wt}.trash`).join(" ");
+  a.io.run = async (argv, ...rest) => (argv.join(" ") === rm ? { code: 1, out: "", err: "rm: Operation not permitted" } : run0(argv, ...rest));
+  await openRound(h);
+  await a.run(tr);
+  expect([a.starts(), existsSync(wt), existsSync(`${wt}.trash`)]).toEqual([2, true, true]);
+  a.live.wins = ["acme/web/gh-1"];
+  writeFileSync(join(wt, ".tender/run/pr.md"), "title\n\nbody");
+  await a.run(tr);
+  a.live.wins = [];
+  await openRound(h);
+  await a.run(tr);
+  expect([a.starts(), existsSync(wt), readParked(repoDir(a.cfg, "acme/web"), "gh-1")?.reason]).toEqual([2, true, "gh-1.trash could not be deleted"]);
 }, CLI_TIMEOUT);
 
 test("a file taken out of the index but left on disk counts as one dropped file", async () => {

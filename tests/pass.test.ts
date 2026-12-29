@@ -22,7 +22,6 @@ import { INTAKE_KIND, MAX_PAUSE } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
 import { answer as hubAnswer } from "../src/hub/asks";
 import { linkExternal } from "../src/hub/auth";
-import { rmTree } from "../src/session/dispose";
 import { lastFailure } from "../src/ui/tail";
 import { idle, RESUME } from "../src/pass";
 import { spawnRun } from "../src/run";
@@ -30,7 +29,7 @@ import { openPr, pushPhases } from "../src/session/publish";
 import { liveStates } from "../src/session/question";
 import type { State } from "../src/session/state";
 import type { Config, Io, Ticket, TicketComment } from "../src/types";
-import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD } from "../src/util";
+import { BIDI, GIT, INVISIBLE, SLOW_SECS, SYSTEMD, rmTree } from "../src/util";
 import { agyHook, CLI_TIMEOUT, BARE, cliInLoginStore, claudeFile, config, envOf, FAKE_API_KEY, fakeApiKey, fakeIo, flockFree, onPath, repoFiles, hubPass as pass, hubTracker as fakeTracker, noPr, noSessionSecrets, phase, repoSecret, root, SECRETS, SESSION_SECRETS, SETSID, mirrors, setBaseSha, ticket, two, useTempRoot, web, windowsOut, worktree, withEnv, writePhases, tenderFixture, fakeHeld, PROVIDER_ERRORS as E, prBranch, prRows, claudeNotice, hostLauncher, hostLogin } from "./helpers";
 
 useTempRoot();
@@ -1554,7 +1553,7 @@ test("parked: no ended-without-PR comment, and a done parked ticket is still cle
   const token = join(root, "acme/web/gh-2.ghtoken");
   const { io, cmds } = fakeIo((a) => {
     // One left behind by the time the clone goes.
-    if (a.join(" ") === rmTree(`${root}/acme/web/gh-2`).join(" ")) writeFileSync(token, "ghs_x");
+    if (a.join(" ") === rmTree(`${root}/acme/web/gh-2.trash`).join(" ")) writeFileSync(token, "ghs_x");
     return a[1] === "list-windows" ? windowsOut(["acme/web/gh-2"]) : noPr(a);
   });
   const revoked: string[] = [];
@@ -1564,7 +1563,7 @@ test("parked: no ended-without-PR comment, and a done parked ticket is still cle
   expect(calls).toEqual([]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
   expect(cmds).toContain("tmux kill-window -t @0");
-  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2.trash`).join(" "));
   expect(existsSync(join(root, "acme/web/gh-2.source"))).toBe(false);
 });
 
@@ -1579,7 +1578,7 @@ test("cleanup treats a window already closed by the scope kill as gone, but fail
   expect(existsSync(join(root, "acme/web/gh-2"))).toBe(true);
   err = "can't find window: @0";
   await pass(config(), io, () => tr, tenderFixture());
-  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2.trash`).join(" "));
   expect(logs.filter((l) => l.includes("failed"))).toHaveLength(1);
 });
 
@@ -1599,7 +1598,7 @@ test("done: kills window, removes the session clone, files and config dir; keeps
   const { tr } = fakeTracker({ done: ["gh-1", "gh-2"] });
   const { io: plain, cmds, logs } = fakeIo((a) => {
     if (a[1] === "list-windows") return windowsOut(["acme/web/gh-1"]);
-    if (a[0] === rmTree("")[0] && a.at(-1)?.endsWith("gh-2")) return { code: 1 };
+    if (a[0] === rmTree("")[0] && a.at(-1)?.endsWith("gh-2.trash")) return { code: 1 };
   });
   const io = { ...plain, event: recorder(join(root, "tender.db"), "box", (m) => logs.push(m)) };
   // gh-1's done was already recorded by tender's own merge.
@@ -1701,7 +1700,7 @@ test("completed: a canceled task whose ticket was completed has its stop acked a
   db.run("UPDATE external_refs SET completed = 1");
   await pass(config(), io, () => tr, tenderFixture());
   expect(db.query("SELECT count(*) AS n FROM events WHERE kind = 'task.stopped' GROUP BY subject_id").all()).toEqual([{ n: 1 }, { n: 1 }]);
-  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x)).sort()).toEqual(["gh-1", "gh-2"].map((id) => rmTree(join(root, "acme/web", id)).join(" ")));
+  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x)).sort()).toEqual(["gh-1.trash", "gh-2.tmpdir", "gh-2.trash"].map((d) => rmTree(join(root, "acme/web", d)).join(" ")));
   expect(readdirSync(join(root, "acme/web")).filter((f) => /^gh-[12]\./.test(f))).toEqual([]);
   const own = openDb(join(root, "tender.db"));
   expect(own.query("SELECT count(*) AS n FROM events WHERE kind = 'done'").get()).toEqual({ n: 0 });
@@ -1723,7 +1722,7 @@ test("deleted: stops the session and removes the clone through the done checks, 
   await pass(c, io, () => tr, tenderFixture());
   expect(cmds).toContain("tmux kill-window -t @0");
   for (const id of ["gh-1", "gh-2"]) expect(cmds).toContain(`systemctl --user kill --signal=KILL ${unit(id)}`);
-  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x))).toEqual([rmTree(join(root, "acme/web/gh-1")).join(" ")]);
+  expect(cmds.filter((x) => /^(\/bin\/)?rm /.test(x))).toEqual([rmTree(join(root, "acme/web/gh-1.trash")).join(" ")]);
   for (const f of ["gh-1.sh", "gh-1.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(false);
   for (const f of ["gh-2", "gh-2.sh", "gh-2.source"]) expect(existsSync(join(root, "acme/web", f))).toBe(true);
   expect(logs.some((l) => l.includes("acme/web/gh-2: keeping clone, 1 local commit not on any remote branch"))).toBe(true);
@@ -1733,11 +1732,39 @@ test("deleted: stops the session and removes the clone through the done checks, 
   db.close();
 });
 
-test("a done clone kept for unpushed commits logs why once and is not stopped or checked again until an hour passed or its .kept goes", async () => {
+test("a cleanup cut off while its clone was deleted is finished by a later pass, and a failed delete is named in <ID>.kept", async () => {
+  worktree("gh-2");
+  writeFileSync(join(root, "acme/web/gh-2.sh"), "");
+  mkdirSync(join(root, "acme/web/gh-2.claude"));
+  const { tr } = fakeTracker({ done: ["gh-2"] });
+  let fail = true;
+  const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut([]) : a[0] === rmTree("")[0] && fail ? { code: 1, err: "rm: Operation not permitted" } : noPr(a)));
+  const left = () => readdirSync(join(root, "acme/web")).filter((f) => f.startsWith("gh-2")).sort();
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(left()).toEqual(["gh-2.agent", "gh-2.claude", "gh-2.closed", "gh-2.ghtoken", "gh-2.kept", "gh-2.sh", "gh-2.source", "gh-2.trash"]);
+  expect(readFileSync(join(root, "acme/web/gh-2.kept"), "utf8")).toBe("gh-2.trash could not be deleted");
+  fail = false;
+  rmSync(join(root, "acme/web/gh-2.kept"));
+  await pass(config(), io, () => tr, tenderFixture());
+  expect(left()).toEqual([]);
+});
+
+test("a cleanup whose git check fails is kept, logged once and not tried again within the hour", async () => {
+  worktree("gh-2");
+  const { tr } = fakeTracker({ done: ["gh-2"] });
+  const { io, cmds, logs } = fakeIo((a) => (a.includes("--include-root-refs") ? { code: 1, err: "root refs failed" } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  for (let i = 0; i < 2; i++) await pass(config(), io, () => tr, tenderFixture());
+  expect(readFileSync(join(root, "acme/web/gh-2.kept"), "utf8")).toBe("a git check on the clone failed");
+  expect([logs.filter((l) => l.includes("root refs failed")).length, cmds.filter((x) => x.includes(" ls-remote ")).length]).toEqual([1, 1]);
+});
+
+test("a done clone kept for unpushed commits logs why once and is not stopped, checked or reported done again until an hour passed or its .kept goes", async () => {
   worktree("gh-2");
   writeFileSync(join(root, "acme/web/gh-2.sh"), "");
   const { tr } = fakeTracker({ done: ["gh-2"] });
-  const { io, cmds, logs } = fakeIo((a) => (a.includes("rev-list") ? { out: `${"a".repeat(40)}\n${"b".repeat(40)}\n` } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const { io: plain, cmds, logs } = fakeIo((a) => (a.includes("rev-list") ? { out: `${"a".repeat(40)}\n${"b".repeat(40)}\n` } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const events: string[] = [];
+  const io = { ...plain, event: (kind: string) => void events.push(kind) };
   const touched = () => cmds.filter((x) => x === `systemctl --user kill --signal=KILL ${unit("gh-2")}` || x.includes(" ls-remote ")).length;
   await pass(config(), io, () => tr, tenderFixture());
   expect(touched()).toBe(2);
@@ -1745,7 +1772,7 @@ test("a done clone kept for unpushed commits logs why once and is not stopped or
   expect(readFileSync(join(root, "acme/web/gh-2.kept"), "utf8")).toBe("2 local commits not on any remote branch");
 
   await pass(config(), io, () => tr, tenderFixture());
-  expect(touched()).toBe(2);
+  expect([touched(), events]).toEqual([2, ["done"]]);
 
   const hourAgo = new Date(Date.now() - 3_601_000);
   utimesSync(join(root, "acme/web/gh-2.kept"), hourAgo, hourAgo);
@@ -3496,7 +3523,7 @@ test("a type with mirrorPhases on a tracker without phases is not promised mirro
 });
 
 const baseTip = "b".repeat(40);
-const unpushed = (a: string[]) => (a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : noPr(a));
+const unpushed = (a: string[]) => (a.includes("rev-list") ? { out: a.includes("HEAD") ? "" : `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : noPr(a));
 
 test("a type without mirrorPhases files no sub-ticket and still pushes each done phase", async () => {
   const { tr, calls } = fakeTracker({ inProgress: [ticket(1)] });
@@ -3539,14 +3566,16 @@ test("wip push: a refused push is logged and tried again next pass; the session 
   const { io, cmds, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("push") && refuse ? { code: 1, err: "tender: outside this task's declared area" } : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
   await pass(c, io, () => tr, tenderFixture());
-  expect(logs.some((l) => l.includes("push gh-1 failed: ") && l.includes("outside this task's declared area"))).toBe(true);
+  await pass(c, io, () => tr, tenderFixture());
+  expect(logs.filter((l) => l.includes("push gh-1 failed: ") && l.includes("outside this task's declared area"))).toHaveLength(1);
+  expect(logs.filter((l) => l.includes(" push origin "))).toHaveLength(1);
   expect(existsSync(join(root, "acme/web/gh-1.pushed"))).toBe(false);
   expect(cmds.some((x) => x.startsWith("tmux kill-window"))).toBe(false);
   refuse = false;
   await pass(c, io, () => tr, tenderFixture());
   await pass(c, io, () => tr, tenderFixture());
   const pushes = cmds.filter((x) => x.includes(" push "));
-  expect(pushes).toHaveLength(2);
+  expect(pushes).toHaveLength(3);
   expect(pushes[0]).toStartWith("git -c core.hooksPath=");
 });
 
@@ -3573,8 +3602,8 @@ test("wip push: tracker secrets stay out of the rev-list's and the push's env; o
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const { io } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : unpushed(a)));
   writePhases("gh-1", [phase("a", "done")]);
-  const [revList, push, ...more] = await envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
-  expect(more).toEqual([]);
+  const [revList, push, head, ...more] = await envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pass(config(), io, () => tr, tenderFixture()), io);
+  expect([head, more]).toEqual([revList, []]);
   for (const env of [revList, push]) for (const k of SECRETS) expect(env).not.toHaveProperty(k);
   expect(revList!.GH_CONFIG_DIR).not.toBe(join(root, "acme/web/gh-1.gh"));
   expect(push!.GH_CONFIG_DIR).toBe(join(root, "acme/web/gh-1.gh"));
@@ -3624,7 +3653,7 @@ test("wip push: refreshes the claim's token only when a push is due; refuses a c
   mkdirSync(join(dir, "gh-1/.git"));
   writeFileSync(join(dir, "gh-1.ghtoken"), "");
   await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow("the hub refused this claim a GitHub token");
-  expect(cmds.filter((x) => x.startsWith("git "))).toEqual([`git -C ${r.path} for-each-ref --format=%(objectname) refs/remotes/origin/main`, `git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`]);
+  expect(cmds.filter((x) => x.startsWith("git "))).toEqual([`git -C ${r.path} for-each-ref --format=%(objectname) refs/remotes/origin/main`, `git -c core.commitGraph=false --git-dir=${dir}/gh-1/.git --work-tree=${dir}/gh-1 -C ${dir}/gh-1 rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip} --`]);
   writeFileSync(join(dir, "gh-1.ghtoken"), "ghs_x");
   await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(fresh).toEqual(["acme/web/gh-1", "acme/web/gh-1"]);
@@ -3647,7 +3676,7 @@ test("wip push: rev-list and push run in the C locale, with no LC_* the runner i
   const { io } = fakeIo(unpushed);
   writePhases("gh-1", [phase("a", "done")]);
   const envs = await withEnv({ LC_ALL: "de_DE.UTF-8", LC_MESSAGES: "fr_FR.UTF-8" }, () => envOf((a) => a.includes("rev-list") || a.includes("push"), (io) => pushPhases(r, t, io, dir, "/tender", { fresh: async () => {} }, []), io));
-  expect(envs).toHaveLength(2);
+  expect(envs).toHaveLength(3);
   for (const env of envs) expect(Object.entries(env).filter(([k]) => k.startsWith("LC_"))).toEqual([["LC_ALL", "C"]]);
 });
 
@@ -3659,11 +3688,11 @@ test("wip push: a done phase with no commits beyond the base branch pushes nothi
   const fresh: string[] = [];
   const worker = { fresh: async (repo: string, id: string) => void fresh.push(`${repo}/${id}`) };
   let sha = "";
-  const { io, cmds: all } = fakeIo((a) => (a.includes("rev-list") ? { out: sha } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : undefined));
-  const cmds = () => all.filter((x) => x.includes(" rev-list ") || x.includes(" push "));
+  const { io, cmds: all } = fakeIo((a) => (a.includes("rev-list") ? { out: a.includes("HEAD") ? "" : sha } : a.includes("for-each-ref") ? { out: `${baseTip}\n` } : undefined));
+  const cmds = () => all.filter((x) => (x.includes(" rev-list ") && !x.includes(" HEAD ")) || x.includes(" push "));
   writePhases("gh-1", [phase("a", "done")]);
   await pushPhases(r, t, io, dir, "/tender", worker, []);
-  const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip}`;
+  const revList = `nono run --no-rollback-prompt --profile /tender/nono/tender-check.json --read ${wt} --read ${root}/src-web/.git/objects -- ${GIT.join(" ")} -c core.commitGraph=false --git-dir=${wt}/.git --work-tree=${wt} -C ${wt} rev-list -n 1 refs/heads/agent/gh-1 --not ${baseTip} --`;
   expect([fresh, cmds()]).toEqual([[], [revList]]);
   expect(JSON.parse(readFileSync(`${wt}.pushed`, "utf8"))).toEqual(["a"]);
   sha = `${"c".repeat(40)}\n`;

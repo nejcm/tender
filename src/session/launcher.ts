@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
 import { authCommand, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
@@ -11,10 +10,10 @@ import { type AgentConfig, type Config, type Io, type Repo, type Session, type S
 import { MAX_FINDINGS } from "../protocol";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, removeTree, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
-import { checkFeedbackClone } from "./dispose";
+import { checkFeedbackClone, removeClone } from "./dispose";
 import { historyFrame, paneCommand } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
 import { cloneState, dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, stopScope, waitingFile, windows, winName } from "./windows";
@@ -241,11 +240,13 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
 export const restart = (cfg: Config, io: Io, host: Repo, id: string, tenderDir: string, held: Held, mint: () => Promise<unknown>) => again(cfg, io, host, id, ANSWERED, tenderDir, held, mint);
 
 async function again(cfg: Config, io: Io, host: Repo, id: string, note: string, tenderDir: string, held: Held, mint?: () => Promise<unknown>) {
+  const dir = repoDir(cfg, host.key);
+  const saved = join(dir, `${id}.prompt.md`);
+  for (const f of [saved, join(dir, id)]) if (!existsSync(f)) throw new Error(`${host.key}/${id}: ${f} is missing, so its session cannot start again`);
   const r = await loadSession(io, host, SLOW_SECS);
   if (!r) throw new Error(`${host.key}'s .tender/ on its base branch is invalid; run \`bun tender.ts check <repo> --config <tender.json>\` for details`);
   await mint?.();
-  const dir = repoDir(cfg, r.key);
-  const old = readFileSync(join(dir, `${id}.prompt.md`), "utf8");
+  const old = readFileSync(saved, "utf8");
   await launch(cfg, io, withAgent(r, recordedAgentConfig(dir, id)), id, (vars) => {
     const notes = [CONTINUE, RELAUNCH, ANSWERED, HUB].map((n) => render(n, vars));
     let task = old;
@@ -334,11 +335,9 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   await stopScope(cfg, io, r.key, id);
   const long = socketWarning(tmpHome(wt));
   if (long) io.log(long);
+  await removeTree(io, tmpHome(wt));
   io.log(`${io.dry ? "dry: " : ""}mkdir ${tmpHome(wt)}`);
-  if (!io.dry) {
-    await rm(tmpHome(wt), { recursive: true, force: true });
-    mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
-  }
+  if (!io.dry) mkdirSync(join(tmpHome(wt), "cache"), { recursive: true, mode: 0o700 });
   helpers.delete(AGENTS[r.agent].binary);
   for (const [name, env] of helpers) {
     const bin = join(tmpHome(wt), "bin");
@@ -368,10 +367,11 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   let from: string | undefined;
   if (feedback !== undefined && existsSync(wt)) {
     from = await fetchBranch(io, r, branch);
-    const dirty = await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), [r.baseSha, from]);
+    const dirty = await checkFeedbackClone(io, r, wt, branch, tenderDir, secretNames(cfg), r.baseSha, from);
     if (dirty.length) io.log(`${id}: the feedback round drops ${dirty.length} uncommitted file${dirty.length === 1 ? "" : "s"}: ${clean(dirty.slice(0, 20).join(", "), 1000)}${dirty.length > 20 ? ", …" : ""}`);
-    io.log(`${io.dry ? "dry: " : ""}rm -rf ${wt}`);
-    if (!io.dry) await rm(wt, { recursive: true, force: true });
+    await removeClone(io, wt).catch((e) => {
+      if (existsSync(wt)) throw e;
+    });
     // Only once deleted: a retried launch then finds no clone, so it tells nothing twice.
     if (dirty.length) await fresh?.dropped(dirty.length);
   }
@@ -406,7 +406,7 @@ async function seedAndOpen(cfg: Config, io: Io, r: Session, id: string, prompt: 
   // Reverse registry order keeps the seed order that dry runs print and a failed seed leaves behind.
   for (const n of [...AGENT_NAMES].reverse()) {
     // Off the event loop, as the last session filled it; the seed's own delete then finds nothing.
-    if (!io.dry && (nono || n === r.agent)) await rm(AGENTS[n].home(wt), { recursive: true, force: true });
+    if (nono || n === r.agent) await removeTree(io, AGENTS[n].home(wt));
     AGENTS[n].seed(io, wt, root, { primary: n === r.agent, nono, mcp });
     if (!io.dry) writeAuthFiles(auth[n]!, root);
   }

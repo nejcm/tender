@@ -246,7 +246,10 @@ export function combine(r: Repo, base: string, c: RepoConfig): Session {
 
 export async function loadSession(io: Io, r: Repo, secs?: number): Promise<Session | undefined> {
   const base = await baseBranch(io, r);
-  await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`], undefined, secs);
+  await write(io, [...GIT, ...forgeOf(r.key).gitAuth, "-C", r.path, "fetch", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`], undefined, secs).catch((e: Error) => {
+    if (r.baseBranch && e.message.includes("couldn't find remote ref")) e.message += ` (${r.key}'s baseBranch in tender.json)`;
+    throw e;
+  });
   const c = await repoConfig(io, r, base);
   if (c.config) return { ...combine(r, base, c.config), baseSha: c.sha };
   if (!c.logged) io.log(`${r.key}: .tender/ on ${base} at ${c.sha.slice(0, 12)} is invalid, so no tickets start:\n  ${c.error}`);

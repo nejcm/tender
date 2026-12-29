@@ -85,7 +85,7 @@ export async function keptClones(cfg: Config, io: Io, say: Say, now = Date.now()
     if (!kept.length) return;
     const aged = kept.map(({ id, dir, wt }) => ({ wt, at: mtime(join(dir, `${id}.sh`)) ?? mtime(wt) ?? now }));
     const oldest = aged.reduce((a, b) => (b.at < a.at ? b : a));
-    const paths = kept.flatMap(({ id, dir, wt }) => [wt, ...readdirSync(dir).filter((f) => f.startsWith(`${id}.`)).map((f) => join(dir, f))]);
+    const paths = kept.flatMap(({ id, dir }) => readdirSync(dir).filter((f) => f === id || f.startsWith(`${id}.`)).map((f) => join(dir, f)));
     const du = await io.run(["du", "-skcx", "--", ...paths], undefined, DU_SECS);
     const total = /^(\d+)\t/.exec(du.out.trimEnd().split("\n").at(-1)!)?.[1];
     const measured = du.code === 0 && total ? size(Number(total) * 1024) : `size unknown (${clean(du.err.trim().split("\n").at(-1)!) || "du printed no total"})`;

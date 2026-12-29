@@ -161,7 +161,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       if (!dead && r.state === "held" && (await reported(r))) to = "ended";
     }
     mark(r, to);
-    io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; clone and files kept`);
+    io.log(`stopped ${r.repo}/${r.ticket}: ${r.task} ${why}; ${existsSync(join(repoDir(cfg, r.repo), r.ticket)) ? "clone and files" : "its other files"} kept`);
   };
   // False when the hub refused the attempt, which is then stopped; true also when no live claim of this node backs the session.
   const end = (repo: string, ticket: string, op: string, body: object = {}) =>

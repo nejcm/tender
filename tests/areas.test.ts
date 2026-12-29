@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRepoConfig } from "../src/config/repo-config";
 import { memoryDb, openHubDb } from "../src/db";
@@ -16,7 +16,7 @@ import type { Ticket } from "../src/types";
 import { pushedHead } from "../src/session/dispose";
 import { pushPhases } from "../src/session/publish";
 import type { Io } from "../src/types";
-import { agentBranch } from "../src/util";
+import { agentBranch, warned } from "../src/util";
 import { spawnRun } from "../src/run";
 import { BARE, config, fakeIo, fakeTracker, fast, phase, root, ticket, useTempRoot, writePhases, refusal } from "./helpers";
 
@@ -399,4 +399,19 @@ test("pre-push: the WIP push, run by real git, runs the clone's pre-push area ho
   await pushPhases(r, t, io, dir, "/tender", worker, []);
   expect(sh(root, "git", "--git-dir", remote, "rev-parse", agentBranch("gh-1"))).toBe(sh(wt, "git", "rev-parse", "HEAD"));
   expect(await pushedHead(io, r, wt, agentBranch("gh-1"), "/tender", [])).toBe(sh(wt, "git", "rev-parse", "HEAD").trim());
+  sh(wt, "git", "checkout", "-q", "--detach");
+  sh(wt, "git", "commit", "-q", "--allow-empty", "-m", "detached");
+  // The clone's tracking ref outlives the remote's branch.
+  sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/scratch");
+  sh(root, "git", "--git-dir", remote, "branch", "-q", "-D", "scratch");
+  writePhases("gh-1", [phase("a", "done"), phase("b", "done")]);
+  await expect(pushPhases(r, t, io, dir, "/tender", worker, [])).rejects.toThrow("HEAD has commits that agent/gh-1 lacks, so they are not pushed");
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["a"]);
+  // As the pass has once it logged both.
+  const told = ["acme/web/gh-1:push", "acme/web/gh-1:push:head"];
+  for (const k of told) warned.add(k);
+  sh(wt, "git", "branch", "-f", agentBranch("gh-1"));
+  await pushPhases(r, t, io, dir, "/tender", worker, []);
+  expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["a", "b"]);
+  expect(told.filter((k) => warned.has(k))).toEqual([]);
 });

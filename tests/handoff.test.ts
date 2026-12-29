@@ -1,6 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { rmTree } from "../src/session/dispose";
 import { basename, dirname, join } from "node:path";
 import { claudeDir } from "../src/agents/claude";
 import { codexHome } from "../src/agents/codex";
@@ -8,7 +7,7 @@ import { toolNamed } from "../src/handoff/registry";
 import { handoff, nodePark, ticketClone } from "../src/session/handoff";
 import { coAuthorHook, resume } from "../src/session/launcher";
 import { intakeRoot, scopeUnit } from "../src/session/windows";
-import { passLocked } from "../src/util";
+import { passLocked, rmTree } from "../src/util";
 import { claudeFile, config, fakeIo, hubTracker as fakeTracker, noPr, root, onPath, ticket, useTempRoot, windowsOut, worktree, hubPass as pass, tenderFixture, fakePark, fakeHeld, prBranch, prRows } from "./helpers";
 
 useTempRoot();
@@ -155,7 +154,7 @@ test("a handed-off ticket is parked: no ended-without-PR comment or stall check;
   await pass(config(), io, () => tr, tenderFixture());
   expect(calls).toEqual(["review gh-3 PR: https://pr/3"]);
   expect(existsSync(join(root, "acme/web/gh-1.ended"))).toBe(false);
-  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2`).join(" "));
+  expect(cmds).toContain(rmTree(`${root}/acme/web/gh-2.trash`).join(" "));
   expect(existsSync(join(root, "acme/web/gh-2.handoff"))).toBe(false);
 });
 
@@ -219,10 +218,12 @@ test("resume starts a new window in the same clone with a continue note before t
   expect(prompt.match(/taking ticket gh-1 back/g)).toHaveLength(1);
   expect(prompt.endsWith("\n\nOriginal task\n")).toBe(true);
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
-  rmSync(promptFile);
   writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
-  await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("ENOENT");
-  expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
+  for (const gone of [join(root, "acme/web/gh-1"), promptFile]) {
+    rmSync(gone, { recursive: true });
+    await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld, () => Promise.reject(new Error("minted")))).rejects.toThrow(`acme/web/gh-1: ${gone} is missing, so its session cannot start again`);
+    expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(true);
+  }
 });
 
 test("resume keeps an agent clone's hooks; a host resume drops only tender's own co-author hook, never a human's", async () => {

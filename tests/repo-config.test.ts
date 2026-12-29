@@ -257,6 +257,12 @@ test("combine: autoMerge is the lower of the repo's request and the host's ceili
   expect(mergeDecision(pr("src/billing/a.ts"), undefined, both).merge).toBe(false);
 });
 
+test("loadSession names baseBranch when the remote has no such branch", async () => {
+  const c = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), baseBranch: "release" }] });
+  const { io } = fakeIo((a) => (a.includes("fetch") ? { code: 128, err: "fatal: couldn't find remote ref refs/heads/release" } : undefined));
+  await expect(loadSession(io, web(c))).rejects.toThrow("couldn't find remote ref refs/heads/release (acme/web's baseBranch in tender.json)");
+});
+
 test("loadSession reads .tender/ at origin/<base> of the base clone, cached per commit; a worktree's copy is ignored", async () => {
   mkdirSync(join(root, "acme/web/gh-1/.tender"), { recursive: true });
   writeFileSync(join(root, "acme/web/gh-1/.tender/config.yaml"), "agent: claude\nautoMerge: all\n");

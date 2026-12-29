@@ -18,9 +18,8 @@ import { pass } from "../src/pass";
 import { INTAKE_CMD_MS } from "../src/session/intake";
 import { INTAKE_OWNER } from "../src/session/windows";
 import type { Ticket, Tracker } from "../src/types";
-import { findBun } from "../src/util";
+import { findBun, rmTree } from "../src/util";
 import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
-import { rmTree } from "../src/session/dispose";
 import { claudeFile, config, fakeApiKey, fakeApp, FAKE_TOKEN, fakeIo, fakeTracker, noPr, PROVIDER_ERRORS, repoFiles, root, setBaseSha, ticket, useTempRoot, windowsOut, nodeStore, nodeWorker, tenderFixture, listsFiles, prBranch, prRows } from "./helpers";
 
 useTempRoot();
@@ -152,7 +151,7 @@ test("a task the hub no longer has, in a repo the runner's token covers, still h
   await a.run(fakeTracker({}).tr);
   const cmds = a.cmds.slice(ran);
   expect(cmds.some((c) => c.startsWith("tmux kill-window"))).toBe(true);
-  expect(cmds).toContain(rmTree(join(root, "a", "acme", "web", "gh-1")).join(" "));
+  expect(cmds).toContain(rmTree(join(root, "a", "acme", "web", "gh-1.trash")).join(" "));
 });
 
 test("a dead session's report requeues its task at once and only once", async () => {
@@ -378,6 +377,17 @@ test("a renew refused with fence_stale stops the session on that tick; a dead wi
   const tr = fakeTracker({ inProgress: [t1()] });
   await a.run(tr.tr);
   expect(tr.calls).toEqual([]);
+});
+
+test("a claim whose session deleted its own clone ends with a log line that says the clone is gone", async () => {
+  const h = setup();
+  const a = h.node("a");
+  await a.run(fakeTracker({ ready: [t1()] }).tr);
+  a.live.wins = ["acme/web/gh-1"];
+  await a.w.tick();
+  rmSync(join(root, "a", "acme/web/gh-1"), { recursive: true });
+  await a.run(fakeTracker({ inProgress: [t1()] }).tr);
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stopped acme\/web\/gh-1: T-1 clone gone: hub: not_releasable.*; its other files kept$/));
 });
 
 test("a claim whose session was stopped to wait for an answer is renewed with no window; once refused, its stop removes <ID>.waiting", async () => {

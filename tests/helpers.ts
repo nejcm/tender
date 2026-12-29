@@ -16,7 +16,7 @@ import { hatchCache } from "../src/review/merge";
 import { configCache } from "../src/config/repo-config";
 import { type Adapter, register, type SourceBase } from "../src/trackers";
 import { INTAKE, PHASES, type AutoMerge, type Config, type FullTracker, type GitHubSource, type HubTracker, type Io, type IntakeRule, type Session, type Source, type LinearSource, type Ticket, type TicketComment, type Tracker } from "../src/types";
-import { TENDER_DIR, GIT, hasLabel, procStat, warned } from "../src/util";
+import { TENDER_DIR, GIT, hasLabel, procStat, rmTree, warned } from "../src/util";
 import { maxFindingsOf, repoDir } from "../src/config/config";
 import { hubFile, memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -337,11 +337,15 @@ export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]
       const argv = full[0] === "git" ? ["git", ...full.slice(GIT.length + (authed ? auth.length : 0))] : full;
       if (argv[0] === "git" && authed !== (argv[1] === "-C" && ["fetch", "ls-remote"].includes(argv[3]!))) throw new Error(`git to the remote must carry the forge's auth args, and only it: ${full.join(" ")}`);
       cmds.push(argv.join(" "));
-      const r =
+      // This one really runs, below.
+      const deletes = argv.join("\0") === rmTree(argv.at(-1)!).join("\0");
+      if (deletes && !`${realpathSync(dirname(argv.at(-1)!))}/`.startsWith(`${root}/`)) throw new Error(`a test may delete only inside its temp root: ${full.join(" ")}`);
+      const r: { code?: number; out?: string; err?: string } =
         respond(argv, opts) ??
         (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
       if (argv[1] === "repo" && argv[2] === "clone" && !r.code) mkdirSync(argv[4]!, { recursive: true });
       if (argv[0] === "git" && argv[5] === "clone" && !r.code) mkdirSync(join(argv.at(-1)!, ".git"), { recursive: true });
+      if (deletes && !r.code) r.code = Bun.spawnSync(argv).exitCode;
       return { code: r.code ?? 0, out: r.out ?? "", err: r.err ?? (r.code ? "boom" : "") };
     },
   };

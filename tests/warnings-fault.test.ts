@@ -166,7 +166,7 @@ test("a clone whose git check or delete fails is recorded; one kept for unpushed
 
 test("a feedback clone kept because its check failed carries the error; one with unpushed commits carries none", async () => {
   mkdirSync(join(root, "gh-1/.git"), { recursive: true });
-  const check = (respond: Parameters<typeof fakeIo>[0]) => thrown(() => checkFeedbackClone(fakeIo(respond).io, web(config()), join(root, "gh-1"), "agent/gh-1", root, [], []));
+  const check = (respond: Parameters<typeof fakeIo>[0]) => thrown(() => checkFeedbackClone(fakeIo(respond).io, web(config()), join(root, "gh-1"), "agent/gh-1", root, []));
   expect(faultOf(await check((a) => (a.includes("rev-list") ? { code: 128 } : undefined)))?.cause).toBe("git");
   expect(faultOf(await check((a) => (a.includes("rev-list") ? { out: "abc\n" } : undefined)))).toBeUndefined();
 });
