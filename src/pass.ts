@@ -9,8 +9,8 @@ import { readKey } from "./agents/api-key";
 import { clearParked, parkPoll, setParked, type ParkPoll } from "./session/parked";
 import { forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
-import { claim, restart, start } from "./session/launcher";
-import { secretNames, withoutSessionSecrets } from "./session/grants";
+import { claim, newTmux, restart, start } from "./session/launcher";
+import { secretNames } from "./session/grants";
 import { cloneState, dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { syncPhases } from "./review/phases";
@@ -26,7 +26,7 @@ import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, agentBranch, clean, diskFull, excerpt, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, agentBranch, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, warned, excerpt } from "./util";
 import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
@@ -412,10 +412,7 @@ async function countInReview(cfg: Config, io: Io, x: { s: Source; io: Io; tr: Hu
 }
 
 export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TENDER_DIR, state = liveStates()) {
-  if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0)
-    // The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
-    // tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
-    await write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutSessionSecrets(secretNames(cfg)) }).catch((e) => io.log(`tmux: ${e.message}`));
+  if ((await io.run(["tmux", "has-session", "-t", `=${cfg.tmuxSession}`])).code !== 0) await newTmux(cfg, io);
   worker.newPass();
   // A remote hub names its judge's agent, whose login decides whether it grants this runner judge tasks.
   const hubJudge = !cfg.judge && !cfg.node?.local && takesIntake(cfg) ? await worker.get("/v1/status").then((s) => s.judge as HubJudge | undefined, () => undefined) : undefined;

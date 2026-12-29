@@ -304,7 +304,7 @@ test("findings: an unfiled file is told once per write of it, again after a fail
   rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
   symlinkSync("/etc/hostname", join(dir(), "gh-1/.tender/run/findings.json"));
   await poll();
-  expect(told.map((b) => /findings\.json: (.*)\); /.exec(b)![1])).toEqual(["findings[0]: invalid", "must be an array of at most 20", "ELOOP"]);
+  expect(told.map((b) => /findings\.json: (.*)\); /.exec(b)![1])).toEqual(["findings[0]: invalid", "must be an array of at most 20", "must be a regular file, not a symlink"]);
   rmSync(join(dir(), "gh-1/.tender/run/findings.json"));
   write([f(1)], 3000);
   expect([await poll(), sent.length]).toEqual(["ok", 1]);

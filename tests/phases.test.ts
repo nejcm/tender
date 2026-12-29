@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import type { Pr } from "../src/forges/forge";
@@ -181,9 +181,27 @@ test("phases: bad or symlinked file is logged and the parent still moves to revi
   for (const id of ["gh-1", "gh-2", "gh-3"]) mirrors(id);
   await pass(c, io, () => tr, tenderFixture());
   expect(logs.some((l) => l.includes("phases gh-1 failed: phases.json: must be a regular file"))).toBe(true);
-  expect(logs.some((l) => l.includes("phases gh-2 failed: ENOTDIR"))).toBe(true);
-  expect(logs.some((l) => l.includes("phases gh-3 failed: ELOOP"))).toBe(true);
+  expect(logs.some((l) => l.includes("phases gh-2 failed: .tender/run must be a directory, not a symlink"))).toBe(true);
+  expect(logs.some((l) => l.includes("phases gh-3 failed: phases.json: must be a regular file, not a symlink"))).toBe(true);
   expect(calls).toEqual([1, 2, 3].map((n) => `review gh-${n} PR: https://pr/${n}`));
+});
+
+test("phases: a bad file is logged once per write of it, naming the entry and field", async () => {
+  const { tr } = fakeTracker({ inProgress: [ticket(1)] });
+  const { io, logs } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : noPr(a)));
+  const poll = () => pass(config(), io, () => tr, tenderFixture());
+  const file = join(root, "acme/web/gh-1/.tender/run/phases.json");
+  const bad = () => logs.filter((l) => l.includes("phases[") || l.includes("phases.json: "));
+  writePhases("gh-1", JSON.stringify([phase("a", "todo"), phase("b", "todo", { title: "x".repeat(121) })]));
+  utimesSync(file, 1000, 1000);
+  await poll();
+  await poll();
+  expect(bad()).toEqual(["[tender] phases gh-1 failed: phases[1].title: must be one line of 1-120 characters"]);
+  writePhases("gh-1", "{");
+  utimesSync(file, 2000, 2000);
+  await poll();
+  await poll();
+  expect(bad().slice(1)).toEqual(["[tender] phases gh-1 failed: phases.json: must be JSON"]);
 });
 
 test("phases: start git-ignores .tender/run; cleanup removes the sidecar", async () => {

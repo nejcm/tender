@@ -392,6 +392,8 @@ test("openPr: no file or an unpushed branch opens nothing; an existing PR is ado
   const empty = prIo();
   prMd("\n  \n\x1b[2J\n");
   await expect(openPr(web(c), t1(), empty.io, dirOf())).rejects.toThrow("pr.md: no title on its first line");
+  prMd("x".repeat(65 * 1024));
+  await expect(openPr(web(c), t1(), empty.io, dirOf())).rejects.toThrow(/^pr\.md: must be a regular file under 64 KiB$/);
   prMd("fix: x\n");
   const exists = prIo((a) => {
     if (a[4] === "repos/acme/web/pulls") return { code: 1, out: '{"message":"Validation Failed","errors":[{"message":"A pull request already exists for acme:agent/gh-1."}]}', err: "gh: Validation Failed (HTTP 422)" };

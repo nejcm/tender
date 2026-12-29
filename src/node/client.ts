@@ -10,6 +10,8 @@ type Node = NonNullable<Config["node"]>;
 /** The URL a local hub answers on, in-process only. */
 export const LOCAL_HUB = "http://tender.local";
 export const DEAD_MS = (FEED_WAIT + 10) * 1000;
+// The hub counts an ack as a write, and one per page of a busy feed used up the node's limit; the saved cursor covers a restart meanwhile.
+const ACK_MS = 10_000;
 
 export const cursor = (db: Database) => db.query<{ event_id: number }, []>("SELECT event_id FROM feed_cursor").get()?.event_id;
 const save = (db: Database, eventId: number) => db.run("INSERT INTO feed_cursor VALUES (1, ?) ON CONFLICT DO UPDATE SET event_id = excluded.event_id", [eventId]);
@@ -30,6 +32,7 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
     }
   };
   let acked = 0;
+  let ackedAt = 0;
   let retry = RETRY_MS;
   let dropped: number | undefined;
   while (!stop.aborted) {
@@ -42,12 +45,13 @@ export async function follow(io: Pick<Io, "fetch" | "log">, node: Node, db: Data
         else db.run("DELETE FROM feed_replayed");
         db.run("DELETE FROM feed_cursor");
         dropped = undefined;
-        acked = 0;
+        acked = ackedAt = 0;
       }
       const at = cursor(db);
-      if (at !== undefined && at > acked) {
+      if (at !== undefined && at > acked && Math.abs(Date.now() - ackedAt) >= ACK_MS) {
         await request("POST", "/v1/ack", { event_id: at });
         acked = at;
+        ackedAt = Date.now();
       }
       const page = await request("GET", `/v1/feed?${new URLSearchParams({ wait: String(FEED_WAIT), ...(at !== undefined && { after: String(at) }) })}`);
       const replayed = db.query<{ event_id: number }, []>("SELECT event_id FROM feed_replayed").get()?.event_id ?? 0;

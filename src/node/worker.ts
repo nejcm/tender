@@ -110,6 +110,8 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const unclaimedLogged = new Set<string>();
   // Grants whose give-back never reached the hub, sent again before the next pull.
   const unreturned = new Map<string, { g: Grant; reason: string; full: boolean }>();
+  // Releases of failed starts that never reached the hub: a kept clone would otherwise pass for a live session until the lease lapses.
+  const unreleased = new Map<string, { attempt_id: number; body: object }>();
   // Grants `next` answered that are not held or given back yet, renewed by the tick while earlier grants of their batch start, or while an intake grant runs.
   const granted = new Map<string, Grant>();
   let swept = performance.now();
@@ -476,13 +478,20 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
         return void (await stopEnded(live));
       }
       if (live.state === "held" && s.as === "holder") {
+        const k = winName(t.repo, t.id);
+        const failed = unreleased.get(k);
+        const wins = failed && (await windows(cfg, io));
+        // A resume may have started it since.
+        if (wins?.listed && (failed!.attempt_id !== live.attempt_id || alive(live, wins))) unreleased.delete(k);
+        const again = wins?.listed ? unreleased.get(k)?.body : undefined;
         // A claim recorded but never started (a restart mid-start) has no clone, so it goes back to the hub.
-        if (!starting.has(winName(t.repo, t.id)) && !existsSync(join(repoDir(cfg, t.repo), t.id))) {
-          await post(at(live, "release"), { ...hold(live), reason: "never started" }).then(
+        if (again || (!starting.has(k) && !existsSync(join(repoDir(cfg, t.repo), t.id)))) {
+          await post(at(live, "release"), { ...hold(live), reason: "never started", ...again }).then(
             () => void mark(live, "ended"),
             // A started claim is not released: proof of exit ends it instead.
-            (e) => (refused(e) || e.code === "not_releasable" ? lose(live, `${e.code === "not_releasable" ? "clone gone" : "refused"}: ${e.message}`) : Promise.reject(e)),
+            (e) => (refused(e) || e.code === "not_releasable" ? lose(live, `${e.code !== "not_releasable" ? "refused" : again ? "not released" : "clone gone"}: ${e.message}`) : Promise.reject(e)),
           );
+          unreleased.delete(k);
           return;
         }
         return "mine";
@@ -655,7 +664,13 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
     settled,
     fresh,
     started: (repo: string, ticket: string) => void starting.delete(winName(repo, ticket)),
-    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true } | { disk_full: true }) => end(repo, ticket, "release", { reason, ...held }).finally(() => unloginLater({ repo, ticket })),
+    release: (repo: string, ticket: string, reason: string, held?: { broken: AgentName } | { paused: AgentName } | { park: true } | { disk_full: true }) => {
+      const r = row(repo, ticket);
+      const body = { reason, ...held };
+      return end(repo, ticket, "release", body)
+        .catch((e) => (r && unreleased.set(winName(repo, ticket), { attempt_id: r.attempt_id, body }), Promise.reject(e)))
+        .finally(() => unloginLater({ repo, ticket }));
+    },
     check,
     mine: (repo: string, ticket: string) => ["held", "ended"].includes(row(repo, ticket)?.state ?? ""),
     holds: (repo: string, ticket: string) => row(repo, ticket)?.state === "held",

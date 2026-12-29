@@ -254,6 +254,17 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
+// `git clone --revision`, which makes every session's clone: https://github.com/git/git/blob/master/Documentation/RelNotes/2.49.0.adoc
+const MIN_GIT = [2, 49];
+
+/** Undefined too when git's answer holds no version. */
+export async function gitTooOld(io: Io) {
+  const said = await io.run([...GIT, "--version"], undefined, 30).catch(() => undefined);
+  // Not semver: a distribution's version can have four parts.
+  const version = said?.code === 0 ? /(\d+)\.(\d+)(?:\.\d+)*/.exec(said.out) : undefined;
+  return version && older(version.slice(1).map(Number), MIN_GIT) ? `git ${version[0]} is too old: sessions need git ${MIN_GIT.join(".")} or later (clone --revision)` : undefined;
+}
+
 export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge; badClones?: string[] } = {}) {
   let ok = true;
   const fail = (m: string) => void ((ok = false), say(m));
@@ -275,6 +286,8 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     if (cfg.runner && !cfg.node!.local && hub.following === false)
       say("WARN tender node is not following the hub for this runner, so its sessions get no hub messages: start `tender node`, or install it with `tender service node`");
   }
+  const old = Object.keys(cfg.repos).length ? await gitTooOld(ro) : undefined;
+  if (old) fail(old);
   await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {

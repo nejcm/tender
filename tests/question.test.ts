@@ -180,7 +180,7 @@ test("question: over 64 KiB parks once without reading it whole; a rewrite is re
   expect(calls).toHaveLength(4);
 });
 
-test("question: a symlinked question.md parks once with the errno code, no path", async () => {
+test("question: a symlinked question.md parks once, told in words, no path", async () => {
   const { calls, run } = setup();
   ask("Which DB?");
   const f = join(root, "acme/web/gh-1/.tender/run/question.md");
@@ -190,7 +190,7 @@ test("question: a symlinked question.md parks once with the errno code, no path"
   await run();
   await run();
   await run();
-  expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: ELOOP); parked, left running"]);
+  expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: must be a regular file, not a symlink); parked, left running"]);
 });
 
 test("question: a symlink's target is never read for its time, so a write to it reports nothing again", async () => {

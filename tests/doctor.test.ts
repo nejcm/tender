@@ -447,6 +447,24 @@ test("preflight checks a configured API-key file without starting a login flow",
   expect(cmds.some((c) => /claude|codex/.test(c))).toBe(false);
 });
 
+test("preflight fails on a git without clone --revision; one whose version cannot be read passes", async () => {
+  for (const [out, want] of [
+    ["git version 2.47.3", ["git 2.47.3 is too old: sessions need git 2.49 or later (clone --revision)"]],
+    ["git version 2.39.5 (Apple Git-154)", ["git 2.39.5 is too old: sessions need git 2.49 or later (clone --revision)"]],
+    ["git version 2.47.0.1", ["git 2.47.0.1 is too old: sessions need git 2.49 or later (clone --revision)"]],
+    ["git version 2.49.0", []],
+    ["git version 2.49.0.1", []],
+    ["git version unknown", []],
+    ["git version 3.0.1.windows.1", []],
+    ["git version 2.49.GIT", []],
+  ] as const) {
+    const logs: string[] = [];
+    const { io } = fakeIo((a) => (a.join(" ") === "git --version" ? { out } : undefined));
+    const ok = await preflight(config(), io, async () => {}, (m) => logs.push(m));
+    expect([ok, logs.filter((l) => l.startsWith("git "))]).toEqual([!want.length, [...want]]);
+  }
+});
+
 test("preflight checks the health of any source runner.auth selects, not only api-key", async () => {
   const { io } = fakeIo();
   const logs: string[] = [];

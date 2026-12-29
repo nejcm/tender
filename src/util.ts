@@ -355,11 +355,15 @@ export async function removeTree(io: Io, path: string) {
 /** Labels compare case-insensitively, as GitHub resolves them. */
 export const hasLabel = (labels: string[] | undefined, name: string) => !!labels?.some((x) => x.toLowerCase() === name.toLowerCase());
 
+export const NO_RUN_DIR = ".tender/run must be a directory, not a symlink";
+
 export function readRun(wt: string, file: string, max: number) {
   try {
     return inDir(join(wt, ".tender"), (t) => readIn(`${t}/run`, file, max));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT") return;
+    if (code === "ENOTDIR") throw new Error(NO_RUN_DIR);
     throw e;
   }
 }
@@ -378,7 +382,10 @@ export function readIn(dir: string, file: string, max: number): string | undefin
       }
     });
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return;
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === "ENOENT") return;
+    // Told on tickets, where an errno says nothing; ENXIO is a socket.
+    if (code === "ELOOP" || code === "ENXIO") throw new Error(`${file}: must be a regular file, not a symlink`);
     throw e;
   }
 }
