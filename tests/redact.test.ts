@@ -659,6 +659,52 @@ test("redactEnv: each given value is redacted wherever it occurs, overlapping or
   expect(redactEnv('TOKEN="failed with FAKEVALUE\nkeep the diagnostic\nlast', ["FAKEVALUE"])).toBe("TOKEN=[redacted]\nkeep the diagnostic\nlast");
 });
 
+test("noteExcerpt: an e-mail address is hidden wherever it stands, and what only looks like one is kept", () => {
+  for (const [s, want] of [
+    ["Signed in as ann.b+x@example.com (Pro)", "Signed in as [redacted] (Pro)"],
+    ['{"email":"ann@mail.example.co.uk"}', '{"email":"[redacted]"}'],
+    ["Account:ann@example.com, <jané@exämple.com>.", "Account:[redacted], <[redacted]>."],
+    ["ann@example.com's Organization", "[redacted]'s Organization"],
+    ["ann@example.com: signed in", "[redacted]: signed in"],
+    ["ann@example.com.png ann@2x.com ann@next.js.org, ann@js.io.", "[redacted] [redacted] [redacted], [redacted]."],
+    ["ann@example.xn--p1ai", "[redacted]"],
+    ["git@acme.org alex@123.45example.org alex@1.2.example.org", "[redacted] [redacted] [redacted]"],
+  ])
+    expect(noteExcerpt(s)).toBe(want);
+  for (const s of [
+    "git@github.com:acme/web.git",
+    "deploy@git.example.com:acme/web.git",
+    "ssh://ann@git.example.com/acme/web.git",
+    "git@github.com: Permission denied (publickey).",
+    "npm pack: web@1.2.3.tgz",
+    "ann@build: command not found",
+    "ann@build.example.com: Permission denied (publickey).",
+    "root@db.internal",
+    "actions/checkout@v4.1.2 react@19.0.0-rc.next @types/node@22.1.0",
+    "Co-authored-by: Claude <noreply@anthropic.com>",
+    "@app.route x@y",
+    "icon@2x.png, logo@3x.webp and foo@next.js.",
+  ])
+    expect(noteExcerpt(s)).toBe(s);
+});
+
+test("noteExcerpt: hiding e-mail addresses stays linear on long rows of address characters", () => {
+  const at = performance.now();
+  for (const s of ["a".repeat(200_000), "a.".repeat(100_000), "a@".repeat(100_000), `a@${"a.".repeat(100_000)}`, "a@a.a ".repeat(40_000)]) noteExcerpt(s);
+  expect(performance.now() - at).toBeLessThan(5_000);
+});
+
+test("a pane's rows lose the plan an agent's banner names, and the rows of the prompt it shows", () => {
+  const prompt = "You work on ticket gh-1.\n\nFix the login page so that a wrong password shows an error, then push.\n";
+  const pane = ["cut", "Antigravity CLI  ann@example.com (Google AI Pro)", "│ > You work on ticket gh-1.                 │", "│ Fix the login page so that a wrong         │", "│ password shows an error, then push.        │", "Connecting…", "push."].join("\n");
+  expect(noteExcerpt(paneText(pane), [], [], prompt)).toBe("Antigravity CLI  [redacted] ([redacted])\nConnecting…\npush.");
+});
+
+test("a pane's rows of a prompt that holds an address, a value or a plan are left out, wrapped inside the address too", () => {
+  const prompt = "Roll out private feature GREENSTUFF for ann@example.com tomorrow, on Claude Max with FAKEVALUE set\n";
+  for (const rows of [prompt.trim(), "Roll out private feature GREENSTUFF for ann@exam\nple.com tomorrow, on\nClaude Max with FAKEVALUE set"]) expect(noteExcerpt(paneText(`cut\n${rows}\nConnecting…`), ["FAKEVALUE"], [], prompt)).toBe("Connecting…");
+});
+
 test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, in its dashed form too, and a longer or nested path is kept", () => {
   const f = (s: string, values?: string[]) => noteExcerpt(s, values, [["/home/ann", "~"]]);
   expect(f("cd /home/ann && cat '/home/ann/a.txt' file:///home/ann/b")).toBe("cd ~ && cat '~/a.txt' file://~/b");

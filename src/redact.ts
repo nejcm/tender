@@ -160,8 +160,33 @@ function hideDirs(s: string, dirs: [dir: string, label: string][]) {
   return names.length ? s.replace(new RegExp(String.raw`(?:(?<![\w.-])|(?<=\\[nrt]))(?:${names.join("|")})`, "g"), (n) => labels.get(n)!) : s;
 }
 
-/** Stripped, redacted and labeled before the cut, so neither an escape code, a label nor the cut can split a secret from its name. */
-export const noteExcerpt = (s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = []) => excerpt(hideDirs(redactEnv(excerpt(s, Infinity) ?? "", values), dirs));
+// Not a git remote or other URL's user, an ssh error, a package version (`a@1.2.0-rc.next`), a file name with an ending that is no top-level domain (`icon@2x.png`), or a host or address of no person.
+const EMAIL = /(?<![\p{L}\p{N}_.%+-]|\/\/)(?!noreply@)[\p{L}\p{N}_.%+-]{1,64}@(?!v?\d+\.\d+\.\d+-(?:alpha|beta|canary|dev|experimental|next|nightly|pre|rc)\b|(?:v?\d+(?:\.\d+){1,3}|[\p{L}\p{N}-]{1,63})\.(?:png|jpe?g|webp|gif|svg|avif|ico|[cm]?js|jsx|tsx?|s?css|html|json|tgz)(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}]))(?:[\p{L}\p{N}-]{1,63}\.){1,8}(?!(?:local|localdomain|internal|lan|invalid)\b)(?:xn--[a-z0-9-]{2,59}|\p{L}{2,24})(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}]|:[\w.~-]{0,100}\/|: Permission denied)/gu;
+
+// An agent CLI's start banner names the plan of the runner's own login.
+const PLAN = /\b(?:Google AI (?:Pro|Ultra|Plus)|Antigravity Starter Quota|Claude (?:Pro|Max|Team|Enterprise)|ChatGPT (?:Free|Go|Plus|Pro|Team|Business|Enterprise|Edu))\b/g;
+
+const flat = (s: string) => s.replace(/\s+/g, " ");
+
+// A TUI wraps a line and frames it, so a row is compared by what is between the frame's sides; a short one proves nothing.
+function dropKnown(s: string, known: "" | string[]) {
+  if (!known) return s;
+  const texts = known.map(flat);
+  return s.split("\n").filter((l) => {
+    const row = flat(l.replace(/^[\s│┃|>❯›]+/u, "").replace(/[\s│┃|]+$/u, ""));
+    return row.length < 12 || !texts.some((x) => x.includes(row));
+  }).join("\n");
+}
+
+/** Stripped, redacted and labeled, for a caller that then cuts it. A row of `known` text is left out. */
+export function hide(s: string | undefined, values?: string[], dirs: [dir: string, label: string][] = [], known = "") {
+  const cleaned = (x: string | undefined) => redactEnv(excerpt(x, Infinity) ?? "", values).replace(EMAIL, REDACTED);
+  // As written too: a wrapped row can hold half of what `known` has redacted.
+  return hideDirs(dropKnown(cleaned(s), known && [known, cleaned(known.replace(PLAN, REDACTED))]), dirs);
+}
+
+/** Cut last, so neither an escape code, a label nor the cut can split a secret from its name. */
+export const noteExcerpt = (...a: Parameters<typeof hide>) => excerpt(hide(...a));
 
 /** Redacted before any cut; stripped first, as an invisible character inside a token hides its shape. */
 export const redactedFirstLine = (s: string, values: string[]) => redact(redactEnv(excerpt(s, Infinity) ?? "", values)).split("\n").find((l) => l.trim());
@@ -214,7 +239,7 @@ function dropNonoBanner(s: string) {
   return s.slice(0, head.start) + (next < 0 ? "" : s.slice(next));
 }
 
-/** Without the first row, which may have begun above the capture, cut from its name. */
+/** Without the first row, which may have begun above the capture, cut from its name, and the plan an agent's banner names. */
 export function paneText(rows: string) {
   // Stripped per line first, so an invisible character cannot hide a name from redaction; the first-line drop needs the lines kept.
   const pane = rows.split("\n").map(strip).join("\n");
@@ -231,7 +256,7 @@ export function paneText(rows: string) {
     }
     if (m[1] === "END" && m.index >= from && !(pair(marks[i - 1], m) && marks[i - 1]!.index >= from)) from = lineEnd(m.index);
   }
-  return pane.slice(from, to);
+  return pane.slice(from, to).replace(PLAN, REDACTED);
 }
 
 export function exitLines(raw: string, values?: string[]) {

@@ -229,7 +229,8 @@ async function checkStall(cfg: Config, s: Source, t: Ticket, tr: HubTracker, io:
   // The launcher's own pane only: a human's split may hold secrets.
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
-  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io));
+  const prompt = existsSync(`${wt}.prompt.md`) ? readFileSync(`${wt}.prompt.md`, "utf8") : undefined;
+  const note = noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io), prompt);
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo!, t.id, { quietMinutes: Math.floor((now - at) / 60_000), ...(note && { note }) }, String(at));
