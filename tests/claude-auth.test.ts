@@ -19,7 +19,7 @@ function file(path: string, text: string, mode = 0o644) {
   return path;
 }
 const io = () => ({ dry: false, home: t, log: () => {}, fetch, run: async () => ({ code: 0, out: "", err: "" }) });
-const broken = () => ({ status: "broken" as const, reason: `${join(t, CLAUDE_TOKEN)} must be a private file holding the token \`claude setup-token\` prints (chmod 600)` });
+const broken = () => ({ status: "broken" as const, reason: `${join(t, CLAUDE_TOKEN)} must be a private file holding the token \`claude setup-token\` prints (chmod 600): run \`tender auth claude\`` });
 
 test("hostExe returns the realpath and rejects mise wrappers and session-writable paths", () => {
   const bin = file(join(t, "installs/claude/2.1/claude"), "", 0o755);

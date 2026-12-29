@@ -111,6 +111,8 @@ export interface Forge {
   comment(io: Io, repo: string, n: string, body: string): Promise<string>;
   deleteBranch(io: Io, repo: string, branch: string, secs: number): Promise<string>;
   editIssueBody(io: Io, repo: string, n: string, body: string): Promise<string>;
+  /** The command a tracker on this host needs, and its oldest version that works. */
+  cli: { bin: string; min: number[]; url: string };
   loggedIn(io: Io): Promise<void>;
   visibility(io: Io, repo: string): Promise<string>;
   lineComments(io: Io, repo: string, n: string): Promise<any[]>;

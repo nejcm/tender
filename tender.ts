@@ -6,7 +6,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { allowedRepo, attributionOf, checkTarget, feedbackWarnings, intakeRepos, judgeOf, loadConfig, maxFindingsOf, NO_APP, originRepo, parseConfig } from "./src/config/config";
 import { dashboard, watch } from "./src/ui/dash";
-import { bareKeyWarnings, doctor, gitTooOld, preflight } from "./src/doctor";
+import { bareKeyWarnings, doctor, preflight, toolProblem } from "./src/doctor";
 import { checkSqlite, events, hubFile, openHubDb, StoreRefused } from "./src/db";
 import { firstTask } from "./src/first-task";
 import { localHub, localHubWarnings, probeSources, runsLocal } from "./src/local";
@@ -458,9 +458,9 @@ async function nodeDaemon(cfg: Config, path: string, node: NonNullable<Config["n
 async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | undefined) {
   survivePlugins(io.log);
   // Every claim would be given back until its task blocks.
-  const old = await gitTooOld(io);
-  if (old) {
-    console.error(old);
+  const problem = await toolProblem(cfg, io);
+  if (problem) {
+    console.error(problem);
     process.exit(1);
   }
   await cloneAll(cfg, io);

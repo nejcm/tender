@@ -257,12 +257,22 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false
 // `git clone --revision`, which makes every session's clone, came with git 2.49 (its RelNotes/2.49.0.adoc).
 const MIN_GIT = [2, 49];
 
-/** Undefined too when git's answer holds no version. */
-export async function gitTooOld(io: Io) {
-  const said = await io.run([...GIT, "--version"], undefined, 30).catch(() => undefined);
-  // Not semver: a distribution's version can have four parts.
-  const version = said?.code === 0 ? /(\d+)\.(\d+)(?:\.\d+)*/.exec(said.out) : undefined;
-  return version && older(version.slice(1).map(Number), MIN_GIT) ? `git ${version[0]} is too old: sessions need git ${MIN_GIT.join(".")} or later (clone --revision)` : undefined;
+/** The first tool that no session could start with; an answer that holds no version passes. */
+export async function toolProblem(cfg: Config, io: Io, platform = process.platform) {
+  const tooOld = async (argv: string[], min: number[]) => {
+    const said = await io.run([...argv, "--version"], undefined, 30).catch(() => undefined);
+    // Not semver: a distribution's version can have four parts.
+    const version = said?.code === 0 ? /(\d+)\.(\d+)(?:\.\d+)*/.exec(said.out) : undefined;
+    return version && older(version.slice(1).map(Number), min) ? version[0] : undefined;
+  };
+  const git = await tooOld(GIT, MIN_GIT);
+  if (git) return `git ${git} is too old: sessions need git ${MIN_GIT.join(".")} or later (clone --revision)`;
+  const { name, cli } = forgeOf();
+  const old = cfg.sources.some((s) => s.tracker === name) ? await tooOld([cli.bin], cli.min) : undefined;
+  if (old) return `${cli.bin} ${old} is too old: ${name} sources need ${cli.bin} ${cli.min.join(".")} or later (${cli.url})`;
+  // 127: not on PATH.
+  if (platform !== "darwin" && Object.values(cfg.repos).some((r) => r.sandbox === "nono") && (await io.run(["nono", "--version"], undefined, 30).catch(() => undefined))?.code === 127)
+    return "nono is not on PATH: put ~/.local/bin on it if scripts/setup.sh installed nono there, else run scripts/install-nono.sh ~/.local/bin";
 }
 
 export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io, say: (m: string) => void, fail: (m: string) => void) => Promise<void>, say: (m: string) => void = console.log, heard: { judge?: HubJudge; badClones?: string[] } = {}) {
@@ -286,8 +296,8 @@ export async function preflight(cfg: Config, io: Io, probe: (cfg: Config, ro: Io
     if (cfg.runner && !cfg.node!.local && hub.following === false)
       say("WARN tender node is not following the hub for this runner, so its sessions get no hub messages: start `tender node`, or install it with `tender service node`");
   }
-  const old = Object.keys(cfg.repos).length ? await gitTooOld(ro) : undefined;
-  if (old) fail(old);
+  const problem = Object.keys(cfg.repos).length ? await toolProblem(cfg, ro) : undefined;
+  if (problem) fail(problem);
   await probe(cfg, ro, say, fail);
   await forgeOf().loggedIn(ro).catch((e: Error) => fail(`${forgeOf().name} login failed: ${e.message}`));
   for (const r of Object.values(cfg.repos)) {

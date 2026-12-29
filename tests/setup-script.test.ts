@@ -94,6 +94,35 @@ test("setup.sh --jira writes the example Jira source, and a config that loads", 
   expect(parseConfig(raw, clone).sources.map((s) => s.tracker)).toEqual(["jira"]);
 });
 
+test("setup.sh names a repo that an existing tender.json does not list, and changes nothing in it", () => {
+  const { clone, setup } = fakeClone();
+  mkdirSync(join(clone, "node_modules/@nejcm/oncue"), { recursive: true });
+  cpSync(resolve(import.meta.dir, "../.env.example"), join(clone, ".env.example"));
+  const have = '{"repos": ["acme/wbe"]}';
+  writeFileSync(join(clone, "tender.json"), have);
+  const out = setup("acme/web", "acme/wbe").stdout.toString();
+  expect(out.split("\n").filter((l) => l.startsWith("TODO"))).toEqual(['TODO: tender.json exists, so it was not changed: add "acme/web" to its repos']);
+  expect(out).toContain("Fix the lines above, then run setup again.");
+  expect(out).not.toContain("Setup done.");
+  expect(readFileSync(join(clone, "tender.json"), "utf8")).toBe(have);
+});
+
+test("setup.sh says that ~/.local/bin is not on PATH when nono is there, and is done once it is", () => {
+  const { clone, home, bin } = fakeClone();
+  mkdirSync(join(clone, "node_modules/@nejcm/oncue"), { recursive: true });
+  cpSync(resolve(import.meta.dir, "../.env.example"), join(clone, ".env.example"));
+  writeFileSync(join(clone, "tender.json"), "{}");
+  writeFileSync(join(bin, "bun"), '#!/bin/sh\ncase "$2" in *r.sandbox*) echo nono ;; esac\n', { mode: 0o755 });
+  const local = join(home, ".local/bin");
+  mkdirSync(local, { recursive: true });
+  writeFileSync(join(local, "nono"), "#!/bin/sh\n", { mode: 0o755 });
+  const said = (path: string) => Bun.spawnSync([join(clone, "scripts/setup.sh")], { env: { HOME: home, PATH: path }, stdout: "pipe" }).stdout.toString();
+  const out = said(`${bin}:/usr/bin:/bin`);
+  expect(out).toContain("TODO: put ~/.local/bin on your PATH");
+  expect(out).not.toContain("Setup done.");
+  for (const dir of [local, `${local}/`]) expect(said(`${bin}:/usr/bin:/bin:${dir}`)).toContain("Setup done.");
+});
+
 test("run.sh answers --help and refuses an unknown job before its preflight", () => {
   const { clone, bin } = fakeClone();
   const run = (arg: string) => {
