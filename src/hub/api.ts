@@ -21,7 +21,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_HOLD, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_HOLD, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, ownerName, ownerOf, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, resumeReview, safeRouted, TICKET_ROW, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
@@ -31,10 +31,10 @@ import { record, type RunEvent, runs } from "./runs";
 import { noRunnerCheck, queue } from "./queue";
 import { inbox, status, tokenEnd } from "./status";
 import { IN_SCOPE, inScopes, ROUTED, whoIs } from "./routing";
-import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, inSet, lease, linkRef, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, spellings, startup, type Task, UNREAD, unpark, unread } from "./tasks";
+import { alert, AWAITING, awaiting, CLAIMABLE, cancel, checkProposal, checkRef, claim, claimNext, type Exit, exited, findTask, foreignRef, free as freeAttempt, heartbeat, held as holding, type Hold, HOLDING, inSet, lease, linkRef, namedTasks, NEEDS_MET, otherRepoPr, type Pace, park, pause, prOwner, propose, type Ref, release, renew, reopen, report, MAX_AUTH_AGENTS, reportAuth, reportedPr, reserve, REVOKE_SESSION_TOKENS, sessionAttempt, REVIEWING, type Standing, standing, spellings, startup, type Task, UNREAD, unpark, unread } from "./tasks";
 import { webhook } from "./webhook";
 import { untasked, why } from "./why";
-import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_FINDINGS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
+import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_FINDINGS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, MESSAGE_KINDS, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
 import { noteExcerpt, redact, redactLeaves, redactPlain } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
@@ -405,6 +405,7 @@ const hold = (c: Ctx, taskId = c.task.id): Hold => c.caller.bound ?? { taskId, a
 const notOwn = (ref: string) => new HubError("scope_denied", 403, `a session token reaches only its own task, not ${ref}`);
 // A session token's routes, each with the body (or query) keys it may send; anything else is refused.
 const SESSION_ROUTES = new Map([
+  ["GET /v1/tasks", ["name"]],
   ["GET /v1/tasks/:id", []],
   ["POST /v1/tasks/:id/messages", ["kind", "body", "reply_to", "mentions"]],
   ["POST /v1/tasks/:id/artifacts", ["kind", "body"]],
@@ -488,13 +489,15 @@ export type HubOptions = {
   /** The most tickets filed from the findings of one task of this repo; `MAX_FINDINGS` without it. */
   maxFindings?: (repo: string) => number;
   version?: string;
+  /** When a served hub started: no runner counts as silent for the time it was down. */
+  started?: number;
   /** Takes an error no route expected. */
   crashed?: (e: unknown) => void;
   health?: () => { ok: boolean; checks: Record<string, { ok: boolean; age_ms?: number }> };
 };
 
 export function hub(db: Database, now: () => number = Date.now, watches: Watch[] = [], log: (m: string) => void = console.error, o: HubOptions = {}) {
-  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, maxFindings = () => MAX_FINDINGS, version, health, crashed = console.error } = o;
+  const { areasOf = async () => undefined, hopLimit = HOP_LIMIT, pace = () => ({}), spelled = () => undefined, route = (() => undefined) as TicketRoute, app, nodeCap, logins, judge, maxFindings = () => MAX_FINDINGS, version, started, health, crashed = console.error } = o;
   const authOf = (id: number) => JSON.parse(db.query<{ auth: string | null }, [number]>("SELECT auth FROM identities WHERE id = ?").get(id)?.auth ?? "{}") as Record<string, AuthState>;
   // A give-back while the hub's login for `only` (any agent if unset: an exit or startup names none) is broken and the caller last reported it broken on the `hub` source.
   const loginOutage = (id: number, at: number, only?: string) => {
@@ -706,6 +709,23 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!ok || otherRepoPr(r, repo)) throw foreignRef(r, repo);
     return r;
   };
+  // A plugin that throws, or gives no usable ID, costs its own tickets their short name and no other.
+  const shownId = (system: string, externalId: string) => {
+    try {
+      const id: unknown = route(system, externalId)?.ticket.id;
+      return typeof id === "string" ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // Tasks outside the caller's reach are never read, so a refusal says nothing about them.
+  const named = (c: Caller, name: string) => {
+    if (!name || name.length > MAX_TASK_NAME || /\p{Cc}/u.test(name)) throw bad(`name must be 1-${MAX_TASK_NAME} characters, none a control character`);
+    const ts = namedTasks(db, name, c.scopes.repos, c.bound?.taskId, shownId);
+    if (!ts.length) throw new HubError("not_found", 404, `no task ${name}`);
+    if (ts.length > 1) throw new HubError("ambiguous", 409, `${name} names ${ts.length} tasks: ${ts.slice(0, 10).map((t) => `T-${t.id} in ${t.repo}`).join(", ")}${ts.length > 10 ? ", …" : ""}; use one of these T-<n>`);
+    return ts[0]!.id;
+  };
   const found = (ref: string) => {
     const t = findTask(db, ref);
     if (!t) throw new HubError("not_found", 404, `no task ${ref}`);
@@ -800,6 +820,12 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks",
       action: "tasks:read",
       run: (c) => {
+        const name = c.query.get("name");
+        if (name !== null) {
+          if (c.query.size > 1) throw bad("name goes with no other query key");
+          return { task: `T-${named(c.caller, name)}` };
+        }
+        if (c.caller.bound) throw new HubError("scope_denied", 403, "a session token cannot call GET /v1/tasks");
         const { repos, kinds, labels } = c.caller.scopes;
         const repo = c.query.get("repo");
         if (repo !== null) inScope(c.caller, repoIn({ repo }));
@@ -821,7 +847,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const who = whoIs(db, c.caller.identityId);
         const rows = db
           .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number, string, number, string | null, string | null]>(
-            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR (${IN_SCOPE("?12", "?13")} AND (NOT ?16 OR ${ROUTED("?17", "?18")}))))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
+            `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.state = 'orphaned' OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR (${IN_SCOPE("?12", "?13")} AND (NOT ?16 OR ${ROUTED("?17", "?18")}))))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
           .all(states && JSON.stringify(states), repo, repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, reservedOnly ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, spellings(db, labels), open === null ? 0 : 1, INTAKE_KIND, worker ? 1 : 0, who?.name ?? null, who?.pool ?? null);
         return { tasks: rows.map(wire) };
@@ -847,7 +873,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const repo = slug(t.repo_id);
           if (!grants(c.caller.scopes.repos, repo)) throw unknown;
           ownTask(c.caller, t.id);
-          return { task: `T-${t.id}`, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold }) };
+          return { task: `T-${t.id}`, ticket: wire(t).ticket?.id ?? null, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold }) };
         }
         const colon = ref.indexOf(":");
         let hit: ReturnType<TicketRoute>;
@@ -1230,7 +1256,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (asked !== null && asked !== "1") throw bad("queue must be 1");
         // A login's reason may name hub paths: only a token that could take work sees it, as on renew.
         const following = new Set([...waiters].filter((w) => w.follows).map((w) => w.caller.identityId));
-        const s = { ...status(db, c.at, c.caller, following, pulled), ...(asked && { queue: queue(db, c.at, c.caller, { pace, ticketHold }) }), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
+        const s = { ...status(db, c.at, c.caller, following, pulled, started), ...(asked && { queue: queue(db, c.at, c.caller, { pace, ticketHold }) }), following: following.has(c.caller.identityId), token_expires_at: tokenEnd(db, c.caller), ...(grants(c.caller.scopes.actions, "tasks:claim") && { ...(logins && { logins: logins.states(c.at) }), ...(judge && { judge: { agent: judge.agent, repos: judge.repos.filter((r) => grants(c.caller.scopes.repos, r)) } }) }) };
         const after = c.query.get("inbox");
         if (after === null) return s;
         if (!/^\d{1,9}$/.test(after)) throw bad("inbox must be a page offset, 0 or more");

@@ -635,6 +635,8 @@ test("GET /v1/tasks names each task's holder and its owner; held=1 lists live cl
   expect((await rows("state=claimed"))[0]).toBe("T-1 claimed claude nejc");
   expect(await rows("held=1")).toEqual(["T-2 claimed claude nejc", "T-3 blocked claude nejc"]);
   expect(await rows("held=1&after=T-2")).toEqual(["T-3 blocked claude nejc"]);
+  h.db.run("UPDATE tasks SET state = 'orphaned' WHERE id = 1");
+  expect((await rows("held=1"))[0]).toBe("T-1 orphaned claude nejc");
   expect((await h.call(h.owner, "GET", "/v1/tasks?held=0")).status).toBe(400);
 });
 
@@ -652,6 +654,51 @@ test("held=1 lists working claims and human holders, not a block without an open
   const narrow = ownerToken(h.db, T0, "nejc");
   h.scoped(narrow, { repos: ["acme/web"], actions: ["*"] });
   expect(await rows(narrow)).toEqual(["T-1 working claude nejc", "T-2 claimed nejc null"]);
+});
+
+test("the task list looks a name up whole, in any case and within the token's repos; two that fit are refused with both named, and no other route takes one", async () => {
+  const h = setup();
+  const ref = (system: string, externalId: string) => [{ system, externalId, kind: "ticket" as const }];
+  propose(h.db, T0, 1, { repo: "acme/web", title: "a", refs: ref("github", "acme/web#37") });
+  propose(h.db, T0, 1, { repo: "acme/api", title: "b", refs: ref("github", "acme/api#137") });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "c", refs: ref("linear", "ENG-12") });
+  const look = (name: string, token = h.owner) => h.call(token, "GET", `/v1/tasks?${new URLSearchParams({ name })}`);
+  const get = async (name: string, token?: string) => {
+    const r = await look(name, token);
+    return r.status === 200 ? r.body.task : `${r.status} ${r.body.error}`;
+  };
+  for (const [name, want] of [["gh-37", "T-1"], ["#37", "T-1"], ["acme/web/gh-37", "T-1"], ["Acme/Web#37", "T-1"], ["gh-137", "T-2"], ["eng-12", "T-3"], ["acme/web/ENG-12", "T-3"], ["t-3", "T-3"], ["acme/web/T-3", "T-3"], ["acme/api/ENG-12", "404 not_found"], ["acme/api/T-3", "404 not_found"], ["gh-7", "404 not_found"], ["ENG-1", "404 not_found"], ["", "400 bad_request"], ["x".repeat(257), "400 bad_request"], ["gh-37\x1b[31m", "400 bad_request"]] as const) expect([name, await get(name)]).toEqual([name, want]);
+  expect((await look("gh-37")).body).toEqual({ task: "T-1" });
+  for (const more of ["repo=acme/web", "state=open", "after=T-1", "name=gh-137"]) expect(await h.call(h.owner, "GET", `/v1/tasks?name=gh-37&${more}`)).toMatchObject({ status: 400, body: { message: "name goes with no other query key" } });
+  expect((await look("gh-7")).body.message).toBe("no task gh-7");
+
+  propose(h.db, T0, 1, { repo: "acme/api", title: "d", refs: ref("github", "acme/api#37") });
+  propose(h.db, T0, 1, { repo: "acme/api", title: "e", refs: ref("jira", "ENG-12") });
+  propose(h.db, T0, 1, { repo: "acme/web", title: "f", refs: ref("odd", "board#37") });
+  expect(await look("gh-37")).toMatchObject({ status: 409, body: { error: "ambiguous", message: "gh-37 names 2 tasks: T-1 in acme/web, T-4 in acme/api; use one of these T-<n>" } });
+  expect([await get("ENG-12"), await get("acme/api/gh-37")]).toEqual(["409 ambiguous", "T-4"]);
+
+  const narrow = ownerToken(h.db, T0, "nejc");
+  h.scoped(narrow, { repos: ["acme/web"], actions: ["*"] });
+  expect([await get("gh-37", narrow), await get("gh-137", narrow)]).toEqual(["T-1", "404 not_found"]);
+  for (const [method, url, body] of [["GET", "/v1/tasks/ENG-12"], ["POST", "/v1/tasks/acme%2Fweb%2Fgh-37/cancel", {}], ["GET", "/v1/why?ref=gh-137"], ["GET", "/v1/asks?task=gh-137"], ["POST", "/v1/asks", { task: "gh-137", question: "x" }]] as const) expect([url, (await h.call(h.owner, method, url, body)).status]).toEqual([url, 404]);
+});
+
+test("a renew and an ask by T-<n> replay their stored answers though another repo has since got the same issue number", async () => {
+  const h = setup();
+  const add = (repo: string) => propose(h.db, T0, 1, { repo, title: repo, refs: [{ system: "github", externalId: `${repo}#37`, kind: "ticket" }] });
+  add("acme/web");
+  const c = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const hold = { task: "T-1", attempt_id: c.attempt_id, fence: c.fence };
+  const renew = () => h.call(h.agent, "POST", "/v1/renew", { holds: [hold, { ...hold, fence: 99 }, { ...hold, task: "gh-37" }] }, "renew");
+  const question = () => h.call(h.agent, "POST", "/v1/asks", { ...hold, question: "Which DB?" }, "ask");
+  const first = [await renew(), await question()];
+  expect(first[0]!.body.leases.map((l: { task: string; error?: string }) => [l.task, l.error])).toEqual([["T-1", undefined], ["T-1", "fence_stale"], ["gh-37", "not_found"]]);
+  expect(first[1]).toMatchObject({ status: 200, body: { ask_id: 1 } });
+  add("acme/api");
+  expect([await renew(), await question()]).toEqual(first);
+  h.scoped(h.agent, { repos: ["acme/other"], actions: ["*"] });
+  for (const r of [await renew(), await question()]) expect(r).toMatchObject({ status: 403, body: { error: "scope_denied" } });
 });
 
 test("T-<n>, tender:T-<n> and a propose with ticket T-<n> name the same task; a ref shaped T-<n> or of system tender is refused, before any existing task answers", async () => {
@@ -1237,6 +1284,16 @@ test("a token that goes idle while its request waits for the write lock is refus
   const res = await api.fetch(new Request("http://hub/v1/tasks/propose", { method: "POST", headers: { authorization: `Bearer ${h.agent}`, "idempotency-key": "late" }, body: JSON.stringify({ repo: "acme/web", title: "late" }) }));
   expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([401, "token_invalid"]);
   expect([idleAt(), h.count("tasks")]).toEqual([idle, 0]);
+});
+
+test("a session token looks up only its own task, though another in its repo has the same ticket ID, and learns of no other", async () => {
+  const h = await sessionSetup();
+  h.db.run("INSERT INTO external_refs (task_id, system, kind, external_id, role, linked_at) VALUES (1, 'github', 'ticket', 'acme/web#37', 'origin', 0)");
+  for (const [system, externalId] of [["jira", "GH-37"], ["jira", "GH-99"], ["github", "acme/web#99"]] as const) propose(h.db, T0, 1, { repo: "acme/web", title: externalId, refs: [{ system, externalId, kind: "ticket" }] });
+  expect((await h.call(h.agent, "GET", "/v1/tasks?name=gh-37")).body.error).toBe("ambiguous");
+  expect((await h.call(h.s, "GET", "/v1/tasks?name=gh-37")).body).toEqual({ task: "T-1" });
+  for (const name of ["gh-99", "gh-98", "T-2"]) expect(await h.call(h.s, "GET", `/v1/tasks?name=${name}`)).toMatchObject({ status: 404, body: { error: "not_found", message: `no task ${name}` } });
+  expect((await h.call(h.s, "GET", "/v1/tasks?state=open")).status).toBe(403);
 });
 
 test("a token that goes idle while its request body arrives is refused, its idle window not slid", async () => {

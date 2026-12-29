@@ -3,13 +3,12 @@ import { randomBytes } from "node:crypto";
 import { append, tx } from "../db";
 import { ALL, createIdentity, type Grant, hash, HubError, issue, NAME, narrowed, ownerNamed, runnerNameFree } from "./auth";
 import { scoped } from "./presence";
-import { fence, LEASE, ORPHAN_GRACE } from "./tasks";
+import { fence } from "./tasks";
+import { GONE } from "../protocol";
 
 const DAY = 24 * 3_600_000;
 /** An instance token: each runner call (a minute apart at most) restarts its idle day; enrolling again replaces it. */
 const INSTANCE_LIFE = { idle: DAY, ttl: 365 * DAY };
-/** An instance silent this long has stopped its sessions and lost its claims, so a full pool gives its slot to a new one. */
-export const GONE = LEASE + ORPHAN_GRACE;
 type PoolGrant = Pick<Grant, "repos" | "kinds" | "labels"> & { max: number };
 
 export const alive = (at: string) => `i.disabled_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ${at} AND t.expires_at > ${at})`;

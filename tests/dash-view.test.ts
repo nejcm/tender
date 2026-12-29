@@ -329,9 +329,9 @@ test("card and detail show non-running unparked reasons, clean and cap them, and
   for (const two of [true, false]) expect(text(card(kept, 98, two, false, C, cols(5))[0]!)).toContain("PER-1  cleanup blocked: 2 local  acme/web");
   expect(whole(kept)).toContain("why      cleanup blocked: 2 local commits not on any remote branch");
 
-  const orphanPr = row({ session: "orphan", state: "ended", reason: "session gone, PR #42" });
-  expect(text(card(orphanPr, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  session gone, PR #42  acme/web");
-  expect(whole(orphanPr)).toContain("why      session gone, PR #42");
+  const orphanPr = row({ session: "orphan", state: "ended", reason: "session ended, PR #42" });
+  expect(text(card(orphanPr, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  session ended, PR #42  acme/web");
+  expect(whole(orphanPr)).toContain("why      session ended, PR #42");
 
   const plainEnded = row({ session: "ended", state: "ended", reason: null });
   expect(text(card(plainEnded, 80, false, false, C, cols(5))[0]!)).toContain("PER-1  acme/web");
@@ -764,7 +764,7 @@ test("both lists share one grid: IDs, texts, PR numbers, counts and ages keep th
 });
 
 test("a ticket's count stays in its column at every list width, whatever its note, repo or meter", () => {
-  const rows = [row(), row({ phases: { done: 12, total: 20, items: items(20, 12) } }), row({ parked: { reason: "feedback rounds", since: 0 } }), row({ repo: "a-long-owner/with-a-long-repo" }), row({ session: "orphan", state: "ended", reason: "session gone, PR #42" })];
+  const rows = [row(), row({ phases: { done: 12, total: 20, items: items(20, 12) } }), row({ parked: { reason: "feedback rounds", since: 0 } }), row({ repo: "a-long-owner/with-a-long-repo" }), row({ session: "orphan", state: "ended", reason: "session ended, PR #42" })];
   for (const n of [40, 45, 62, 98])
     for (const r of rows) {
       const right = text(card(r, n, false, false, C, cols(8))[0]!).slice(0, n >= 82 ? -15 : -1);
@@ -822,7 +822,7 @@ test("a hub task's detail and transcript panes say what the hub knows, with esca
   const lines = screen(model({ rs: [task({ id: "gh-9", title: evil })], from: "history", pane: "tail", history: { items: [t], total: 1 } }), 140, 40, C).lines.map(text);
   const all = lines.join("\n");
   expect(all).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
-  for (const want of ["gh-467  acme/web", "✓ merged #486", "https://github.com/acme/web/pull/486", "https://github.com/acme/web/issues/467", "claude  opus", "attempts 2", "no transcript: the clone was cleaned up"]) expect(all).toContain(want);
+  for (const want of ["gh-467 (T-1)  acme/web", "✓ merged #486", "https://github.com/acme/web/pull/486", "https://github.com/acme/web/issues/467", "claude  opus", "attempts 2", "no transcript: the clone was cleaned up"]) expect(all).toContain(want);
   expect(all).toMatch(/created .*started .*finished /);
   expect(all).not.toContain("/pull/486  merged");
   const bare = detail({ ...t, pr_state: "closed", url: null, cli: null, model: null }, 90, Infinity, ctx, C).map(text).join("\n");

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
+import { adapter, issueArg } from "../trackers/registry";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { fixed } from "../review/glob";
 import { HubError } from "./auth";
@@ -310,6 +311,22 @@ export function findTask(db: Database, ref: string) {
   const colon = ref.indexOf(":");
   const id = n ? Number(n) : colon > 0 ? refTask(db, ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
   return id === undefined ? undefined : get(db, id);
+}
+
+/** The tasks in `repos` (only `task`, if given) that `name` names whole, in any case: `T-<n>` or its ticket's ID, alone or after its repo (`owner/repo/ENG-12`, `owner/repo#37`); `shown` gives the ID its tracker's adapter prints for a ref. */
+export function namedTasks(db: Database, name: string, repos: string[], task: number | undefined, shown: (system: string, externalId: string) => string | undefined) {
+  const same = (a: string | undefined, b: string | undefined) => a !== undefined && a.toLowerCase() === b?.toLowerCase();
+  const [, slug, rest] = /^([^\s/#]+\/[^\s/#]+)(?:\/(?!#)|(?=#))(.+)$/.exec(name) ?? [];
+  const rows = db
+    .query<{ id: number; repo: string; system: string | null; x: string }, [number, string, number | null]>("SELECT t.id, r.slug AS repo, x.system, x.external_id AS x FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN external_refs x ON x.task_id = t.id AND x.kind = 'ticket' WHERE (?1 OR r.slug IN (SELECT value FROM json_each(?2))) AND (?3 IS NULL OR t.id = ?3) ORDER BY t.id")
+    .all(repos.includes("*") ? 1 : 0, JSON.stringify(repos), task ?? null);
+  const hits = rows.filter(({ id, repo, system, x }) => {
+    const names = same(slug, repo) ? [name, rest!] : [name];
+    const issues = system !== null && adapter(system)?.repoNative ? names.flatMap((n) => issueArg(n) ?? []) : [];
+    const ids = [`T-${id}`, ...(system === null ? [] : [x, shown(system, x)])];
+    return issues.some((n) => x.endsWith(n)) || ids.some((i) => names.some((n) => same(i, n)));
+  });
+  return [...new Map(hits.map((h) => [h.id, h])).values()];
 }
 
 /** The most a task's title and body hold: every task list carries them whole. An intake run's body is the hub's own JSON, with no limit. */

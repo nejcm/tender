@@ -5,6 +5,8 @@ import { AGENTS } from "../src/agents";
 import { antigravityHome } from "../src/agents/antigravity";
 import { codexHome } from "../src/agents/codex";
 import { resetAt } from "../src/agents/failure";
+import { NODE_DB, openNodeDb } from "../src/db";
+import { cloneTarget } from "../src/session/windows";
 import type { State } from "../src/session/state";
 import { agentLogins, authLines, authWord, forgeLogin, label, rows, table } from "../src/ui/status";
 import { claudeFile, claudeNotice, config, phase, root, useTempRoot, worktree, writePhases } from "./helpers";
@@ -234,6 +236,21 @@ test("rows cleans and caps tool names from the feed and applies the tool feed on
   ]);
 });
 
+test("a row names its hub task beside its ticket, and T-<n> finds the clone; two clones of one task are refused", () => {
+  worktree("PER-1");
+  worktree("PER-2");
+  const db = openNodeDb(join(config().workspaceRoot, NODE_DB));
+  const holds = (ticket: string, task: string) => db.run("INSERT INTO attempts VALUES ('acme/web', ?, ?, 1, 1, 'held', NULL, NULL)", [ticket, task]);
+  holds("PER-1", "T-12");
+  const rs = rows(config(), wins(), root, T * 1000);
+  expect(rs.map((r) => r.task)).toEqual(["T-12", undefined]);
+  expect(table(rs).split("\n").slice(1).map((l) => l.split("  ")[0])).toEqual(["PER-1 (T-12)", "PER-2"]);
+  expect(["T-12", "T-9", "PER-1"].map((t) => cloneTarget(config(), t))).toEqual(["acme/web/PER-1", "T-9", "PER-1"]);
+  holds("PER-2", "T-12");
+  expect(() => cloneTarget(config(), "T-12")).toThrow("T-12 names several clones (acme/web/PER-1, acme/web/PER-2); use one of them");
+  db.close();
+});
+
 test("status reasons, phases empty vs unreported, and --all filtering", () => {
   for (const id of ["PER-1", "PER-2", "PER-3", "PER-4", "PER-5", "PER-6"]) worktree(id);
   at(join(dir(), "PER-1.sh"), T - 180);
@@ -260,7 +277,7 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
     ["PER-2", "ended", "ended", null, 2],
     ["PER-3", "orphan", "ended", "cleanup blocked: 2 local commits not on any remote branch", 2],
     ["PER-4", "ended", "ended", null, null],
-    ["PER-5", "orphan", "ended", "session gone, PR #340", null],
+    ["PER-5", "orphan", "ended", "session ended, PR #340", null],
     ["PER-6", "orphan", "ended", "process gone", null],
   ]);
   expect(JSON.parse(JSON.stringify(rs))).toEqual(rs);
@@ -268,7 +285,7 @@ test("status reasons, phases empty vs unreported, and --all filtering", () => {
   const def = table(rs).split("\n");
   expect(def[1]).toMatch(/^PER-1\s+acme\/web\s+claude\s+running\s+working\s+3m\s+-\s+0\/0\s+#335$/);
   expect(def[2]).toMatch(/^PER-3\s+acme\/web\s+claude\s+orphan\s+cleanup blocked: 2 local commits not on any remote branch\s+12m\s+-\s+2\/2\s+#337$/);
-  expect(def[3]).toMatch(/^PER-5\s+acme\/web\s+claude\s+orphan\s+session gone, PR #340\s+5m\s+-\s+-\s+#340$/);
+  expect(def[3]).toMatch(/^PER-5\s+acme\/web\s+claude\s+ended\s+session ended, PR #340\s+5m\s+-\s+-\s+#340$/);
   expect(def[4]).toMatch(/^PER-6\s+acme\/web\s+claude\s+orphan\s+process gone\s+4m\s+-\s+-\s+-$/);
   expect(def.slice(5)).toEqual([
     "",

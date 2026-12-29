@@ -6,9 +6,9 @@ import { authenticate, type Grant, issue, join, linkExternal, newAgent, ownerTok
 import { adapterIdentity } from "../src/hub/intake";
 import { enqueue, type Route } from "../src/hub/outbox";
 import { type Pace, propose, reportAuth, UNREAD } from "../src/hub/tasks";
-import { enroll, GONE, newPool } from "../src/hub/pools";
+import { enroll, newPool } from "../src/hub/pools";
 import { type Reason, untasked } from "../src/hub/why";
-import { INTAKE_KIND, PLANNER } from "../src/protocol";
+import { GONE, INTAKE_KIND, PLANNER } from "../src/protocol";
 import type { Tracker } from "../src/types";
 import { fakeTracker, ticket } from "./helpers";
 
@@ -44,6 +44,18 @@ const ticketed = (labels: string[] | null) => {
   h.db.run("UPDATE tasks SET labels = ? WHERE id = ?", [labels && JSON.stringify(labels), id]);
   return h;
 };
+
+test("why reads a ticket with no task by its <system>:<id>, and a source that throws reads as unknown", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup({
+    route: (system, id) => {
+      if (system === "bad") throw new Error("boom");
+      return `${system}:${id}` === "github:acme/web#12" ? { tracker: tr, ticket: ticket(12), label: "needs-human", readyLabel: "agent" } : undefined;
+    },
+  });
+  expect(await h.why("github:acme/web#12")).toMatchObject({ task: null, ref: "github:acme/web#12", repo: "acme/web" });
+  for (const ref of ["bad:1", "gh-12"]) expect(await h.why(ref)).toMatchObject({ error: "not_found", message: expect.stringContaining(`no task ${ref}, and no tracker source`) });
+});
 
 test("an open task nothing holds back is claimable and lists the runners that may claim it", async () => {
   const h = setup();

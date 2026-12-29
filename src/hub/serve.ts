@@ -36,7 +36,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
     fullSaid = performance.now();
     log(`${db.filename}: ${(e as Error).message}: writes are refused until there is space`);
   };
-  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, maxFindings, version, health: health.report, crashed });
+  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, maxFindings, version, started: Date.now(), health: health.report, crashed });
   // Bun's maximum: its 10 s default cuts long polls short, and a proxy that keeps idle connections longer than this answers 502 when it reuses one just closed.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: 255, maxRequestBodySize: MAX_REQUEST });
   const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution, health });

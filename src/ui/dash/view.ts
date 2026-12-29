@@ -7,7 +7,7 @@ import { barTone, box, clip, cut, GLYPH, hintBar, type HintItem, hintKey, type L
 import { authWord, label, sessionLook, type Row, WAITS } from "../status";
 import { fit, KIND } from "../tail";
 import { hasPhases, treeView } from "../tree";
-import { agentBranch, clean, dur } from "../../util";
+import { agentBranch, clean, dur, withId } from "../../util";
 
 export type ListPane = "list" | "history";
 export type Pane = ListPane | "tail";
@@ -420,7 +420,7 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
     [["ticket", t.url && clean(t.url, 300)]],
   ];
   return [
-    [s(P, "fg", clean(t.id, 200), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
+    [s(P, "fg", clean(withId(t.id, t.task), 200), { b: true }), s(P, "dim", `  ${clean(t.repo, 80)}  `), badgeSpan(P, `${glyph} ${word}`, tone)],
     [s(P, "fg", clean(t.title, 300))],
     [],
     ...rows.map((r) => r.filter(([, v]) => v)).filter((r) => r.length).map((r) => grid(r.map(([k, v]) => [s(P, "dim", k.padEnd(9)), s(P, "fg", v!)]), Math.floor(n / 3))),
@@ -430,7 +430,7 @@ function taskDetail(t: BoardTask, n: number, ctx: DetailCtx, P: Palette): Line[]
 function ticketTitle(r: Row, ctx: DetailCtx, P: Palette): Line {
   const look = label(r);
   const badge = (t: string, tone: Tone) => badgeSpan(P, t, tone);
-  const title: Line = [s(P, "fg", clean(r.id, 40), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
+  const title: Line = [s(P, "fg", clean(withId(r.id, r.task), 60), { b: true }), s(P, "dim", `  ${clean(r.repo, 80)}  `), badge(r.agent, "dim"), { t: " " }, badge(`${GLYPH[look]} ${look}`, TONE[look])];
   if (r.waitingFor) title.push(s(P, "warn", ` ${clean(r.waitingFor, 60)}`, { b: true }));
   if (look === "working" && r.tool) title.push(s(P, "dim", r.tool.ageMs !== null ? ` tool running ${dur(r.tool.ageMs)}` : " tool running"));
   if (r.parked) title.push(s(P, "warn", ` ${r.parked.reason}`, { b: true }), s(P, "dim", ` ${dur(Math.max(0, ctx.now - r.parked.since))}`));

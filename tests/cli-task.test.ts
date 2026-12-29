@@ -414,13 +414,13 @@ test("a dev config needs no repos or sources; a runner of a remote hub needs rep
 test("task status, msg and msg ls take an optional leading task; hook install and agent new --repos, --kinds and --labels are checked", () => {
   expect(parseArgs(["task", "status", "halfway"])).toMatchObject({ cmd: "task", id: "status", args: ["halfway"] });
   expect(parseArgs(["task", "status", "T-2", "halfway"])).toMatchObject({ args: ["T-2", "halfway"] });
-  expect(parseArgs(["task", "status", "x", "halfway"])).toEqual({ error: "x: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["task", "status", "half way", "there"])).toEqual({ error: "half way: a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>" });
   expect(parseArgs(["task", "status", "T-2", "a", "b"])).toEqual({ error: "unexpected argument b" });
   expect(parseArgs(["task", "status", " "])).toEqual({ error: "usage: task status [<task>] <text>" });
   expect(parseArgs(["msg", "finding", "the api moved", "--reply-to", "3", "--mention", "holder,owner"])).toMatchObject({ cmd: "msg", id: "finding", args: ["the api moved"], opts: { "--reply-to": "3", "--mention": "holder,owner" } });
   expect(parseArgs(["msg", "T-1", "finding", "x"])).toMatchObject({ id: "T-1", args: ["finding", "x"] });
   expect(parseArgs(["msg", "finding"])).toEqual({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
-  expect(parseArgs(["msg", "nope", "finding", "x"])).toEqual({ error: "nope: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["msg", "no pe", "finding", "x"])).toEqual({ error: "no pe: a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>" });
   expect(parseArgs(["msg", "finding", "x", "--reply-to", "0"])).toEqual({ error: "--reply-to must be a message id" });
   expect(parseArgs(["msg", "ls"])).toMatchObject({ id: "ls", args: [] });
   expect(parseArgs(["msg", "ls", "T-1"])).toMatchObject({ id: "ls", args: ["T-1"] });
@@ -663,7 +663,9 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   expect(given.filter((l) => l.includes("busy"))).toEqual([expect.stringMatching(/^  given_back: given back by box at .*: busy not_claimable: T-1 is done$/)]);
   expect(given.some((l) => l.startsWith("  not_claimable"))).toBe(false);
   expect(parseArgs(["why"])).toEqual({ error: "why needs a <task>" });
-  expect(parseArgs(["why", "bogus"])).toEqual({ error: "bogus: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["why", "bo gus"])).toEqual({ error: "bo gus: a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>" });
+  for (const id of ["gh-37", "ENG-12", "3D-12", "86abc123x", "onboarding", "acme/web/gh-37", "acme/web#37"]) expect(parseArgs(["why", id])).toMatchObject({ cmd: "why", id });
+  expect(parseArgs(["task", "status", "phase-1"])).toMatchObject({ args: ["phase-1"] });
   expect(parseArgs(["why", "github:acme/web#12", "--json"])).toMatchObject({ cmd: "why", id: "github:acme/web#12", opts: {} });
 });
 
@@ -1006,6 +1008,10 @@ test("in a live agent session on a remote hub, a tdo_ owner token refuses every 
     () => asks(counted, inSession, "answer", ["1", "yes"]),
     () => asks(counted, inSession, "release", ["1"]),
   ];
+  for (const id of ["gh-37", "acme/web/t-1"]) {
+    const hold = { "--attempt": "1", "--fence": "1" };
+    writes.push(...["claim", "cancel", "reopen", "park", "unpark", "renew", "report"].map((sub) => () => task(counted, inSession, sub, [id, "working"], hold)), () => say(counted, inSession, id, "status", "nope"));
+  }
   for (const w of writes) await expect(w()).rejects.toThrow(OWNER_TOKEN_REFUSAL);
   const ownerSessionFile = join(root, "owner.hubtoken");
   writeFileSync(ownerSessionFile, JSON.stringify({ hub: node.hub, task: "T-1", token: readFileSync(node.tokenFile, "utf8").trim() }));
@@ -1013,6 +1019,7 @@ test("in a live agent session on a remote hub, a tdo_ owner token refuses every 
     ["task", "status", "nope"],
     ["task", "new", "acme/web", "Follow-up"],
     ["msg", "finding", "nope"],
+    ["msg", "gh-37", "finding", "nope"],
     ["artifact", "notes", '{"handoff":"x"}'],
   ])
     await expect(sessionCommand(counted, ownerSessionFile, argv)).rejects.toThrow(OWNER_TOKEN_REFUSAL);
@@ -1138,11 +1145,53 @@ test("hub.heartbeat takes an https URL only, and a refusal never shows the value
   }
 });
 
+test("a ticket's ID costs a command one lookup and then goes out as its T-<n>; a T-<n> or <system>:<id> costs none", async () => {
+  const node = { hub: "http://hub", tokenFile: "", token: "t" };
+  const sent: string[] = [];
+  const fetch = (async (r: Request) => {
+    const u = new URL(r.url);
+    sent.push(`${r.method} ${decodeURIComponent(u.pathname + (u.searchParams.has("name") || u.searchParams.has("ref") ? u.search : ""))}${u.pathname === "/v1/renew" ? ` ${((await r.json()) as any).holds[0].task}` : ""}`);
+    return Response.json({ task: u.searchParams.has("name") ? "T-7" : { id: "T-7" }, leases: [{ task: "T-7" }], reasons: [], runners: [], events: [], next: 0 });
+  }) as unknown as typeof globalThis.fetch;
+  const io = { fetch };
+  const hold = { "--attempt": "1", "--fence": "1" };
+  // The lookup already gives a feed the number it filters by.
+  const FEED = 9;
+  const commands: [string, (id: string) => Promise<unknown>][] = [
+    ["GET /v1/tasks/ID", (id) => task(io, node, "show", [id], {})],
+    ...["claim", "cancel", "reopen", "park", "unpark"].map((sub): [string, (id: string) => Promise<unknown>] => [`POST /v1/tasks/ID/${sub}`, (id) => task(io, node, sub, [id], {})]),
+    ["POST /v1/tasks/ID/report", (id) => task(io, node, "report", [id, "working"], hold)],
+    ["POST /v1/renew ID", (id) => task(io, node, "renew", [id], hold)],
+    ["POST /v1/tasks/ID/messages", (id) => say(io, node, id, "status", "hi")],
+    ["GET /v1/tasks/ID", (id) => feed(io, node, 0, false, () => {}, id)],
+    ["GET /v1/why?ref=ID", (id) => why(io, node, id, true)],
+  ];
+  for (const [i, [want, run]] of commands.entries())
+    for (const [id, as] of [["T-7", "T-7"], ["github:acme/web#37", "github:acme/web#37"], ["gh-37", "T-7"]] as const) {
+      sent.length = 0;
+      await run(id);
+      expect(sent.filter((x) => x !== "GET /v1/feed")).toEqual([...(id === as ? [] : ["GET /v1/tasks?name=gh-37"]), ...(id !== as && i === FEED ? [] : [want.replace("ID", as)])]);
+    }
+  const stored = [{ id: "T-1" }, { id: "T-2" }];
+  for (const answer of [{ tasks: stored }, { tasks: stored.slice(1) }, { tasks: [] }, {}, null, { task: { id: "T-1" } }, { task: "T-1/cancel" }, { task: 1 }, '{"task": "T-1']) {
+    const other = { fetch: (async (r: Request) => (sent.push(r.method), typeof answer === "string" ? new Response(answer) : Response.json(answer))) as unknown as typeof globalThis.fetch };
+    for (const run of [() => task(other, node, "cancel", ["gh-99"], {}), () => say(other, node, "gh-99", "status", "hi")]) {
+      sent.length = 0;
+      await expect(run()).rejects.toThrow(typeof answer === "string" ? /^hub: 200: unreadable answer: / : "hub: it did not look up gh-99, so nothing was done; use the task's T-<n>");
+      expect(sent).toEqual(["GET"]);
+    }
+  }
+  const none = { fetch: (async () => Response.json({ error: "not_found", message: "no task gh-9" }, { status: 404 })) as unknown as typeof globalThis.fetch };
+  await expect(task(none, node, "cancel", ["gh-9"], {})).rejects.toMatchObject({ code: "not_found", message: "hub: not_found: no task gh-9" });
+  await expect(why(none, node, "gh-9", true)).rejects.toThrow("no task gh-9; a ticket with no task yet is named <system>:<external id>");
+});
+
 test("a hub that never answers ends a command on time, a write saying it may have landed; a socket error drops the advice meant for fetch's caller", async () => {
   const { node } = setup();
   const hang = { fetch: ((r: Request) => new Promise((_, no) => r.signal.addEventListener("abort", () => no(r.signal.reason)))) as unknown as typeof fetch };
   await expect(call(hang, node, "GET", "/v1/tasks", undefined, { timeout: 20 })).rejects.toThrow(/^hub http:\/\/hub.test: no answer in time$/);
   await expect(call(hang, node, "POST", "/v1/tasks/propose", {}, { timeout: 20 })).rejects.toThrow("hub http://hub.test: no answer in time; it may still have taken this, so look before you repeat it");
+  await expect(call(hang, node, "POST", "/v1/tasks/propose", {}, { signal: AbortSignal.timeout(20) })).rejects.toThrow(/no answer in time$/);
   const cut = { fetch: (async (r: Request) => new Response(new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode("{")), r.signal.addEventListener("abort", () => c.error(r.signal.reason))) }))) as unknown as typeof fetch };
   await expect(call(cut, node, "GET", "/v1/tasks", undefined, { timeout: 20 })).rejects.toThrow("no answer in time");
   const refused = { fetch: (async () => Promise.reject(Object.assign(new Error("The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"), { code: "ECONNRESET" }))) as unknown as typeof fetch };

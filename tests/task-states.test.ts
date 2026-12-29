@@ -198,7 +198,7 @@ const TABLE: Record<string, { reads: Awaited<ReturnType<typeof reads>>; moves: s
     moves: "claim!not_claimable reserve!not_reservable renew!fence_stale review!fence_stale release!fence_stale ask!fence_stale reopen!not_blocked cancel!task_closed taken>blocked ready>open",
   },
   orphaned: {
-    reads: { state: "orphaned", standing: "orphan ended=false", why: ["not_claimable", "orphaned"], lists: "state=orphaned", board: "off", paced: true, needsMet: false },
+    reads: { state: "orphaned", standing: "orphan ended=false", why: ["not_claimable", "orphaned"], lists: "state=orphaned held=1", board: "off", paced: true, needsMet: false },
     moves: "claim!not_claimable reserve!not_reservable renew>working exited>requeued review!fence_stale release!fence_stale ask!fence_stale reopen!not_blocked cancel>canceled taken>blocked closed>canceled startup>requeued sweep>requeued",
   },
   requeued: {

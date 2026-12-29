@@ -1,12 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { append } from "../db";
-import { MAX_FINDINGS } from "../protocol";
+import { MAX_FINDINGS, MESSAGE_KINDS } from "../protocol";
 import { type Caller, HubError, Limited } from "./auth";
 import { mirror } from "./outbox";
 import { accepted, type Hold, standing, type Task } from "./tasks";
 
-export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
 export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result", "verdict", "notes"] as const;
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;

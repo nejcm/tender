@@ -5,6 +5,7 @@ import { type AgentName, AGENTS, recordedAgent } from "../agents";
 import { type Agent, fdCwd, jsonl, lastLines, ownedTranscript, readTail, recent, withFile } from "../agents/agent";
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
+import { cloneTarget } from "../session/windows";
 import type { Config } from "../types";
 import { clean, diskRepos, mtime, runMtime, SAFE_ID, truncate } from "../util";
 
@@ -151,7 +152,7 @@ export function ticketTarget(target: string): { repo?: string; id: string } {
 }
 
 export async function tail(cfg: Config, target: string, n: number, follow: boolean, home = homedir(), print = (s: string) => console.log(s), wait = () => Bun.sleep(1000).then(() => true)) {
-  const { repo, id } = ticketTarget(target);
+  const { repo, id } = ticketTarget(cloneTarget(cfg, target));
   const all = worktreesFor(cfg, id);
   const candidates = repo ? [{ key: repo, wt: join(repoDir(cfg, repo), id) }] : all;
   const found = candidates.flatMap(({ key, wt }) => {

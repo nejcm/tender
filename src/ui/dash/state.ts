@@ -232,7 +232,7 @@ export function reselect(prev: string | undefined, next: Item[], sel: number) {
 export function filtered<T extends Item>(rs: T[], text?: string): T[] {
   const q = text?.toLowerCase() ?? "";
   if (!q) return rs;
-  return rs.filter((r) => [r.id, r.repo, ...(isRow(r) ? [r.agent] : [r.cli ?? "", r.title])].some((x) => x.toLowerCase().includes(q)));
+  return rs.filter((r) => [r.id, r.task ?? "", r.repo, ...(isRow(r) ? [r.agent] : [r.cli ?? "", r.title])].some((x) => x.toLowerCase().includes(q)));
 }
 
 export interface Lists {

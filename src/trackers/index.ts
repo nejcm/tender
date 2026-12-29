@@ -13,7 +13,7 @@ export type { GitHubSource } from "./github";
 export type { JiraSource } from "./jira";
 export type { LinearSource } from "./linear";
 export type { PlaneSource } from "./plane";
-export { adapter, adapters, branchTicket, register, secretEnv, sourceSystems, ticketArg, ticketRefs, withoutTrackerSecrets } from "./registry";
+export { adapter, adapters, branchTicket, issueArg, register, secretEnv, sourceSystems, ticketArg, ticketRefs, withoutTrackerSecrets } from "./registry";
 
 export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
   const a = adapter(s.tracker);

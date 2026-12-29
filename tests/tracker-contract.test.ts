@@ -4,7 +4,13 @@ import { fromHub, hubMarker } from "../src/hub/outbox";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config/config";
-import { adapter, invalidTracker, makeTracker, refRouter, register, secretEnv, withoutTrackerSecrets } from "../src/trackers";
+import { parseArgs } from "../src/args";
+import { memoryDb } from "../src/db";
+import { hub } from "../src/hub/api";
+import { ownerToken } from "../src/hub/auth";
+import { propose } from "../src/hub/tasks";
+import { call, task, why } from "../src/node/cli";
+import { type Adapter, adapter, invalidTracker, makeTracker, refRouter, register, secretEnv, sourceSystems, ticketRefs, withoutTrackerSecrets } from "../src/trackers";
 import { loadPlugins } from "../src/trackers/plugins";
 import { github, type GitHubSource } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
@@ -13,7 +19,7 @@ import { plane, type PlaneSource, toHtml } from "../src/trackers/plane";
 import { LINEAR_CHANGED, LINEAR_COMMENTS, linear, linearUserId } from "../src/trackers/linear";
 import { REQUEST_MS, restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, linearMarkers, oddAdapter, PLANE, PLANE_BOT, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot, withLinearKey } from "./helpers";
+import { clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, linearMarkers, oddAdapter, PLANE, PLANE_BOT, planeWorld, raw, root, ROOT_UNMAPPED, src, ticket, two, useTempRoot, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -402,6 +408,60 @@ describe("odd", () => {
   beforeEach(() => void (off = register(oddAdapter())));
   afterEach(() => off());
   adapterContract("odd", () => ({ system: "odd", s: { name: "odd", tracker: "odd", readyLabel: "agent", needsHumanLabel: "needs-human", space: "S" }, externalId: "ODD-7", id: "odd-7", url: "https://odd.example/t?key=ODD-7", repo: "acme/web", label: "ODD-7", foreign: "acme/web#7", derivesUrl: true }));
+});
+
+test("every ID tender prints for a ticket names its task again, whatever tracker or plugin made it, and a word that is no ticket names none", async () => {
+  const PLAIN: Adapter = { ...oddAdapter(), system: "plain", ticket: (_s, x) => ({ ...ticket(1), id: x.replace("page:", ""), externalId: x }), ownsId: () => false };
+  const offs = [register(oddAdapter()), register(PLAIN)];
+  try {
+    const clickup = { tracker: "clickup", team: CU_TEAM, space: CU_SPACE };
+    const cfg = config({ hub: { sources: [
+      src(), src({ name: "lin", tracker: "linear", team: "3D" }), src({ name: "jira", tracker: "jira", site: "https://acme.atlassian.net", project: "AB2" }), src({ name: "plane", tracker: "plane", baseUrl: PLANE, workspace: "acme", project: "PLN" }),
+      src({ name: "cu", ...clickup }), src({ name: "cu-key", ...clickup, space: "90123457", prefix: "CU" }), src({ name: "odd", tracker: "odd", space: "S" }), src({ name: "plain", tracker: "plain", space: "S" }),
+    ] } });
+    const cases = [["github", "acme/web#37"], ["linear", "3D-12"], ["jira", "AB2-12"], ["plane", "PLN-12"], ["clickup", "86abc123x"], ["clickup", "CU-12"], ["odd", "ODD-12"], ["plain", "page:onboarding"], ["plain", "page:4711"]] as const;
+    expect(new Set<string>(cases.map(([s]) => s))).toEqual(new Set(sourceSystems()));
+    const db = memoryDb();
+    const node = { hub: "http://hub", tokenFile: "", token: ownerToken(db, 0, "nejc") };
+    const api = hub(db, () => 1, [], () => {}, { route: refRouter(cfg, fakeIo().io) });
+    const io = { fetch: api.fetch as typeof fetch };
+    for (const [system, externalId] of cases) propose(db, 0, 1, { repo: "acme/web", title: externalId, refs: [{ system, externalId, kind: "ticket" }] });
+    const queued: { task: string; id: string }[] = (await call(io, node, "GET", "/v1/board")).queued;
+    const listed = (await task(io, node, "ls", [], {})).split("\n").map((l) => /^(T-\d+) \((.+?)\)\t/.exec(l)!.slice(1, 3) as [string, string]);
+    expect(listed).toHaveLength(cases.length);
+    for (const [id, name] of [...listed, ...queued.map((t) => [t.task, t.id] as const)])
+      for (const ref of [name, name.toLowerCase(), name.toUpperCase(), `acme/web/${name}`]) {
+        expect(parseArgs(["why", ref])).toMatchObject({ id: ref });
+        expect([ref, JSON.parse(await why(io, node, ref, true)).task]).toEqual([ref, id]);
+        expect([ref, JSON.parse(await task(io, node, "show", [ref], {})).task.id]).toEqual([ref, id]);
+      }
+    for (const word of ["onboardin", "86abc123", "37", "12", "gh-3", "37-fix", "status", "acme/api/gh-37", "acme/web/"]) await expect(task(io, node, "show", [word], {})).rejects.toThrow(`no task ${word}`);
+  } finally {
+    for (const off of offs) off();
+  }
+});
+
+test("a plugin that throws or gives no usable ID costs no other tracker its lookup, and is asked once a task", async () => {
+  let asked = 0;
+  const bad = (system: string, id: () => unknown): Adapter => ({ ...oddAdapter(), system, ticket: () => (asked++, { ...ticket(1), id: id() as string }), ownsId: () => { throw new Error("boom"); } });
+  const plugins = { throws: () => { throw new Error("boom"); }, number: () => 4711, empty: () => "", none: () => undefined };
+  const offs = Object.entries(plugins).map(([system, id]) => register(bad(system, id)));
+  try {
+    const cfg = config({ hub: { sources: [src(), src({ name: "lin", tracker: "linear", team: "ENG" }), ...Object.keys(plugins).map((p) => src({ name: p, tracker: p, space: "S" }))] } });
+    const db = memoryDb();
+    const node = { hub: "http://hub", tokenFile: "", token: ownerToken(db, 0, "nejc") };
+    const io = { fetch: hub(db, () => 1, [], () => {}, { route: refRouter(cfg, fakeIo().io) }).fetch as typeof fetch };
+    for (const [system, externalId] of [...Object.keys(plugins).map((p) => [p, `${p}-x`]), ["github", "acme/web#37"]] as [string, string][]) propose(db, 0, 1, { repo: "acme/web", title: externalId, refs: [{ system, externalId, kind: "ticket" }] });
+    const named = async (name: string) => (await call(io, node, "GET", `/v1/tasks?${new URLSearchParams({ name })}`)).task;
+    asked = 0;
+    await expect(named("acme/web/gh-38")).rejects.toThrow("no task acme/web/gh-38");
+    expect(asked).toBe(Object.keys(plugins).length);
+    expect([await named("acme/web/gh-37"), await named("number-x")]).toEqual(["T-5", "T-2"]);
+    for (const word of ["4711", "undefined", "acme/web/"]) await expect(named(word)).rejects.toThrow(`no task ${word}`);
+    expect(ticketRefs("acme/web", "ENG-7", cfg.sources).map(([system]) => system)).toContain("linear");
+  } finally {
+    for (const off of offs) off();
+  }
 });
 
 test("a made tracker redacts the title, body and note of every write; an optional write it lacks stays absent", async () => {

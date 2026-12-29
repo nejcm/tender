@@ -131,6 +131,8 @@ test("filtered matches ID, repo and agent case-insensitively and empty text retu
   expect(filtered(rs, "CODEX").map((r) => r.id)).toEqual(["API-2"]);
   expect(filtered(rs, "anti").map((r) => r.id)).toEqual(["PER-3"]);
   expect(filtered(rs, "zzz")).toEqual([]);
+  // A queued or finished task answers to its hub ID as a clone's row does.
+  expect(filtered([statusRow({ id: "gh-1", task: "T-12" }), boardTask({ id: "gh-37", task: "T-12" })], "t-12").map((r) => r.id)).toEqual(["gh-1", "gh-37"]);
 });
 
 test("filter opens only in list view, swallows action keys while typing, and keeps selection via reselect", () => {
