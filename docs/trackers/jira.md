@@ -2,6 +2,8 @@
 
 tender works tickets from one project of a Jira Cloud site over its REST API v2 (`<site>/rest/api/2/`) and tracks status with the project's workflow statuses, which it reaches through the workflow's transitions. The source keys are in [Config](../config.md#sources).
 
+Not yet run against a real Jira site: only tests with faked answers cover it, so watch your first ticket.
+
 ## The tender user and its token
 
 1. Make a dedicated Jira user for tender with access to the project, so its comments, assignments and API calls are told apart from a person's.
