@@ -1,8 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
+import { asError } from "../trackers/plugins";
+import { within } from "../util";
 import { HubError } from "./auth";
 import { adapterIdentity, apply, serial, type Watch } from "./intake";
 
+// A read that never ends would hold up every other read of its tracker.
+const READ_MS = 2 * 60_000;
 const DELIVERY = /^[\w-]{1,100}$/;
 
 const delivered = (db: Database, once: string) => db.query("SELECT 1 FROM events WHERE kind = 'hook.delivered' AND repo = '' AND ticket = '' AND once = ?").get(once) !== null;
@@ -20,7 +24,7 @@ export async function webhook(db: Database, now: () => number, ws: Watch[], req:
     const n = await serial(w, async () => {
       if (delivered(db, once)) return;
       const readAt = now();
-      const seen = await hook.changes();
+      const seen = await within(READ_MS, Promise.resolve().then(() => hook.changes())).catch((e) => Promise.reject(asError(e)));
       return tx(db, () => {
         if (delivered(db, once)) return;
         const at = now();

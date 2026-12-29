@@ -660,12 +660,22 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   const failed = new Map<string, { until: number; fails: number }>();
   // Per task and URL, until when a read is skipped: once that task's read found the PR another task's, or (`sweep`) once reconciliation applied it.
   const held = new Map<string, number>();
+  // A stop ends the wait for a system's queue, which a poll may hold for long, but not `fn` once started.
+  const admitted = (w: Watch, fn: () => Promise<void>) =>
+    new Promise<void>((resolve, reject) => {
+      const leave = () => resolve();
+      closing.signal.addEventListener("abort", leave, { once: true });
+      serial(w, async () => {
+        closing.signal.removeEventListener("abort", leave);
+        if (!closing.signal.aborted) await fn();
+      }).then(resolve, reject);
+    });
   const recheck = (repoId?: number, taskId?: number) => (url: string): Promise<unknown> => {
     const key = `${taskId ?? "sweep"} ${url}`;
     const skip = () => (failed.get(url)?.until ?? 0) > now() || (held.get(key) ?? 0) > now();
-    if (skip()) return Promise.resolve();
+    if (skip() || closing.signal.aborted) return Promise.resolve();
     const read = async (w: Watch) => {
-      if (skip() || closing.signal.aborted) return;
+      if (skip()) return;
       const pr = await w.tracker.pr!(url).catch((e) => void log(`${url}: unread: ${(e as Error).message}`));
       if (!pr) {
         const fails = (failed.get(url)?.fails ?? 0) + 1;
@@ -682,7 +692,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       if (owner !== undefined && owner !== taskId) held.set(key, now() + HOUR);
       else if (taskId !== undefined) held.delete(key);
     };
-    return Promise.all(watches.filter((w) => w.forge && w.tracker.pr).map((w) => serial(w, () => read(w))));
+    return Promise.all(watches.filter((w) => w.forge && w.tracker.pr).map((w) => admitted(w, () => read(w))));
   };
 
   const routes: Route[] = [
@@ -1417,7 +1427,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     } catch (e) {
       if (e instanceof Limited) return new Response(failure(e), { status: 429, headers: { ...JSON_TYPE, "retry-after": String(e.retryAfter) } });
       if (e instanceof HubError) return new Response(failure(e), { status: e.status, headers: JSON_TYPE });
-      if ((e as { code?: string }).code?.startsWith("SQLITE_BUSY")) return Response.json({ error: "busy", message: "the store is busy; retry" }, { status: 503, headers: { "retry-after": "1" } });
+      const code = (e as { code?: unknown } | null)?.code;
+      if (typeof code === "string" && code.startsWith("SQLITE_BUSY")) return Response.json({ error: "busy", message: "the store is busy; retry" }, { status: 503, headers: { "retry-after": "1" } });
       crashed(e);
       return Response.json({ error: "internal", message: "internal error" }, { status: 500 });
     }

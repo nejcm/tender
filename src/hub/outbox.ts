@@ -16,9 +16,10 @@ import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet,
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
 const MAX_BACKOFF = 3_600_000;
-// Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
+// Longer than any one write's plugin calls (2 min each) or `gh` commands (65 s each) take in all, since a `gh` outlives a stopped hub.
+const SEND_MS = 10 * 60_000;
 // How far back a lost write is looked for: room for a tracker whose clock is behind the hub's.
-const SKEW = 24 * 3_600_000;
+const SKEW = 3_600_000;
 
 export type Op = { op: "comment"; body: string; branch?: string; escape?: true } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.
@@ -353,7 +354,8 @@ const batchOf = (r: Row): number | undefined => JSON.parse(r.payload).batch;
 
 function failed(db: Database, at: number, r: Row, error: string, outcome?: "unconfirmed") {
   tx(db, () => {
-    db.run("UPDATE outbox SET error = ?, done_at = ?, outcome = ? WHERE id = ?", [error, outcome ? at : null, outcome ?? null, r.id]);
+    // Again from now: a send that ran into its time limit has used up the wait set before it.
+    db.run("UPDATE outbox SET error = ?, done_at = ?, outcome = ?, next_try_at = ? WHERE id = ?", [error, outcome ? at : null, outcome ?? null, at + backoff(r.attempts + 1), r.id]);
     const batch = batchOf(r);
     if (outcome && batch !== undefined) summarize(db, at, r.task_id, batch);
     if (!outcome && r.attempts + 1 !== ALERT_AFTER) return;
@@ -456,18 +458,20 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
   });
 }
 
-export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false, attribution?: (repo: string) => boolean) {
+export const dueSystems = (db: Database, at: number) => db.query<{ system: string }, [number]>(`SELECT DISTINCT adapter_id AS system FROM outbox WHERE ${QUEUED} AND next_try_at <= ?`).all(at).map((r) => r.system);
+
+export async function drain(db: Database, now: () => number, route: Route, log: (m: string) => void, io?: Io, stopped = () => false, attribution?: (repo: string) => boolean, system?: string) {
   for (let tried = 0; ; tried++) {
     if (stopped()) return tried;
     const at = now();
-    // The try is recorded before the send, so a hub that dies mid-send retries after the backoff, never at once.
+    // The try is recorded before the send, so a hub that stops mid-send retries once that send must have ended; `failed` sets the real wait.
     const r = tx(db, () => {
       for (;;) {
         const due = db
-          .query<Row, [number]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ? AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
-          .get(at);
+          .query<Row, [number, string | null]>(`SELECT * FROM outbox o WHERE ${QUEUED} AND next_try_at <= ?1 AND (?2 IS NULL OR adapter_id = ?2) AND NOT (op IN ${MOVES} AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.attempt_id IS o.attempt_id AND p.id < o.id AND ${QUEUED} AND p.op IN ${MOVES})) AND NOT (op = 'phase' AND EXISTS (SELECT 1 FROM outbox p WHERE p.task_id = o.task_id AND p.id < o.id AND ${QUEUED} AND p.op = 'phase' AND json_extract(p.payload, '$.key') = json_extract(o.payload, '$.key'))) AND NOT (op = 'unlabel' AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = o.task_id AND t.state NOT IN ${inSet(CLOSED)})) ORDER BY next_try_at, id LIMIT 1`)
+          .get(at, system ?? null);
         if (!due || !superseded(db, at, due)) {
-          if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + backoff(due.attempts + 1), due.id]);
+          if (due) db.run("UPDATE outbox SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", [at + SEND_MS + backoff(due.attempts + 1), due.id]);
           return due;
         }
         db.run("UPDATE outbox SET done_at = ?, outcome = 'superseded' WHERE id = ?", [at, due.id]);

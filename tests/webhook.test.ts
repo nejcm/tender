@@ -346,3 +346,36 @@ test("POST /v1/hooks/linear while the project claims cannot be read answers 200,
       else process.env.LINEAR_WEBHOOK_SECRET = prev;
     }
   }));
+
+test("a webhook whose tracker throws a value that is no Error, at once or later, is a 500 answer", async () => {
+  const post = async (over: object) => {
+    const seen: unknown[] = [];
+    const tracker = { verifyWebhook: async () => true, webhook: async () => ({ delivery: "d1", changes: async () => ({ tickets: [], comments: [] }) }), ...over } as unknown as Watch["tracker"];
+    const api = hub(memoryDb(), () => T0, [{ adapter: "plug", system: "plug", tracker }], () => {}, { crashed: (e) => void seen.push(e) });
+    return [(await api.fetch(new Request("http://hub/v1/hooks/plug", { method: "POST", body: "{}" }))).status, seen];
+  };
+  const throws = () => {
+    throw null;
+  };
+  expect(await post({})).toEqual([200, []]);
+  expect(await post({ webhook: async () => ({ delivery: "d1", changes: throws }) })).toEqual([500, [new Error("null")]]);
+  expect(await post({ webhook: async () => ({ delivery: "d1", changes: async () => throws() }) })).toEqual([500, [new Error("null")]]);
+  expect(await post({ verifyWebhook: throws })).toEqual([500, [null]]);
+});
+
+test("a webhook read that fails with an error whose code is a number is a 500 answer, is reported, and can be delivered again", async () => {
+  let fails: unknown;
+  const seen: unknown[] = [];
+  const changes = async () => {
+    if (fails) throw fails;
+    return { tickets: [], comments: [] };
+  };
+  const tracker = { verifyWebhook: async () => true, webhook: async () => ({ delivery: "d1", changes }) } as unknown as Watch["tracker"];
+  const api = hub(memoryDb(), () => T0, [{ adapter: "plug", system: "plug", tracker }], () => {}, { crashed: (e) => void seen.push(e) });
+  const post = async () => (await api.fetch(new Request("http://hub/v1/hooks/plug", { method: "POST", body: "{}" }))).status;
+  const errors = [new DOMException("The operation timed out.", "TimeoutError"), Object.assign(new Error("denied"), { code: 401 })];
+  for (fails of errors) expect(await post()).toBe(500);
+  expect(seen).toEqual(errors);
+  fails = undefined;
+  expect(await post()).toBe(200);
+});

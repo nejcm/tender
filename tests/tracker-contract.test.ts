@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { fromHub, hubMarker } from "../src/hub/outbox";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,10 +10,10 @@ import { github, type GitHubSource } from "../src/trackers/github";
 import { jira } from "../src/trackers/jira";
 import { clickup, type ClickUpSource } from "../src/trackers/clickup";
 import { plane, type PlaneSource, toHtml } from "../src/trackers/plane";
-import { LINEAR_CHANGED, LINEAR_COMMENTS, linear } from "../src/trackers/linear";
-import { restJson } from "../src/trackers/shared";
+import { LINEAR_CHANGED, LINEAR_COMMENTS, linear, linearUserId } from "../src/trackers/linear";
+import { REQUEST_MS, restJson } from "../src/trackers/shared";
 import type { Config, JiraSource, Source, Ticket, Tracker } from "../src/types";
-import { clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, linearMarkers, oddAdapter, PLANE, PLANE_BOT, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot } from "./helpers";
+import { clickupWorld, config, CU_BOT, CU_LIST, CU_SPACE, CU_TEAM, FAKE_TOKEN, fakeIo, fakeTracker, gh, lin, linearMarkers, oddAdapter, PLANE, PLANE_BOT, planeWorld, raw, root, ROOT_UNMAPPED, src, two, useTempRoot, withLinearKey } from "./helpers";
 
 useTempRoot();
 
@@ -577,4 +577,22 @@ test("restJson takes a numeric X-RateLimit-Reset as a Unix time in seconds or mi
     expect(await restJson(io, "odd", "https://odd.example/api/", "x", { method: "GET", headers: {} }, false, async (ms) => void waits.push(ms))).toEqual({ ok: 1 });
   }
   expect(waits.every((ms) => ms > 8000 && ms <= 11_000)).toBe(true);
+});
+
+test("a request whose answer never ends is given up on, on every tracker read over HTTP", async () => {
+  const s = Bun.serve({ port: 0, fetch: () => new Response(new ReadableStream({ async pull(c) { await Bun.sleep(5); c.enqueue(new TextEncoder().encode(" ")); } })) });
+  const real = AbortSignal.timeout;
+  const limits: number[] = [];
+  const cut = spyOn(AbortSignal, "timeout").mockImplementation((ms) => (limits.push(ms), real.call(AbortSignal, 40)));
+  try {
+    const io = { ...fakeIo().io, fetch: ((_: unknown, init: RequestInit) => fetch(s.url, init)) as typeof fetch };
+    await expect(restJson(io, "plane", "https://x", "/y", { method: "GET", headers: {} })).rejects.toThrow("timed out");
+    await withLinearKey(async () => {
+      await expect(linearUserId(io, "a@b.c")).rejects.toThrow("timed out");
+    });
+  } finally {
+    cut.mockRestore();
+    await s.stop(true);
+  }
+  expect(limits).toEqual([REQUEST_MS, REQUEST_MS]);
 });

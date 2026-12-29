@@ -9,7 +9,7 @@ const RESERVED = ["pr"];
 const ENV = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FUNCS = ["parse", "make", "ticket", "ownsId", "label"] as const;
 
-let loaded: { system: string; file: string; off: () => void }[] = [];
+let loaded: { system: string; file: string; code: string[]; off: () => void }[] = [];
 
 export const plugins = () => loaded.map(({ system, file }) => ({ system, file }));
 export const pluginLines = () => loaded.map((p) => `plugin ${p.system}  ${p.file}`);
@@ -41,7 +41,7 @@ const ancestors = (root: string, hops = 0) => {
   }
 };
 // A symlink's target may sit anywhere, so its whole path is checked as the plugin root's is.
-const tree = (p: string, seen = new Set<string>()) => {
+const tree = (p: string, seen: Set<string>) => {
   const real = realpathSync(p);
   // Every path to a file is checked, even one already seen by another path.
   for (let q = p, hops = 0; lstatSync(q).isSymbolicLink() && hops < 40; hops++) ancestors((q = linked(q)));
@@ -58,6 +58,33 @@ export const said = (e: unknown) => {
     return "threw a value with no message";
   }
 };
+
+/** An Error as it is; anything else a plugin threw as one, so every handler can read its `message`. */
+export const asError = (e: unknown) => (e instanceof Error && typeof e.message === "string" ? e : new Error(said(e)));
+
+const FRAME = /^\s+at .*\/.*:\d+/;
+// A plugin folder may link to tender's checkout (for its types, say); an error from there is tender's.
+const OWN = [resolve(import.meta.dir, "..") + sep, `${resolve(import.meta.dir, "../../tender.ts")}:`];
+/** The plugin a stray error came from; one with no file in its stack (a `null`, an unawaited `fetch`) can be from any. */
+export function strayFrom(e: unknown) {
+  // Without its message, which may quote a stack of its own.
+  const frames = e instanceof Error ? String(e.stack ?? "").replace(String(e.message ?? ""), "").split("\n").filter((l) => FRAME.test(l)) : [];
+  const files = frames.map((l) => l.slice(l.indexOf("/"))).filter((f) => !OWN.some((o) => f.startsWith(o)));
+  const p = loaded.find((p) => files.some((f) => p.code.some((c) => f.startsWith(c))));
+  return p ? `plugin ${p.system}` : loaded.length && !frames.length ? `a plugin (${loaded.map((p) => p.system).join(", ")})` : undefined;
+}
+
+/** With plugins loaded, an error one throws outside any call tender awaits is logged; any other still ends the process. */
+export function survivePlugins(log: (m: string) => void) {
+  if (!loaded.length) return;
+  for (const kind of ["uncaughtException", "unhandledRejection"] as const)
+    process.on(kind, (e: unknown) => {
+      const from = strayFrom(e);
+      if (from) return log(`WARN ${from} threw outside a call tender waits for: ${said(e)}`);
+      console.error(e);
+      process.exit(1);
+    });
+}
 
 const invalid = (a: any, name: string) => {
   if (!a || typeof a !== "object") return "no default export";
@@ -84,6 +111,7 @@ export async function loadPlugins(dir: string | undefined, names: unknown[]) {
     }
     if (!file) throw new Error(`${dir}: no plugin for tracker "${name}" (${name}.ts, ${name}.js or ${name}/index.ts|js)${builtIn()}`);
     let real: string;
+    const visited = new Set<string>();
     try {
       const root = realpathSync(dir);
       real = realpathSync(file);
@@ -94,7 +122,7 @@ export async function loadPlugins(dir: string | undefined, names: unknown[]) {
       const parts = rel.split(sep);
       for (let i = 0; i <= parts.length; i++) trusted(join(root, ...parts.slice(0, i)));
       // The imported entry's own folder, wherever the selected folder's index points.
-      if (folder) for (const d of new Set([realpathSync(join(dir, name)), dirname(real)])) tree(d);
+      if (folder) for (const d of new Set([realpathSync(join(dir, name)), dirname(real)])) tree(d, visited);
       if (!statSync(real).isFile()) throw new Error(`${file}: not a regular file`);
     } catch (e) {
       // A filesystem error's code would read as a missing tender.json to the CLI.
@@ -114,6 +142,6 @@ export async function loadPlugins(dir: string | undefined, names: unknown[]) {
     } catch (e) {
       throw new Error(`${real}: ${said(e)}`);
     }
-    loaded.push({ system: name, file: real, off });
+    loaded.push({ system: name, file: real, code: folder ? [dirname(real) + sep, ...[...visited].map((f) => `${f}:`)] : [`${real}:`], off });
   }
 }

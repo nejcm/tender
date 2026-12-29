@@ -1207,7 +1207,7 @@ test("a phase whose create may have landed ends unconfirmed when its tracker lis
   expect(outcomes(s.db)[0]).toMatchObject({ outcome: "unconfirmed" });
   expect(syncFailed(s)).toEqual(["task.sync_failed", "alert.sync_failed"]);
   s.f.tr.createPhase = create;
-  s.db.run("UPDATE outbox SET done_at = NULL, outcome = NULL WHERE id = 2");
+  s.db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = 0 WHERE id = 2");
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   expect(s.f.calls).toEqual(["create gh-12 gh-12: Build"]);
 });
@@ -1401,4 +1401,49 @@ test("a comment whose answer was lost is found on a tracker whose clock is behin
   await drain(s.db, () => T0, s.route, () => {});
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   expect([s.comments["gh-12"]!.length, s.rows()[0]!.done_at]).toEqual([1, T0 + BACKOFF]);
+});
+
+test("a write that fails after its whole backoff has passed waits again from the failure, not from its start", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  let clock = T0;
+  let sends = 0;
+  s.f.tr.comment = async () => {
+    sends++;
+    clock += 120_000;
+    throw new Error("no answer in 120 s");
+  };
+  expect(await drain(s.db, () => clock, s.route, () => {})).toBe(1);
+  expect([sends, s.rows()[0]]).toEqual([1, expect.objectContaining({ attempts: 1, done_at: null, next_try_at: T0 + 120_000 + BACKOFF })]);
+  clock += BACKOFF;
+  expect(await drain(s.db, () => clock, s.route, () => {})).toBe(1);
+  expect([sends, s.rows()[0]!.next_try_at]).toEqual([2, clock + 2 * BACKOFF]);
+});
+
+test("a write whose hub stopped during its send is not sent again before that send's own time limits and the backoff have passed", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  let sends = 0;
+  s.f.tr.comment = () => (sends++, new Promise(() => {}));
+  void drain(s.db, () => T0, s.route, () => {});
+  await Bun.sleep(5);
+  const plugin = 3 * 120_000;
+  const gh = 8 * 65_000;
+  const again = Math.max(plugin, gh) + BACKOFF;
+  expect(s.rows()[0]!.next_try_at).toBeWithin(T0 + again, T0 + 15 * 60_000);
+  expect(await drain(s.db, () => T0 + again - 1, s.route, () => {})).toBe(0);
+  expect([sends, s.rows()[0]!.attempts]).toEqual([1, 1]);
+});
+
+test("a retry looks for its lost comment from an hour before the write was queued, not among a busy ticket's older ones", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  const { comment, comments } = s.f.tr;
+  s.f.tr.comment = async () => Promise.reject(new Error("refused"));
+  const asked: number[] = [];
+  s.f.tr.comments = async (t, from) => (asked.push(from!), comments(t, from));
+  await drain(s.db, () => T0, s.route, () => {});
+  s.f.tr.comment = comment;
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect([asked, s.rows()[0]!.done_at]).toEqual([[T0 - 3_600_000], T0 + BACKOFF]);
 });

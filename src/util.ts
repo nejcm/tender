@@ -17,6 +17,15 @@ export class Kept extends Error {
   }
 }
 
+export class NoAnswer extends Error {}
+
+/** Rejects with `NoAnswer` once `ms` pass; the work itself is not stopped. */
+export function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: Timer | undefined;
+  const late = new Promise<never>((_, no) => (timer = setTimeout(() => no(new NoAnswer(`no answer in ${ms < 1000 ? `${ms} ms` : `${ms / 1000} s`}`)), ms)));
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 export const warned = new Set<string>();
 export const once = (io: Pick<Io, "log">, msg: string, key = msg) => void (warned.has(key) || io.log(msg), warned.add(key));
 

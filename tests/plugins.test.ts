@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createIdentity, join as redeem, newAgent, ownerToken } from "../src/hub/auth";
 import { claim, findTask, propose } from "../src/hub/tasks";
@@ -518,4 +518,102 @@ test("docs/tracker-plugins.md names every member of the published Adapter contra
   expect(keys).toEqual(expect.arrayContaining(["ownsId", "files", "issuePath", "secretEnv"]));
   const doc = readFileSync(resolve(import.meta.dir, "../docs/tracker-plugins.md"), "utf8");
   expect(keys.filter((k) => !doc.includes(`\`${k}`))).toEqual([]);
+});
+
+trusting("a plugin's call that hangs is given up on and writes nothing later, and what it rejects with is always an Error", async () => {
+  const feed = `, changes: () => Promise.reject(null), park: async (t, go) => { await globalThis.held; await go(); globalThis.wrote = true; }, claim: () => { throw undefined; }`;
+  const cfg = await loadConfig(setup({ "plug.ts": plugin("plug", "", feed) }), true);
+  const tr = makeTracker(cfg.sources[0]!, fakeIo().io, []);
+  const t = {} as Ticket;
+  await expect(tr.changes!()).rejects.toThrow(new Error("null"));
+  expect(() => tr.claim(t)).toThrow(new Error("undefined"));
+  const g = globalThis as { held?: Promise<void>; wrote?: boolean };
+  const gate = Promise.withResolvers<void>();
+  g.held = gate.promise;
+  const real = globalThis.setTimeout;
+  const cut = spyOn(globalThis, "setTimeout").mockImplementation(((f: () => void, ms: number) => real(f, ms === 120_000 ? 5 : ms)) as never);
+  let asked = 0;
+  try {
+    await expect(tr.park(t, () => void asked++)).rejects.toThrow("no answer in 120 s");
+  } finally {
+    cut.mockRestore();
+  }
+  gate.resolve();
+  await Bun.sleep(5);
+  expect([asked, g.wrote]).toEqual([0, undefined]);
+  delete g.held;
+});
+
+trusting("an error a plugin throws outside any awaited call is logged and survived; tender's own still ends the process", () => {
+  const code = `, make: (s) => ({ null: () => void Promise.reject(null), timer: () => void setTimeout(() => { throw new Error("late"); }, 1), fetch: () => void fetch("http://127.0.0.1:1/") })[s.name]`;
+  setup({ "plug.ts": plugin("plug", code) });
+  const at = join(root, "main.ts");
+  writeFileSync(at, `import { adapter } from ${JSON.stringify(resolve(import.meta.dir, "../src/trackers"))};
+import { loadPlugins, survivePlugins } from ${JSON.stringify(resolve(import.meta.dir, "../src/trackers/plugins"))};
+const kind = process.argv[2];
+await loadPlugins(${JSON.stringify(join(root, "cfg/trackers"))}, kind === "alone" ? [] : ["plug"]);
+survivePlugins(console.log);
+if (kind === "own" || kind === "alone") setTimeout(() => { throw new Error("tender bug"); }, 1);
+else adapter("plug").make({ name: kind })();
+setTimeout(() => console.log("alive"), 100);
+`);
+  const run = (kind: string) => {
+    const r = Bun.spawnSync(["bun", at, kind], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    return [r.exitCode, r.stdout.toString(), r.stderr.toString()] as const;
+  };
+  expect(run("null")).toEqual([0, "WARN a plugin (plug) threw outside a call tender waits for: null\nalive\n", ""]);
+  expect(run("timer")).toEqual([0, "WARN plugin plug threw outside a call tender waits for: late\nalive\n", ""]);
+  expect(run("fetch")).toEqual([0, expect.stringMatching(/^WARN a plugin \(plug\) threw .*\nalive\n$/), ""]);
+  for (const kind of ["own", "alone"]) expect(run(kind)).toEqual([1, "", expect.stringContaining("tender bug")]);
+}, CLI_TIMEOUT);
+
+trusting("a stray error is a folder plugin's by the files its links lead to, never by its message or by tender's own files", () => {
+  const src = (f: string) => resolve(import.meta.dir, "../src", f);
+  const late = (name: string, message: string) => `export const ${name} = () => void setTimeout(() => { throw new Error(${message}); }, 1);\n`;
+  setup({ "plug/index.ts": `import { linked } from "./linked";\nimport { dep } from "dep";\nimport { stamped } from "./tender/util";\n${plugin("plug", ", make: (s) => ({ linked, dep, tender: () => void setTimeout(stamped, 1, null) })[s.name]")}` });
+  const [plug, away] = [join(root, "cfg/trackers/plug"), join(root, "away")];
+  mkdirSync(join(away, "dep"), { recursive: true });
+  mkdirSync(join(plug, "node_modules"));
+  writeFileSync(join(away, "helper.ts"), late("linked", '"late"'));
+  writeFileSync(join(away, "dep/index.ts"), late("dep", '"late"'));
+  symlinkSync(join(away, "helper.ts"), join(plug, "linked.ts"));
+  symlinkSync(join(away, "dep"), join(plug, "node_modules/dep"));
+  symlinkSync(src("."), join(plug, "tender"));
+  const at = join(root, "main.ts");
+  writeFileSync(at, `import { adapter } from ${JSON.stringify(src("trackers"))};
+import { loadPlugins, survivePlugins } from ${JSON.stringify(src("trackers/plugins"))};
+const kind = process.argv[2];
+await loadPlugins(${JSON.stringify(join(root, "cfg/trackers"))}, ["plug"]);
+survivePlugins(console.log);
+if (kind === "message") setTimeout(() => { throw new Error(${JSON.stringify(`tender bug\n    at x (${realpathSync(plug)}/index.ts:1:1)`)}); }, 1);
+else adapter("plug").make({ name: kind })();
+setTimeout(() => console.log("alive"), 100);
+`);
+  const run = (kind: string) => {
+    const r = Bun.spawnSync(["bun", at, kind], { env: { ...process.env, HOME: root }, stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+    return [r.exitCode, r.stdout.toString()];
+  };
+  for (const kind of ["linked", "dep"]) expect([kind, ...run(kind)]).toEqual([kind, 0, "WARN plugin plug threw outside a call tender waits for: late\nalive\n"]);
+  for (const kind of ["message", "tender"]) expect([kind, ...run(kind)]).toEqual([kind, 1, ""]);
+}, CLI_TIMEOUT);
+
+trusting("a plugin's review move whose hub check ends after the call was given up on is not made", async () => {
+  const feed = `, toReview: async (t, note, go) => { await go(); globalThis.moved = true; }`;
+  const cfg = await loadConfig(setup({ "plug.ts": plugin("plug", "", feed) }), true);
+  const tr = makeTracker(cfg.sources[0]!, fakeIo().io, []);
+  const g = globalThis as { moved?: boolean };
+  const read = Promise.withResolvers<void>();
+  const real = globalThis.setTimeout;
+  const cut = spyOn(globalThis, "setTimeout").mockImplementation(((f: () => void, ms: number) => real(f, ms === 120_000 ? 5 : ms)) as never);
+  try {
+    await expect(tr.toReview({} as Ticket, "note", () => read.promise)).rejects.toThrow("no answer in 120 s");
+  } finally {
+    cut.mockRestore();
+  }
+  read.resolve();
+  await Bun.sleep(5);
+  expect(g.moved).toBeUndefined();
+  await tr.toReview({} as Ticket, "note", async () => {});
+  expect(g.moved).toBe(true);
+  delete g.moved;
 });

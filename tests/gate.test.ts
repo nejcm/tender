@@ -1,5 +1,5 @@
 import { forgeOf } from "../src/forges";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { memoryDb } from "../src/db";
@@ -7,7 +7,7 @@ import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { gate } from "../src/hub/gate";
-import { adapterIdentity, linkPr } from "../src/hub/intake";
+import { adapterIdentity, BLOCKER_READ_MS, linkPr } from "../src/hub/intake";
 import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { queue } from "../src/hub/queue";
@@ -17,6 +17,7 @@ import { task } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
+import { PLANNER } from "../src/protocol";
 import type { Ticket } from "../src/types";
 import { alertComments, config, FAKE_TOKEN, fakeIo, fakeTracker, gateRig, prView, repoFiles, root, ticket, useTempRoot, nodeStore, greenCheck, listsFiles } from "./helpers";
 
@@ -1258,4 +1259,61 @@ test("a verifying task is not merged again over new feedback: it goes back to re
   expect([h.state(), h.merges()]).toEqual(["in_review", []]);
   await h.round();
   expect([h.state(), h.merges()]).toEqual(["open", []]);
+});
+
+// Runs `round` with the gate's limit for one read cut to 5 ms.
+const impatient = async (round: () => Promise<unknown>) => {
+  const real = globalThis.setTimeout;
+  const cut = spyOn(globalThis, "setTimeout").mockImplementation(((f: () => void, ms: number) => real(f, ms === BLOCKER_READ_MS ? 5 : ms)) as never);
+  try {
+    await round();
+  } finally {
+    cut.mockRestore();
+  }
+};
+
+test("a tracker that does not answer costs the round one wait, not one for each of its tickets", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix thing 2", refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  const c = claim(h.db, T0, 1, 2);
+  report(h.db, T0, 1, { taskId: 2, attemptId: c.attemptId, fence: c.fence, outcome: "in_review", pr: PR.replace("7", "8") });
+  let views = 0;
+  h.f.tr.view = () => (views++, new Promise(() => {}));
+  await impatient(() => h.round((system, id) => (system === "github" ? { tracker: h.f.tr, ticket: { ...t1(), externalId: id } } : undefined)));
+  expect(views).toBe(1);
+  expect(h.logs).toEqual(expect.arrayContaining(["gate T-1 failed: no answer in 15 s", "gate T-2: skipped, github did not answer earlier in this round"]));
+  expect(h.merges()).toEqual([]);
+});
+
+test("a tracker that falls silent right before the merge holds it, and a parent task whose children are done waits for the next round", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Plan it", kind: PLANNER, refs: [{ system: "github", externalId: "acme/web#2", kind: "ticket" }] });
+  claim(h.db, T0, 1, 2);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Part one" });
+  h.db.run("UPDATE tasks SET state = 'in_review' WHERE id = 2");
+  h.db.run("UPDATE tasks SET state = 'done', parent_id = 2 WHERE id = 3");
+  const route = (system: string, id: string) => (system === "github" ? { tracker: h.f.tr, ticket: { ...t1(), externalId: id } } : undefined);
+  const view = h.f.tr.view;
+  let views = 0;
+  h.f.tr.view = (t) => (++views === 2 ? new Promise(() => {}) : view(t));
+  await impatient(() => h.round(route));
+  expect([views, h.merges(), h.state(), h.f.calls]).toEqual([2, [], "in_review", []]);
+  expect(h.logs).toEqual(expect.arrayContaining(["gate T-1 failed: no answer in 15 s", "gate T-2: skipped, github did not answer earlier in this round"]));
+  await h.round(route);
+  expect(h.db.query("SELECT state FROM tasks WHERE id < 3").values()).toEqual([["done"], ["done"]]);
+});
+
+test("a tracker that falls silent on a reopened PR's ticket merges nothing that round, and the next one goes on", async () => {
+  const h = setup();
+  h.gh.pr = { ...facts(), state: "CLOSED" } as never;
+  await h.round();
+  expect(h.state()).toBe("blocked");
+  h.gh.pr = facts();
+  const view = h.f.tr.view;
+  let views = 0;
+  h.f.tr.view = (t) => (++views === 1 ? new Promise(() => {}) : view(t));
+  await impatient(() => h.round());
+  expect([views, h.merges()]).toEqual([1, []]);
+  await h.round();
+  expect([h.merges().length, h.state()]).toEqual([1, "done"]);
 });
