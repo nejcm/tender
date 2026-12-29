@@ -165,9 +165,10 @@ export function parseJson(text: string): unknown {
 }
 
 // A quoted scalar on one line with the colon that makes it a key, a comment, or a plain key's colon.
-const TOKEN = /(?<=(?:^|[[{,:?-])[ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*')([ \t]*:)?|(?<=^|[ \t])#.*|(?<=\S)[ \t]*:(?=\s|$)/gm;
+const TOKEN = /(?=["'])(?<=(?:^|[[{,:?-])[ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*')([ \t]*:)?|(?<=^|[ \t])#.*|(?<=\S)[ \t]*:(?=\s|$)/gm;
 /** `text` as YAML, refusing a mapping key given twice, of which Bun keeps the last, and a text whose keys cannot be told. */
-export function yaml(text: string): unknown {
+export function yaml(source: string): unknown {
+  const text = source.replace(/^\uFEFF/, "");
   const v = Bun.YAML.parse(text);
   let n = 0;
   let unique: unknown;

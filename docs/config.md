@@ -7,7 +7,7 @@ Every setting tender reads, with its type, allowed values and default:
 - [Profile](#profile) (`types.yaml` and instruction files): the task types and what the agent is told for each; on the host.
 - [Environment](#environment) and [CLI](#cli).
 
-Unknown keys, and a key given twice in one mapping, are errors in both files.
+Unknown keys, and a key given twice in one mapping, are errors in both files. So is a YAML file written so that its keys cannot be checked for repeats, as with the `? key` form.
 
 ## Host config
 

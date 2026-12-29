@@ -229,7 +229,7 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const host = Object.hasOwn(cfg.repos, key) ? cfg.repos[key]! : undefined;
   if (!host) throw new Error(`${key} is not in tender.json`);
   const marked = cloneState(dir, id, false);
-  if (!handedOff(dir, id)) throw new Error(marked === "awaiting" || marked === "answered" ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
+  if (!handedOff(dir, id)) throw new Error(marked === "answered" ? `${key}/${id} waits for a free slot, a working login or the end of its park, and starts again by itself` : marked === "awaiting" ? `${key}/${id} waits for the answer to its question: reply on the ticket or run \`tender asks answer <n> <answer>\`, and it starts again by itself` : `${key}/${id} is not handed off`);
   const wins = await windows(cfg, io);
   const state = cloneState(dir, id, wins.has(winName(key, id)));
   if (state === "ended") throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);

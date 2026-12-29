@@ -195,11 +195,16 @@ export async function agentPane(io: Io, win: string, script: string) {
   return p && !p.copying ? p.pane : undefined;
 }
 
-/** Whether a person pressed a key in the window within `quietMs`; a terminal left attached types nothing. */
+/** Whether a person may have typed in the window within `quietMs`, also one who went on to another window or detached: tmux keeps a key's time per session only. A terminal left attached types nothing. */
 export async function typing(io: Io, win: string, quietMs: number) {
-  const clients = (await read(io, ["tmux", "list-clients", "-F", "#{window_id} #{client_activity}"])).split("\n").map((l) => l.split(" "));
-  return clients.some(([w, at]) => w === win && !(Date.now() - Number(at) * 1000 >= quietMs));
+  const recent = (at?: string) => !(Date.now() - Number(at) * 1000 >= quietMs);
+  const rows = (await read(io, ["tmux", "list-windows", "-a", "-F", "#{window_id} #{window_active} #{window_stack_index} #{window_activity} #{session_activity}"])).split("\n").map((l) => l.split(" "));
+  // The stack holds the windows left for another one; a key typed there showed as output.
+  return rows.some(([w, active, stack, output, key]) => w === win && recent(key) && (active === "1" || (stack !== "0" && recent(output))));
 }
+
+// How long a draft in the window holds back an answer or a comment, which would send it along.
+const DRAFT_MS = 120_000;
 
 // A bracketed paste: an agent CLI can read fast typed keys as a paste and turn the Enter after them into a newline.
 export async function paste(io: Io, id: string, pane: string, line: string, ready: () => Promise<boolean> = async () => true) {
@@ -290,7 +295,7 @@ export async function deliverAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: s
   // A busy session takes the answer only through a live inbox waiter, as deliverMessages does.
   if (live === "ended" || (live !== "idle" && !(busyOk && agent && AGENTS[agent].inboxWaiter))) return;
   const pane = await deliveryPane(io, agent, win, `${join(dir, t.id)}.sh`, unit);
-  if (pane === undefined || (live !== "idle" && pane !== null)) return;
+  if (pane === undefined || (live !== "idle" && pane !== null) || (pane !== null && (await typing(io, win, DRAFT_MS)))) return;
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);
   await writeAnswer(t, tr, io, dir, q, answerFrame(a, t.id));
@@ -337,6 +342,8 @@ export async function deliverMessages(t: Ticket, io: Io, dir: string, win: strin
   if (pane === undefined || (live !== "idle" && pane !== null && !key)) return false;
   const target = key && (pane ?? (await agentPane(io, win, script)));
   if (key && !target) return false;
+  // Interrupting a busy session is urgent, so it waits for no draft.
+  if (!key && pane !== null && (await typing(io, win, DRAFT_MS))) return false;
   // Cursor first, as answerId: a failure after it loses the delivery, never repeats it, so one comment interrupts at most once.
   if (due.length) put(io, file, JSON.stringify({ seq: due.at(-1)!.seq }));
   if (queued.length && !io.dry) hub!.drop(queued.at(-1)!.seq);

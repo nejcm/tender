@@ -4287,11 +4287,11 @@ const idleRig = (o: Parameters<typeof waitingRig>[0] & { agent?: string; silent?
   const over = { ps: `100 1 3000 ${cgroup} sh gh-1.sh\n101 100 2999 ${cgroup} claude\n`, clients: "", split: false, noPs: false, fails: "", on: (_cmd: string) => {} };
   const { run } = r.io;
   r.io.run = async (argv, ...rest) => {
-    const cmd = argv[0] === "ps" ? "ps" : argv[1]!;
+    const cmd = argv[0] === "ps" ? "ps" : argv[2] === "-a" ? "typing" : argv[1]!;
     over.on(cmd);
     if (cmd === over.fails) return { code: 1, out: "", err: "no" };
     if (cmd === "ps" && over.noPs) return { code: 1, out: "", err: "ps: cgroup:512: keyword not found" };
-    const got = cmd === "ps" ? over.ps : cmd === "list-clients" ? over.clients : cmd === "capture-pane" ? "row above\nSign in to continue\n" : cmd === "list-panes" ? `%5 0 "exec '${wt}.sh'"\n${over.split ? "%6 0 bash\n" : ""}` : undefined;
+    const got = cmd === "ps" ? over.ps : cmd === "typing" ? over.clients : cmd === "capture-pane" ? "row above\nSign in to continue\n" : cmd === "list-panes" ? `%5 0 "exec '${wt}.sh'"\n${over.split ? "%6 0 bash\n" : ""}` : undefined;
     const res = await run(argv, ...rest);
     return got === undefined ? res : { code: 0, out: got, err: "" };
   };
@@ -4304,10 +4304,11 @@ const idleRig = (o: Parameters<typeof waitingRig>[0] & { agent?: string; silent?
   };
   const spawn = (args: string) => void (over.ps += `102 101 60 ${cgroup} ${args}\n`);
   const waited = (minutes = 15) => back(minutes, `${wt}.told`);
-  const typing = () => void (over.clients = `@0 ${Math.floor(Date.now() / 1000) - 60}\n`);
+  const ago = (minutes: number) => Math.floor(Date.now() / 1000) - minutes * 60;
+  const typing = () => void (over.clients = `@0 1 0 ${ago(1)} ${ago(1)}\n`);
   // Told, then silent for half of stallMinutes.
   const park = async () => (await r.pass(), waited(), await r.pass());
-  return { ...r, wt, over, say, spawn, idle, back, lines, typed, typing, waited, park, unpark: () => void (r.tickets[0]!.labels = []), parks: () => r.calls.filter((c) => c.startsWith("park")).length };
+  return { ...r, wt, over, ago, say, spawn, idle, back, lines, typed, typing, waited, park, unpark: () => void (r.tickets[0]!.labels = []), parks: () => r.calls.filter((c) => c.startsWith("park")).length };
 };
 // Its window is never closed and no other session takes its slot.
 const kept = (r: ReturnType<typeof idleRig>) => [r.kills(), r.opens(), r.has("gh-1.waiting"), r.wins().includes("acme/web/gh-1")];
@@ -4598,6 +4599,7 @@ test.each<[string, (r: ReturnType<typeof idleRig>, on: boolean) => void]>([
   use(r, true);
   await r.pass();
   expect([r.parks(), r.calls[1]!.includes("A second pane is open in its window")]).toEqual([1, what === "a second pane is open"]);
+  expect(r.calls[1]!.includes("Sign in to continue")).toBe(what === "a second pane is open");
   r.unpark();
   await r.pass();
   await r.pass();
@@ -4689,6 +4691,65 @@ test.each<[string, "kill-window" | "new-window", boolean]>([
   expect(r.task()).toMatchObject({ state: "working", attempt_id: 1, fence: 1 });
 });
 
+test.each<[string, (r: ReturnType<typeof idleRig>, cmd: string) => void]>([
+  ["a person starts typing while its pane is read", (r, cmd) => void (cmd === "capture-pane" && r.typing())],
+  ["tmux does not say whether somebody types", (r) => void (r.over.fails = "typing")],
+])("idle: an agent that never started is parked without its pane lines when %s", async (_what, change) => {
+  const r = idleRig({ agent: "codex", silent: true });
+  r.live.state = "unknown";
+  r.over.on = (cmd) => change(r, cmd);
+  await r.pass();
+  expect([r.parks(), r.calls[1]!.includes("its agent did not start"), r.calls[1]!.includes("Sign in to continue")]).toEqual([1, true, false]);
+});
+
+test("idle: an agent that never started, parked again after its restart failed, starts once the second park is removed", async () => {
+  const r = await unstartedRig();
+  r.live.open = 1;
+  await r.pass();
+  r.live.open = 0;
+  const failed = r.opens().length;
+  r.tickets[0]!.labels = ["needs-human"];
+  await r.pass();
+  await r.pass();
+  expect([r.wins(), r.opens().length, r.has("gh-1.waiting")]).toEqual([[], failed, true]);
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.wins(), r.opens().length, r.has("gh-1.waiting")]).toEqual([["acme/web/gh-1"], failed + 1, false]);
+});
+
+test.each<[string, (at: (minutes: number) => number) => string, boolean]>([
+  ["types in it", (at) => `@0 1 0 ${at(60)} ${at(1)}`, true],
+  ["typed in it, then went to another window", (at) => `@7 1 0 ${at(1)} ${at(1)}\n@0 0 1 ${at(2)} ${at(1)}`, true],
+  ["typed in it, then detached, long ago", (at) => `@0 1 0 ${at(31)} ${at(31)}`, false],
+  ["left it before its agent stopped and types elsewhere", (at) => `@7 1 0 ${at(1)} ${at(1)}\n@0 0 2 ${at(31)} ${at(1)}`, false],
+  ["never opened it and types elsewhere", (at) => `@7 1 0 ${at(1)} ${at(1)}\n@0 0 0 ${at(1)} ${at(1)}`, false],
+])("idle: a person who %s", async (_what, rows, held) => {
+  const r = idleRig();
+  r.over.clients = rows((minutes) => Math.floor(Date.now() / 1000) - minutes * 60);
+  await r.pass();
+  expect(r.typed()).toEqual(held ? [] : [IDLE]);
+});
+
+test.each([["idle", 40, false], ["idle", 100, true], ["working", 40, false], ["working", 100, true]] as const)("a park of a session quiet for 90 minutes while %s, last typed in %i minutes ago, quotes its window: %p", async (state, typed, shown) => {
+  const r = idleRig({ silent: state === "idle", agent: state === "idle" ? "antigravity" : "claude", ago: 90 });
+  r.live.state = state;
+  r.over.clients = `@0 1 0 ${r.ago(typed)} ${r.ago(typed)}\n`;
+  await (state === "idle" ? r.park() : r.pass());
+  expect([r.parks(), r.calls.join("\n").includes("Sign in to continue")]).toEqual([1, shown]);
+});
+
+test("a session quiet at work gets no resume prompt while a person types in its window", async () => {
+  const r = idleRig({ ago: 16 });
+  r.live.state = "working";
+  r.typing();
+  await r.pass();
+  expect(r.typed()).toEqual([]);
+  r.over.clients = "";
+  await r.pass();
+  expect(r.typed()).toEqual([expect.stringContaining("If a command is hung")]);
+});
+
 test("idle: an unparked agent that never started keeps its window while a command runs in it", async () => {
   const r = await unstartedRig();
   r.spawn("bun test");
@@ -4761,13 +4822,13 @@ test("idle: once told, a session is not looked at with ps or tmux again until it
   await r.pass();
   expect(r.typed()).toEqual([IDLE]);
   const seen: string[] = [];
-  r.over.on = (cmd) => void (["ps", "list-clients"].includes(cmd) && seen.push(cmd));
+  r.over.on = (cmd) => void (["ps", "typing"].includes(cmd) && seen.push(cmd));
   await r.pass();
   expect(seen).toEqual([]);
   r.idle(31);
   r.waited();
   await r.pass();
-  expect([seen, r.parks()]).toEqual([["ps", "list-clients"], 1]);
+  expect([seen, r.parks()]).toEqual([["ps", "typing"], 1]);
 });
 
 test("idle: a command that ends while a session past its limit is looked at does not get it parked untold", async () => {
@@ -4813,7 +4874,7 @@ test.each<[string, (r: ReturnType<typeof idleRig>) => void]>([
   const r = idleRig();
   await r.pass();
   r.waited();
-  r.over.on = (cmd) => void (cmd === "list-clients" && write(r));
+  r.over.on = (cmd) => void (cmd === "typing" && write(r));
   await r.pass();
   expect(r.parks()).toBe(0);
 });

@@ -345,7 +345,8 @@ export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]
       const deletes = argv.join("\0") === rmTree(argv.at(-1)!).join("\0");
       if (deletes && !`${realpathSync(dirname(argv.at(-1)!))}/`.startsWith(`${root}/`)) throw new Error(`a test may delete only inside its temp root: ${full.join(" ")}`);
       const r: { code?: number; out?: string; err?: string } =
-        respond(argv, opts) ??
+        // Nobody types; the other `list-windows` answers a test gives are the windows' names.
+        (argv[1] === "list-windows" && argv[2] === "-a" ? { out: "" } : respond(argv, opts)) ??
         (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : (argv[0] === "bash" && argv[2]!.includes("head -c") ? { out: cleanDiff } : undefined) ?? gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
       if (argv[1] === "repo" && argv[2] === "clone" && !r.code) mkdirSync(argv[4]!, { recursive: true });
       if (argv[0] === "git" && argv[5] === "clone" && !r.code) mkdirSync(join(argv.at(-1)!, ".git"), { recursive: true });

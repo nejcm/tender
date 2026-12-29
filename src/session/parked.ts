@@ -19,12 +19,14 @@ export const readParked = (dir: string, id: string, invalid?: () => void) =>
 export const clearParked = (io: Io, dir: string, id: string) => remove(io, marker(dir, id));
 export const setParked = (io: Io, dir: string, id: string, reason: string) => put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 
-// The newest park sidecar names the reason: `.stall` is never cleared, so a later park must outrank it. None: a hand-added label.
+export const stallOf = (dir: string, id: string) => (existsSync(join(dir, `${id}.stall`)) ? readFileSync(join(dir, `${id}.stall`), "utf8").trim() : undefined);
+
+// The newest park sidecar names the reason: a stall that was acted on (`unparked`) is over. None: a hand-added label.
 function markParked(io: Io, key: string, dir: string, id: string, labeled: boolean) {
   if (!labeled || !existsSync(join(dir, id))) return clearParked(io, dir, id);
   if (readParked(dir, id, invalidRunFile(io, key, id, "parked"))) return;
   const at = (ext: string) => mtime(join(dir, `${id}.${ext}`)) ?? 0;
-  const why: [string, number][] = [["stall", at("stall")], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
+  const why: [string, number][] = [["stall", stallOf(dir, id) === "unparked" ? 0 : at("stall")], ["handoff", at("handoff")], ["unposted question", at("unposted")]];
   const reason = why.filter(([, t]) => t).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "label";
   put(io, marker(dir, id), JSON.stringify({ reason, since: Date.now() }));
 }

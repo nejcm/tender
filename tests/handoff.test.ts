@@ -169,10 +169,21 @@ test("resume refuses a ticket not handed off, ended meanwhile, still windowed or
   await expect(resume(config(), tmux([]).io, { key: "acme/api", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("not in tender.json");
 });
 
-test("resume of a ticket whose question waits says how to answer it", async () => {
+test("resume of a stopped session says how to answer its open question, or that it starts again by itself", async () => {
   clone();
+  const again = () => resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
   writeFileSync(join(root, "acme/web/gh-1.waiting"), "");
-  await expect(resume(config(), tmux([]).io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("acme/web/gh-1 waits for the answer to its question: reply on the ticket or run `tender asks answer <n> <answer>`");
+  await expect(again()).rejects.toThrow("acme/web/gh-1 waits for a free slot, a working login or the end of its park, and starts again by itself");
+  writeFileSync(join(root, "acme/web/gh-1.question"), JSON.stringify({ hash: "h", postedAt: 1, askId: 1 }));
+  await expect(again()).rejects.toThrow("acme/web/gh-1 waits for the answer to its question: reply on the ticket or run `tender asks answer <n> <answer>`");
+});
+
+test("resume that cannot list the tmux windows starts nothing and keeps the hand-off", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.handoff"), "claude\n");
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? { code: 1, err: "timeout" } : undefined));
+  await expect(resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld)).rejects.toThrow("tmux windows unknown; not resumed");
+  expect([existsSync(join(root, "acme/web/gh-1.handoff")), cmds.some((c) => c.includes("new-window"))]).toEqual([true, false]);
 });
 
 test("open on a ticket whose question waits takes its marker away", async () => {

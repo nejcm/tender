@@ -35,8 +35,9 @@ test("an older stall does not outrank a later unposted question", () => {
   expect(reason()).toBe("unposted question");
 });
 
-test("no sidecar reads as a hand-added label", () => {
+test("no sidecar, or a stall that was acted on, reads as a hand-added label", () => {
   clone();
+  sidecar("stall", 2000, "unparked");
   listed();
   expect(reason()).toBe("label");
 });
