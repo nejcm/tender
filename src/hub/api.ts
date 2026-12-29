@@ -271,7 +271,7 @@ const UNUSABLE_MERGE = JSON.stringify({ invalid: true });
 const checkedVerdict = (v: JudgeResult): JudgeResult => {
   if (!("reply" in v) || passes(() => parseVerdict(v.reply, [])) || passes(() => parseProposal(v.reply)) || passes(() => parseTriage(v.reply, (v.reply as { decisions?: unknown[] })?.decisions?.length ?? 0, []))) return leaves(v, "verdict");
   const tokenless = passes(() => redactLeaves(v)) && JSON.stringify(redactLeaves(v)) === JSON.stringify(v);
-  return tokenless ? v : { error: "reply: invalid" };
+  return tokenless ? v : { error: "reply: invalid", answered: true };
 };
 const forMe = (c: Caller, v: unknown) => {
   if (v === undefined || v === null) return undefined;

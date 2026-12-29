@@ -4,7 +4,7 @@ import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
 import { prItems, unaltered } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
-import { AGAIN, answerOf, ask, askAgain, ASKS, askState, lastAsk, MAX_PROMPT, runOf, safeReason } from "./judge";
+import { answerOf, ask, ASKS, askState, byLastAsk, failedAsk, gaveUp, lastAsk, leftOut, MAX_PROMPT, MAX_UNUSABLE, runOf, safeReason } from "./judge";
 import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import type { Config, Io, Session, Source, Tracker } from "./types";
@@ -63,9 +63,9 @@ export function rejected(p: Proposal) {
 }
 
 export function guardrailPrompt(data: { repo: string; pr: string; files: string[]; feedback: { from: string; on?: string; body: string }[] }, nonce: string = crypto.randomUUID()) {
-  for (let { files, feedback } = data; ; files.length ? (files = files.slice(0, -1)) : (feedback = feedback.slice(0, -1))) {
-    const prompt = `${INSTRUCTIONS}\n\nBEGIN PULL REQUEST DATA ${nonce}\n${JSON.stringify({ ...data, files, feedback })}\nEND PULL REQUEST DATA ${nonce}`;
-    if (Buffer.byteLength(prompt) <= MAX_PROMPT) return prompt;
+  for (let files = data.files.slice(0, MAX_FILES), feedback = data.feedback.slice(0, MAX_ITEMS); ; files.length ? (files = files.slice(0, -1)) : (feedback = feedback.slice(0, -1))) {
+    const prompt = `${INSTRUCTIONS}${leftOut(data.files.length - files.length, "changed files")}${leftOut(data.feedback.length - feedback.length, "later comments")}\n\nBEGIN PULL REQUEST DATA ${nonce}\n${JSON.stringify({ ...data, files, feedback })}\nEND PULL REQUEST DATA ${nonce}`;
+    if ((!files.length && !feedback.length) || Buffer.byteLength(prompt) <= MAX_PROMPT) return prompt;
   }
 }
 
@@ -107,23 +107,23 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
     if (found && !found.own) io.log(`guardrail ${repo}#${n}: none filed, ${clean(found.url)} carries its marker but its author is unknown`);
     return { s, tr, target, m, existing: !!found };
   };
-  for (const c of candidates(cfg, db, new Date(since).toISOString())) {
+  const due = candidates(cfg, db, new Date(since).toISOString()).map((c) => {
     const forge = forgeOf(c.repo);
     const n = forge.prNumber(c.repo, c.pr);
+    const key = `${ASKS[1]}${c.repo}#${n}@`;
+    return { c, forge, n, key, prior: n ? lastAsk(db, key) : undefined };
+  });
+  for (const { c, forge, n, key, prior } of byLastAsk(due)) {
     const decide = (data: object) => io.event?.("guardrail", c.repo, c.ticket, { pr: c.pr, ...data }, c.pr);
     if (!n) {
       decide({ skipped: "not a PR of this repo" });
       continue;
     }
-    const key = `${ASKS[1]}${c.repo}#${n}@`;
-    const prior = lastAsk(db, key);
     try {
       const last = askState(prior, prior && answerOf(db, prior), parseProposal);
       if (last.state === "waiting") continue;
-      const again = "why" in last ? askAgain(db, key, now) : "yes";
-      if ("why" in last) io.log(`guardrail ${c.repo}#${n}: failed, ${AGAIN[again]}: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
-      if (again === "later") continue;
-      if (again === "never") {
+      if ("why" in last && gaveUp(db, key)) {
+        io.log(`guardrail ${c.repo}#${n}: given up after ${MAX_UNUSABLE} unusable answers: ${last.why}`);
         decide({ skipped: "the judge gave no usable answer" });
         continue;
       }
@@ -180,7 +180,6 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const ok = byOperator(cfg.repos[c.repo]!.feedbackAuthors);
       const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
       const feedback = (await unaltered(io, forge, c.pr, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
-        .slice(0, MAX_ITEMS)
         .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: truncate(sanitized("", x.body).body, MAX_BODY) }));
       if (!feedback.length) {
         decide({ propose: false, reason: "no review comments to learn from" });
@@ -201,7 +200,8 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
         io.log(`dry: guardrail ${c.repo}#${n} with ${cfg.judge!.agent} ${cfg.judge!.model}`);
         continue;
       }
-      const files = (pr.files ?? []).slice(0, MAX_FILES).map((f) => clean(String(f.filename), 300));
+      if ("why" in last) io.log(`guardrail ${c.repo}#${n}: failed, asked again: ${failedAsk(last)}`);
+      const files = (pr.files ?? []).map((f) => clean(String(f.filename), 300));
       const task = ask(cfg, db, now, c.repo, `guardrail ${c.repo}#${n}`, key, { ask: "proposal", prompt: guardrailPrompt({ repo: c.repo, pr: c.pr, files, feedback }) });
       io.log(`guardrail ${c.repo}#${n}: asked T-${task.id}`);
     } catch (e) {

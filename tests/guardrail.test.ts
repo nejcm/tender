@@ -9,7 +9,7 @@ import { SPECS } from "../src/intake-protocol";
 import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
 import { linear, type LinearSource } from "../src/trackers/linear";
-import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, linearMarkers, repoFiles, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withLinearKey, withOdd } from "./helpers";
+import { type CommentNode, commentNodes, config, fakeIo, fakeTracker, guardrailCycle, linearMarkers, repoFiles, runAsks, runIntakeTasks, oddAdapter, requiredOnly, root, src, useTempRoot, withLinearKey, withOdd } from "./helpers";
 
 useTempRoot();
 
@@ -160,26 +160,25 @@ test("invalid reply or failed call: logged, nothing filed or recorded, retried n
   for (const bad of [proposal({ title: "x".repeat(121) }), proposal({ body: "x".repeat(2001) }), proposal({ reason: "x".repeat(301) }), proposal({ extra: 1 }), proposal({ title: null }), {}]) {
     const s = setup({ reply: () => bad });
     await s.go();
-    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run: proposal: must be"))).toBe(true);
     expect(s.filed()).toEqual([]);
     expect(s.decisions()).toEqual([]);
     await s.go();
+    expect(s.logs.filter((l) => l.startsWith("guardrail acme/web#1: failed, asked again: proposal: must be"))).toHaveLength(1);
     expect(s.prompts).toHaveLength(2);
     s.db.close();
   }
 });
 
-test("an ask that keeps failing is sent three times, once more a day later, then recorded as skipped", async () => {
+test("three unusable answers are recorded as skipped; failed runs never count, and a PR that keeps failing waits its turn", async () => {
   const s = setup({ reply: () => ({}) });
   for (let i = 0; i < 5; i++) await s.go();
   expect(s.prompts).toHaveLength(3);
-  expect(s.decisions()).toEqual([]);
-  s.db.run("UPDATE tasks SET created_at = created_at - 86400000");
-  await s.go();
-  await s.go();
-  expect(s.prompts).toHaveLength(4);
-  expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, given up after 4 asks: proposal: must be"))).toBe(true);
+  expect(s.logs.filter((l) => l.startsWith("guardrail acme/web#1: given up after 3 unusable answers: proposal: must be"))).toHaveLength(1);
   expect(s.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), skipped: "the judge gave no usable answer" }]);
+  const down = setup({ prs: [1, 2], reply: () => { throw new Error("claude exited 1"); } });
+  for (let i = 0; i < 8; i++) await down.go({ left: 1 });
+  expect(down.prompts.map((p) => /pull\/(\d)/.exec(p)![1])).toEqual(["1", "2", "1", "2", "1", "2", "1", "2"]);
+  expect(down.decisions()).toEqual([]);
 });
 
 test("the prompt drops files, then the last feedback, until it fits one argument", () => {
@@ -190,6 +189,8 @@ test("the prompt drops files, then the last feedback, until it fits one argument
   expect([data.repo, data.files]).toEqual(["acme/web", []]);
   expect(data.feedback).toEqual(feedback.slice(0, data.feedback.length));
   expect(data.feedback.length).toBeGreaterThan(10);
+  expect(p).toContain(`\n1 changed files left out for length.\n${20 - data.feedback.length} later comments left out for length.\n\nBEGIN PULL REQUEST DATA`);
+  expect(guardrailPrompt({ repo: "x".repeat(MAX_PROMPT), pr: PR(1), files: [], feedback: [] })).toContain("BEGIN PULL REQUEST DATA");
 });
 
 test("a proposal whose ticket fails to file is filed next run from the same answer, never asked again", async () => {
@@ -257,7 +258,7 @@ test("an unreadable mergedAt records nothing and is retried next run", async () 
   }
 });
 
-test("runs inside tender intake after the rules, only when on and no single rule is named; a runner calls the agent", async () => {
+test("runs inside tender intake, only when on and no single rule is named; a runner calls the agent", async () => {
   for (const [on, only, runs] of [[true, undefined, true], [false, undefined, false], [true, "errs", false]] as const) {
     const s = setup({ guardrails: on });
     for (const f of ["", "-wal", "-shm"]) rmSync(join(root, DB_FILE + f), { force: true });
@@ -268,8 +269,27 @@ test("runs inside tender intake after the rules, only when on and no single rule
     await intake(s.cfg, s.io, { now, only, tracker: () => fakeTracker({}).tr });
     await runIntakeTasks(s.cfg, s.io, now);
     await intake(s.cfg, s.io, { now: now + 1, only, tracker: () => fakeTracker({}).tr });
-    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, retried next run"))).toBe(runs);
+    expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: asked T-"))).toBe(runs);
   }
+});
+
+test("a rule whose tickets keep failing does not keep the budget from guardrails", async () => {
+  repoFiles["config.yaml"] = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+  const s = setup();
+  const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), feedbackAuthors: ["op"] }], hub: { intake: { enabled: ["acme/web:errs"] }, judge: { agent: "claude", model: "sonnet", maxPerRun: 1, guardrails: true } } });
+  for (const f of ["", "-wal", "-shm"]) rmSync(join(root, DB_FILE + f), { force: true });
+  const db = openDb(join(root, DB_FILE));
+  for (const n of [7, 8]) db.run("INSERT INTO intake_seen (rule, key, ticket_url, filed_at, state) VALUES ('acme/web:errs', ?, ?, '2026-01-01T00:00:00Z', 'open')", [`k${n}`, `https://github.com/acme/web/issues/${n}`]);
+  const ev = recorder(join(root, DB_FILE), "box", s.io.log);
+  ev("feedback-round", "acme/web", "gh-1", { pr: PR(1), task: "T-1", comments: DELIVERED });
+  ev("merged", "acme/web", "gh-1", { pr: PR(1) }, PR(1));
+  const now = Date.now();
+  for (let i = 0; i < 4; i++) {
+    await intake(cfg, s.io, { now: now + i, tracker: () => s.tr });
+    await runAsks(cfg, s.io, db, now + i, async () => Promise.reject(new Error("claude exited 1")));
+  }
+  db.close();
+  expect(s.logs.filter((l) => / asked T-/.test(l)).map((l) => l.split(" ")[0])).toEqual(["judge", "guardrail", "judge", "guardrail"]);
 });
 
 test("a guardrail ask on a repo with no sandbox is a proposal the runner's judge answers without nono", async () => {

@@ -152,10 +152,10 @@ test("an ask that ended with no valid answer is asked again by the judge and gua
       const s = rig(kind);
       await s.pass();
       to(s);
-      const failed = `${NAME[kind]}: failed, retried next run: ${why(kind)}`;
+      const failed = `${NAME[kind]}: failed, asked again: ${why(kind)}`;
       const broke = await s.pass(0);
       expect(broke, `${kind} ${how}`).toMatchObject({ did: [], spent: 0, asks: [state] });
-      expect(broke.logs, `${kind} ${how}`).toEqual([failed, expect.stringContaining("maxPerRun 10 reached")]);
+      expect(broke.logs, `${kind} ${how}`).toEqual([expect.stringContaining("maxPerRun 10 reached")]);
       expect(await s.pass(), `${kind} ${how}`).toEqual({ logs: [failed, asked(kind, 2)], did: [], spent: 1, asks: [state, "open"], held: 0 });
       expect(await s.pass(), `${kind} ${how}`).toEqual({ logs: [], did: [], spent: 0, asks: [state, "open"], held: 0 });
       s.say({ reply: REPLY[kind] });
@@ -184,7 +184,7 @@ test("a store that cannot be read stops each reader where it did, and an ask's b
     return s;
   };
   for (const kind of ["judge", "guardrail"] as const)
-    expect(await (await start(kind, null, body)).pass(), kind).toMatchObject({ logs: [`${NAME[kind]}: failed, retried next run: ask 1 canceled`, asked(kind, 2)], asks: ["canceled", "open"] });
+    expect(await (await start(kind, null, body)).pass(), kind).toMatchObject({ logs: [`${NAME[kind]}: failed, asked again: ask 1 canceled`, asked(kind, 2)], asks: ["canceled", "open"] });
   expect(await (await start("guardrail", { ...REPLY.guardrail, propose: false }, body)).pass(0)).toMatchObject({ logs: [`${NAME.guardrail}: none filed, declined`], did: ["event guardrail"] });
   expect(await (await start("triage", null, body)).pass()).toMatchObject({ logs: [expect.stringContaining("failed, retried next run: JSON Parse error")], asks: ["canceled"], held: 1 });
 

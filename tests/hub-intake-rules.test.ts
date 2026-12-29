@@ -241,7 +241,7 @@ test("a judge, guardrail or triage reply is checked before redaction: one over a
     expect((await call(agent, "POST", `/v1/tasks/${g.task.id}/report`, { attempt_id: g.attempt_id, fence: g.fence, verdict: { reply } })).status).toBe(200);
     stored.push(answerOf(db, findTask(db, `T-${id}`)!));
   }
-  expect(stored).toEqual([{ reply: verdict(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }, { reply: proposal(`${"a".repeat(70)} [redacted]`) }, { error: "reply: invalid" }, { reply: triaged(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid" }]);
+  expect(stored).toEqual([{ reply: verdict(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid", answered: true }, { reply: proposal(`${"a".repeat(70)} [redacted]`) }, { error: "reply: invalid", answered: true }, { reply: triaged(`${"a".repeat(250)} [redacted]`) }, { error: "reply: invalid", answered: true }]);
   expect(JSON.stringify(db.query("SELECT * FROM artifacts").all())).not.toContain(FAKE_TOKEN);
 });
 

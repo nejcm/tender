@@ -6,7 +6,7 @@ import { validRepo } from "../../config/config";
 import { loadSession } from "../../config/repo-config";
 import { intakeSource } from "../../intake";
 import { HEARTBEAT, isOperatorRule, MAX_RECHECKS, OPERATOR_PREFIX, operatorRuleId, slotOf } from "../../intake-protocol";
-import { ASKS, judgeRule } from "../../judge";
+import { ASKS, byLastAsk, judgeRule, lastAsk } from "../../judge";
 import { guardrails } from "../../guardrail";
 import { triage } from "../../triage";
 import { adapter, makeTracker, refRouter } from "../../trackers";
@@ -71,9 +71,11 @@ export async function intake(
     // Asks still in flight spend this pass's budget, so slow runners never stack up more than maxPerRun agent calls.
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
-    for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget, bad, runOperator).catch((e) => (bad(), io.log(`intake ${id}: failed: ${e.message}`)));
-    if (only === undefined) await triage(cfg, io, db, budget, route, now).catch((e) => io.log(`triage: failed: ${e.message}`));
-    if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
+    // All three share the budget, so the one that asked longest ago goes first.
+    const turns = ids.map((id) => ({ prior: lastAsk(db, `${ASKS[0]}${id}:`), run: () => rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget, bad, runOperator).catch((e) => (bad(), io.log(`intake ${id}: failed: ${e.message}`))) }));
+    if (only === undefined) turns.push({ prior: lastAsk(db, ASKS[2]), run: () => triage(cfg, io, db, budget, route, now).catch((e) => io.log(`triage: failed: ${e.message}`)) });
+    if (cfg.judge?.guardrails && only === undefined) turns.push({ prior: lastAsk(db, ASKS[1]), run: () => guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`)) });
+    for (const t of byLastAsk(turns)) await t.run();
     return ok;
   } finally {
     db.close();

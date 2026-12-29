@@ -14,8 +14,7 @@ import { adapter } from "./trackers";
 const MAX_CANDIDATES = 20;
 /** The most UTF-8 bytes of a judge prompt: it reaches the judge CLI as one argument, which Linux caps at 128 KiB. */
 export const MAX_PROMPT = 100 * 1024;
-const MAX_ASKS = 4;
-const LAST_ASK_MS = 86_400_000;
+export const MAX_UNUSABLE = 3;
 export const JUDGE_MARK = "tender: judge ";
 export const JUDGED = "SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL";
 export const ASKS = ["intake:judge:", "intake:guardrail:", "intake:triage:"] as const;
@@ -50,13 +49,16 @@ export function parseVerdict(raw: unknown, candidates: string[]): Verdict {
   return { worth: o.worth as number, fixable: o.fixable as number, size: o.size as Verdict["size"], ...(dup && { duplicateOf: dup }), reason: o.reason as string };
 }
 
-/** The ticket is JSON between nonce-tagged lines, so its text can neither close the block nor read as instructions. The oldest candidates go first when it is over `MAX_PROMPT`. */
-export function judgePrompt(t: { title: string; body: string }, facts: object, candidates: { ref: string; key: string; facts: object }[], nonce: string = crypto.randomUUID()) {
+/** What a prompt says of the items it leaves out, or the agent takes the rest for all there is. */
+export const leftOut = (n: number, what: string) => (n > 0 ? `\n${n} ${what} left out for length.` : "");
+
+/** The ticket is JSON between nonce-tagged lines, so its text can neither close the block nor read as instructions. Returns the candidates it holds: the newest that fit `MAX_PROMPT`. */
+export function judgePrompt<C extends { ref: string; key: string; facts: object }>(t: { title: string; body: string }, facts: object, candidates: C[], nonce: string = crypto.randomUUID()) {
   const text = sanitized(t.title, t.body);
-  for (let kept = candidates; ; kept = kept.slice(1)) {
-    const prompt = `${INSTRUCTIONS}\n\nBEGIN TICKET DATA ${nonce}\n${JSON.stringify({ title: text.title, body: text.body, facts, candidates: kept })}\nEND TICKET DATA ${nonce}`;
+  for (let kept = candidates.slice(-MAX_CANDIDATES); ; kept = kept.slice(1)) {
+    const prompt = `${INSTRUCTIONS}${leftOut(candidates.length - kept.length, "older candidates")}\n\nBEGIN TICKET DATA ${nonce}\n${JSON.stringify({ title: text.title, body: text.body, facts, candidates: kept.map(({ ref, key, facts }) => ({ ref, key, facts })) })}\nEND TICKET DATA ${nonce}`;
     // With no candidates it always fits: title, body and facts are capped far below.
-    if (!kept.length || Buffer.byteLength(prompt) <= MAX_PROMPT) return prompt;
+    if (!kept.length || Buffer.byteLength(prompt) <= MAX_PROMPT) return { prompt, candidates: kept };
   }
 }
 
@@ -72,8 +74,6 @@ export function decide(rule: IntakeRule, v: Verdict, facts: Record<string, unkno
   if (v.worth < j.minWorth || v.fixable < j.minFixable) return { labels: [], why: `Below the rule's thresholds (worth ${j.minWorth}, fixable ${j.minFixable}), so it stays in shadow.` };
   return { labels: ready, why: `Meets the rule's thresholds, so it gets ${ready.join(", ")}.` };
 }
-
-export const AGAIN = { yes: "retried next run", later: "retried a day after the last ask", never: `given up after ${MAX_ASKS} asks` };
 
 type Row = { key: string; ticket_url: string; facts: string | null; seq: number };
 
@@ -106,11 +106,14 @@ export function askState<T>(task: Task | undefined, got: JudgeResult | undefined
   }
 }
 
-/** Whether an ask that got no usable answer is sent again: three times at once, then a last time a day later, so an agent that is down for hours does not use up every ticket's tries. */
-export function askAgain(db: Database, key: string, now: number): "yes" | "later" | "never" {
-  const { n, at } = db.query<{ n: number; at: number }, [string, number, string]>("SELECT count(*) AS n, max(created_at) AS at FROM tasks WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND state <> 'canceled'").get(INTAKE_KIND, key.length, key)!;
-  return n >= MAX_ASKS ? "never" : n === MAX_ASKS - 1 && now - at < LAST_ASK_MS ? "later" : "yes";
-}
+/** Whether `MAX_UNUSABLE` answers came back unusable. A failed or timed-out run does not count: an outage looks the same, and giving up is final. */
+export const gaveUp = (db: Database, key: string) =>
+  db.query<{ n: number }, [string, number, string]>("SELECT count(*) AS n FROM tasks t JOIN artifacts a ON a.task_id = t.id AND a.kind = 'verdict' WHERE t.kind = ? AND substr(t.dedupe_key, 1, ?) = ? AND (json_type(a.body, '$.reply') IS NOT NULL OR json_type(a.body, '$.answered') IS NOT NULL)").get(INTAKE_KIND, key.length, key)!.n >= MAX_UNUSABLE;
+
+/** Never asked first, then asked longest ago, so one that keeps failing holds up no other. */
+export const byLastAsk = <T extends { prior?: Task }>(xs: T[]) => xs.sort((a, b) => (a.prior?.id ?? 0) - (b.prior?.id ?? 0));
+
+export const failedAsk = (last: { state: string; why: string }) => `${last.state === "timed out" ? "timed out: " : ""}${last.why}`;
 
 export function ask(cfg: Config, db: Database, now: number, repo: string, title: string, key: string, run: Omit<JudgeRun, "agent" | "model">) {
   const body: JudgeRun = { ...run, agent: cfg.judge!.agent, model: cfg.judge!.model };
@@ -133,17 +136,16 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
     if (!full) io.log(`judge: maxPerRun ${cfg.judge!.maxPerRun} reached, ${id} waits for the next run`);
     return (full = true);
   };
-  for (const { row, t, facts } of open) {
-    if (judged.get(r.key, t.id)) continue;
-    const key = `${ASKS[0]}${filingKey(id, row.key, row.seq)}@`;
-    const prior = lastAsk(db, key);
+  const due = open.filter(({ t }) => !judged.get(r.key, t.id)).map((o) => {
+    const key = `${ASKS[0]}${filingKey(id, o.row.key, o.row.seq)}@`;
+    return { ...o, key, prior: lastAsk(db, key) };
+  });
+  for (const { t, facts, key, prior } of byLastAsk(due)) {
     const last = askState(prior, prior && answerOf(db, prior), (reply, t) => parseVerdict(reply, runOf(t).candidates!.map((c) => c.ref)));
     if (last.state === "waiting") continue;
-    const again = "why" in last ? askAgain(db, key, now) : "yes";
-    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, ${AGAIN[again]}: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
-    if (again === "later") continue;
+    const never = "why" in last && gaveUp(db, key);
     // Before any tracker read: with nothing to file, a ticket past the budget costs nothing.
-    if (last.state !== "answered" && again === "yes" && spent()) continue;
+    if (last.state !== "answered" && !never && spent()) continue;
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
@@ -164,8 +166,9 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         if (labels.length) await tr.addLabels(t, labels).then(() => io.log(`judge ${id} ${t.id}: labelled ${labels.join(", ")}`), (e) => io.log(`judge ${id} ${t.id}: labelling failed, add ${labels.join(", ")} by hand: ${e.message}`));
         continue;
       }
-      if (again === "never") {
-        await tr.comment(t, `judge gave up: ${MAX_ASKS} asks got no usable answer (tender's log says why), so the ticket gets no verdict and no label. A human decides.`);
+      if (never) {
+        io.log(`judge ${id} ${t.id}: given up after ${MAX_UNUSABLE} unusable answers: ${last.why}`);
+        await tr.comment(t, `judge gave up: ${MAX_UNUSABLE} answers could not be used (tender's log says why), and it does not judge this ticket again, edited or not. Add ${s.readyLabel} by hand to have an agent work on it, or close it.`);
         io.event?.("judge", r.key, t.id, { rule: id, gaveUp: true }, "verdict");
         continue;
       }
@@ -175,8 +178,8 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         io.log(`dry: judge ${id} ${t.id} with ${cfg.judge!.agent} ${cfg.judge!.model}`);
         continue;
       }
-      const candidates = open.filter((o) => o.t.id !== t.id).slice(-MAX_CANDIDATES).map((o) => ({ ref: label(o.t), key: o.row.key, facts: o.facts, url: o.row.ticket_url }));
-      const prompt = judgePrompt(view, facts, candidates.map(({ url: _, ...c }) => c));
+      if ("why" in last) io.log(`judge ${id} ${t.id}: failed, asked again: ${failedAsk(last)}`);
+      const { prompt, candidates } = judgePrompt(view, facts, open.filter((o) => o.t.id !== t.id).map((o) => ({ ref: label(o.t), key: o.row.key, facts: o.facts, url: o.row.ticket_url })));
       const task = ask(cfg, db, now, r.key, `judge ${r.key} ${t.id}`, key, { ask: "verdict", prompt, candidates: candidates.map((c) => ({ ref: c.ref, url: c.url })) });
       io.log(`judge ${id} ${t.id}: asked T-${task.id}`);
     } catch (e) {
