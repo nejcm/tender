@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openHubDb, tx } from "../src/db";
 import { ALL, authenticate, issue, join as redeem, linkHuman, newAgent, ownerToken, revokeTokensOf, SESSION_LIFE, trustOf } from "../src/hub/auth";
@@ -106,7 +106,8 @@ test("a restore over a missing or unreadable store goes through with a general w
   for (const f of ["", "-wal", "-shm"]) rmSync(file() + f, { force: true });
   expect(restored()).toEqual([UNREAD]);
   writeFileSync(file(), "not a database");
-  expect(restored()).toEqual([UNREAD]);
+  expect(restored()).toEqual([expect.stringContaining(`is kept as ${file()}.damaged.1, `), UNREAD]);
+  expect(readFileSync(`${file()}.damaged.1`, "utf8")).toBe("not a database");
   openHubDb(file()).close();
 });
 

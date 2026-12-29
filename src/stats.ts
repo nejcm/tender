@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { combine, parseRepoConfig, repoConfig } from "./config/repo-config";
-import { hubFile, isStore, SCHEMA } from "./db";
+import { hubFile, isStore, named, RESTORE_HINT, SCHEMA } from "./db";
 import { baseBranch, forgeOf } from "./forges";
 import type { SincePr } from "./forges/forge";
 import { ticketAt } from "./intake";
@@ -301,7 +301,8 @@ function history(file: string, since: string, repos: string[]): { evs: Ev[]; see
 
 export async function stats(cfg: Config, io: Io, { days = DEFAULT_DAYS, now = Date.now(), by }: { days?: number; now?: number; by?: "type" | "agent" } = {}) {
   const since = now - days * DAY;
-  const { evs, seen, warnings } = history(hubFile(cfg), new Date(since).toISOString(), Object.keys(cfg.repos));
+  const file = hubFile(cfg);
+  const { evs, seen, warnings } = named(file, () => history(file, new Date(since).toISOString(), Object.keys(cfg.repos)), RESTORE_HINT);
   const repos: RepoStats[] = [];
   for (const key of Object.keys(cfg.repos)) repos.push(await repoStats(cfg, io, key, evs, seen, warnings.get(key) ?? {}, since, by));
   return { host: cfg.host, days, since: new Date(since).toISOString(), limit: LIMIT, shadowAssumes: SHADOW_ASSUMES, repos, recommendations: repos.flatMap((r) => r.paths.flatMap((p) => advice(r.repo, p) ?? [])) };

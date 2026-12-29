@@ -110,7 +110,7 @@ test("free disk: fails under twice the store with its -wal, and a filesystem tha
   writeFileSync(hubDb(), Buffer.alloc(3 << 20));
   writeFileSync(`${hubDb()}-wal`, Buffer.alloc(1 << 20));
   expect(disk(8 << 20)).toEqual({ ok: true, lines: [], asked: [root] });
-  expect(disk((8 << 20) - 1)).toMatchObject({ ok: false, lines: [expect.stringMatching(/^free disk failed: .* free, and a backup or migration of .*tender\.db needs 8\.0 MiB/)] });
+  expect(disk((8 << 20) - 1)).toMatchObject({ ok: false, lines: [expect.stringMatching(/^free disk failed: .* free, and a backup, restore or migration of .*tender\.db needs 8\.0 MiB/)] });
   expect(disk(0, 0).ok).toBe(true);
 });
 

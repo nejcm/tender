@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { readdirSync, realpathSync, statfsSync, statSync } from "node:fs";
+import { readdirSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { repoDir } from "./config/config";
 import { HUB_BUSY_MS, hubFile, NODE_DB } from "./db";
@@ -56,15 +56,12 @@ export function storeDisk(cfg: Config, say: Say, statfs: (path: string) => { blo
   try {
     const store = statSync(file, { throwIfNoEntry: false });
     if (!store) return true;
-    const real = realpathSync(file);
-    const needed = 2 * (store.size + (statSync(`${real}-wal`, { throwIfNoEntry: false })?.size ?? 0));
-    // Backups go beside a linked store's link, its -wal and a migration beside its target.
-    const dirs = new Map([dirname(real), dirname(file)].map((d) => [statSync(d).dev, d]));
-    for (const dir of dirs.values()) {
-      const { blocks, bavail, bsize } = statfs(dir);
-      // Some FUSE filesystems report no sizes at all.
-      if (!blocks || bavail * bsize >= needed) continue;
-      say(`free disk failed: ${dir} has ${size(bavail * bsize)} free, and a backup or migration of ${file} needs ${size(needed)} (twice the store): free some space there`);
+    const needed = 2 * (store.size + (statSync(`${file}-wal`, { throwIfNoEntry: false })?.size ?? 0));
+    const dir = dirname(file);
+    const { blocks, bavail, bsize } = statfs(dir);
+    // Some FUSE filesystems report no sizes at all.
+    if (blocks && bavail * bsize < needed) {
+      say(`free disk failed: ${dir} has ${size(bavail * bsize)} free, and a backup, restore or migration of ${file} needs ${size(needed)} (twice the store): free some space there`);
       ok = false;
     }
   } catch (e) {

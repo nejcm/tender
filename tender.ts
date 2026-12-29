@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { SQLiteError } from "bun:sqlite";
 import { createPrivateKey } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
@@ -13,7 +14,7 @@ import { notifying, notifyTest } from "./src/notify";
 import { MAX_PULL_WAIT } from "./src/hub/api";
 import { linkHuman, links, newAgent, ownerToken, revokeTokensOf, type Trust, unlink } from "./src/hub/auth";
 import { newPool, pools, revokePool } from "./src/hub/pools";
-import { backup, migratesFrom, migrateStore, restore } from "./src/hub/backup";
+import { backup, emptyStore, migratesFrom, migrateStore, restore } from "./src/hub/backup";
 import { gate } from "./src/hub/gate";
 import { hubEvents } from "./src/hub/runs";
 import { commitLogin, hubLogins, loginFile } from "./src/hub/logins";
@@ -78,7 +79,8 @@ const opened = <T>(path: string, f: () => T): T => {
   }
 };
 const refusedStore = (path: string) => (e: unknown): never => {
-  if (!(e instanceof StoreRefused)) throw e;
+  // A wrong statement or a broken constraint is a bug whose stack is wanted; any other code is the disk's or the file's trouble.
+  if (!(e instanceof StoreRefused) && !(e instanceof SQLiteError && !/^SQLITE_(ERROR|CONSTRAINT)/.test(e.code ?? ""))) throw e;
   console.error(`${path}: ${e.message}`);
   process.exit(1);
 };
@@ -161,7 +163,7 @@ export const execHandoff = (cfg: Config, tool: string, wt: string, argv: string[
 /** Closing the returned descriptor releases the lock. */
 export function lockFd(file: string, shared = false) {
   mkdirSync(dirname(file), { recursive: true });
-  const fd = openSync(file, "a");
+  const fd = openSync(file, "a", 0o600);
   let held = false;
   try {
     held = flock(fd, shared);
@@ -183,8 +185,12 @@ export const hubStore = (file: string) => ({
 export const holdLock = (file: string, shared = false) => lockFd(file, shared) !== undefined;
 
 function lockOrExit(file: string, why: string, shared = false) {
-  if (holdLock(file, shared)) return;
-  console.error(why);
+  try {
+    if (holdLock(file, shared)) return;
+    console.error(why);
+  } catch (e) {
+    console.error(`${file} could not be locked: ${(e as Error).message}`);
+  }
   process.exit(1);
 }
 
@@ -200,7 +206,10 @@ function migrateAtStart(store: string, holdsStore: boolean, say: (m: string) => 
     return fd !== undefined;
   };
   try {
-    if (!existsSync(store)) return;
+    if (emptyStore(store)) {
+      if (holdsStore && existsSync(`${store}.bak`)) say(`WARN ${store} is missing or empty, so this starts a new, empty store; to have the backup back, stop this and run tender hub restore ${store}.bak`);
+      return;
+    }
     // A runner with a hub URL does not hold the store; a hub serve on this host, perhaps of the older version, may be using it.
     if (!holdsStore && !take(`${store}.lock`)) return;
     if (migratesFrom(store) === undefined) return;
@@ -370,7 +379,6 @@ async function hookCommand(cfg: Config, id: string, rest: string[], argv: string
 
 async function hubServe(cfg: Config, hubDb: string, path: string) {
   const log = (m: string) => logErr(stamped(m));
-  mkdirSync(dirname(hubDb), { recursive: true });
   lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
   // Its warning comes once, so this must run before anything opens the store.
   opened(path, () => checkSqlite(log));
@@ -389,7 +397,7 @@ async function hubServe(cfg: Config, hubDb: string, path: string) {
   const brokers = Object.fromEntries(AGENT_NAMES.flatMap((n) => Object.values(AGENTS[n].auth).flatMap((a) => (a.broker ? [[n, a.broker]] : []))));
   const logins = hubLogins(hubDb, brokers, io, lockFd);
   const version = tenderVersion();
-  const served = serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, spelled: (r) => allowedRepo(cfg, r), app, io, logins, judge: judgeOf(cfg), maxFindings: maxFindingsOf(cfg), attribution, version, heartbeat: cfg.hub!.heartbeat });
+  const served = opened(path, () => serve(db, cfg.hub!.hostname, cfg.hub!.port, io.log, { route, watches: ws, gate: (stopped) => gate(db, Date.now, cfg, io, route, stopped), gateMs: cfg.hub!.gateMs, areasOf, hopLimit: cfg.hub!.hopLimit, mention: cfg.hub!.mention, pace, spelled: (r) => allowedRepo(cfg, r), app, io, logins, judge: judgeOf(cfg), maxFindings: maxFindingsOf(cfg), attribution, version, heartbeat: cfg.hub!.heartbeat }));
   let asked = false;
   // A second signal does not wait for the loops' running work.
   const shutdown = () => (asked ? (db.close(), process.exit(1)) : ((asked = true), void served.stop().finally(() => (db.close(), process.exit(0)))));
