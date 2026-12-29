@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { originRepo, validRepo } from "../config/config";
@@ -93,6 +94,14 @@ export function taskOf(db: Database | undefined, given?: string, proc = sessionP
   const t = given ?? bound;
   if (!t) throw new Error("no <task> given and none bound to this session; pass one, or `tender task claim <task>` first");
   return t;
+}
+
+/** Names a session to its own node without showing its id to the hub. */
+export const senderTag = (s: Pick<Session, "cli" | "id">) => createHash("sha256").update(`${s.cli}:${s.id}`).digest("hex").slice(0, 16);
+
+export function senderOf(db: Database | undefined, proc = sessionProcess()) {
+  const s = db && proc && db.query<Pick<Session, "cli" | "id">, [number, string]>("SELECT cli, id FROM sessions WHERE pid = ? AND proc_start = ? AND dead_at IS NULL ORDER BY registered_at DESC").get(proc.pid, proc.start);
+  return s ? senderTag(s) : undefined;
 }
 
 // A session holding a claim is only marked dead, so the node releases the claim.

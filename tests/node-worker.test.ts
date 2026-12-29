@@ -968,6 +968,15 @@ test("a round the same runner takes again before its session reads the inbox que
   expect(queued()).toEqual(["m1", "m3", "m2"]);
 });
 
+test("a message a worker session posted itself is not queued for that attempt, only for a later one", async () => {
+  const { a, post, round, queued } = await roundGrant();
+  await round([], 0);
+  const own = await post("m1");
+  const { attempt_id } = a.ndb.query<{ attempt_id: number }, []>("SELECT attempt_id FROM attempts").get()!;
+  for (const [id, by] of [[own.id, attempt_id], [own.id + 1, attempt_id - 1]] as const) await deliverEvent(a.ndb, {}, { ...own, id, payload: { ...(own.payload as object), body: `m${id}`, attempt_id: by } }, () => {});
+  expect(queued()).toEqual([`m${own.id + 1}`]);
+});
+
 test("a backlog that fails to queue leaves no claim recorded and nothing queued", async () => {
   const { a, post, round, queued } = await roundGrant();
   const m1 = await post("m1");

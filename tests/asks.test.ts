@@ -1,19 +1,20 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, linkExternal, newAgent, ownerToken } from "../src/hub/auth";
 import { feed } from "../src/hub/feed";
 import { apply } from "../src/hub/intake";
-import { ALERT_AFTER, drain, notifyOwners, type Route } from "../src/hub/outbox";
+import { ALERT_AFTER, drain, enqueue, notifyOwners, type Route } from "../src/hub/outbox";
 import { alert, follow, LEASE, MAX_GIVEN_BACK, propose, sweep } from "../src/hub/tasks";
 import { asks } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, hubHolder } from "../src/node/deliver";
 import { pull, register } from "../src/node/registry";
 import { pass } from "../src/pass";
-import { POINTER } from "../src/session/question";
+import { deliverAnswer, deliverMessages, POINTER } from "../src/session/question";
+import { COMMENTS_PAGE } from "../src/protocol";
 import type { State } from "../src/session/state";
 import type { Ticket, TicketComment, Tracker } from "../src/types";
 import { parseArgs } from "../src/args";
@@ -52,7 +53,15 @@ const setup = () => {
   };
   const routeTo = (tr: Tracker) => (route = (system, ext) => (system === "github" && ext === "acme/web#1" ? { tracker: tr, ticket: t1(), label: "needs-human" } : undefined));
   const sync = () => drain(db, () => clock, route, () => {});
-  return { db, api, owner, routeTo, sync, agent, laptop, peer, stranger, box, call, task, ask, kinds, nodeOf, step: (ms: number) => (clock += ms), now: () => clock };
+  /** Puts the open question on the ticket, on a tracker whose clock is `skew` ahead. */
+  const posted = async (skew = 0) => {
+    const f = fakeTracker({});
+    routeTo(f.tr);
+    setSystemTime(clock + skew);
+    await sync().finally(() => setSystemTime());
+    return f.calls;
+  };
+  return { posted, db, api, owner, routeTo, sync, agent, laptop, peer, stranger, box, call, task, ask, kinds, nodeOf, step: (ms: number) => (clock += ms), now: () => clock };
 };
 
 test("an open ask blocks the task awaiting_human and keeps its claim; only its owner's token answers, which unblocks the task", async () => {
@@ -105,6 +114,7 @@ test("a tracker comment answers only when its author is allowlisted and mapped t
   linkExternal(h.db, T0, 1, h.db.query<{ id: number }, []>("SELECT id FROM identities WHERE name = 'eve'").get()!.id, "github", "222", "owner");
   h.step(60_000);
   await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  await h.posted();
   const iso = (ms: number) => new Date(ms).toISOString();
   const comment = (id: string, authorId: string, body: string, at = h.now() + 1000): TicketComment & { externalId: string } => ({ id, externalId: "acme/web#1", authorId, author: `u${authorId}`, body, createdAt: iso(at) });
   const seen = (comments: ReturnType<typeof comment>[]) => tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github" }, { tickets: [], comments }, () => {}));
@@ -123,12 +133,14 @@ test("a tracker comment answers only when its author is allowlisted and mapped t
   expect(JSON.parse(answered.data)).toEqual({ ask_id: 1, answer: "Use Postgres", via: "tracker" });
 
   await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which port?", attempt_id, fence });
+  await h.posted();
   seen([comment("c8", "111", " \n")]);
   expect(h.ask(2).state).toBe("open");
   seen([{ ...comment("c9", "111", "8080"), author: undefined }]);
   expect(h.ask(2)).toEqual({ state: "answered", answer: "8080" });
 
   await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which host?", attempt_id, fence });
+  await h.posted();
   seen([comment("c10", "111", `${" ".repeat(8000)}db.local `)]);
   expect(h.ask(3)).toEqual({ state: "answered", answer: "db.local" });
 });
@@ -138,6 +150,7 @@ test("trust is decided once at intake: a feedbackAuthors handle is allowlisted a
   const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
   h.step(60_000);
   await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  await h.posted();
   const c = (id: string, author: string, body: string) => ({ id, externalId: "acme/web#1", authorId: "9", author, body, createdAt: new Date(h.now() + 1000).toISOString() });
   tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github", authors: () => ["Octocat"] }, { tickets: [], comments: [c("c1", "mallory", "Use Mongo"), c("c2", "octocat", "Use Postgres")] }, () => {}));
   const trust = h.db.query<{ t: string }, []>("SELECT json_extract(data, '$.trust') AS t FROM events WHERE kind = 'task.tracker_comment' ORDER BY id").all().map((r) => r.t);
@@ -503,4 +516,344 @@ test("a task given back until it blocks because its runner's disk is full says s
   expect(comments(h)).toEqual([
     "T-1: it ran out of retries (last end: given_back, worker's disk is full; free some space there), so it stays blocked until `tender task reopen T-1`",
   ]);
+});
+
+const asked = async (question = "Build plan 2?") => {
+  const h = setup();
+  linkExternal(h.db, T0, 1, 1, "github", "111", "allowlisted");
+  const grant = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  const { attempt_id, fence } = grant;
+  const askAgain = (q: string) => h.call(h.agent, "/v1/asks", { task: "T-1", question: q, attempt_id, fence });
+  await askAgain(question);
+  const say = (id: string, body: string, at: number) => tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github" }, { tickets: [], comments: [{ id, externalId: "acme/web#1", authorId: "111", author: "op", body, createdAt: new Date(at).toISOString() }] }, () => {}));
+  return { ...h, say, askAgain, grant };
+};
+const EARLY = "a comment here was written before the agent's question was posted, so it was not taken as the answer. To answer the question, comment again.";
+
+test("a comment written before the question was on the ticket never answers it, by the tracker's clock, and one note says so", async () => {
+  for (const skew of [0, 600_000, -600_000]) {
+    const h = await asked();
+    h.say("c1", "approved", h.now() + skew + 5000);
+    expect(h.ask(1).state).toBe("open");
+    h.step(60_000);
+    const calls = await h.posted(skew);
+    expect(h.ask(1).state).toBe("open");
+    h.say("c2", "thanks", h.now() + skew);
+    expect(h.ask(1).state).toBe("open");
+    await h.posted(skew).then((more) => calls.push(...more));
+    expect(calls.map((c) => c.split("\n\ntender-hub")[0])).toEqual(["comment gh-1 question from agent:\n\nBuild plan 2?", `comment gh-1 ${EARLY}`]);
+    h.say("c3", "yes, build it", h.now() + skew + 1000);
+    expect(h.ask(1)).toEqual({ state: "answered", answer: "yes, build it" });
+  }
+});
+
+test("a reply read before the hub knows the question's time on the ticket answers it once it does", async () => {
+  const h = await asked();
+  h.say("c1", "yes", h.now() + 5000);
+  expect(h.ask(1).state).toBe("open");
+  expect(await h.posted()).toHaveLength(1);
+  expect(h.ask(1)).toEqual({ state: "answered", answer: "yes" });
+});
+
+test("an approval of an earlier question never answers the one that replaced it", async () => {
+  const h = await asked("Build plan 1?");
+  await h.posted();
+  h.step(60_000);
+  await h.askAgain("Build plan 2?");
+  h.say("c1", "approved", h.now() + 1000);
+  h.step(10_000);
+  await h.posted();
+  expect([h.ask(1).state, h.ask(2).state]).toEqual(["dismissed", "open"]);
+});
+
+const unreadable = async (skew = 0) => {
+  const h = await asked();
+  const f = fakeTracker({});
+  const own = f.tr.ownComments!;
+  const on = { hidden: true };
+  h.routeTo({ ...f.tr, ownComments: async (t, since) => (on.hidden ? [] : own(t, since)) });
+  const sync = () => (setSystemTime(h.now() + skew), h.sync().finally(() => setSystemTime()));
+  const giveUp = async () => {
+    for (let i = 0; i < 6; i++) h.step(3_600_000), await sync();
+  };
+  return { ...h, f, own: own.bind(f.tr), on, sync, giveUp, texts: () => f.calls.map((c) => c.split("\n\ntender-hub")[0]!.replace("comment gh-1 ", "")) };
+};
+const QUESTION = "question from agent:\n\nBuild plan 2?";
+const ANSWERED = "the agent's question was answered outside this ticket; no reply is needed here.";
+
+test("a question whose comment cannot be read back is posted once, and a reply seconds after it answers once the hub finds it or gives up", async () => {
+  for (const found of [true, false])
+    for (const skew of [0, 600_000, -600_000]) {
+      const h = await unreadable(skew);
+      await h.sync();
+      h.step(20_000);
+      h.say("c1", "yes", h.now() + skew);
+      expect(h.ask(1).state).toBe("open");
+      h.on.hidden = !found;
+      await h.giveUp();
+      expect(h.texts()).toEqual(!found && skew < 0 ? [QUESTION, EARLY] : [QUESTION]);
+      // Without the tracker's time for the question, a reply dated before it was sent looks like an older comment.
+      expect(h.ask(1).state).toBe(!found && skew < 0 ? "open" : "answered");
+    }
+});
+
+test("a comment the hub read before it sent a question it cannot read back does not answer it, nor does an older one it read later", async () => {
+  for (const before of [0, 5000]) {
+    const h = await unreadable();
+    h.say("c1", "approved", h.now());
+    h.step(before);
+    await h.sync();
+    h.step(1000);
+    h.say("c2", "ok", h.now() - 60_000);
+    await h.giveUp();
+    expect([h.ask(1).state, h.texts()]).toEqual(["open", [QUESTION, EARLY]]);
+    h.say("c3", "yes", h.now());
+    expect(h.ask(1)).toEqual({ state: "answered", answer: "yes" });
+  }
+});
+
+/** An idle session that asked question 1 of `h`: `poll` answers what one poll of its runner writes for it. */
+const reading = async (h: Awaited<ReturnType<typeof unreadable>>) => {
+  // No renewals here, and the tests step hours.
+  h.db.run("UPDATE tasks SET lease_expires_at = ? WHERE id = 1", [h.now() + 1000 * 3_600_000]);
+  const dir = join(root, "acme/web");
+  worktree("gh-1");
+  mkdirSync(join(dir, "gh-1/.tender/run"), { recursive: true });
+  writeFileSync(join(dir, "gh-1.agent"), "codex");
+  writeFileSync(join(dir, "gh-1.steer"), JSON.stringify({ seq: 0 }));
+  const askedAs = (askId: number) => writeFileSync(join(dir, "gh-1.question"), JSON.stringify({ hash: "h", postedAt: h.now(), askId }));
+  askedAs(1);
+  const node = h.nodeOf("worker", h.agent);
+  const { io } = fakeIo((a) => (a[1] === "list-panes" ? { out: `%5 0 ${join(dir, "gh-1")}.sh\n` } : undefined));
+  io.fetch = ((r: Request) => h.api.fetch(r)) as typeof fetch;
+  const cfg = config({ runner: { hub: node.hub, token: `file:${node.tokenFile}` } });
+  const w = nodeWorker({ ...cfg, node: cfg.node! }, io, nodeStore(join(root, NODE_DB)));
+  await w.hold("acme/web", "gh-1", { ...h.grant, at: Date.now() } as unknown as Parameters<typeof w.hold>[2]);
+  const files = ["message.md", "answer.md"].map((f) => join(dir, "gh-1/.tender/run", f));
+  const idle = async (): Promise<State> => "idle";
+  const poll = async () => {
+    for (const f of files) rmSync(f, { force: true });
+    await deliverMessages(t1(), io, dir, "@1", "u", idle, (after) => w.comments("acme/web", "gh-1", after));
+    await deliverAnswer(t1(), h.f.tr, io, dir, "@1", "u", idle, (askId) => w.answer("acme/web", "gh-1", askId));
+    return files.map((f) => (existsSync(f) ? [...readFileSync(f, "utf8").matchAll(/^<(?:message|answer) .*>\n(.*)\n/gm)].map((m) => m[1]) : []));
+  };
+  return { poll, askedAs };
+};
+const NOTHING = [[], []];
+
+test("a reply read before its question is read back reaches the session once, as the answer, and the comments after it wait with it", async () => {
+  for (const found of [true, false]) {
+    const h = await unreadable();
+    const { poll } = await reading(h);
+    h.say("c0", "early", h.now());
+    h.step(1000);
+    await h.sync();
+    h.step(5000);
+    h.say("c1", "yes", h.now());
+    h.say("c2", "and be quick", h.now() + 1);
+    expect(await poll()).toEqual([["early"], []]);
+    expect(await poll()).toEqual(NOTHING);
+    h.on.hidden = !found;
+    await h.giveUp();
+    expect(await poll()).toEqual([["and be quick"], ["yes"]]);
+    expect(await poll()).toEqual(NOTHING);
+  }
+});
+
+test("a comment made while the tracker refuses the question reaches the session as a message at the next refusal, and never answers it", async () => {
+  const h = await unreadable();
+  const { poll } = await reading(h);
+  h.on.hidden = false;
+  h.routeTo({ ...h.f.tr, comment: () => Promise.reject(new Error("403")) });
+  await h.sync();
+  h.step(1000);
+  h.say("c1", "one", h.now());
+  h.say("c2", "two", h.now());
+  expect(await poll()).toEqual(NOTHING);
+  h.step(3_600_000);
+  await h.sync();
+  expect(await poll()).toEqual([["one", "two"], []]);
+  await h.giveUp();
+  h.routeTo({ ...h.f.tr, ownComments: h.own });
+  await h.giveUp();
+  expect([h.ask(1).state, h.texts()]).toEqual(["open", [QUESTION, EARLY]]);
+  expect(await poll()).toEqual(NOTHING);
+  h.say("c3", "yes", h.now());
+  expect(await poll()).toEqual([[], ["yes"]]);
+});
+
+test("a comment a session was given while a send whose answer was lost was tried again does not answer the question too", async () => {
+  const h = await unreadable();
+  const { poll } = await reading(h);
+  h.routeTo({ ...h.f.tr, ownComments: async () => [], comment: async (t, body) => (await h.f.tr.comment(t, body), Promise.reject(new Error("timed out"))) });
+  await h.sync();
+  h.step(20_000);
+  h.say("c1", "yes", h.now());
+  h.step(3_600_000);
+  await h.sync();
+  expect(await poll()).toEqual([["yes"], []]);
+  h.routeTo({ ...h.f.tr, ownComments: h.own });
+  await h.giveUp();
+  expect([h.ask(1).state, await poll()]).toEqual(["open", NOTHING]);
+});
+
+test("a held comment reaches the session as a message once its question is replaced or answered on the hub", async () => {
+  for (const end of ["replaced", "answered"]) {
+    const h = await unreadable();
+    const { poll, askedAs } = await reading(h);
+    await h.sync();
+    h.step(1000);
+    h.say("c1", "one", h.now());
+    expect(await poll()).toEqual(NOTHING);
+    if (end === "replaced") await h.askAgain("Build plan 3?"), askedAs(2);
+    else await h.call(h.owner, "/v1/asks/1/answer", { answer: "no" });
+    expect(await poll()).toEqual([["one"], end === "replaced" ? [] : ["no"]]);
+    h.on.hidden = false;
+    await h.giveUp();
+    expect(await poll()).toEqual(NOTHING);
+  }
+});
+
+test("a held comment past a full page of comments still waits, and the hub's own comments around it keep their order", async () => {
+  const h = await unreadable();
+  const { attempt_id, fence } = h.grant;
+  h.db.run("UPDATE tasks SET lease_expires_at = ? WHERE id = 1", [h.now() + 1000 * 3_600_000]);
+  const read = async (after = 0) => (await h.call(h.agent, `/v1/tasks/T-1/comments?attempt_id=${attempt_id}&fence=${fence}&after=${after}`)).body.comments as { seq: number; id: string; answer?: boolean }[];
+  for (let i = 0; i < COMMENTS_PAGE; i++) h.say(`e${i}`, "early", h.now());
+  const note = (key: string) => tx(h.db, () => enqueue(h.db, h.now(), 1, 1, { op: "comment", body: key }, key));
+  h.step(1000);
+  note("before");
+  await h.sync();
+  h.step(1000);
+  h.say("c1", "yes", h.now());
+  note("after");
+  await h.sync();
+  const full = await read();
+  expect(full).toHaveLength(COMMENTS_PAGE);
+  const own = (key: string) => `outbox:${h.db.query<{ id: number }, [string]>("SELECT id FROM outbox WHERE idempotency_key = ?").get(key)!.id}`;
+  expect((await read(full.at(-1)!.seq)).map((c) => c.id)).toEqual([own("before")]);
+  h.on.hidden = false;
+  await h.giveUp();
+  expect((await read(full.at(-1)!.seq)).map((c) => [c.id, c.answer])).toEqual([[own("before"), undefined], ["c1", true], [own("after"), undefined], [own("ask:1"), undefined]]);
+});
+
+test("a hub that stopped after it sent the question, or after it read it back, does not post it again and keeps its time", async () => {
+  for (const step of ["sent", "read"]) {
+    const h = await unreadable();
+    h.on.hidden = step === "sent";
+    await h.sync();
+    h.db.run("UPDATE outbox SET done_at = NULL, outcome = NULL, attempts = 1, next_try_at = ? WHERE idempotency_key = 'ask:1'", [h.now() + 600_000]);
+    h.on.hidden = true;
+    h.step(20_000);
+    h.say("c1", "yes", h.now());
+    await h.giveUp();
+    expect([h.texts(), h.ask(1)]).toEqual([[QUESTION], { state: "answered", answer: "yes" }]);
+  }
+});
+
+test("the note of an answer given on the hub follows the question, and a question never posted is dropped with it", async () => {
+  // Refused by the tracker, so never on the ticket.
+  const down = await unreadable();
+  down.routeTo({ ...down.f.tr, comment: () => Promise.reject(new Error("502")) });
+  await down.sync();
+  await down.call(down.owner, "/v1/asks/1/answer", { answer: "yes" });
+  down.routeTo(down.f.tr);
+  await down.giveUp();
+  expect(down.texts()).toEqual([]);
+
+  // Landed, but its answer was lost.
+  const lost = await unreadable();
+  lost.routeTo({ ...lost.f.tr, comment: async (t, body) => (await lost.f.tr.comment(t, body), Promise.reject(new Error("timed out"))) });
+  await lost.sync();
+  await lost.call(lost.owner, "/v1/asks/1/answer", { answer: "yes" });
+  await lost.sync();
+  expect(lost.texts()).toEqual([QUESTION]);
+  lost.routeTo(lost.f.tr);
+  await lost.giveUp();
+  expect(lost.texts()).toEqual([QUESTION, ANSWERED]);
+
+  // Answered while the comment is on its way.
+  const during = await unreadable();
+  during.on.hidden = false;
+  const own = during.f.tr;
+  during.routeTo({ ...own, comment: async (t, body) => (body.includes("question from") && (await during.call(during.owner, "/v1/asks/1/answer", { answer: "yes" })), own.comment(t, body)) });
+  await during.sync();
+  await during.sync();
+  expect(during.texts()).toEqual([QUESTION, ANSWERED]);
+});
+
+test("a question replaced before it was posted is not posted after the one that replaced it", async () => {
+  const h = await unreadable();
+  h.on.hidden = false;
+  h.routeTo({ ...h.f.tr, comment: () => Promise.reject(new Error("502")) });
+  await h.sync();
+  await h.askAgain("Build plan 3?");
+  h.routeTo(h.f.tr);
+  await h.sync();
+  await h.giveUp();
+  expect(h.texts()).toEqual(["question from agent:\n\nBuild plan 3?"]);
+});
+
+test("an early comment and the answer read in one poll leave no note, the first of two answers counts, and a comment with no date gets no note", async () => {
+  const h = await asked();
+  h.step(60_000);
+  await h.posted();
+  const at = (id: string, body: string, createdAt: string) => ({ id, externalId: "acme/web#1", authorId: "111", author: "op", body, createdAt });
+  const poll = (...comments: (TicketComment & { externalId: string })[]) => tx(h.db, () => apply(h.db, h.now(), { adapter: "github", system: "github" }, { tickets: [], comments }, () => {}));
+  const iso = (ms: number) => new Date(h.now() + ms).toISOString();
+  poll(at("c0", "yes", ""));
+  expect(await h.posted()).toEqual([]);
+  poll(at("c1", "early", iso(-30_000)), at("c2", "use A", iso(1000)), at("c3", "use B", iso(2000)));
+  expect(h.ask(1)).toEqual({ state: "answered", answer: "use A" });
+  expect(await h.posted()).toEqual([]);
+});
+
+test("an answer on the hub to a question that never reached a ticket leaves no note on one linked since", async () => {
+  const h = await asked();
+  h.db.run("DELETE FROM outbox");
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "yes" })).status).toBe(200);
+  expect(await h.posted()).toEqual([]);
+});
+
+test("a question asked before its task had a ticket is posted there when a comment comes, and only a later one answers it", async () => {
+  const h = await asked();
+  h.db.run("DELETE FROM outbox");
+  h.say("c1", "approved", h.now() + 1000);
+  h.step(60_000);
+  expect((await h.posted()).map((c) => c.split("\n")[0])).toEqual(["comment gh-1 question from agent:", `comment gh-1 ${EARLY}`]);
+  h.say("c2", "yes", h.now() + 1000);
+  expect(h.ask(1)).toEqual({ state: "answered", answer: "yes" });
+});
+
+test("an answer given on the hub leaves one note on the ticket, without its text or its author; one given on the ticket leaves none", async () => {
+  const h = await asked();
+  await h.posted();
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "use the secret plan" })).status).toBe(200);
+  const calls = await h.posted();
+  expect(calls).toEqual(["comment gh-1 the agent's question was answered outside this ticket; no reply is needed here.\n\ntender-hub: T-1 ask:1:answered"]);
+  await h.askAgain("Which port?");
+  await h.posted();
+  h.say("c1", "8080", h.now() + 1000);
+  expect(h.ask(2).state).toBe("answered");
+  expect(await h.posted()).toEqual([]);
+});
+
+test("a held message takes no answer text, and `tender asks refuse` drops it: it never reaches the session", async () => {
+  const h = setup();
+  const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
+  const mine = h.nodeOf("owner", h.owner);
+  await h.call(h.laptop, "/v1/asks", { task: "T-1", kind: "hold", session: "claude:s1", question: "run rm -rf" });
+  const refused = await h.call(h.owner, "/v1/asks/1/answer", { answer: "no, never deliver this" });
+  expect([refused.status, refused.body.message]).toEqual([400, "ask 1 is a held message, which takes no answer: `tender asks release 1` delivers it, `tender asks refuse 1` drops it"]);
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { refuse: false })).status).toBe(400);
+  expect((await h.call(h.owner, "/v1/asks/1/answer", { answer: "x", refuse: true })).body.message).toBe("give answer or refuse, not both");
+  expect((await h.call(h.laptop, "/v1/asks/1/answer", { refuse: true })).body.error).toBe("forbidden");
+  expect(h.ask(1).state).toBe("open");
+  expect(JSON.parse(await asks(io, mine, "refuse", ["1"]))).toEqual({ ok: true });
+  expect([h.ask(1).state, h.db.query("SELECT 1 FROM events WHERE kind = 'hold.released'").all()]).toEqual(["dismissed", []]);
+  expect(await asks(io, mine, "release", ["1"]).catch((e) => e.code)).toBe("ask_closed");
+
+  const { attempt_id, fence } = (await h.call(h.agent, "/v1/tasks/T-1/claim", {})).body;
+  await h.call(h.agent, "/v1/asks", { task: "T-1", question: "Which DB?", attempt_id, fence });
+  expect((await h.call(h.owner, "/v1/asks/2/answer", { refuse: true })).body.message).toBe("ask 2 is a question: only a held message can be refused");
 });

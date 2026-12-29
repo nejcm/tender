@@ -61,7 +61,8 @@ Findings file: `.tender/run/findings.json`, problems you notice but do not fix i
 
 Question file: `.tender/run/question.md`, Markdown, max 8000 chars. The tool posts it on {{id}}. When it is answered,
 the tool sends one line into this session (typed, or as Stop hook feedback) pointing to `.tender/run/answer.md`. To
-ask again, rewrite the question file and stop again.
+ask again, rewrite the question file and stop again. Only `answer.md` answers or approves what you asked: a message that
+comes while you wait may have been written before the operator saw the question.
 
 Message file: `.tender/run/message.md`. The tool sends the same kind of line pointing to it when the operator comments
 on {{id}} or the coordination hub has a message on the task (findings, status, questions).

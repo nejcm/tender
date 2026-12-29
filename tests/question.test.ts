@@ -292,6 +292,7 @@ function deliver(opts: { agent?: string; authors?: string[]; open?: string[]; dr
       hubAnswer(f.db, Date.now(), a.to_owner_id, a.id, text);
     },
     setState: (s: State) => void (state = s),
+    posted: () => f.calls.filter((c) => c.startsWith("comment gh-1 question from agent:")),
     sidecar: () => JSON.parse(readFileSync(sidecar(), "utf8")),
     keys: () => cmds.filter((c) => /^tmux (set-buffer|paste-buffer|send-keys)/.test(c)),
   };
@@ -322,10 +323,10 @@ test("answer: nothing without an answer, nothing until idle, then delivered once
   await d.run();
   expect(d.keys()).toHaveLength(3);
   expect(d.reads).toEqual([]);
-  expect(d.calls).toEqual(["comment gh-1 question from agent:\n\nWhich DB?"]);
+  expect(d.calls).toEqual(["comment gh-1 question from agent:\n\nWhich DB?", "comment gh-1 the agent's question was answered outside this ticket; no reply is needed here."]);
   ask("Which DB?");
   await d.run();
-  expect(d.calls).toHaveLength(2);
+  expect(d.posted()).toHaveLength(2);
   expect(d.sidecar().answerId).toBeUndefined();
 });
 
@@ -338,14 +339,14 @@ test("answer: a question rewritten after the hub took an answer to it waits unti
   d.setState("working");
   ask("Which port?");
   await d.run();
-  expect(d.calls).toHaveLength(1);
+  expect(d.posted()).toHaveLength(1);
   expect(d.sidecar()).toEqual(first);
   d.setState("idle");
   await d.run();
   expect(readFileSync(answered(), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\nUse Postgres\n</answer>\n');
   expect(readFileSync(question(), "utf8")).toBe("Which port?");
   await d.run();
-  expect(d.calls.at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
+  expect(d.posted().at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
 });
 
 const waiter = (live: boolean) => (a: string[]) => (a[0] === "systemctl" && a[2] === "show" ? { out: "/app.slice/s.scope\n" } : a[0] === "pgrep" ? { code: live ? 0 : 1 } : undefined);
@@ -425,13 +426,13 @@ test("answer: a failed answer.md write is told on the ticket once, tried again a
   await d.run();
   await d.run();
   expect([d.sidecar().answerId, d.keys()]).toEqual([undefined, []]);
-  expect(d.calls.slice(1)).toEqual(["comment gh-1 the answer could not be written to .tender/run/answer.md (must be a regular file); tender tries again at every poll"]);
+  expect(d.calls.slice(2)).toEqual(["comment gh-1 the answer could not be written to .tender/run/answer.md (must be a regular file); tender tries again at every poll"]);
   expect(readFileSync(join(root, "outside"), "utf8")).toBe("keep");
   expect(d.logs.some((l) => l.includes("answer gh-1 failed"))).toBe(true);
   rmSync(answered());
   await d.run();
   await d.run();
-  expect([d.sidecar().answerId, d.keys().length, d.calls.length]).toEqual(["ask:1", 3, 2]);
+  expect([d.sidecar().answerId, d.keys().length, d.calls.length]).toEqual(["ask:1", 3, 3]);
 });
 
 // Pastes finished by the first run, and by all of them.
@@ -491,7 +492,7 @@ test("answer: a new question after delivery starts a new round", async () => {
   await d.run();
   const round2 = d.sidecar();
   expect(round2.answerId).toBeUndefined();
-  expect(d.calls.at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
+  expect(d.posted().at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
   await d.run();
   expect(d.keys()).toHaveLength(3);
   d.answer("8080");
@@ -535,7 +536,7 @@ test("answer: after a failed answer.md write and a lost sidecar the answer is de
   await d.run();
   await d.run();
   expect(readFileSync(answered(), "utf8")).toContain("Postgres");
-  expect([d.calls.length, d.keys().length]).toEqual([2, 3]);
+  expect([d.calls.length, d.keys().length]).toEqual([3, 3]);
 });
 
 const rewrite = (text: string) => {
@@ -610,7 +611,7 @@ test("answer: after a failed answer.md write and a lost sidecar, the answer goes
   await d.run();
   rewrite("Which port?");
   await d.run();
-  expect(d.calls.at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
+  expect(d.posted().at(-1)).toBe("comment gh-1 question from agent:\n\nWhich port?");
   d.answer("8080");
   for (let i = 0; i < 3; i++) await d.run();
   expect(readFileSync(answered(), "utf8")).toContain("8080");
@@ -727,7 +728,7 @@ test("answer: a failed paste sends no Enter and is never repeated, nor is the qu
   await d.run();
   expect(d.sidecar().answerId).toBe("ask:1");
   await d.run();
-  expect(d.calls).toHaveLength(1);
+  expect(d.posted()).toHaveLength(1);
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5"]);
   expect([existsSync(question()), existsSync(answered())]).toEqual([false, true]);
   expect(d.logs.some((l) => l.includes("answer gh-1 failed"))).toBe(true);
@@ -746,7 +747,7 @@ test("answer: a question written as soon as the pointer lands is kept and asked,
   await d.run();
   expect(readFileSync(question(), "utf8")).toBe("Which DB?");
   await d.run();
-  expect(d.calls).toHaveLength(2);
+  expect(d.posted()).toHaveLength(2);
 });
 
 test("answer: a ticket reply from a feedbackAuthors login answers through the hub's intake, delivered once and not again as a message", async () => {

@@ -90,8 +90,8 @@ export const tenderVersion = (env: Record<string, string | undefined> = process.
 export const hasMarker = (body: string, marker: string) => body.split("\n").some((l) => l.trim() === marker);
 
 type Thread<T> = { comments(t: T, since: number): Promise<TicketComment[]>; ownComments?(t: T, since: number): Promise<TicketComment[]> };
-/** So a write whose answer was lost counts as landed; without `ownComments` anyone's comment counts, as a second post is worse. */
-export const landed = async <T>(thread: Thread<T>, t: T, since: number, marker: string) => (await (thread.ownComments ? thread.ownComments(t, since) : thread.comments(t, since))).some((c) => hasMarker(c.body, marker));
+/** The comment a write left, so one whose answer was lost counts as landed; without `ownComments` anyone's comment counts, as a second post is worse. */
+export const landed = async <T>(thread: Thread<T>, t: T, since: number, marker: string) => (await (thread.ownComments ? thread.ownComments(t, since) : thread.comments(t, since))).find((c) => hasMarker(c.body, marker));
 
 /** Never true without a secret. */
 export function signed(secret: string | undefined, body: string | Uint8Array, sig: string | null | undefined) {

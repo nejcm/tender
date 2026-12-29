@@ -28,7 +28,7 @@ test("cancel, reopen and asks with an agent's token say how to run them as the o
     expect(err).toMatchObject({ code: "forbidden", status: 403 });
   }
   const refuse = { fetch: (async () => Response.json({ error: "forbidden", message: "only the owner it is for can answer ask 1" }, { status: 403 })) as unknown as typeof fetch };
-  for (const [sub, args, command] of [["answer", ["1", "use mysecret"], "asks answer 1 <text>"], ["release", ["1"], "asks release 1"]] as const) {
+  for (const [sub, args, command] of [["answer", ["1", "use mysecret"], "asks answer 1 <text>"], ["release", ["1"], "asks release 1"], ["refuse", ["1"], "asks refuse 1"]] as const) {
     const err = (await asks(refuse, agent, sub, [...args]).catch((e: Error) => e)) as Error;
     expect(err.message).toContain(`run \`tender ${command} --config <that file>\``);
     expect(err.message).not.toContain("mysecret");
