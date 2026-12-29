@@ -5,7 +5,7 @@ import { adapter } from "../trackers";
 import { refused, savedType } from "./phases";
 import { FINDINGS_CAP, MAX_ARTIFACT, MAX_FINDINGS } from "../protocol";
 import type { Io, RunnerTracker, Ticket } from "../types";
-import { clean, put, readRun, readIn, runMtime, strip, truncate } from "../util";
+import { clean, NO_RUN_DIR, put, readRun, readIn, runMtime, strip, truncate } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export interface Finding {
@@ -67,8 +67,8 @@ const agentFile = <T>(read: () => T) => {
 
 /** For what `fileFindings` threw: a file it could not take is told once per write of it. Throws `e` again, to log. */
 export async function tellUnfiled(t: Ticket, tr: Pick<RunnerTracker, "comment">, io: Io, dir: string, e: unknown): Promise<never> {
-  // ENOTDIR: `.tender/run` is no directory, so there is no file to tell of.
-  if (e instanceof BadFindings && e.message !== "ENOTDIR") {
+  // `.tender/run` is no directory, so there is no file to tell of.
+  if (e instanceof BadFindings && e.message !== NO_RUN_DIR) {
     const file = `${t.id}.unfiled`;
     const seen = `${e.message}\n${runMtime(join(dir, t.id), "findings.json")}`;
     if (readIn(dir, file, MAX_SENT_BYTES) !== seen) {

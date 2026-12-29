@@ -249,6 +249,30 @@ test("resume keeps an agent clone's hooks; a host resume drops only tender's own
   }
 });
 
+test("open and resume work when tender's tmux session does not exist", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "Original task\n");
+  for (const err of ["can't find session: tender", "no server running on /tmp/tmux-1000/default"]) {
+    let up = false;
+    const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" && !up ? { code: 1, err } : a.includes("new-session") ? ((up = true), {}) : a[1] === "new-window" && !up ? { code: 1, err } : undefined));
+    const parked: string[] = [];
+    await handoff(config(), io, "gh-1", tool("claude"), stores(), undefined, fakePark(parked));
+    expect(parked).toHaveLength(1);
+    await resume(config(), io, { key: "acme/web", id: "gh-1" }, tenderFixture(), fakeHeld);
+    expect(cmds.some((c) => c.includes("new-window"))).toBe(true);
+    expect(existsSync(join(root, "acme/web/gh-1.handoff"))).toBe(false);
+  }
+});
+
+test("open that cannot list the tmux windows parks nothing and leaves every marker as it was", async () => {
+  clone();
+  writeFileSync(join(root, "acme/web/gh-1.waiting"), "");
+  const parked: string[] = [];
+  await expect(handoff(config(), fakeIo((a) => (a[1] === "list-windows" ? { code: 1, err: "timeout" } : undefined)).io, "gh-1", tool("claude"), stores(), undefined, fakePark(parked))).rejects.toThrow("tmux windows unknown; not handed off");
+  expect(parked).toEqual([]);
+  expect(["gh-1.handoff", "gh-1.waiting"].map((f) => existsSync(join(root, "acme/web", f)))).toEqual([false, true]);
+});
+
 test("a handed-off ticket listed Ready is not started again", async () => {
   clone();
   mkdirSync(join(root, "src-web"), { recursive: true });

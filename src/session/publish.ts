@@ -48,7 +48,7 @@ export async function openPr(r: Repo, t: Ticket & { repo: string }, io: Io, dir:
   try {
     raw = readRun(join(dir, t.id), "pr.md", 64 * 1024);
   } catch (e) {
-    throw bad((e as Error).message);
+    throw bad((e as Error).message.replace(/^pr\.md: /, ""));
   }
   if (raw === undefined) return;
   const mark = join(dir, `${t.id}.prfile`);

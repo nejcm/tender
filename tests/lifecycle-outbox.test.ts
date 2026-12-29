@@ -145,13 +145,17 @@ for (const by of ["the holder", "the hub"])
     }
   });
 
-test("a first move to review still queued when a round reports goes out once, at once", async () => {
-  const { db, open, reported, flush, moves } = reviewed();
-  db.run("UPDATE outbox SET attempts = 3, next_try_at = ?", [T0 + 3_600_000]);
-  open();
-  reported();
-  await flush();
-  expect([moves(), outcomes(db)]).toEqual([["review gh-1 PR: x"], ["to_review:sent"]]);
+test("a first move to review still queued when a round reports goes out once, at once or when its retry is due", async () => {
+  for (const wait of [0, 3_600_000]) {
+    const { db, f, open, reported, flush, moves } = reviewed();
+    if (wait) db.run("UPDATE outbox SET attempts = 3, next_try_at = ?", [T0 + wait]);
+    open();
+    reported();
+    await flush();
+    expect(moves()).toEqual(wait ? [] : ["review gh-1 PR: x"]);
+    await drain(db, () => T0 + wait, () => ({ tracker: f.tr, ticket: t1() }), () => {});
+    expect([moves(), outcomes(db)]).toEqual([["review gh-1 PR: x"], ["to_review:sent"]]);
+  }
 });
 
 test("a send that a round cut off midway does not drop the move the round's report made due again", async () => {

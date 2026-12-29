@@ -174,7 +174,7 @@ test("launcher: claude under nono drops any inherited token; the base clone is o
   expect(s).toContain(`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY\nexport NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/web/gh-1.gh' XDG_CACHE_HOME='/ws/web/gh-1.tmpdir/cache' NPM_CONFIG_CACHE='/ws/web/gh-1.tmpdir/cache/npm'\nexport CLAUDE_CONFIG_DIR='/ws/web/gh-1'.claude CODEX_HOME='/ws/web/gh-1'.codex CLAUDE_CODE_TMPDIR='/ws/web/gh-1'.tmpdir\n`);
   expect(s).toContain(`unset GITHUB_WEBHOOK_SECRET LINEAR_API_KEY LINEAR_WEBHOOK_SECRET JIRA_EMAIL JIRA_API_TOKEN PLANE_API_KEY PLANE_WEBHOOK_SECRET CLICKUP_API_KEY CLICKUP_WEBHOOK_SECRET\nexport TMPDIR='/ws/web/gh-1.tmpdir' TMP='/ws/web/gh-1.tmpdir' TEMP='/ws/web/gh-1.tmpdir'\n`);
   expect(s).toContain("--no-rollback-prompt");
-  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
+  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --description 'tender session gh-1' --unit '${unit("gh-1")}' -- nono run --no-rollback-prompt --profile '/tender/nono/tender-claude.json' --allow '/ws/web/gh-1' --allow-unix-socket-subtree-bind '/ws/web/gh-1' --allow '/ws/web/gh-1.tmpdir' --allow-unix-socket-subtree-bind '/ws/web/gh-1.tmpdir' --allow '/ws/web/gh-1.claude' --allow '/ws/web/gh-1.codex' --allow '/ws/web/gh-1.antigravity' --read '${root}/src-web/.git/objects' -- claude --permission-mode`);
   expect(s).toContain(`--permission-mode bypassPermissions --settings '{"skipDangerousModePermissionPrompt":true,"promptSuggestionEnabled":false,"enableArtifact":false,"attribution":{"commit":"","pr":""},"permissions":{"denyInsteadOfPrompting":true},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"head -c 1048576 >/dev/null; [ -n \\"$NONO_PROXY_TOKEN\\" ]`);
   expect(s).toContain(`]}],"Stop":[{"hooks":[{"type":"command","command":`);
   expect(s).toContain(`"asyncRewake":true,"timeout":2147483}]}]}}' --model 'opus' "$(cat '/ws/web/gh-1.prompt.md')"`);
@@ -184,7 +184,7 @@ test("launcher: codex without sandbox keeps the daemon", () => {
   const c = config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE });
   const s = hostLauncher(ses(c, "codex"), "/ws/web/gh-2", "/ws/web/gh-2.prompt.md", unit("gh-2"), "/tender", "");
   expect(s).toContain("export CODEX_HOME='/ws/web/gh-2'.codex");
-  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
+  expect(unwrapped(s)).toContain(`exec systemd-run --user --scope --quiet --collect $expand --description 'tender session gh-2' --unit '${unit("gh-2")}' -- codex --dangerously-bypass-hook-trust --sandbox danger-full-access --ask-for-approval never -C '/ws/web/gh-2' "$(cat '/ws/web/gh-2.prompt.md')"`);
   expect(launcher(ses(config(), "codex"), "/w", "/p", "tender-acme:web:w.scope", "/tender", "/b/bun")).toContain("-- codex --no-daemon ");
 });
 
@@ -212,7 +212,7 @@ export CLAUDE_CONFIG_DIR='/ws/it'\''s'.claude CODEX_HOME='/ws/it'\''s'.codex CLA
 `;
   const bare = await claudeToken.resolve(fakeIo().io, { dir: "/w.claude", nono: false, purpose: "primary" });
   const s = (agent: AgentName, sandbox: string) => hostLauncher(ses(config({ repos: [{ name: "acme/web", path: "/src/web", sandbox, commitAuthor: "agent" }], ...BARE }), agent), "/ws/it's", "/ws/p.md", "tender-acme:web:it's.scope", "/tender", sandbox === "nono" ? "/b/it's/bun" : "", { systemd: SYSTEMD, auth: agent === "claude" && sandbox === "none" ? bare : undefined });
-  const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --unit 'tender-acme:web:it'\''s.scope' -- `;
+  const scope = String.raw`systemd-run --user --scope --quiet --collect $expand --description 'tender session it'\''s' --unit 'tender-acme:web:it'\''s.scope' -- `;
   const box = String.raw`unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_MINTED CLAUDE_CODE_OAUTH_TOKEN_EXPIRES ANTHROPIC_AUTH_TOKEN TENDER_CLAUDE_CREDENTIAL ANTHROPIC_API_KEY CODEX_API_KEY CODEX_ACCESS_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
 export NONO_NO_SAVE_PROMPT=1 GH_CONFIG_DIR='/ws/it'\''s.gh' XDG_CACHE_HOME='/ws/it'\''s.tmpdir/cache' NPM_CONFIG_CACHE='/ws/it'\''s.tmpdir/cache/npm'
 `;
@@ -250,9 +250,9 @@ test("launcher: systemd-run gets --expand-environment=no only where it knows the
   const script = hostLauncher(ses(config({ repos: [{ name: "acme/web", sandbox: "none" }], ...BARE }), "codex"), root, join(root, "p.md"), "u.scope", "/tender", "");
   const run = (env: Record<string, string>) => Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env } }).stdout.toString().replace(/^\n/, "").split("\n");
   const now = run({ NEW: "1" });
-  expect(now.slice(0, 8)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "-p", "OOMPolicy=continue", "--unit"]);
+  expect(now.slice(0, 8)).toEqual(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "-p", "OOMPolicy=continue", "--description"]);
   expect(now).toContain("a$$b ${HOME}");
-  expect(run({ NEW: "" }).slice(0, 5)).toEqual(["--user", "--scope", "--quiet", "--collect", "--unit"]);
+  expect(run({ NEW: "" }).slice(0, 5)).toEqual(["--user", "--scope", "--quiet", "--collect", "--description"]);
   expect(run({ NEW: "", FAIL: "1" })[4]).toBe("--expand-environment=no");
   writeFileSync(join(bin, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
   expect(run({ NEW: "1" })[4]).toBe("--expand-environment=no");
@@ -1838,6 +1838,22 @@ test("a failed start releases the task, which starts in its kept clone next poll
   expect(logs).toContain(`[tender] reuse ${root}/acme/web/gh-1`);
   expect(calls).toEqual(["claim gh-1"]);
   expect(existsSync(join(root, "acme/web/gh-1.claim"))).toBe(false);
+});
+
+test("a failed start whose release the hub never got is released at the next pass, also when the task has a clone", async () => {
+  const { tr, calls, db, wire } = fakeTracker({ ready: [ticket(1)] });
+  let down = true;
+  wire.cut = async (r, go) => (down && r.url.endsWith("/release") ? Promise.reject(new Error("ECONNRESET")) : go());
+  const { io, logs } = fakeIo((a) => (a[1] === "new-window" && down ? { code: 1 } : a[1] === "list-windows" ? windowsOut([]) : noPr(a)));
+  const run = () => pass(config(), io, () => tr, tenderFixture());
+  await run();
+  expect(logs.some((l) => l.includes("release gh-1 failed"))).toBe(true);
+  expect(existsSync(join(root, "acme/web/gh-1"))).toBe(true);
+  down = false;
+  await run();
+  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toEqual([{ reason: "session not started" }]);
+  await run();
+  expect(calls).toEqual(["claim gh-1"]);
 });
 
 test("a full disk that stopped a start, its claim's record or a session is told to the hub; the error is kept", async () => {

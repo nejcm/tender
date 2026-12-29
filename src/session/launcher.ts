@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AGENT_NAMES, AGENTS, agentLabel, agentSecrets, authName, authSource, authState, BrokenAuth, nestedSandboxNote, type AgentName, recordedAgentConfig } from "../agents";
 import { authCommand, type AuthResolution, netProfile, pick, tmpHome, writeAuthFiles } from "../agents/agent";
 import { repoDir } from "../config/config";
@@ -17,7 +17,7 @@ import { checkFeedbackClone, removeClone } from "./dispose";
 import { historyFrame, paneCommand } from "./question";
 import { allocatePorts, type ComposeJob, composeProject, requireLandlock } from "./needs";
 import { cloneState, dropLogins, handedOff, hasRoom, intakeRoot, scopeUnit, stopScope, waitingFile, windows, winName } from "./windows";
-import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts } from "./grants";
+import { agentExeGrant, cliDirs, hostCli, isolated, isolationReason, nonoAuthProfile, nonoRun, pathDirs, privateClis, PTY_BOX, PTY_GRANTS, refuseGrants, refuseLoginGrants, repoHosts, repoSecrets, secretNames, sessionGrants, sessionHosts, withoutSessionSecrets } from "./grants";
 import { cloneSession, ensureClone, fetchBranch } from "./clone";
 
 export const render = (tpl: string, vars: Record<string, string>) => tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
@@ -125,7 +125,7 @@ export function launcher(l: Pick<Session, "agent" | "sandbox" | "path" | "model"
   // An `if`, so the line leaves status 0: a hang-up after it would else have the EXIT trap write `<ID>.exit`.
   const unmoved = '[[ $(</proc/$$/cgroup) == "$(</proc/$PPID/cgroup)" ]]';
   const moved = !systemd ? "" : `if ${unmoved} && [[ $DBUS_SESSION_BUS_ADDRESS || -S $XDG_RUNTIME_DIR/bus ]] && grep -qs tmux-spawn- /proc/$PPID/exe; then for ((i = 0; i < 50; i++)); do sleep 0.1; ${unmoved} || break; done; fi\n`;
-  const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--unit", quote(unit), "--"];
+  const scope = !systemd ? [] : ["systemd-run", "--user", "--scope", "--quiet", "--collect", "$expand", "--description", quote(`tender session ${basename(wt)}`), "--unit", quote(unit), "--"];
   const vars = ports.length ? `export ${ports.map((p, i) => `TENDER_PORT_${i}=${p}`).join(" ")}\n` : "";
   // Set inside the sandbox only: the outer script must never run a `nono` or `systemd-run` the agent left in its writable bin.
   const shim = hub || auth?.bin ? ["env", ...(hub ? [quote(`TENDER_SESSION=${hub.file}`)] : []), `${quote(`PATH=${join(tmp, "bin")}:`)}"$PATH"`] : [];
@@ -216,6 +216,11 @@ const RELAUNCH = "Your PR for ticket {{id}} has new feedback. Before changing an
 
 const ANSWERED = "You are continuing ticket {{id}}. An earlier session asked a question and was stopped while it waited. Its question is now answered: before changing anything, read `.tender/run/answer.md` (the question, then the operator's answer), the rest of `.tender/run/`, `git status` and `git log origin/{{base}}..HEAD`. The clone is as that session left it, with its uncommitted work. The answer is to the question asked before the stop, so do not ask it again: where the task below says to ask or to wait for an answer or an approval, this is that answer. If it answers a plan you asked to have approved, the plan is in `.tender/run/plan.md`; go on with the step that acts on the answer. Then finish the task from where it stands.\n\n";
 
+// The server's global env is every window's and any session's `tmux show-environment -g`, so it gets no tracker, agent or repo secret.
+// tmux 3.7+ makes each pane PartOf the server's unit; a server started in tender-run would lose panes on its restart.
+export const newTmux = (cfg: Config, io: Io) =>
+  write(io, [...(SYSTEMD ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] : []), "tmux", "new-session", "-d", "-s", cfg.tmuxSession], undefined, undefined, { env: withoutSessionSecrets(secretNames(cfg)) }).catch((e) => io.log(`tmux: ${e.message}`));
+
 /** With `reviewing` true (its PR is in review) it only ends the hand-off. */
 export const resume = (cfg: Config, io: Io, target: { key: string; id: string }, tenderDir: string, held: Held, mint?: () => Promise<unknown>, reviewing?: () => Promise<boolean>) => passLocked(cfg, io.log, () => resumeLocked(cfg, io, target, tenderDir, held, mint, reviewing));
 
@@ -228,10 +233,11 @@ async function resumeLocked(cfg: Config, io: Io, { key, id }: { key: string; id:
   const wins = await windows(cfg, io);
   const state = cloneState(dir, id, wins.has(winName(key, id)));
   if (state === "ended") throw new Error(`${key}/${id} ended (canceled or reassigned) while handed off; not resumed`);
-  if (!wins.listed) throw new Error("tmux windows unknown; not resumed");
+  if (!wins.listed && !wins.absent) throw new Error("tmux windows unknown; not resumed");
   if (state === "running") throw new Error(`${key}/${id} already has a tmux window`);
   if (await reviewing?.()) return remove(io, join(dir, `${id}.handoff`));
   if (!hasRoom(cfg, wins, key)) throw new Error(`${key}/${id}: no free session slot (runner.maxConcurrent, or the repo's maxConcurrent); not resumed`);
+  if (wins.absent) await newTmux(cfg, io);
   await again(cfg, io, host, id, CONTINUE, tenderDir, held, mint);
   remove(io, join(dir, `${id}.handoff`));
 }

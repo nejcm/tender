@@ -120,6 +120,40 @@ test("an event whose delivery fails is not acked and is retried, in order", asyn
   expect(s.sent.filter((r) => r.path === "/v1/ack").map((r) => r.body!.event_id)).toEqual([one]);
 });
 
+test("a busy feed is acked at most every 10 seconds, however many pages it brings", async () => {
+  const { s, run } = setup();
+  let now = Date.now();
+  using _ = spyOn(Date, "now").mockImplementation(() => now);
+  s.task("Task 0");
+  let made = 0;
+  const seen: number[] = [];
+  await run((e, stop) => {
+    if (e.kind !== "task.created") return;
+    seen.push(e.id);
+    if (made === 40) return stop();
+    now += 1000;
+    s.task(`Task ${++made}`);
+  });
+  const acks = s.sent.filter((r) => r.path === "/v1/ack").map((r) => r.body!.event_id);
+  expect(seen).toHaveLength(41);
+  expect(acks).toEqual([0, 10, 20, 30].map((i) => seen[i]!));
+});
+
+test("a clock set back does not hold the ack until it has caught up", async () => {
+  const { s, run } = setup();
+  let now = Date.now();
+  using _ = spyOn(Date, "now").mockImplementation(() => now);
+  s.task("Task 0");
+  let made = 0;
+  await run((e, stop) => {
+    if (e.kind !== "task.created") return;
+    if (made === 3) return stop();
+    if (made === 1) now -= 60 * 60_000;
+    s.task(`Task ${++made}`);
+  });
+  expect(s.sent.filter((r) => r.path === "/v1/ack").length).toBeGreaterThan(1);
+});
+
 test("a restarted node reads its cursor from node.db, not the hub's read position", async () => {
   const { s, run } = setup();
   s.task("One");

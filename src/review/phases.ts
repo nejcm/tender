@@ -4,7 +4,7 @@ import type { Worker } from "../node/worker";
 import { findingLabels } from "../config/profile";
 import type { Io, TaskType, Ticket } from "../types";
 import { withFile } from "../agents/agent";
-import { clean, put, readRun } from "../util";
+import { clean, Kept, put, readRun, runMtime } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export type PhaseStatus = "todo" | "in-progress" | "done";
@@ -39,19 +39,30 @@ function parseSteps(v: unknown): Step[] | undefined {
   return v.map((x) => ({ title: x.title.trim(), status: x.status }));
 }
 
+function phaseFault(p: any, keys: Set<string>) {
+  if (!p || typeof p !== "object") return ": must be an object";
+  const extra = Object.keys(p).find((k) => !["key", "title", "body", "status", "steps"].includes(k));
+  if (extra !== undefined) return `: unknown field ${clean(extra, 40)}`;
+  if (typeof p.key !== "string" || !PHASE_KEY.test(p.key)) return ".key: must be 1-40 characters of a-z, 0-9 and -, not starting with -";
+  if (keys.has(p.key)) return `.key: ${p.key} is already used`;
+  if (typeof p.title !== "string" || !clean(p.title).length || p.title.length > 120 || /[\x00-\x1f\x7f]/.test(p.title)) return ".title: must be one line of 1-120 characters";
+  if (typeof (p.body ?? "") !== "string" || (p.body ?? "").length > 4000 || /[\x00-\x08\x0b-\x1f\x7f]/.test(p.body ?? "")) return ".body: must be text of at most 4000 characters without control characters";
+  if (!validStatus(p.status)) return `.status: must be one of ${Object.keys(RANK).join(", ")}`;
+}
+
 /** Agent-written, so untrusted: anything off throws. */
 export function parsePhases(raw: string): Phase[] {
-  const a = JSON.parse(raw);
+  let a: unknown;
+  try {
+    a = JSON.parse(raw);
+  } catch {
+    throw new Error("phases.json: must be JSON");
+  }
   if (!Array.isArray(a) || a.length > MAX_PHASES) throw new Error(`phases: must be an array of at most ${MAX_PHASES}`);
   const keys = new Set<string>();
   return a.map((p, i) => {
-    const ok =
-      p && typeof p === "object" && Object.keys(p).every((k) => ["key", "title", "body", "status", "steps"].includes(k)) &&
-      typeof p.key === "string" && PHASE_KEY.test(p.key) && !keys.has(p.key) &&
-      typeof p.title === "string" && clean(p.title).length > 0 && p.title.length <= 120 && !/[\x00-\x1f\x7f]/.test(p.title) &&
-      typeof (p.body ?? "") === "string" && (p.body ?? "").length <= 4000 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(p.body ?? "") &&
-      validStatus(p.status);
-    if (!ok) throw new Error(`phases[${i}]: invalid`);
+    const fault = phaseFault(p, keys);
+    if (fault) throw new Error(`phases[${i}]${fault}`);
     keys.add(p.key);
     const steps = parseSteps(p.steps);
     return { key: p.key, title: p.title.trim(), body: p.body ?? "", status: p.status, ...(steps && { steps }) };
@@ -60,9 +71,16 @@ export function parsePhases(raw: string): Phase[] {
 
 const MAX_PHASES_BYTES = 64 * 1024;
 
+export class BadPhases extends Kept {}
+
 export function readPhases(wt: string): Phase[] | undefined {
-  const raw = readRun(wt, "phases.json", MAX_PHASES_BYTES);
-  return raw === undefined ? undefined : parsePhases(raw);
+  try {
+    const raw = readRun(wt, "phases.json", MAX_PHASES_BYTES);
+    return raw === undefined ? undefined : parsePhases(raw);
+  } catch (e) {
+    // Read on every poll by two callers, so logged once per write of the file.
+    throw new BadPhases((e as Error).message, `${wt}:phases:${runMtime(wt, "phases.json")}:${(e as Error).message}`);
+  }
 }
 
 /** A hub 400 is final: logged, and the caller records the write as sent so it is not retried every pass. */

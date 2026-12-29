@@ -8,7 +8,7 @@ import { humanHeld, type FeedbackHold, prFeedback } from "../src/hub/feedback";
 import { apply, linkPr } from "../src/hub/intake";
 import { drain, enqueue, resumeReview, type Route } from "../src/hub/outbox";
 import { hub } from "../src/hub/api";
-import { join as redeem, newAgent } from "../src/hub/auth";
+import { issue, join as redeem, newAgent, SESSION_LIFE } from "../src/hub/auth";
 import { holdArea } from "../src/hub/areas";
 import { claim, claimNext, follow, park, release, reopen, report, standing, unpark } from "../src/hub/tasks";
 import { commentNodes, config, fakeIo, gateRig, prView, repoFiles, ticketComment, useTempRoot, web } from "./helpers";
@@ -1548,3 +1548,46 @@ test("feedback: an operator's ticket comment whose plugin id is a number opens a
   expect(d.task()).toMatchObject({ state: "open", feedback: expect.stringContaining("please fix") });
   expect(d.cmds.filter((c) => c.startsWith("gh pr merge"))).toEqual([]);
 });
+
+for (const by of ["the round's report", "the gate after a dropped round"])
+  test(`feedback: ${by} does not send again a first move to review that a stopped hub may still be sending`, async () => {
+    const d = gateRig();
+    const { attempt_id: attemptId, fence } = d.task();
+    tx(d.db, () => enqueue(d.db, d.clock.now, d.runner, 1, { op: "to_review", note: "PR: x" }, "k1", { taskId: 1, attemptId, fence }));
+    const notes: string[] = [];
+    let moves = 0;
+    let started = 0;
+    let land = () => {};
+    d.f.tr.comments = async () => notes.map((body, i) => ({ id: `c${i}`, body, createdAt: new Date(d.clock.now).toISOString(), author: "tender" }));
+    d.f.tr.toReview = async (_t, note, go) => {
+      await go?.();
+      const send = () => (moves++, void notes.push(note));
+      if (started++) return send();
+      land = send;
+      await new Promise(() => {});
+    };
+    void sendMoves(d);
+    await Bun.sleep(5);
+    expect(started).toBe(1);
+    d.clock.now += 15_000;
+    d.gh.pr = prView({ mergeStateStatus: "DIRTY" });
+    await d.round(false);
+    const g = claimNext(d.db, d.clock.now, d.runner, { repos: ["*"] })!;
+    if (by === "the round's report") {
+      const token = issue(d.db, d.clock.now, d.runner, SESSION_LIFE).token;
+      const res = await hub(d.db, () => d.clock.now).fetch(new Request("http://hub/v1/tasks/T-1/report", { method: "POST", headers: { authorization: `Bearer ${token}`, "idempotency-key": "r1" }, body: JSON.stringify({ attempt_id: g.attemptId, fence: g.fence, outcome: "in_review", pr: d.url }) }));
+      expect(res.status).toBe(200);
+    } else {
+      d.gh.pr = prView({ state: "CLOSED" });
+      await d.round(false);
+      d.gh.pr = prView();
+      await d.round(false);
+    }
+    d.gh.pr = prView();
+    expect([d.task().state, d.db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM outbox WHERE op = 'to_review' AND done_at IS NULL AND fence IS NOT ?").get(fence)!.n]).toEqual(["in_review", 1]);
+    await sendMoves(d);
+    land();
+    d.clock.now += 11 * 60_000;
+    await sendMoves(d);
+    expect([moves, notes.length, d.db.query("SELECT outcome FROM outbox WHERE op = 'to_review'").values()]).toEqual([1, 1, [["sent"]]]);
+  });

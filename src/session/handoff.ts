@@ -65,12 +65,12 @@ async function handoffLocked(cfg: Config, io: Io, target: string, tool: HandoffT
   };
   const context = (prompt: string, session?: string): HandoffContext => ({ clone: wt, repo: key, id, branch: agentBranch(id), agent, prompt, session, editor, bin: (name) => findBin(name, wt, path) });
   use.check?.(context(continuePrompt()));
+  const wins = await windows(cfg, io);
+  if (!wins.listed && !wins.absent) throw new Error("tmux windows unknown; not handed off");
   await park(key, id);
   put(io, join(dir, `${id}.handoff`), `${use.name}\n`);
   remove(io, waitingFile(dir, id));
   io.event?.("handoff", key, id, { tool: use.name });
-  const wins = await windows(cfg, io);
-  if (!wins.listed) throw new Error("tmux windows unknown; not handed off");
   await stopSession(cfg, io, key, id, wins);
   const session = agent && use.name === agent ? adopt(agent, wt, stores[agent]) : undefined;
   if (session) io.log("this history was written inside the sandbox; resuming it runs with your own login, settings and permissions");
