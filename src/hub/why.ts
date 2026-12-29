@@ -2,24 +2,24 @@ import type { Database } from "bun:sqlite";
 import { redact, redactPlain } from "../redact";
 import type { Ticket, Tracker } from "../types";
 import { hasLabel, truncate } from "../util";
-import { asks } from "./asks";
+import { asks, undecided } from "./asks";
 import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import type { Cursor } from "./feedback";
 import { printable } from "./intake";
-import { QUEUED } from "./outbox";
+import { HELD, QUEUED } from "./outbox";
 import { listed } from "./pools";
 import { shown } from "./status";
 import { type Author, authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf } from "./routing";
-import { claimable, GATE_MADE, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
-import { type Accept, type AuthState, CLOSED, GONE, INTAKE_KIND, PLANNER } from "../protocol";
+import { claimable, GATE_MADE, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, ORPHAN_GRACE, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
+import { type Accept, type AuthState, CLOSED, GONE, INTAKE_KIND, PLANNER, PR_REFUSED } from "../protocol";
 
 export type Reason = { code: string; text: string };
 type WhyRunner = { name: string; owner: string | null; pool: string | null; last_seen_at: number; auth?: Record<string, AuthState>; reasons: Reason[] };
-type WhyDeps = { viewer: number; pace: Pace; ticketHold?: (t: Task) => HubError | undefined };
+type WhyDeps = { viewer: number; pace: Pace; ticketHold?: (t: Task) => HubError | undefined; started?: number };
 
 const GIVE_BACKS = 3;
 // Reasons that tell an open task's history or who may take it, not what holds it back.
-const INFO = ["given_back", "feedback", "outbox", "intake_runner"];
+const INFO = ["given_back", "feedback", "outbox", "triage", "intake_runner"];
 const said = (e: HubError): Reason => ({ code: e.code, text: redact(e.message) });
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -63,7 +63,10 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
   for (const r of claimers(db, at, viewer)) {
     const reasons = refused(r);
     if (!reasons) continue;
-    if (!reasons.length && judge && heldAgents(r.auth, at).includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login ${r.name} reports broken or paused` });
+    const down = heldAgents(r.auth, at);
+    if (!reasons.length && judge && down.includes(judge)) reasons.push({ code: "agent_unavailable", text: `T-${t.id} is run by ${judge}, whose login ${r.name} reports broken or paused` });
+    // Only the runner knows which agent a ticket gets, so the hub is sure only when it has none left.
+    if (!reasons.length && t.kind !== INTAKE_KIND && down.length && down.length === Object.keys(JSON.parse(r.auth!)).length) reasons.push({ code: "agent_unavailable", text: `${r.name} starts nothing: it reports each of its agents' logins broken or paused (${down.join(", ")})` });
     const had = by.get(r.id);
     if (had) {
       had.last_seen_at = Math.max(had.last_seen_at, r.last_seen_at);
@@ -114,19 +117,25 @@ function holding(db: Database, t: Task) {
   const a = db.query<{ started_at: number; name: string; n: number }, [number]>("SELECT a.started_at, i.name, (SELECT count(*) FROM attempts WHERE task_id = a.task_id AND end_reason IS NOT 'given_back') AS n FROM attempts a JOIN identities i ON i.id = a.agent_id WHERE a.id = ?").get(t.attempt_id ?? -1);
   const out: Reason[] = [{ code: t.state, text: `held by ${a?.name ?? "unknown"} since ${a ? iso(a.started_at) : "unknown"}, attempt ${a?.n ?? 0}${t.lease_expires_at === null ? "" : `, lease until ${iso(t.lease_expires_at)}`}` }];
   if (t.feedback !== null) out.push({ code: "feedback", text: "it is working a PR feedback round" });
-  if (stalled(db, t)) out.push({ code: "stalled", text: "its runner reported the session stalled" });
+  if (stalled(db, t)) {
+    const note = db.query<{ note: string | null }, [string, number | null]>("SELECT json_extract(data, '$.note') AS note FROM events WHERE kind = 'alert.stall' AND json_extract(data, '$.task') = ? AND json_extract(data, '$.attempt_id') = ? ORDER BY id DESC LIMIT 1").get(`T-${t.id}`, t.attempt_id)?.note;
+    // Only the runner's own line: the rest of the note is the agent's screen, for the owner alone.
+    const refused = note?.split("\n").findLast((l) => l.startsWith(PR_REFUSED));
+    out.push({ code: "stalled", text: `its runner reported the session stalled${refused ? `: ${refused}` : ""}` });
+  }
   return out;
 }
 
-function reviewing(db: Database, t: Task) {
+function reviewing(db: Database, t: Task, held: boolean) {
   const pr = db.query<{ pr: string | null }, [number, number | null]>(LAST_REVIEW).get(t.id, t.attempt_id)?.pr;
   const waits = t.kind === PLANNER ? "waits for its child tasks to close" : `${t.state === "verifying" ? "the gate sent a merge for" : "waits on the gate and PR review of"} ${pr ?? "its PR"}`;
   const out: Reason[] = [{ code: t.state, text: waits }];
   const needs = t.kind === PLANNER ? "" : unmet(db, t.id);
   if (needs) out.push({ code: "needs_open", text: `not auto-merged before ${needs} closes: it needs it, or its older PR changes the same files` });
-  const back = lastEvent(db, t.id, ["task.bounced"]);
-  if (back) out.push({ code: "gate", text: `the gate last sent it back at ${back.at}: ${(JSON.parse(back.data ?? "{}") as { reason?: string }).reason ?? "no reason"}` });
   const cur = t.feedback_cursor ? (JSON.parse(t.feedback_cursor) as Cursor) : undefined;
+  const g = cur?.gate;
+  // A hold set or a pause lifted since that look makes its verdict untrue; a label may be newer in the gate's own read, so a held verdict stays.
+  if (g && g.attempt === t.attempt_id && (held ? g.held : g.held !== "pause")) out.push({ code: "gate", text: `the gate's last look, at ${iso(g.at)}${g.head ? ` on commit ${g.head.slice(0, 12)}` : ""}: ${redact(g.text)}` });
   if (cur?.hold?.by === "foreign") out.push({ code: "feedback", text: `PR feedback waiting: its branch changed by someone else (now at ${cur.hold.head.slice(0, 12)}): a human is needed` });
   else if (cur?.hold?.by === "cap") out.push({ code: "feedback", text: `PR feedback stopped after ${cur.rounds} round${cur.rounds === 1 ? "" : "s"}: a human is needed` });
   else if (cur?.hold?.by === "red") out.push({ code: "feedback", text: "its PR's checks fail or it conflicts with its base, and no further feedback round is scheduled: a human is needed" });
@@ -144,7 +153,8 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
   if (t.block_cause === "scope") return [{ code: "scope_conflict", text: `blocked${when}: its area overlaps one held by ${(d.held_by ?? []).map((id) => `T-${id}`).join(", ")}; it opens again when that area is released` }];
   if (t.block_cause === "awaiting_human") {
     const q = (asks(db, viewer, [repo], t.id, "open") as { id: number; question: string }[]).find((a) => a.id === d.ask_id);
-    return [{ code: "ask_open", text: q ? `waits on an answer to ask ${q.id}: ${truncate(q.question, 200)}; its owner answers with tender asks answer ${q.id} <answer>` : `waits on its owner's answer to ask ${d.ask_id}` }];
+    const held = undecided(db, t.id, 0) === undefined ? "" : "; a comment on its ticket waits until the hub confirms that the question was posted there";
+    return [{ code: "ask_open", text: `${q ? `waits on an answer to ask ${q.id}: ${truncate(q.question, 200)}; its owner answers with tender asks answer ${q.id} <answer>` : `waits on its owner's answer to ask ${d.ask_id}`}${held}` }];
   }
   const cause = t.block_cause ?? d.cause;
   const what = [cause !== "tracker" && cause, d.duplicate_of?.length && `of ${d.duplicate_of.map((id) => `T-${id}`).join(", ")}`, d.end_reason && d.end_reason !== cause && `(${d.end_reason})`, d.seen && `its ticket was seen ${d.seen}`, d.why, d.reason].filter(Boolean).join(" ");
@@ -154,22 +164,30 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
 export function why(db: Database, at: number, t: Task, repo: string, deps: WhyDeps) {
   const ticketed = !!db.query("SELECT 1 FROM external_refs WHERE task_id = ? AND kind = 'ticket'").get(t.id);
   const open = claimable(t);
-  const refused = open ? [] : refusals(t).map(said);
+  const parked = HOLDING.includes(t.state) || REVIEWING.includes(t.state) || t.state === "orphaned" ? deps.ticketHold?.(t) : undefined;
+  const refused = open ? [] : [...refusals(t), ...(parked?.code === "paused" ? [parked] : [])].map(said);
   const own = open ? queued(db, at, t, deps)
-    : t.state === "orphaned" ? [{ code: "orphaned", text: `its holder stopped renewing its lease${t.lease_expires_at === null ? "" : ` (ran out ${iso(t.lease_expires_at)})`}; the hub requeues it once the grace after that passes` }]
+    : t.state === "orphaned" ? [{ code: "orphaned", text: `its holder stopped renewing its lease${t.lease_expires_at === null ? "" : ` (ran out ${iso(t.lease_expires_at)})`}; ${t.lease_expires_at === null ? "the hub requeues it once its grace passes" : `the hub requeues it at ${iso(t.lease_expires_at + ORPHAN_GRACE)} at the earliest`}` }]
     : HOLDING.includes(t.state) ? holding(db, t)
-    : REVIEWING.includes(t.state) ? reviewing(db, t)
+    : REVIEWING.includes(t.state) ? reviewing(db, t, refused.some((r) => r.code === "paused"))
     : stopped(db, t, repo, deps.viewer, ticketed);
-  const unsent = db.query<{ op: string; attempts: number; error: string | null }, [number]>(`SELECT op, attempts, error FROM outbox WHERE task_id = ? AND ${QUEUED} ORDER BY id`).all(t.id);
-  const outbox = unsent.map((o) => ({ code: "outbox", text: `tracker write ${o.op} not sent yet after ${o.attempts} tries${o.error ? `: ${redact(o.error)}` : ""}` }));
+  const unsent = db.query<{ op: string; attempts: number; error: string | null; held: number | null }, [number, number]>(`SELECT op, attempts, error, iif(${HELD} AND next_try_at > ?2, next_try_at, NULL) AS held FROM outbox WHERE task_id = ?1 AND ${QUEUED} ORDER BY id`).all(t.id, at);
+  const held = unsent.flatMap((o) => o.held ?? []);
+  const outbox = unsent.filter((o) => o.held === null).map((o) => ({ code: "outbox", text: `tracker write ${o.op} ${o.attempts ? `not sent yet after ${o.attempts} ${o.attempts === 1 ? "try" : "tries"}` : "waits to be sent"}${o.error ? `: ${redact(o.error)}` : ""}` }));
+  if (held.length) outbox.push({ code: "triage", text: `${held.length === 1 ? "a finding waits" : `${held.length} findings wait`} for triage at the next \`tender intake\`; without one, filed as written from ${iso(Math.min(...held))}` });
   const rs = open ? runners(db, at, t, repo, deps.viewer) : [];
   const able = rs.filter((r) => !r.reasons.length);
-  const taken = able.some((r) => t.reserved_for !== null || r.last_seen_at > at - GONE);
-  const held = !able.length && rs.flatMap((r) => r.reasons).find((r) => r.code === "agent_unavailable");
-  const none = open && !taken ? [held || { code: "no_runner", text: able.length ? `every runner that may claim T-${t.id} in ${repo} has been silent for over ${GONE / 60_000} minutes` : `no live runner token may claim T-${t.id} in ${repo}` }] : [];
+  const heard = able.filter((r) => t.reserved_for !== null || r.last_seen_at > at - GONE);
+  const taken = heard.length > 0;
+  const up = at - (deps.started ?? 0);
+  const down = !able.length && rs.flatMap((r) => r.reasons).find((r) => r.code === "agent_unavailable");
+  const none = open && !taken ? [down || { code: "no_runner", text: able.length ? `every runner that may claim T-${t.id} in ${repo} has been silent for over ${GONE / 60_000} minutes${up < GONE ? `; the hub started only ${Math.max(0, Math.round(up / 60_000))} min ago, so they may not have reached it yet` : ""}` : `no live runner token may claim T-${t.id} in ${repo}` }] : [];
   const reasons = [...refused, ...own, ...none, ...outbox];
   const free = open && reasons.every((r) => INFO.includes(r.code));
-  return { state: t.state, reasons: free ? [{ code: "claimable", text: "nothing holds it back: a runner below takes it on its next pull" }, ...reasons] : reasons, runners: rs };
+  // A runner with one login down may still turn out to need that one.
+  const unsure = heard.every((r) => heldAgents(JSON.stringify(r.auth ?? {}), at).length);
+  const next = t.reserved_for !== null ? `, but it is reserved: no runner takes it, only its owner's interactive session, with \`tender task claim T-${t.id}\`` : `: a runner below whose tender.json lists ${repo} takes it on its next pull${unsure ? ", unless it needs an agent whose login is broken or paused there" : ""}`;
+  return { state: t.state, reasons: free ? [{ code: "claimable", text: `nothing holds it back${next}` }, ...reasons] : reasons, runners: rs };
 }
 
 export async function untasked(hit: { tracker: Pick<Tracker, "view">; ticket: Ticket; label?: string; readyLabel?: string }): Promise<Reason[]> {

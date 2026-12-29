@@ -21,7 +21,7 @@ import { lastFailure, lastSay, stamp } from "./ui/tail";
 import { type Grant, hubTicket, NATIVE, tenderTracker, unnamed } from "./node/tender";
 import { runTask } from "./session/intake";
 import { isOpen, nextChange } from "./start-window";
-import { type HubJudge, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./protocol";
+import { type HubJudge, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE, PR_REFUSED } from "./protocol";
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
@@ -72,6 +72,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
     let started = false;
     let held: { broken: AgentName } | { paused: AgentName } | { disk_full: true } | undefined;
     let parked: string | undefined;
+    let cause = `${key}'s .tender/ on its base branch is invalid; tender check names what`;
     const wt = join(repoDir(cfg, key), t.id);
     try {
       const coAuthor = await worker.github(key, t.id);
@@ -81,6 +82,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       // The launch script reads the files after start returns, once its services are up.
       if (started) launchValues.set(wt, secretValues(cfg, wt));
     } catch (e) {
+      cause = noteExcerpt((e as Error).message, secretValues(cfg), noteDirs(cfg, io)) ?? "its error had no text";
       // Before the release, so it binds to this attempt.
       fault(io, e instanceof KeptClone ? "clone_cleanup" : "session_start", key, t.id, e);
       if (e instanceof BrokenAuth) {
@@ -96,7 +98,7 @@ async function startGrant(cfg: Config, s: Source, tr: HubTracker, io: Io, g: Gra
       worker.started(key, t.id);
       if (!started) {
         launchValues.delete(wt);
-        const ok = await worker.release(key, t.id, parked ?? "session not started", parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
+        const ok = await worker.release(key, t.id, parked ?? `session not started: ${cause}`, parked ? { park: true } : held).catch((e) => (io.log(`release ${t.id} failed: ${e.message}`), false));
         if (parked && ok) {
           setParked(io, repoDir(cfg, key), t.id, parked);
           io.event?.("park", key, t.id, { why: parked }, undefined, { title: t.title, url: t.url });
@@ -302,7 +304,7 @@ async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, t
   const said = silent ? undefined : lastMessage(dir, t.id);
   const note = said === undefined ? await paneNote(cfg, io, dir, t.id, win) : noteExcerpt(said, secretValues(cfg, wt), noteDirs(cfg, io));
   // The refusal last, as the hub keeps the end of a long note.
-  const all = [note, refusal && `tender refused its PR file: ${refusal}`, silent && (await split(io, win)) && "A second pane is open in its window; close it too, as the session starts again only then."].filter(Boolean).join("\n\n") || undefined;
+  const all = [note, refusal && `${PR_REFUSED}${refusal}`, silent && (await split(io, win)) && "A second pane is open in its window; close it too, as the session starts again only then."].filter(Boolean).join("\n\n") || undefined;
   // A PR file, a question or other activity may have come in meanwhile.
   if (asks(wt) || last() !== at) return;
   await parkQuiet(cfg, s, t, tr, io, dir, `${silent ? "start" : "idle"}:${at}`, { quietMinutes: Math.floor((now - at) / 60_000), at: silent ? "start" : "idle" }, all, about);

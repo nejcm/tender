@@ -5,7 +5,7 @@ import { validRepo } from "./config/config";
 import { OUTCOMES } from "./hub/tasks";
 import { AGENT_NAMES, DEVICE_AUTH, EXPIRES, type AgentName } from "./agents";
 import { toolNames } from "./handoff/registry";
-import { MESSAGE_KINDS, NATIVE_ID } from "./protocol";
+import { LONE_TASK, MESSAGE_KINDS, TASK_REF } from "./protocol";
 import { DEFAULT_DAYS } from "./stats";
 import { clean, COMPILED, TENDER_DIR } from "./util";
 
@@ -118,7 +118,7 @@ const MAX_INTERVAL = Math.floor((2 ** 31 - 1) / 1000);
 const TRUSTS = ["owner", "allowlisted", "other"];
 export const USER_CONFIG = ".config/tender/tender.json";
 // A tracker plugin may print any word as a ticket's ID, so only the hub can tell a wrong one.
-const isTask = (s: string) => /^\S+$/.test(s) || /^[a-z][a-z0-9_-]{0,31}:.+$/.test(s);
+const isTask = (s: string) => /^\S+$/.test(s) || TASK_REF.test(s);
 const A_TASK = "a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>";
 const count = (v: string | undefined, min: number, max = Number.MAX_SAFE_INTEGER) => v === undefined || (/^\d+$/.test(v) && Number(v) >= min && Number(v) <= max);
 
@@ -201,7 +201,7 @@ export function parseArgs(argv: string[]) {
     if (want![0] === "<task>" && !isTask(target!)) return fail(`${target}: ${A_TASK}`);
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
     if (id === "status" && extra.length === 2 && !isTask(target!)) return fail(`${target}: ${A_TASK}`);
-    if (id === "status" && (!extra.at(-1)!.trim() || (extra.length === 1 && NATIVE_ID.test(target!.toUpperCase())))) return fail("usage: task status [<task>] <text>");
+    if (id === "status" && (!extra.at(-1)!.trim() || (extra.length === 1 && LONE_TASK.test(target!)))) return fail("usage: task status [<task>] <text>");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
@@ -212,7 +212,7 @@ export function parseArgs(argv: string[]) {
   if (cmd === "msg") {
     const all = pos.slice(id === "ls" ? 2 : 1);
     const max = id === "ls" ? 1 : 3;
-    if (all.length < max - 1 || all.length > max || (id !== "ls" && all.length === 2 && !(MESSAGE_KINDS as readonly string[]).includes(all[0]!))) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
+    if (all.length < max - 1 || all.length > max || (id !== "ls" && (!(MESSAGE_KINDS as readonly string[]).includes(all.at(-2)!) || !all.at(-1)!.trim()))) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
     if (all.length === max && !isTask(all[0]!)) return fail(`${all[0]}: ${A_TASK}`);
   }
   if (cmd === "pool" && id === "new" && !(vals.has("--max") && count(vals.get("--max"), 1))) return fail("pool new needs --max <n>, 1 or more");

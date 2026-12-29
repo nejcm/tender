@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { append, tx } from "../db";
+import { append, tx, txUnsynced } from "../db";
 import { forgeOf } from "../forges";
 import type { Forge, Pr } from "../forges/forge";
 import { CI_GRACE_MS } from "../review/merge";
@@ -18,7 +18,8 @@ const MAX_ITEM_CHARS = 8000;
 // ticketSeq: hub event id of the newest ticket comment a round took.
 // head: the only PR head that is tender's: the commit a report named (else the first head seen after it), or what a human left when lifting a park, whichever came last.
 // wait: until when another head counts as a stale GitHub answer; 0 from a report that named `head` until the gate next reads the PR. hold: why rounds wait for a human, with the later head no tender session pushed for `foreign`.
-export type Cursor = { seenAt: number; ticketSeq?: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; head?: string; wait?: number; attempt?: number; hold?: { by: "cap" | "human" | "red" } | { by: "foreign"; head: string } };
+// gate: what the gate last found for `attempt`, when and on which PR head, and what held it; for `why` only, it steers nothing.
+export type Cursor = { seenAt: number; ticketSeq?: number; ciShas?: string[]; dirtyShas?: string[]; rounds: number; head?: string; wait?: number; attempt?: number; hold?: { by: "cap" | "human" | "red" } | { by: "foreign"; head: string }; gate?: { attempt: number; at: number; text: string; head?: string; held?: "pause" | "label" } };
 
 const cursorOf = (db: Database, id: number): Cursor => JSON.parse(db.query<{ c: string | null }, [number]>("SELECT feedback_cursor AS c FROM tasks WHERE id = ?").get(id)?.c ?? '{"seenAt":0,"rounds":0}');
 
@@ -46,6 +47,9 @@ export function humanHeld(db: Database, id: number, attempt: number) {
   const cur = cursorOf(db, id);
   if (!cur.hold || cur.attempt !== attempt) db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ?", [JSON.stringify({ ...cur, attempt, hold: cur.hold ?? { by: "human" } } satisfies Cursor), id]);
 }
+
+export const gateSaid = (db: Database, id: number, gate: NonNullable<Cursor["gate"]>) =>
+  txUnsynced(db, () => void db.run("UPDATE tasks SET feedback_cursor = ? WHERE id = ? AND attempt_id = ?", [JSON.stringify({ ...cursorOf(db, id), gate } satisfies Cursor), id, gate.attempt]));
 
 type Item = TicketComment & { on?: string; cursorAt?: string; edited?: string; changes?: boolean };
 

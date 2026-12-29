@@ -1851,7 +1851,7 @@ test("a failed start whose release the hub never got is released at the next pas
   expect(existsSync(join(root, "acme/web/gh-1"))).toBe(true);
   down = false;
   await run();
-  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toEqual([{ reason: "session not started" }]);
+  expect(db.query("SELECT json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'task.released'").all()).toEqual([{ reason: "session not started: tmux new-window -d: boom" }]);
   await run();
   expect(calls).toEqual(["claim gh-1"]);
 });
@@ -1892,7 +1892,7 @@ test("a full disk that stopped a start, its claim's record or a session is told 
     statfs.mockRestore();
   }
   expect(sent).toHaveLength(2);
-  expect(sent).toContainEqual(expect.objectContaining({ reason: "session not started", disk_full: true }));
+  expect(sent).toContainEqual(expect.objectContaining({ reason: "session not started: tmux new-window -d: write failed: No space left on device", disk_full: true }));
   expect(logs.some((l) => /start gh-1 failed: .*No space left on device/.test(l))).toBe(true);
   expect(calls.filter((c) => c.startsWith("comment gh-2"))[0]).toMatch(/^comment gh-2 T-\d+: its session stopped: \S+'s disk is full; free some space there; it was requeued for another try/);
 

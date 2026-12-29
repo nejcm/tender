@@ -2,6 +2,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { MAX_QUESTION_CHARS } from "../session/question";
+import { LONE_TASK, MESSAGE_KINDS } from "../protocol";
 import type { Io } from "../types";
 import { printable } from "../util";
 import { asks, call, say, show, sleep, task, thread, TOKEN_EXIT, type Sleep } from "./cli";
@@ -39,11 +40,11 @@ export async function sessionCommand(io: Pick<Io, "fetch">, file: string, argv: 
   const { node, task: own } = sessionHub(file);
   const takes = (...flags: string[]) => Object.keys(opts).every((f) => flags.includes(f));
   if (cmd === "task" && sub === "show" && rest.length <= 1 && takes()) return task(io, node, "show", [rest[0] ?? own], {}, undefined, wait);
-  if (cmd === "task" && sub === "status" && (rest.length === 1 || rest.length === 2) && takes()) return say(io, node, rest.length === 2 ? rest[0]! : own, "status", rest.at(-1)!, {}, wait);
+  if (cmd === "task" && sub === "status" && (rest.length === 1 ? !LONE_TASK.test(rest[0]!) : rest.length === 2) && rest.at(-1)!.trim() && takes()) return say(io, node, rest.length === 2 ? rest[0]! : own, "status", rest.at(-1)!, {}, wait);
   if (cmd === "task" && sub === "new" && rest.length === 2 && takes("--body", "--body-file", "--areas", "--paths")) return task(io, node, "new", rest, opts, undefined, wait);
   if (cmd === "msg" && sub === "ls" && rest.length <= 1 && takes()) return void (await thread(io, node, rest[0] ?? own, print, wait));
   const said = [sub, ...rest].filter((a) => a !== undefined) as string[];
-  if (cmd === "msg" && (said.length === 2 || said.length === 3) && takes("--reply-to", "--mention")) return say(io, node, said.length === 3 ? said[0]! : own, said.at(-2)!, said.at(-1)!, opts, wait);
+  if (cmd === "msg" && (said.length === 2 || said.length === 3) && (MESSAGE_KINDS as readonly string[]).includes(said.at(-2)!) && said.at(-1)!.trim() && /^[1-9]\d*$/.test(opts["--reply-to"] ?? "1") && takes("--reply-to", "--mention")) return say(io, node, said.length === 3 ? said[0]! : own, said.at(-2)!, said.at(-1)!, opts, wait);
   if (cmd === "asks" && sub === undefined && takes()) return asks(io, node, undefined, [], wait);
   // The runner asks it on the hub and writes the answer to .tender/run/answer.md, as for the file itself.
   if (cmd === "ask" && sub !== undefined && !rest.length && takes()) {
