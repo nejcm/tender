@@ -320,7 +320,7 @@ function findNonoBannerStart(s: string) {
 }
 
 // Before redaction, which a short secret value inside the banner's lines would stop it from finding; kept whole if it holds a key marker, as dropping one would split a block.
-function dropNonoBanner(s: string) {
+export function dropNonoBanner(s: string) {
   const head = findNonoBannerStart(s);
   if (!head) return s;
   NONO_BANNER_END.lastIndex = head.capsEnd;

@@ -1,5 +1,4 @@
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AGENTS, authName, authSource, type AgentName, MODEL } from "../agents";
@@ -8,9 +7,9 @@ import { allowedRepo } from "../config/config";
 import { loadSession } from "../config/repo-config";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, parseRecheck, type Spec, SPECS } from "../intake-protocol";
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
-import { redact } from "../redact";
+import { dropNonoBanner, redact } from "../redact";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
-import { clean, findExe, GIT, read, strip } from "../util";
+import { clean, findExe, GIT, read, removeScratch, strip } from "../util";
 import { hostCli, isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
 
 const JUDGE_SECS = 180;
@@ -22,6 +21,32 @@ type Script = (args: string[], extra?: Record<string, string>) => Promise<string
 class Timeout extends Error {}
 // The command's wall-clock kill, as `spawnRun` reports it, not a script or agent that exits 124 by itself.
 const ranOut = (res: { code: number; err: string }) => (res.code === 124 || res.code === 137) && / timed out after \d+s/.test(res.err);
+
+// nono reports on its own after the command's output: a program it could not start, what it blocked.
+const NONO_REPORT = /^(?:Command (?:exited with|killed by) |Failed to execute command|Permission denied \(exit code )/gm;
+
+function split(err: string) {
+  const text = redact(dropNonoBanner(err));
+  const at = [...text.matchAll(NONO_REPORT)].at(-1)?.index ?? text.length;
+  return { own: text.slice(0, at), nono: text.slice(at).replace(/^Command .*\n?/, "").replace(/^No path denials [^]*/m, "") };
+}
+
+// The line that names the failure: Bun prints source lines before an uncaught error and its stack after it. Without one, the end of the output.
+function failure(text: string) {
+  const lines = text.split("\n").map(strip);
+  const at = lines.findLastIndex((l) => /^\s*(\w*Error|error|E[A-Z0-9_]+|nono):/.test(l));
+  if (at < 0) return clean(lines.join("\n"), Infinity).slice(-300).replace(/^[\udc00-\udfff]/, "");
+  const end = lines.findIndex((l, i) => i > at && /^\s*(at .*)?$/.test(l));
+  return clean(lines.slice(at, end < 0 ? undefined : end).join("\n"), 300);
+}
+
+function reason(res: { code: number; err: string }, out = "") {
+  // `spawnRun` puts its own word on a time limit first, on the line of the banner it trimmed.
+  const late = ranOut(res) && /^[^]*? timed out after \d+s/.exec(res.err)![0];
+  if (late) return clean(`${redact(late)} ${split(`  ${res.err.slice(late.length).trim()}`).own}`, 300);
+  const { own, nono } = split(res.err);
+  return clean(`${failure(own.trim() ? own : redact(out))} ${clean(nono, 300)}`, 600);
+}
 
 async function runBoxed({ io, dir, cwd, exe, sandbox, id, rule, tenderDir, rechecksAsked, prior, extraGrants, vars, rechecks }: {
   io: Io;
@@ -55,8 +80,10 @@ async function runBoxed({ io, dir, cwd, exe, sandbox, id, rule, tenderDir, reche
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: io.home, LANG: "C.UTF-8", TMPDIR: tmp, TENDER_STATE: state, TENDER_RULE: id, ...vars };
   const script: Script = async (args, extra) => {
     const res = await io.run([...box, exe, ...rule.args, ...args], cwd, LIMITS.secs, { env: { ...env, ...extra }, max: LIMITS.bytes });
-    const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${clean(redact(res.err), 300)}`;
+    const why = `${[rule.run, ...args].join(" ")} exited ${res.code}: ${reason(res)}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
+    const { own } = split(res.err);
+    if (own.trim()) io.log(`intake ${id}: ${[rule.run, ...args].join(" ")}: ${clean(own, 1000)}`);
     return res.out;
   };
   for (const { key, done_at } of rechecksAsked)
@@ -154,7 +181,7 @@ export async function runOperatorRule(cfg: Config, io: Io, tenderDir: string, ru
 // A scratch dir left is the attempt dir's to remove, so it never replaces the run's own answer.
 const scrap = async (io: Io, dir: string) => {
   try {
-    await rm(dir, { recursive: true, force: true });
+    await removeScratch(dir);
   } catch (e) {
     io.log(`intake: ${dir} not removed: ${(e as Error).message}`);
   }
@@ -225,8 +252,8 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     const texts = [res.out, res.err, ...decoded(agent, res.out)].flatMap((t) => [t, squashed(t)]);
     if (held.some((x) => texts.some((t) => t.includes(x)))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     // `spawnRun` names a failed command by its first three words, which unboxed are the wrapper script with the key file's path.
-    const said = nono ? res.err || res.out : (res.err || res.out).replaceAll(argv.slice(0, 3).join(" "), agent);
-    const why = `${agent} exited ${res.code}: ${clean(redact(said), 300)}`;
+    const named = (s: string) => (nono ? s : s.replaceAll(argv.slice(0, 3).join(" "), agent));
+    const why = `${agent} exited ${res.code}: ${reason({ ...res, err: named(res.err) }, named(res.out))}`;
     if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
     return res.out;
   } finally {

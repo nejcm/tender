@@ -1,6 +1,6 @@
 import { dlopen, FFIType, type Pointer, read as peek } from "bun:ffi";
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -387,6 +387,15 @@ async function unlock(dir: string, dev?: number, depth = 0) {
   } finally {
     closeSync(d);
   }
+}
+
+/** `removeTree` within this process, for scratch dirs that go in a dry run and after a stop too. */
+export async function removeScratch(path: string) {
+  const go = () => rm(path, { recursive: true, force: true });
+  await go().catch(async () => {
+    await unlock(path).catch(() => {});
+    await go();
+  });
 }
 
 /** Deletes a tree a session filled, read-only directories included. */
