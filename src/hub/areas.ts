@@ -1,18 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
-import { matchesAny, trimSlashes } from "../review/glob";
+import { fixed, matchesAny } from "../review/glob";
 
 /** Paths a claim declares it will edit: globs as `matchesAny` reads them; only two exclusive areas can conflict. */
 export type Area = { paths: string[]; mode: "exclusive" | "shared" };
-
-/** The glob's segments before its first wildcard, each ended by "/" and uppercased so units matchesAny folds together stay equal; a glob without "/" matches at any depth, so it fixes none. */
-export function fixed(glob: string) {
-  const g = trimSlashes(glob);
-  if (!g.includes("/")) return "";
-  const path = `${g.startsWith("/") ? g.slice(1) : g}/`;
-  const wild = path.search(/[*?]/);
-  return (wild < 0 ? path : path.slice(0, path.lastIndexOf("/", wild) + 1)).toUpperCase();
-}
 
 /** Tells of another glob's `fixed` segments whether a path can match both it and one of `globs`: never false when one does, but true for some wildcard pairs that share none (`src/*.md`, `src/a.ts`). */
 export function overlapping(globs: readonly string[]) {

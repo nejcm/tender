@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addedLines, ESCAPE_HATCHES, escapeHatch, hatchInWorker } from "../src/review/hatch";
 import type { Check, Pr } from "../src/forges/forge";
-import { isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prMode } from "../src/review/merge";
-import { fast, root, useTempRoot } from "./helpers";
+import { hatchCache, isCritical, isTest, mergeDecision, parseAssessment, policyHoldMayBeOff, prHatch, prMode } from "../src/review/merge";
+import { fakeIo, fast, root, useTempRoot } from "./helpers";
 
 useTempRoot();
 
@@ -127,6 +127,33 @@ test("critical paths: other names the same tools read, and no ordinary file with
     expect([p, isCritical(p)]).toEqual([p, false]);
 });
 
+test("critical paths: build files and configs that run code or steer agents", () => {
+  for (const p of ["pom.xml", "app/build.gradle.kts", "settings.gradle", "composer.lock", "Pipfile.lock", "crates/x/build.rs", "flake.nix", ".mise.toml", "webpack.config.js", "rollup.config.mjs", "babel.config.cjs", ".babelrc", "next.config.ts", ".gitlab-ci.yml", "actions/setup/action.yml", ".vscode/tasks.json", ".devcontainer/devcontainer.json", ".devcontainer.json", "pkg/AGENTS.override.md", "opencode.jsonc", "CODEOWNERS", "docs/CODEOWNERS"])
+    expect([p, isCritical(p)]).toEqual([p, true]);
+  for (const p of [".vscode/settings.json", "src/build.ts", "src/action.ts", "src/next.ts", "docs/webpack.md", "src/flake.ts", "CMakeLists.txt", "src/Web.csproj"]) expect([p, isCritical(p)]).toEqual([p, false]);
+});
+
+test("critical paths: a file, symlink or submodule named like a protected directory, or one above it, counts as that directory", () => {
+  for (const p of [".claude", "web/.claude", ".codex", ".cursor", ".agents", ".husky", ".cargo", ".tender", ".GitHub", "nono", "infra", "src/auth", ".vscode", "web/.vscode"]) expect([p, isCritical(p)]).toEqual([p, true]);
+  for (const p of ["claude", "src/nono", "src/github", ".github2", "authors"]) expect([p, isCritical(p)]).toEqual([p, false]);
+  for (const g of ["src/pay/**", "/src/pay/**", "src/pay/*", "src/pay/api.ts"]) expect([g, isCritical("src/pay", [g]), isCritical("src", [g]), isCritical("src/pa", [g]), isCritical("pay", [g])]).toEqual([g, true, true, false, false]);
+  for (const deep of [["**/pay/v1/prod.yml"], ["/**/pay/v1/prod.yml"]]) expect(["pay", "x/y/pay", "x/pay/v1", "x/pay/v1/prod.yml", "x/v1", "x/pays", "prepay", "x/pay/v2"].filter((p) => isCritical(p, deep))).toEqual(["pay", "x/y/pay", "x/pay/v1", "x/pay/v1/prod.yml"]);
+  for (const g of ["packages/*/pay/index.ts", "packages/*/pay/**", "packages/**/pay/index.ts", "**/s?te/pay/*.ts"]) expect([g, isCritical("packages/site/pay", [g]), isCritical("packages/site", [g]), isCritical("packages/site/play", [g]), isCritical("packages/README.md", [g])]).toEqual([g, true, g.startsWith("**"), false, false]);
+  expect(mergeDecision(prFacts({ files: [file("docs/theme/settings.json"), file(".claude", { status: "added" })] }), undefined, { ...smart, autoMerge: "all" }).reason).toBe("touches critical path .claude");
+});
+
+test("trust: a rule for the directory a path is named like may lower its mode, never lift it", () => {
+  const d = (autoMerge: "off" | "all" | "intelligent", rule: "off" | "all" | "intelligent") => prMode({ autoMerge, ceiling: "all", trust: [{ paths: ["src/pay/**"], autoMerge: rule }] }, [file("src/pay")]);
+  expect([d("all", "off"), d("all", "intelligent"), d("intelligent", "all"), d("off", "all")]).toEqual(["off", "intelligent", "intelligent", "off"]);
+  expect(prMode({ autoMerge: "all", ceiling: "all", trust: [{ paths: ["packages/*/pay/index.ts"], autoMerge: "off" }] }, [file("packages/site/pay")])).toBe("off");
+});
+
+test("merge decision: a PR that changes no file is held under intelligent", () => {
+  const none = prFacts({ files: [], additions: 0, deletions: 0 });
+  expect(mergeDecision(none, undefined, smart)).toEqual({ merge: false, reason: "changes no file" });
+  expect(mergeDecision(none, undefined, { ...smart, autoMerge: "all" }).merge).toBe(true);
+});
+
 test("test paths: built-ins, config extends", () => {
   for (const p of ["src/a.test.ts", "web/b.spec.tsx", "tests/x.ts", "pkg/test/x.rb", "src/__tests__/a.js", "e2e/login.ts", "app/test_api.py", "srv/h_test.go", "m_test.py", "Tests/X.ts"])
     expect([p, isTest(p)]).toEqual([p, true]);
@@ -243,10 +270,10 @@ const hunk = (path: string, ...lines: string[]) => {
 };
 
 test("escape hatches: each built-in pattern and a repo pattern on an added line, named with its file", () => {
-  const added = ["// eslint-disable-next-line no-console", "// @ts-ignore", "// @ts-expect-error", "// @ts-nocheck", "x = 1  # type: ignore[attr]", "import os  # noqa: F401", "# ruff: noqa: E501", "# flake8: noqa", "# mypy: ignore-errors", "x = 1  # pyright: ignore[reportX]", "#pylint:disable=foo", "# rubocop:disable Style/X", "f() //nolint:errcheck", "//lint:ignore SA1000 x", "//lint:file-ignore SA1000 x", "// biome-ignore lint/style: x", "// oxlint-disable", "// deno-lint-ignore-file", "# shellcheck disable=SC2086", "#[allow(dead_code)]", "#![allow(clippy::all)]", "#[expect(dead_code)]", "@SuppressWarnings(\"unchecked\")", "@Suppress(\"UNCHECKED_CAST\")", "@file:Suppress(\"X\")", "[SuppressMessage(\"a\", \"b\")]", "x = 1  # pragma: no cover", "x = 1  # pragma: no branch", "/* istanbul ignore next */", "/* c8 ignore next */", "/* v8 ignore start */", "const x = y as any;", "const x = y as unknown as Z;", "#[cfg_attr(test, allow(dead_code))]", "#pragma warning(disable: 4996)", "f(); // NOSONAR", "pytestmark = pytest.mark.skip", "pytest.skip(\"x\")", "@unittest.skip(\"x\")", "self.skipTest(\"x\")", "test.skip.each([1])(\"x\", f)", "xit(\"x\", f)", "t.Skipf(\"x\")", "#[ignore = \"slow\"]", "@Disabled", "@Ignore", "[Ignore(\"x\")]"];
+  const added = ["// eslint-disable-next-line no-console", "// @ts-ignore", "// @ts-expect-error", "// @ts-nocheck", "x = 1  # type: ignore[attr]", "import os  # noqa: F401", "# ruff: noqa: E501", "# flake8: noqa", "# mypy: ignore-errors", "x = 1  # pyright: ignore[reportX]", "#pylint:disable=foo", "# rubocop:disable Style/X", "f() //nolint:errcheck", "//lint:ignore SA1000 x", "//lint:file-ignore SA1000 x", "// biome-ignore lint/style: x", "// oxlint-disable", "// deno-lint-ignore-file", "# shellcheck disable=SC2086", "#[allow(dead_code)]", "#![allow(clippy::all)]", "#[expect(dead_code)]", "@SuppressWarnings(\"unchecked\")", "@Suppress(\"UNCHECKED_CAST\")", "@file:Suppress(\"X\")", "[SuppressMessage(\"a\", \"b\")]", "x = 1  # pragma: no cover", "x = 1  # pragma: no branch", "/* istanbul ignore next */", "/* c8 ignore next */", "/* v8 ignore start */", "// nosemgrep: rule", "/** @phpstan-ignore-next-line */", "// tslint:disable-next-line", "// swiftlint:disable force_cast", "const x = y as any;", "const x = y as unknown as Z;", "#[cfg_attr(test, allow(dead_code))]", "#pragma warning(disable: 4996)", "run(cmd)  # nosec B602", "f(); // NOSONAR", "pytestmark = pytest.mark.skip", "pytest.skip(\"x\")", "@unittest.skip(\"x\")", "self.skipTest(\"x\")", "test.skip.each([1])(\"x\", f)", "xit(\"x\", f)", "t.Skipf(\"x\")", "#[ignore = \"slow\"]", "@Disabled", "@Ignore", "[Ignore(\"x\")]", "[Fact(Skip = \"slow\")]", "throw XCTSkip(\"x\")"];
   expect(added).toHaveLength(ESCAPE_HATCHES.length);
   ESCAPE_HATCHES.forEach((p, i) => expect(escapeHatch(hunk("src/a.ts", " ctx", `+${added[i]}`), [])).toBe(`adds escape hatch ${JSON.stringify(p)} in src/a.ts`));
-  for (const line of ["it has anything", "as anyOf(x)", "eslint-config", "@ts-check", "Array<any>", "x as anyOf", "it.iter().skip(1)", "list.skip(2)", "process.exit(1)", "unittest.main()", "// don't. Skip it", '#[cfg_attr(feature = "serde", derive(Serialize))]', "SELECT a AS any_col", "roles.push(deny(a), allow(b))", "user@disabled.com", "this.skip(n)", "stream.skipIf(x)", "t.skip(1)", "treat as unknown asset", "noSonarCount", "#[ignored]", "model.fit(X, y)", "profit(x)", "contest.only(x)", "@IgnoreExtraProperties", "pytest.mark.skipped_reason", "items[Ignore]", "Use test.only to run a single test.", "items.Skip(5)", "x.t.Skip(1)", "test.skipped = true"]) expect(escapeHatch(hunk("src/a.ts", `+${line}`), [])).toBeUndefined();
+  for (const line of ["it has anything", "as anyOf(x)", "eslint-config", "@ts-check", "Array<any>", "x as anyOf", "it.iter().skip(1)", "list.skip(2)", "process.exit(1)", "unittest.main()", "// don't. Skip it", '#[cfg_attr(feature = "serde", derive(Serialize))]', "SELECT a AS any_col", "roles.push(deny(a), allow(b))", "user@disabled.com", "this.skip(n)", "stream.skipIf(x)", "t.skip(1)", "treat as unknown asset", "noSonarCount", "#[ignored]", "model.fit(X, y)", "profit(x)", "contest.only(x)", "@IgnoreExtraProperties", "pytest.mark.skipped_reason", "items[Ignore]", "Use test.only to run a single test.", "items.Skip(5)", "x.t.Skip(1)", "test.skipped = true", "# nosecrets", "list.todo(x)", "test.todos.push(x)", "[Fact]", "Skip = 5"]) expect(escapeHatch(hunk("src/a.ts", `+${line}`), [])).toBeUndefined();
   for (const line of ["x as \tany", "x = 1  #type:ignore", "// ESLINT-DISABLE", "import os  # NOQA", "// @TS-IGNORE", "# [ allow(dead_code)]", "// nolint", "// NOLINT", '@SuppressLint("X")', "it . only('x', f)", "it.concurrent.skip('x', f)", "test.describe.only('x', f)", "fdescribe('x', f)", "t.SkipNow()", "#[ignore]", "@pytest.mark.xfail", "@unittest.expectedFailure", "pytest.mark.skipif(x)", "pytest.importorskip('x')", "s.T().Skip('x')", "tt.Skip('x')", "[Test, Ignore('x')]"]) expect(escapeHatch(hunk("src/a.ts", `+${line}`), [])).toMatch(/^adds escape hatch/);
   expect(escapeHatch(hunk("lib/a.py", "+x = 1  # HACK: skip check"), ["HACK: ?skip"])).toBe('adds escape hatch "HACK: ?skip" in lib/a.py');
 });
@@ -301,6 +328,35 @@ test("a file git shows no lines for holds the merge; a rename, a mode change, an
   expect(await hatchInWorker(diff(() => put("a dir/\u00e9.bin", "\0y")), [])).toBe(why("a dir/\\303\\251.bin"));
   expect(await hatchInWorker(diff(() => put("x and /dev/null", "\0")), [])).toBe(why("x and /dev/null"));
   expect(await hatchInWorker(hunk("docs/a.md", "+Binary files a/x and b/x differ"), [])).toBe("");
+});
+
+test("a submodule or Git LFS pointer change holds the merge like a binary; removing one does not", async () => {
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  const why = (what: string, f: string) => `changes ${what} ${f}, whose content no line count or diff shows`;
+  const bump = `diff --git a/vendor/x b/vendor/x\nindex ${a.slice(0, 7)}..${b.slice(0, 7)} 160000\n--- a/vendor/x\n+++ b/vendor/x\n@@ -1 +1 @@\n-Subproject commit ${a}\n+Subproject commit ${b}\n`;
+  expect(escapeHatch(bump, [])).toBe(why("submodule", "vendor/x"));
+  expect(escapeHatch(`diff --git a/x b/x\nnew file mode 160000\nindex 0000000..${b.slice(0, 7)}\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+Subproject commit ${b}\n`, [])).toBe(why("submodule", "x"));
+  expect(escapeHatch(`diff --git a/x b/x\ndeleted file mode 160000\nindex ${a.slice(0, 7)}..0000000\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-Subproject commit ${a}\n`, [])).toBeUndefined();
+  const oid = (c: string) => `oid sha256:${c.repeat(64)}`;
+  expect(escapeHatch(hunk("docs/m.bin", "+version https://git-lfs.github.com/spec/v1", `+${oid("a")}`, "+size 12"), [])).toBe(why("Git LFS file", "docs/m.bin"));
+  expect(escapeHatch(hunk("docs/m.bin", " version https://git-lfs.github.com/spec/v1", `-${oid("a")}`, `+${oid("b")}`, " size 12"), [])).toBe(why("Git LFS file", "docs/m.bin"));
+  expect(escapeHatch(hunk("docs/m.bin", "-version https://git-lfs.github.com/spec/v1", `-${oid("a")}`, "-size 12"), [])).toBeUndefined();
+  expect(escapeHatch(hunk("docs/lfs.md", `+    ${oid("a")} is the pointer's line`), [])).toBeUndefined();
+});
+
+test("an empty or odd diff answer holds the merge, unless no file changed", async () => {
+  const pr = { number: 7, baseSha: "f".repeat(40), headSha: "a".repeat(40), additions: 1, changedFiles: 1 };
+  const ask = async (out: string, over: object = {}) => {
+    hatchCache.clear();
+    return prHatch(fakeIo(() => ({ out })).io, "acme/web", { ...pr, ...over }, []);
+  };
+  const why = "its diff could not be read in full";
+  const rename = "diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n";
+  for (const out of ["", "\n", "{}", "<html>502</html>", rename, hunk("a.ts", "-gone")]) expect([out, await ask(out)]).toEqual([out, why]);
+  expect(await ask("", { additions: 0 })).toBe(why);
+  expect(await ask(rename, { additions: 0 })).toBe("");
+  expect(await ask("", { additions: 0, changedFiles: 0 })).toBe("");
+  expect(await ask(hunk("a.ts", "+ok()"))).toBe("");
 });
 
 test("escape hatches: repo regexes run in a worker cut off after its time limit, which holds the merge back", async () => {

@@ -19,7 +19,7 @@ const ANY = -1;
 const END = -2;
 
 // The globs share one row of states, 32 to a word, all advanced together, so a path is read once whatever the list. In state i the path has matched its glob up to `units[i]` (a literal, `?` as ANY, or END); `gaps[i]` is the wildcard before that unit.
-function compile(globs: readonly string[]): (path: string) => boolean {
+function compile(globs: readonly string[], under = true): (path: string) => boolean {
   const units: number[] = [];
   const gaps: string[] = [];
   const starts = new Set<number>();
@@ -40,7 +40,7 @@ function compile(globs: readonly string[]): (path: string) => boolean {
     least = Math.min(least, units.length - start);
     ends.add(units.length);
     // A literal last segment also covers everything under it.
-    if (!/[*?]/.test(g.slice(g.lastIndexOf("/") + 1))) units.push(SLASH), gaps.push("**"), ends.add(units.length);
+    if (under && !/[*?]/.test(g.slice(g.lastIndexOf("/") + 1))) units.push(SLASH), gaps.push("**"), ends.add(units.length);
     units.push(END);
   }
   const words = (units.length + 31) >> 5;
@@ -95,4 +95,28 @@ export function matchesAny(globs: readonly string[], path: string) {
   let test = compiled.get(globs);
   if (!test) compiled.set(globs, (test = compile(globs)));
   return test(path);
+}
+
+/** The glob's segments before its first wildcard, each ended by "/" and uppercased so units matchesAny folds together stay equal; a glob without "/" matches at any depth, so it fixes none. */
+export function fixed(glob: string) {
+  const g = trimSlashes(glob);
+  if (!g.includes("/")) return "";
+  const path = `${g.startsWith("/") ? g.slice(1) : g}/`;
+  const wild = path.search(/[*?]/);
+  return (wild < 0 ? path : path.slice(0, path.lastIndexOf("/", wild) + 1)).toUpperCase();
+}
+
+// The directories a glob names on its way down; one that is all wildcard, as in `docs/*/x`, would take in every path beside it.
+function parents(glob: string) {
+  const names = trimSlashes(glob).replace(/^\//, "").split("/");
+  return names.slice(1).flatMap((_, i) => (/^[*?]+$/.test(names[i]!) ? [] : `/${names.slice(0, i + 1).join("/")}`));
+}
+
+const above = new WeakMap<readonly string[], ReturnType<typeof compile>>();
+
+/** Whether a glob reaches into a directory at `path`, so a changed file, symlink or submodule of that very name stands in for it. */
+export function standsIn(globs: readonly string[], path: string) {
+  let test = above.get(globs);
+  if (!test) above.set(globs, (test = compile(globs.flatMap(parents), false)));
+  return !matchesAny(globs, path) && (matchesAny(globs, `${path}/`) || test(path));
 }

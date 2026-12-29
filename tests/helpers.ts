@@ -321,6 +321,7 @@ export async function withOdd<T>(f: () => T | Promise<T>, tr?: Tracker): Promise
   }
 }
 
+const cleanDiff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1 @@\n+ok()\n";
 export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]) => { code?: number; out?: string; err?: string } | undefined = () => undefined, dry = false) {
   const cmds: string[] = [];
   const logs: string[] = [];
@@ -342,7 +343,7 @@ export function fakeIo(respond: (argv: string[], opts?: Parameters<Io["run"]>[3]
       if (deletes && !`${realpathSync(dirname(argv.at(-1)!))}/`.startsWith(`${root}/`)) throw new Error(`a test may delete only inside its temp root: ${full.join(" ")}`);
       const r: { code?: number; out?: string; err?: string } =
         respond(argv, opts) ??
-        (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
+        (argv[1] === "repo" && argv[2] === "view" ? { out: JSON.stringify({ nameWithOwner: argv[3], defaultBranchRef: { name: "main" } }) } : (argv[0] === "bash" && argv[2]!.includes("head -c") ? { out: cleanDiff } : undefined) ?? gitTree(argv) ?? (argv[5] === "--git-common-dir" ? { out: join(realpathSync(argv[2]!), ".git") + "\n" } : argv[4] === "get-url" ? { out: "https://github.com/acme/web.git\n" } : {}));
       if (argv[1] === "repo" && argv[2] === "clone" && !r.code) mkdirSync(argv[4]!, { recursive: true });
       if (argv[0] === "git" && argv[5] === "clone" && !r.code) mkdirSync(join(argv.at(-1)!, ".git"), { recursive: true });
       if (deletes && !r.code) r.code = Bun.spawnSync(argv).exitCode;
