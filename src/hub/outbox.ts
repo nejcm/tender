@@ -17,7 +17,8 @@ export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
 const MAX_BACKOFF = 3_600_000;
 // Trackers filter comments by creation time; this covers clock skew between the hub and the tracker.
-const SKEW = 10 * 60_000;
+// How far back a lost write is looked for: room for a tracker whose clock is behind the hub's.
+const SKEW = 24 * 3_600_000;
 
 export type Op = { op: "comment"; body: string; branch?: string; escape?: true } | { op: "park" } | { op: "claim" } | { op: "to_review"; note: string; ready?: true; closed?: true } | { op: "to_ready"; note: string; head: string } | { op: "link_pr"; url: string } | ({ op: "phase" } & Phase) | { op: "file"; title: string; body: string; label?: string; triage?: true } | { op: "update"; title: string; body: string; batch: number } | { op: "unlabel"; labels: string[] };
 // Sent in queue order per attempt: a retried claim must not land after the move to review.

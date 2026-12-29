@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, signed, truncate } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
-import { type Marked, markOwn, ticketRepo } from "./shared";
+import { listIn, type Marked, markOwn, ticketRepo } from "./shared";
 
 export type LinearSource = SourceBase & {
   tracker: "linear";
@@ -121,8 +121,8 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     const nodes: any[] = [];
     for (let page = 0, after: string | null = null; page < 20; page++) {
       const c: any = (await gql(q, { id: t.ref, since: new Date(since).toISOString(), after })).issue?.comments;
-      nodes.push(...(c?.nodes ?? []));
-      if (!c?.pageInfo?.hasNextPage) return nodes.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.[author] ?? undefined }));
+      nodes.push(...listIn(c, "nodes", `linear comments of ${t.id}`));
+      if (!c.pageInfo?.hasNextPage) return nodes.map((c: any) => ({ id: String(c.id), body: c.body ?? "", createdAt: c.createdAt ?? "", author: c.user?.[author] ?? undefined }));
       after = c.pageInfo.endCursor;
     }
     throw new Error(`linear comments: more than 2000 on ${t.id}`);
@@ -155,19 +155,21 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
     const d = await gql(`mutation($i: CommentCreateInput!) { commentCreate(input: $i) { success } }`, { i: { issueId: t.ref, body: `tender: ${body}` } }, true);
     if (!io.dry && !d.commentCreate?.success) throw new Error(`linear commentCreate: not successful for ${t.id}`);
   };
+  // A state deleted and made again has a new id, so a refused write asks for them again.
+  const refused = (e: unknown) => ((states = undefined), Promise.reject(e));
   const move = async (ref: string, state: string, more: object = {}, go?: () => void | Promise<void>) => {
     const id = await stateId(state);
     await go?.();
-    const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true);
-    if (!io.dry && !d.issueUpdate?.success) throw new Error(`linear issueUpdate: not successful for ${ref}`);
+    const d = await gql(`mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }`, { id: ref, i: { stateId: id, ...more } }, true).catch(refused);
+    if (!io.dry && !d.issueUpdate?.success) return refused(new Error(`linear issueUpdate: not successful for ${ref}`));
   };
   const create = async (input: object, go?: () => void): Promise<{ id: string; url: string }> => {
     const todo = await stateId(l.todo);
     go?.();
-    const d = await gql(`mutation($i: IssueCreateInput!) { issueCreate(input: $i) { issue { id url } } }`, { i: { teamId, stateId: todo, ...input } }, true);
+    const d = await gql(`mutation($i: IssueCreateInput!) { issueCreate(input: $i) { issue { id url } } }`, { i: { teamId, stateId: todo, ...input } }, true).catch(refused);
     if (io.dry) return { id: "", url: "" };
     const i = d.issueCreate?.issue;
-    if (typeof i?.id !== "string" || !i.id) throw new Error("linear issueCreate: no id returned");
+    if (typeof i?.id !== "string" || !i.id) return refused(new Error("linear issueCreate: no id returned"));
     return { id: i.id, url: i.url };
   };
   const labelId = async (name: string) => {
@@ -206,8 +208,8 @@ export function linear(l: LinearSource, io: Io, repos: string[] = [], claims: ()
         await gql(`query($id: String!) { issue(id: $id) { trashed state { name type } } }`, { id }).catch((e) => Promise.reject(/Entity not found/.test(e.message) ? new Kept(e.message, `${id}: ${e.message}`) : e))
       ).issue;
       if (i?.trashed) return "deleted";
-      // The schema makes `issue` non-null, so a response without one is malformed, never proof of deletion.
-      if (!i) return "canceled";
+      // The schema makes `issue` non-null, so a response without one is malformed, never proof the ticket ended.
+      if (!i) throw new Error(`linear issue ${id} not found`);
       const st = i.state;
       return st?.type === "canceled" || st?.type === "duplicate" ? "canceled" : l.done.includes(st?.name) ? "done" : undefined;
     },

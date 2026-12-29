@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, SAFE_ID, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
-import { type Marked, markOwn, plainText, restJson, ticketRepo } from "../shared";
+import { listIn, type Marked, markOwn, newPlaces, plainText, restJson, ticketRepo } from "../shared";
 
 export type ClickUpSource = SourceBase & {
   tracker: "clickup";
@@ -98,11 +98,11 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
   });
   // Each covered list's effective statuses: its own, its folder's or the space's. A folder listing carries its lists' statuses, a space's folderless listing does not.
   const listStatuses = async (): Promise<[string, any[]][]> => {
-    const get = async (id: unknown): Promise<[string, any[]]> => [String(id), (await api("GET", `list/${id}`)).statuses ?? []];
+    const get = async (id: unknown): Promise<[string, any[]]> => [String(id), listIn(await api("GET", `list/${id}`), "statuses", `clickup list ${id}`)];
     if (l.lists) return Promise.all(l.lists.map(get));
-    const folders: any[] = (await api("GET", `space/${l.space}/folder?archived=false`)).folders ?? [];
-    const loose: any[] = (await api("GET", `space/${l.space}/list?archived=false`)).lists ?? [];
-    const space = cached(async (): Promise<any[]> => (await api("GET", `space/${l.space}`)).statuses ?? []);
+    const folders = listIn(await api("GET", `space/${l.space}/folder?archived=false`), "folders", `clickup space ${l.space}`);
+    const loose = listIn(await api("GET", `space/${l.space}/list?archived=false`), "lists", `clickup space ${l.space}`);
+    const space = cached(async (): Promise<any[]> => listIn(await api("GET", `space/${l.space}`), "statuses", `clickup space ${l.space}`));
     const inFolders = folders.flatMap((f) => f?.lists ?? []).map((x: any) => (Array.isArray(x?.statuses) ? ([String(x.id), x.statuses] as [string, any[]]) : get(x?.id)));
     return Promise.all([...inFolders, ...loose.map(async (x: any): Promise<[string, any[]]> => (x?.override_statuses ? get(x.id) : [String(x?.id), await space()]))]);
   };
@@ -132,9 +132,11 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
   const pages = async (extra: [string, unknown][], max = LIST_PAGES) => {
     const scope: [string, unknown][] = [["space_ids[]", l.space], ...(l.lists ?? []).map((id): [string, unknown] => ["list_ids[]", id]), ["subtasks", true], ["include_markdown_description", true]];
     const all: any[] = [];
+    const next = newPlaces(`clickup space ${l.space}`);
     for (let page = 0; page < max; page++) {
       const r = await api("GET", `team/${l.team}/task?${query([...scope, ...extra, ["page", page]])}`);
-      const ts: any[] = r.tasks ?? [];
+      const ts = listIn(r, "tasks", `clickup space ${l.space}`);
+      if (ts.length) next(String(ts[0]?.id));
       all.push(...ts);
       if (ts.length < PAGE || r.last_page === true) return { all, more: false };
     }
@@ -181,13 +183,14 @@ export function clickup(l: ClickUpSource, io: Io, repos: string[] = []): ClickUp
   const comments = async (t: Ticket, since = 0, max = COMMENT_PAGES) => {
     await scope(t.ref);
     const all: any[] = [];
+    const next = newPlaces(`clickup comments of ${t.id}`);
     let from = "";
     for (let page = 0; page < max; page++) {
-      const cs: any[] = (await api("GET", task(t.ref, "/comment", from))).comments ?? [];
+      const cs = listIn(await api("GET", task(t.ref, "/comment", from)), "comments", `clickup comments of ${t.id}`);
       all.push(...cs);
       const older = (c: any) => Number(c.date) < since;
       if (cs.length < COMMENT_PAGE || cs.some(older)) return all.filter((c) => !older(c)).map((c) => note(t.id, c));
-      from = query([["start", cs.at(-1).date], ["start_id", cs.at(-1).id]]);
+      from = next(query([["start", cs.at(-1).date], ["start_id", cs.at(-1).id]]));
     }
     throw new Error(`clickup comments: more than ${max * COMMENT_PAGE} on ${t.id}`);
   };

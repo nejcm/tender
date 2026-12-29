@@ -173,6 +173,9 @@ export async function write(io: Io, argv: string[], cwd?: string, secs?: number,
   return io.dry ? "" : read(io, argv, cwd, secs, opts);
 }
 
+// One argument holds at most 128 KiB, so a longer body goes on stdin.
+export const ghBody = (body: string): [string[], { input?: string }] => (Buffer.byteLength(body) < 128 * 1024 ? [["--body", body], {}] : [["--body-file", "-"], { input: body }]);
+
 // `faultOf` takes no untaggable error for tender's own.
 const tagged = (e: unknown, ours: string | false) => (Object.isExtensible(e) ? Object.assign(e as object, { ours }) : e);
 

@@ -483,3 +483,20 @@ test("clickup changes: a failed read says so, a read that worked does not", asyn
   w.state.down = 503;
   expect(await tr.changes!("5")).toEqual({ tickets: [], comments: [], cursor: "5", failed: true });
 });
+
+test("clickup: a listing or comment read that is handed the same page twice fails instead of never ending", async () => {
+  const at = Date.UTC(2026, 10, 28, 10);
+  const w = clickupWorld(Array.from({ length: 100 }, (_, i) => ({ n: i + 1 })), { 1: Array.from({ length: 25 }, (_, i) => ({ id: `c${i}`, text: "hi", date: at, user: NEJC })) });
+  const real = w.io.fetch as any;
+  let left = 0;
+  w.io.fetch = (async (url: string, init: any) => {
+    if (!left--) throw new Error("asked for too many pages");
+    return real(url.replace(/([?&])(page|start|start_id)=[^&]*/g, "$1"), init);
+  }) as any;
+  const tr = clickup(source(), w.io);
+  left = 10;
+  expect((await tr.changes!()).failed).toBe(true);
+  expect(w.logs.join("\n")).toContain("the server gave the same page twice");
+  left = 10;
+  await expect(tr.comments({ id: "ENG-1", ref: "ENG-1", title: "", body: "", url: "" }, at - 1)).rejects.toThrow("the server gave the same page twice");
+});

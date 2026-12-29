@@ -1388,3 +1388,17 @@ test("an update whose issue routes nowhere is dropped and logged, its finding fi
   await drain(u.db, () => nextTry(u)(), v.route, () => {});
   expect(bare(u.f.calls).at(-1)).toBe(`comment gh-12 ${TRIAGED}\n- maybe filed (unconfirmed, check the tracker): C`);
 });
+
+test("a comment whose answer was lost is found on a tracker whose clock is behind the hub's", async () => {
+  const s = setup();
+  trackerWrite(s.db, T0, s.agentId, { ...s.hold, op: "comment", body: "hi" });
+  const since = s.f.tr.comments;
+  s.f.tr.comments = async (t, from) => (await since(t, from)).filter((c) => Date.parse(c.createdAt) > from);
+  s.f.tr.comment = async (_t, body) => {
+    s.comments["gh-12"]!.push({ id: "c1", body, createdAt: new Date(T0 - 30 * 60_000).toISOString(), author: "tender" });
+    throw new Error("socket hang up");
+  };
+  await drain(s.db, () => T0, s.route, () => {});
+  await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
+  expect([s.comments["gh-12"]!.length, s.rows()[0]!.done_at]).toEqual([1, T0 + BACKOFF]);
+});

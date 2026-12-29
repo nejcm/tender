@@ -1539,3 +1539,12 @@ test("feedback: a comment or a check's log cannot open or close a tag of the fra
   expect(text.split(inert)).toHaveLength(3);
   expect(text).not.toContain(forged);
 });
+
+test("feedback: an operator's ticket comment whose plugin id is a number opens a round instead of letting the green PR merge", async () => {
+  const d = gateRig({ autoMerge: "all" });
+  const seen = { tickets: [], comments: [{ id: 12, externalId: "acme/web#1", body: "please fix", createdAt: ago(600_000), author: "op" }] };
+  tx(d.db, () => apply(d.db, d.clock.now, { adapter: "plug", system: "github", authors: () => ["op"] }, seen as never, () => {}));
+  await d.round();
+  expect(d.task()).toMatchObject({ state: "open", feedback: expect.stringContaining("please fix") });
+  expect(d.cmds.filter((c) => c.startsWith("gh pr merge"))).toEqual([]);
+});

@@ -5,6 +5,7 @@ import { Kept, labelPriority } from "../src/util";
 import { openPr, PR_BODY_MAX, PR_TITLE_MAX, prText } from "../src/session/publish";
 import { BadPr } from "../src/forges/forge";
 import { findPr, githubForge, prFeed } from "../src/forges/github";
+import { spawnRun } from "../src/run";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config, fakeIo, root, gh, hubMirror, lin, phase, src, ticket, useTempRoot, web, windowsOut, withLinearKey, prBranch, prRows, hostLogin } from "./helpers";
@@ -210,6 +211,16 @@ test("github adapter: a ticket's creator is its numeric user id on a poll, a web
   expect(cmds.some((c) => c.startsWith("gh issue view"))).toBe(false);
   const req = new Request("http://hub", { method: "POST", headers: { "x-github-event": "issues" }, body: JSON.stringify({ action: "edited", repository: { full_name: "acme/web" }, issue: { number: 1 } }) });
   expect((await (await tr.webhook!(req)).changes()).tickets.map((t) => t.authorId)).toEqual(["7001"]);
+});
+
+test("github adapter: a webhook for a deleted issue, or one moved out of reach, changes nothing; any other failed read still fails it", async () => {
+  const errs: Record<string, string> = { "4": "gh: Not Found (HTTP 404)\n", "5": "gh: This issue was deleted (HTTP 410)\n", "6": "gh: Server Error (HTTP 502)\n" };
+  const { io } = fakeIo((a) => (a[1] === "api" ? { code: 1, err: errs[a[2]!.split("/").at(-1)!] } : undefined));
+  const tr = github(gh(), io, ["acme/web"]);
+  const hook = async (event: string, number: number) => (await tr.webhook!(new Request("http://hub", { method: "POST", headers: { "x-github-event": event }, body: JSON.stringify({ action: event === "issues" ? "deleted" : "created", repository: { full_name: "acme/web" }, issue: { number }, comment: { id: 1, body: "hi" } }) }))).changes();
+  for (const n of [4, 5]) for (const e of ["issues", "issue_comment"]) expect(await hook(e, n)).toEqual({ tickets: [], comments: [] });
+  await expect(hook("issues", 6)).rejects.toThrow("HTTP 502");
+  await expect(tr.view(ticket(5))).rejects.toThrow("HTTP 410");
 });
 
 test("github adapter: blockers are read fresh; open, cross-repo and closed read right; truncated or malformed throws", async () => {
@@ -535,4 +546,20 @@ test("github changes: failed only when no repo could be read, for the tracker an
     down.add("acme/api");
     expect(await read()).toMatchObject({ cursor: "", failed: true });
   }
+});
+
+test("a comment too long for one argument reaches gh whole, on stdin; a short one stays an argument", async () => {
+  const got = join(root, "got");
+  const { io, logs } = fakeIo();
+  // The real spawn, which has the kernel's limit, with a script for gh.
+  io.run = (argv, ...rest) => spawnRun(["sh", "-c", `{ printf '%s\\n' "$*"; cat; } >"${got}"`, ...argv], ...rest);
+  const long = "語".repeat(50_000);
+  const seen = () => readFileSync(got, "utf8");
+  await github(gh(), io, ["acme/web"]).comment(ticket(1), long);
+  expect(seen() === `issue comment 1 --repo acme/web --body-file -\ntender: ${long}`).toBe(true);
+  await githubForge.comment(io, "acme/web", "7", long);
+  expect(seen() === `pr comment 7 --repo acme/web --body-file -\n${long}`).toBe(true);
+  await github(gh(), io, ["acme/web"]).comment(ticket(1), "hi");
+  expect(seen()).toBe("issue comment 1 --repo acme/web --body tender: hi\n");
+  expect(logs.length).toBe(3);
 });

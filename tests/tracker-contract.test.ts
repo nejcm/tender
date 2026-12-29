@@ -507,6 +507,36 @@ describe.skipIf(ROOT_UNMAPPED)("files example plugin, loaded from beside a --con
   adapterContract("files", () => ({ system: "files", s: cfg.sources[0]!, externalId: "file-12", id: "file-12", url: `file://${tickets()}/12.json`, repo: "acme/web", label: "file-12", foreign: "acme/web#12" }));
 });
 
+test("a 200 answer without its list fails a poll or a comment read, never passing for an empty one", async () => {
+  const at = Date.UTC(2026, 10, 28, 11);
+  const worlds = {
+    plane: () => {
+      const w = planeWorld([{ seq: 12, updated_at: "2026-11-28T11:00:00.000000Z" }], { 12: [{ id: "c1", comment_html: "<p>hi</p>", created_at: "2026-11-28T11:00:00.000000Z", actor: "u" }] });
+      return { io: w.io, make: () => plane(planeConfig().sources[0] as PlaneSource, w.io), cursor: "2026-11-28T10:59:30.000000Z" };
+    },
+    clickup: () => {
+      const w = clickupWorld([{ n: 12, updated: at }], { 12: [{ id: "c1", text: "hi", date: at, user: 9 }] });
+      return { io: w.io, make: () => clickup(clickupConfig().sources[0] as ClickUpSource, w.io), cursor: String(at - 1000) };
+    },
+  };
+  for (const [name, make] of Object.entries(worlds)) {
+    let asked = 0;
+    for (let bad = -1; bad < asked; bad++) {
+      const { io, make: tracker, cursor } = make();
+      const real = io.fetch;
+      let n = 0;
+      io.fetch = (async (...a: Parameters<typeof fetch>) => (n++ === bad ? Response.json({}) : real(...a))) as any;
+      const r = await tracker().changes!(cursor);
+      const paths = `${name} request ${bad}`;
+      if (bad < 0) {
+        asked = n;
+        expect(r.comments.map((c) => c.body), paths).toEqual(["hi"]);
+      } else expect([r.failed, r.cursor, r.comments], paths).toEqual([true, cursor, []]);
+    }
+    expect(asked, name).toBeGreaterThan(2);
+  }
+});
+
 test("restJson waits out a read's 429 as told, at most a minute, and retries it once; a write's 429 is never resent; a dry mutation is logged and not sent", async () => {
   const waits: number[] = [];
   const wait = async (ms: number) => void waits.push(ms);

@@ -1,7 +1,7 @@
 import type { PrFeed, SeenPr } from "../forges/forge";
 import { FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, truncate, write } from "../util";
+import { ghBody, hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, truncate, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { type Marked, markOwn } from "./shared";
 
@@ -86,7 +86,10 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       (err) => /already exists/.test(err.message) || (io.log(`label ${x} not created on ${repo}, filed without it: ${err.message}`), false),
     );
   const edit = (t: Ticket, add: string, ...more: string[]) => write(io, ["gh", "issue", "edit", t.ref, "--repo", t.repo!, "--add-label", add, ...more]);
-  const comment = async (t: Ticket, body: string) => { await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, "--body", `tender: ${body}`]); };
+  const comment = async (t: Ticket, body: string) => {
+    const [args, opts] = ghBody(`tender: ${body}`);
+    await write(io, ["gh", "issue", "comment", t.ref, "--repo", t.repo!, ...args], undefined, undefined, opts);
+  };
   const markerTickets: Marked = async (target, marker) => {
     const search = async (by = "") => {
       const found: any[] = JSON.parse(await read(io, ["gh", "issue", "list", "--repo", target.repo, "--state", "all", "--limit", "100", "--search", `${JSON.stringify(marker)} in:body${by}`, "--json", "url,body,author"]));
@@ -247,7 +250,10 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
         if (event === "pull_request") return { tickets: [], comments: [], prs: await feed.delivered(p) };
         if (!repo || (event !== "issues" && event !== "issue_comment") || !Number.isSafeInteger(n) || p.issue.pull_request) return { tickets: [], comments: [] };
         // The ticket is read fresh, so a delivery that arrives late cannot roll it back to an older state.
-        const i = await restIssue(repo, n);
+        // A deleted issue answers 410, one moved out of reach 404.
+        const i = await restIssue(repo, n).catch((e) => {
+          if (!/\(HTTP 4(?:04|10)\)\s*$/m.test(e.message)) throw e;
+        });
         if (!i) return { tickets: [], comments: [] };
         const flat = c && { ...c, user: c.user?.login, user_id: c.user?.id };
         return { tickets: [await seen(repo, i)], comments: flat && !(await own(flat)) ? [note(repo, String(n), flat)] : [] };

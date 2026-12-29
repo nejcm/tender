@@ -36,28 +36,41 @@ export const unlinkedSources = (db: Database, ws: Watch[]) =>
 export const adapterIdentity = (db: Database, at: number, name: string) =>
   db.query<{ id: number }, [string]>("SELECT id FROM identities WHERE kind = 'adapter' AND owner_id IS NULL AND name = ?").get(name)?.id ?? createIdentity(db, at, "adapter", name);
 
+// A plugin may hand on its tracker's own numeric ids.
+const idText = (v: unknown) => (Number.isSafeInteger(v) ? String(v) : v) as string;
+
 /** A comment's trust is decided here, once. A label change counts as a change, as it can route or unroute a task and its children. */
 export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "system" | "forge" | "authors" | "stateLabels">, seen: Intake, log: (m: string) => void, readAt = at) {
+  // A plugin's answer has been through no type check.
+  const bad = (["tickets", "comments"] as const).find((k) => !Array.isArray(seen?.[k]));
+  if (bad) throw new Error(`its answer has no list of ${bad}`);
   const actor = adapterIdentity(db, at, w.adapter);
   let changed = 0;
   for (const t of seen.tickets) {
-    if (reservedId(w.system, t.externalId)) {
-      log(`${w.adapter}: ${t.externalId} skipped: T-<n> names a hub task`);
+    const externalId = idText(t?.externalId);
+    if (typeof externalId !== "string") {
+      log(`${w.adapter}: a ticket skipped: its externalId is not a string`);
+      continue;
+    }
+    if (reservedId(w.system, externalId)) {
+      log(`${w.adapter}: ${externalId} skipped: T-<n> names a hub task`);
       continue;
     }
     const labels = stringList(t.labels) ? t.labels : undefined;
-    if (t.labels != null && !labels) log(`${w.adapter}: ${t.externalId}'s labels left unread: not a list of labels`);
+    if (t.labels != null && !labels) log(`${w.adapter}: ${externalId}'s labels left unread: not a list of labels`);
+    const priority = [1, 2, 3, 4].includes(t.priority!) ? t.priority : undefined;
+    if (t.priority != null && !priority) log(`${w.adapter}: ${externalId}'s priority ignored: not 1 to 4`);
     try {
-      const task = findTask(db, `${w.system}:${t.externalId}`);
+      const task = findTask(db, `${w.system}:${externalId}`);
       const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : "open";
       if (task) {
-        if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, t.externalId]);
-        db.run("UPDATE external_refs SET completed = ?1 WHERE system = ?2 AND external_id = ?3 AND completed IS NOT ?1", [t.state === "closed" && t.completed === true ? 1 : 0, w.system, t.externalId]);
+        if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, externalId]);
+        db.run("UPDATE external_refs SET completed = ?1 WHERE system = ?2 AND external_id = ?3 AND completed IS NOT ?1", [t.state === "closed" && t.completed === true ? 1 : 0, w.system, externalId]);
         const own = ticketRef(db, task.id);
-        if (own?.system === w.system && own.external_id === t.externalId) {
+        if (own?.system === w.system && own.external_id === externalId) {
           if (follow(db, at, actor, task.id, to)) changed++;
           // A park sent since the read began is newer than this snapshot's labels.
-          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, t.priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
+          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
           if (stored !== task.labels) changed++;
           author(db, task.id, w.system, t.authorId);
           if (to === "closed") unlabel(db, at, task.id, own, labels, w.stateLabels);
@@ -65,9 +78,9 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         }
       } else if (to === "ready" && !t.repo) {
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
-        log(`${w.adapter}: ${t.externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
+        log(`${w.adapter}: ${externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
       } else if (to === "ready") {
-        const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels, priority: t.priority, refs: [{ system: w.system, externalId: t.externalId, kind: "ticket", url: t.url }] });
+        const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels, priority, refs: [{ system: w.system, externalId, kind: "ticket", url: t.url }] });
         if (p.result === "created") {
           changed++;
           unread(db, p.task.id, !labels);
@@ -75,27 +88,34 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         }
       }
     } catch (e) {
-      log(`${w.adapter}: ${t.externalId} skipped: ${(e as Error).message}`);
+      log(`${w.adapter}: ${externalId} skipped: ${(e as Error).message}`);
     }
   }
   for (const c of seen.comments) {
-    if (reservedId(w.system, c.externalId)) {
-      log(`${w.adapter}: comment on ${c.externalId} skipped: T-<n> names a hub task`);
+    const externalId = idText(c?.externalId);
+    const id = idText(c?.id);
+    const wrong = Object.entries({ externalId, id, body: c?.body }).find(([, v]) => typeof v !== "string")?.[0];
+    if (wrong) {
+      log(`${w.adapter}: a comment${typeof externalId === "string" ? ` on ${externalId}` : ""} skipped: its ${wrong} is not a string`);
       continue;
     }
-    const task = findTask(db, `${w.system}:${c.externalId}`);
-    const once = `${w.system}:${c.id}`;
+    if (reservedId(w.system, externalId)) {
+      log(`${w.adapter}: comment on ${externalId} skipped: T-<n> names a hub task`);
+      continue;
+    }
+    const task = findTask(db, `${w.system}:${externalId}`);
+    const once = `${w.system}:${id}`;
     if (!task || fromHub(c.body) || db.query("SELECT 1 FROM events WHERE kind = 'task.tracker_comment' AND repo = '' AND ticket = '' AND once = ?").get(once)) continue;
     if (c.altered) {
-      logOnce({ log }, `${w.adapter}: comment ${c.id} on ${c.externalId} left out: someone other than its author last edited it`);
+      logOnce({ log }, `${w.adapter}: comment ${id} on ${externalId} left out: someone other than its author last edited it`);
       continue;
     }
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!.slug;
     const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
     const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
     const trust = mapped === "other" && listed ? "allowlisted" : mapped;
-    append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: c.id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
-    trackerAnswer(db, at, w.system, task.id, c, listed);
+    append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
+    trackerAnswer(db, at, w.system, task.id, { id, body: c.body, createdAt: c.createdAt, author: c.author, authorId: c.authorId }, listed);
     changed++;
   }
   if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
@@ -267,6 +287,7 @@ export const poll = (db: Database, now: () => number, w: Watch, log: (m: string)
     const cursor = db.query<{ cursor: string }, [string]>("SELECT cursor FROM tracker_cursors WHERE adapter_id = ?").get(w.adapter)?.cursor;
     const readAt = now();
     const seen = await w.tracker.changes!(cursor, readAt);
+    if (typeof seen?.cursor !== "string") throw new Error("its answer has no cursor");
     // The cursor moves in the same transaction as the changes, so a hub that dies first polls the same window again.
     const changed = tx(db, () => {
       const at = now();

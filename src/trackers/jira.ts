@@ -1,7 +1,7 @@
 import type { Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
-import { type Marked, markOwn, restJson, ticketRepo } from "./shared";
+import { listIn, type Marked, markOwn, restJson, ticketRepo } from "./shared";
 
 export type JiraSource = SourceBase & {
   tracker: "jira";
@@ -85,7 +85,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     const all: any[] = [];
     for (let page = 0, next: string | undefined; page < LIST_PAGES; page++) {
       const r = await api("POST", "search/jql", { jql: q, fields, maxResults: 100, ...(next && { nextPageToken: next }) }, false);
-      all.push(...(r.issues ?? []));
+      all.push(...listIn(r, "issues", `jira ${l.project}`));
       if (!r.nextPageToken) return { all, more: false };
       next = r.nextPageToken;
     }
@@ -114,7 +114,7 @@ export function jira(l: JiraSource, io: Io, repos: string[] = []): FullTracker {
     const all: any[] = [];
     for (let page = 0; page < max; page++) {
       const r = await api("GET", `${issue(t.ref)}/comment?orderBy=-created&maxResults=100&startAt=${all.length}`);
-      const cs: any[] = r.comments ?? [];
+      const cs = listIn(r, "comments", `jira comments of ${t.id}`);
       all.push(...cs);
       const old = (c: any) => Date.parse(c.created) <= since;
       if (!cs.length || all.length >= (r.total ?? 0) || cs.some(old))
