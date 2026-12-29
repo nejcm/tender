@@ -109,6 +109,8 @@ test("a ticket over the size limits still becomes a task, cut with a note, and a
   expect(stored().title).toBe(`${"n".repeat(499)}…`);
   seen("Short");
   expect(stored().title).toBe("Short");
+  seen("\u0007\u001b");
+  expect(stored().title).toBe("Short");
 });
 
 test("a ticket's labels and priority reach its task and follow later polls, and never touch its pause", async () => {
@@ -442,6 +444,15 @@ test("a title read older than a labelless listing that reached the task meanwhil
   } };
   await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
   expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Newer title", labels: '["agent"]', blocked: null });
+});
+
+test("a title read as only control characters keeps the task's title", async () => {
+  const { db, agent } = hub();
+  const id = propose(db, T0, agent, { repo: "acme/web", title: "Fix 1", refs: [{ system: "github", externalId: "acme/web#1", kind: "ticket" }] }).task.id;
+  unread(db, id, true);
+  const tracker = { ...fakeTracker({}).tr, view: async () => ({ title: "\u0007\u001b", body: "", labels: ["agent"], open: true }) };
+  await readBlockers(db, () => T0, () => ({ tracker, ticket: ticket(1) }), () => {});
+  expect(findTask(db, `T-${id}`)).toMatchObject({ title: "Fix 1", labels: '["agent"]' });
 });
 
 test("a listing whose title is not a string keeps the task's title and still sets its labels", () => {

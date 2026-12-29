@@ -968,6 +968,62 @@ test("a round the same runner takes again before its session reads the inbox que
   expect(queued()).toEqual(["m1", "m3", "m2"]);
 });
 
+test("a runner whose token leaves out one of its repos asks only for the others, warns once per repo, and follows a scope that changes while it runs", async () => {
+  const h = setup();
+  const a = h.node("a", false, { repos: ["acme/api", "acme/web"].map((name) => ({ name, path: join(root, `src-${name.slice(5)}`) })) });
+  const scope = (...repos: string[]) => h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [JSON.stringify({ repos, actions: ["*"] })]);
+  const real = a.io.fetch;
+  const asked: string[][] = [];
+  a.io.fetch = (async (r: Request) => (new URL(r.url).pathname === "/v1/claim-next" && asked.push((await r.clone().json()).repos), real(r))) as typeof fetch;
+  const both = ["acme/api", "acme/web"];
+  scope("acme/web");
+  expect((await a.w.next({ max: 1, repos: both })).map((g) => g.task.id)).toEqual(["T-1"]);
+  expect(await a.w.next({ max: 1, repos: ["acme/api"] })).toEqual([]);
+  a.w.newPass();
+  await a.w.next({ max: 1, repos: ["acme/api"] });
+  expect(asked).toEqual([["acme/web"]]);
+  scope("acme/api");
+  await a.w.tick();
+  await a.w.next({ max: 1, repos: both });
+  scope("*");
+  await a.w.tick();
+  await a.w.next({ max: 1, repos: both });
+  expect(asked.slice(1)).toEqual([["acme/api"], both]);
+  const warn = (repo: string) => `WARN this runner's token does not cover ${repo}: it gets no work there; on the hub host, run tender agent new <name> --force --repos <all its repos> and join again, or drop them from repos`;
+  expect(a.logs.filter((l) => l.includes("does not cover"))).toEqual([warn("acme/api"), warn("acme/web")]);
+});
+
+test("an answer to a renew sent before the last one heard does not bring back the scope it was sent under", async () => {
+  const h = setup();
+  const a = h.node("a", false, { repos: ["acme/api", "acme/web"].map((name) => ({ name, path: join(root, `src-${name.slice(5)}`) })) });
+  const scope = (...repos: string[]) => h.db.run("UPDATE tokens SET scopes = ? WHERE identity_id = (SELECT id FROM identities WHERE name = 'a')", [JSON.stringify({ repos, actions: ["*"] })]);
+  scope("acme/web");
+  await a.w.next({ max: 1, repos: ["acme/web"] });
+  const real = a.io.fetch;
+  const asked: string[][] = [];
+  let hold: Promise<void> | undefined;
+  a.io.fetch = (async (r: Request) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/v1/claim-next") asked.push((await r.clone().json()).repos);
+    const wait = path === "/v1/renew" ? hold : undefined;
+    if (wait) hold = undefined;
+    const res = await real(r);
+    await wait;
+    return res;
+  }) as typeof fetch;
+  const gate = Promise.withResolvers<void>();
+  hold = gate.promise;
+  const late = a.w.waitFor("gh-1", "claude");
+  await Bun.sleep(20);
+  scope("*");
+  await a.w.tick();
+  gate.resolve();
+  await late.catch(() => {});
+  await a.w.next({ max: 1, repos: ["acme/api", "acme/web"] });
+  expect(asked.at(-1)).toEqual(["acme/api", "acme/web"]);
+  expect(a.logs.filter((l) => l.includes("does not cover"))).toHaveLength(1);
+});
+
 test("a message a worker session posted itself is not queued for that attempt, only for a later one", async () => {
   const { a, post, round, queued } = await roundGrant();
   await round([], 0);

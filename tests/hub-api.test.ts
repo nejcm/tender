@@ -122,6 +122,25 @@ test("every write but a message names a body key it does not take, and runs noth
   expect(h.count("events")).toBe(events);
 });
 
+test("a ref without its id, and an unknown key to join or enroll, are refused with 400", async () => {
+  const h = setup();
+  const refs = [{ system: "other" }];
+  expect((await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "X", refs })).body).toEqual({ error: "bad_request", message: "external_id must be a string" });
+  await h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "X" });
+  expect((await h.call(h.owner, "POST", "/v1/tasks/T-1/refs", refs[0]!)).status).toBe(400);
+  for (const [path, body] of [["join", { code: "x", name: "y" }], ["enroll", { secret: "x", name: "y", repos: [] }]] as const) {
+    const got = await h.call(h.owner, "POST", `/v1/${path}`, body);
+    expect([got.status, got.body.message]).toEqual([400, path === "join" ? '"name" is not a key of this body; it takes code' : '"repos" is not a key of this body; it takes secret, name']);
+  }
+});
+
+test("an agent's login reason split by a control character is stored without its token", async () => {
+  const h = setup();
+  const reason = "bad ghp_1234\x00567890abcdef1234567890abcdef1234 and foo\x1b[31mAKIA\x1b[0mIOSFODNN7EXAMPLE";
+  expect((await h.call(h.agent, "POST", "/v1/renew", { holds: [], auth: { codex: { source: "login", status: "broken", reason } } })).status).toBe(200);
+  expect(JSON.parse(h.db.query<{ auth: string }, []>("SELECT auth FROM identities WHERE auth IS NOT NULL").get()!.auth).codex.reason).toBe("bad [redacted] and foo[redacted]");
+});
+
 test("startup and renew without holds are refused, and free no claim", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
@@ -781,6 +800,20 @@ test("GET /v1/tasks/:id/comments lists, to the task's live holder only, its tick
   expect([page.length, page.at(-1).id]).toEqual([COMMENTS_PAGE, `m${COMMENTS_PAGE - 1}`]);
   h.step(LEASE + 1);
   expect((await h.call(h.agent, "GET", url())).body.error).toBe("fence_stale");
+});
+
+test("claim-next skips a repo its token does not cover and grants from the others; one that covers none is refused, and startup and why tell which", async () => {
+  const h = setup();
+  for (const repo of ["acme/web", "acme/api"]) await h.call(h.owner, "POST", "/v1/tasks/propose", { repo, title: `Do ${repo}` });
+  h.db.run("UPDATE identities SET disabled_at = 1 WHERE name = 'claude'");
+  const narrow = join(h.db, T0, newAgent(h.db, T0, "pod", undefined, { repos: ["acme/web"] })).token;
+  expect((await h.call(narrow, "POST", "/v1/startup", { holds: [] })).body).toEqual({ requeued: [], repos: ["acme/web"] });
+  expect((await h.call(narrow, "POST", "/v1/renew", { holds: [] })).body).toEqual({ leases: [], repos: ["acme/web"] });
+  const why = async (task: string) => (await h.call(h.owner, "GET", `/v1/why?ref=${task}`)).body;
+  expect([(await why("T-1")).reasons[0].code, (await why("T-2")).reasons[0].code, (await why("T-2")).runners]).toEqual(["claimable", "no_runner", []]);
+  expect((await h.call(narrow, "POST", "/v1/claim-next", { max: 5, repos: ["acme/api", "acme/web"] })).body.grants.map((g: { task: { id: string } }) => g.task.id)).toEqual(["T-1"]);
+  expect((await h.call(narrow, "POST", "/v1/claim-next", { repos: ["acme/api"] })).body).toEqual({ error: "scope_denied", message: "this token does not cover repo acme/api" });
+  expect((await h.call(narrow, "POST", "/v1/claim-next", { repos: [] })).status).toBe(204);
 });
 
 test("claim-next grants no more of a repo than its limit (any case), and refuses a limit below 0", async () => {

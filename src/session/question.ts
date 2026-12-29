@@ -172,7 +172,7 @@ export function unstarted(dir: string, id: string, raw: State, home = homedir())
   return raw === "unknown" && !!agent && !existsSync(`${wt}.told`) && lastWrite(wt, agent, home, since) < since;
 }
 
-/** `stamp` with the agent's stores: Antigravity's hooks may not report, and it reads idle while a subagent works. 0 when there is none. */
+/** `stamp` with the agent's stores: an agent's hooks may not report, and it can read idle while a subagent works. 0 when there is none. */
 export const lastWrite = (wt: string, agent: AgentName | undefined, home = homedir(), since = 0) =>
   Math.max(stamp(wt, agent, home, since) ?? 0, ...(agent ? AGENTS[agent].transcripts(wt, home).flatMap((f) => [mtime(f) ?? 0, mtime(`${f}-wal`) ?? 0]) : []));
 

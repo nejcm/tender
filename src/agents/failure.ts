@@ -7,6 +7,8 @@ export type Failure = { cause: FailureCause; until?: number; waitingSince?: numb
 export const USAGE_LIMIT = /hit your [\w -]{0,40}limit|requires usage credits/i;
 /** A safety refusal in an API error's text: `API Error: <model>'s safeguards flagged this message`. */
 export const SAFEGUARDS = /safeguards flagged/i;
+/** An agent CLI's start banner names the plan of the runner's own login. */
+export const PLAN = /\b(?:Google AI (?:Pro|Ultra|Plus)|Antigravity Starter Quota|Claude (?:Pro|Max|Team|Enterprise)|ChatGPT (?:Free|Go|Plus|Pro|Team|Business|Enterprise|Edu))\b/g;
 
 const WAITS = /^Usage limit reached(?: again)? · set to continue automatically at (\d{1,2}(?::\d{2})? ?[ap]m)$/i;
 const WAIT_OVER = /^Usage limit reset\b/i;

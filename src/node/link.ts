@@ -11,7 +11,7 @@ import { GIT, read, yaml } from "../util";
 import { call, renewed, type Wire } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { changed } from "./observe";
-import { bind, enqueue, type Session, sessionProcess } from "./registry";
+import { bind, enqueue, senderTag, type Session, sessionProcess } from "./registry";
 
 type Node = NonNullable<Config["node"]>;
 type Row = Session & { cwd: string | null; attempt_id: number | null; fence: number | null; ticket: string | null; branch: string | null; share: "private" | Share | null; link: string | null };
@@ -196,5 +196,5 @@ async function link(io: Io, node: Node, db: Database, s: Row, repo: string, bran
   // Another session here holding it is this developer's own claim: no notice.
   if (db.query("SELECT 1 FROM sessions WHERE task = ? AND attempt_id IS NOT NULL AND dead_at IS NULL").get(t.id)) return;
   // The hub drops the same author's repeat of this body on the task, so a holder hears it once.
-  await send(at(t.id, "messages"), { kind: "status", body: `A session on branch ${branch} works on ${ticket} too; it is linked to ${t.id} for awareness and has not claimed it.`, ...(t.claimed_by !== null && { mentions: ["holder"] }) }, `notice:${t.id}`).catch((e) => io.log(`${who}: notice on ${t.id} not sent: ${(e as Error).message}`));
+  await send(at(t.id, "messages"), { kind: "status", body: `A session on branch ${branch} works on ${ticket} too; it is linked to ${t.id} for awareness and has not claimed it.`, ...(t.claimed_by !== null && { mentions: ["holder"] }), sender: senderTag(s) }, `notice:${t.id}`).catch((e) => io.log(`${who}: notice on ${t.id} not sent: ${(e as Error).message}`));
 }

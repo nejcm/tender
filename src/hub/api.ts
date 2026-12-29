@@ -60,7 +60,7 @@ const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
 const AGENT = /^[a-z][a-z0-9-]{0,31}$/;
 const REF_KINDS = ["ticket", "error", "pr", "other"];
 const MAX_DEPTH = 100;
-const deeper = (v: unknown, left: number): boolean => typeof v === "object" && v !== null && (left === 0 || Object.values(v).some((x) => deeper(x, left - 1)));
+const deeper = (v: unknown, left: number): boolean => typeof v === "object" && v !== null && (left === 0 || (Array.isArray(v) ? v : Object.values(v)).some((x) => deeper(x, left - 1)));
 const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
 const MAX_NOTE = 60_000;
@@ -85,8 +85,8 @@ const str = (b: Body, k: string) => {
   if (typeof v !== "string") throw bad(`${k} must be a string`);
   return v;
 };
-const plainId = (b: Body, k: string, max: number) => {
-  if (b[k] === undefined) return undefined;
+const plainId = (b: Body, k: string, max: number) => (b[k] === undefined ? undefined : needId(b, k, max));
+const needId = (b: Body, k: string, max: number) => {
   const v = str(b, k);
   if (!v.trim() || v.length > max || /\p{Cc}/u.test(v)) throw bad(`${k} must be 1-${max} characters with no control character`);
   refuseTokens([v], () => k);
@@ -177,8 +177,7 @@ const ref = (v: unknown): Ref => {
   const kind = optStr(r, "kind");
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
-  const [externalId, url] = [plainId(r, "external_id", 2000)!, plainId(r, "url", 2000)];
-  refuseTokens([externalId, url], (i) => `a ref's ${["external_id", "url"][i]}`);
+  const [externalId, url] = [needId(r, "external_id", 2000), plainId(r, "url", 2000)];
   return checkRef({ system, externalId, kind: kind as Ref["kind"], url });
 };
 const note = (b: Body, k: string) => {
@@ -416,6 +415,8 @@ const SESSION_ROUTES = new Map([
 const HOLD = ["attempt_id", "fence"];
 // The body keys each write takes; any other is refused by name, so a misspelled one is not silently dropped. Messages are left out: they ignore what a sender adds.
 const BODY_KEYS = new Map([
+  ["/v1/join", ["code"]],
+  ["/v1/enroll", ["secret", "name"]],
   ["/v1/ack", ["event_id"]],
   ["/v1/tasks/propose", ["repo", "title", "body", "kind", "dedupe_key", "refs", "ticket", "needs", "areas", "paths", "for"]],
   ["/v1/tasks/:id/refs", ["system", "external_id", "kind", "url"]],
@@ -442,6 +443,11 @@ const BODY_KEYS = new Map([
   ["/v1/asks", [...HOLD, "task", "kind", "question", "session"]],
   ["/v1/asks/:id/answer", ["answer", "refuse"]],
 ]);
+const knownKeys = (path: string, b: Body) => {
+  const takes = BODY_KEYS.get(path);
+  const extra = takes && Object.keys(b).find((k) => !takes.includes(k));
+  if (extra !== undefined) throw bad(`${truncate(JSON.stringify(extra), 100)} is not a key of this body; it takes ${takes!.join(", ") || "none"}`);
+};
 const SESSION_TOKEN_LIFE = { idle: 30 * 86_400_000, ttl: 30 * 86_400_000 };
 const bounded = (b: Body, k: string, max: number) => {
   const v = str(b, k);
@@ -567,6 +573,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       return { task, attemptId: int(h, "attempt_id"), fence: int(h, "fence") };
     });
   };
+  const told = (c: Ctx) => ({ ...(!c.caller.scopes.repos.includes("*") && { repos: c.caller.scopes.repos }), ...(logins && { logins: logins.states(c.at) }) });
   const inScope = (c: Caller, repo: string) => {
     if (!grants(c.scopes.repos, repo)) throw new HubError("scope_denied", 403, `this token does not cover repo ${repo}`);
   };
@@ -902,7 +909,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         room(c);
         try {
           const declared = area(c);
-          // Only a claim's area is matched against paths; a proposal's is compared with other areas.
+          // Only a claim's area is held and matched against paths; a proposal's is compared with other areas.
           if (declared && declared.paths.join("").length > MAX_AREA_CHARS) throw bad(`an area's globs are at most ${MAX_AREA_CHARS} characters together; combine paths into broader globs like dir/**`);
           return granted(c, claim(db, c.at, c.caller.identityId, c.task.id, { reservedOnly: c.caller.scopes.claim === "reserved", area: declared, pace: pace(slug(c.task.repo_id)), session: c.body.session === true && (c.caller.kind === "human" || c.caller.scopes.claim === "reserved"), reserve: c.body.reserve === true, ticketHold, tokenId: c.caller.tokenId, fromOwner: storedFrom(c) === "owner" }), declared);
         } catch (e) {
@@ -919,9 +926,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const free = room(c);
         const max = c.body.max === undefined ? 1 : int(c.body, "max");
         if (max < 1) throw bad("max must be at least 1");
-        const only = c.body.repos === undefined ? undefined : list(c.body, "repos");
-        if (only?.some((r) => typeof r !== "string")) throw bad("repos must be an array of strings");
-        for (const r of (only ?? []) as string[]) inScope(c.caller, r);
+        const named = c.body.repos === undefined ? undefined : list(c.body, "repos");
+        if (named?.some((r) => typeof r !== "string")) throw bad("repos must be an array of strings");
+        const only = (named as string[] | undefined)?.filter((r) => grants(c.caller.scopes.repos, r));
+        if (named?.length && !only!.length) inScope(c.caller, named[0] as string);
         const reservedOnly = c.caller.scopes.claim === "reserved";
         const runner = c.caller.kind !== "human" && !reservedOnly;
         const skip = [...list(c.body, "skip").map(taskId), ...(runner ? (c.unread ?? unreadHeld())() : [])];
@@ -941,18 +949,18 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         const full = [...limits].filter(([, n]) => n === 0).map(([k]) => k);
         const reviewFull = list(c.body, "review_full");
         if (reviewFull.some((r) => typeof r !== "string")) throw bad("review_full must be an array of strings");
-        const o = { repos: c.caller.scopes.repos, only: only as string[] | undefined, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, fromOwner: accept?.from === "owner", pace, ticketHold, tokenId: c.caller.tokenId };
+        const o = { repos: c.caller.scopes.repos, only, full, reviewFull: reviewFull as string[], skip, kinds: asked && scoped ? asked.filter((k) => scoped.includes(k)) : (asked ?? scoped), labels, reservedOnly, planners: reservedOnly || c.caller.kind === "human", intake: runner && c.body.intake === true, routedOnly: !!accept?.routed_only, fromOwner: accept?.from === "owner", pace, ticketHold, tokenId: c.caller.tokenId };
         pulled.set(c.caller.identityId, c.at);
-        const grants = [];
-        for (let r; grants.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
-          grants.push(granted(c, r));
+        const given = [];
+        for (let r; given.length < Math.min(max, free) && (r = claimNext(db, c.at, c.caller.identityId, o)); ) {
+          given.push(granted(c, r));
           if (r.task.kind === INTAKE_KIND) continue;
           const s = slug(r.task.repo_id).toLowerCase();
           const n = limits.get(s) ?? Infinity;
           limits.set(s, n - 1);
           if (n <= 1) full.push(s);
         }
-        return grants.length ? { grants } : NOTHING;
+        return given.length ? { grants: given } : NOTHING;
       },
     },
     {
@@ -961,7 +969,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:claim",
       run: (c) => {
         const holds = holdsIn(c.body).map((h) => ({ ...h, taskId: taskId(h.task) }));
-        return { requeued: startup(db, c.at, c.caller.identityId, holds, c.caller.tokenId, loginOutage(c.caller.identityId, c.at)).map((id) => `T-${id}`), ...(logins && { logins: logins.states(c.at) }) };
+        return { requeued: startup(db, c.at, c.caller.identityId, holds, c.caller.tokenId, loginOutage(c.caller.identityId, c.at)).map((id) => `T-${id}`), ...told(c) };
       },
     },
     {
@@ -987,7 +995,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
             return { task: h.task, error: e.code, message: e.message };
           }
         });
-        return { leases, ...(logins && { logins: logins.states(c.at) }) };
+        return { leases, ...told(c) };
       },
     },
     { method: "POST", path: "/v1/tasks/:id/reserve", action: "tasks:claim", run: (c) => (covered(c), { task: wire(reserve(db, c.at, c.caller.identityId, c.task.id, c.caller.scopes.claim === "reserved")) }) },
@@ -1418,6 +1426,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       if (skew) throw skew;
       // Exempt from Idempotency-Key: a stored replay would keep the token in clear; a code works once anyway, and enrolling again only replaces the instance's token.
       const b = body();
+      knownKeys(url.pathname, b);
       const joined = url.pathname === "/v1/join" ? join(db, at, str(b, "code")) : enroll(db, at, str(b, "secret"), str(b, "name"));
       notify();
       return Response.json({ token: joined.token, agent_id: joined.agentId });
@@ -1450,9 +1459,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const b = body();
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
-    const takes = req.method === "POST" ? BODY_KEYS.get(m.route.path) : undefined;
-    const extra = takes && Object.keys(b).find((k) => !takes.includes(k));
-    if (extra !== undefined) throw bad(`${truncate(JSON.stringify(extra), 100)} is not a key of this body; it takes ${takes!.join(", ") || "none"}`);
+    if (req.method === "POST") knownKeys(m.route.path, b);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
     const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
     if (req.method === "GET") {
