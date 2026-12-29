@@ -28,7 +28,7 @@ export const MOVES = "('claim', 'to_review', 'to_ready')";
 /** Set with `done_at`, and cleared with it when the row is due again. */
 export type Outcome = "sent" | "superseded" | "unsupported" | "unconfirmed" | "triaged" | "skipped";
 export const QUEUED = "done_at IS NULL";
-const HELD = `op = 'file' AND ${QUEUED} AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL`;
+export const HELD = `op = 'file' AND ${QUEUED} AND attempts = 0 AND json_extract(payload, '$.triage') AND json_extract(payload, '$.batch') IS NULL`;
 // A create may have been sent, first by try `maybe_try`, and no ref of it is known.
 const MAYBE_SENT = "maybe_try IS NOT NULL AND result IS NULL";
 export type Route = ((system: string, externalId: string) => { tracker: Tracker; ticket: Ticket; label?: string; readyLabel?: string; site?: string } | undefined) & { sources?: Source[] };

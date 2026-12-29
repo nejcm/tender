@@ -665,7 +665,9 @@ test("why prints the hub's reasons, each runner that may claim with what it woul
   expect(parseArgs(["why"])).toEqual({ error: "why needs a <task>" });
   expect(parseArgs(["why", "bo gus"])).toEqual({ error: "bo gus: a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>" });
   for (const id of ["gh-37", "ENG-12", "3D-12", "86abc123x", "onboarding", "acme/web/gh-37", "acme/web#37"]) expect(parseArgs(["why", id])).toMatchObject({ cmd: "why", id });
-  expect(parseArgs(["task", "status", "phase-1"])).toMatchObject({ args: ["phase-1"] });
+  for (const text of ["phase-1", "https://ci.example/1", "note: half way"]) expect(parseArgs(["task", "status", text])).toMatchObject({ args: [text] });
+  for (const id of ["tender:T-1", "github:acme/web#37"]) expect(parseArgs(["task", "status", id])).toEqual({ error: "usage: task status [<task>] <text>" });
+  for (const argv of [["msg", "T-12", "bogus", "x"], ["msg", "gh-37", "status", " "], ["msg", "status", ""]]) expect(parseArgs(argv)).toEqual({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
   expect(parseArgs(["why", "github:acme/web#12", "--json"])).toMatchObject({ cmd: "why", id: "github:acme/web#12", opts: {} });
 });
 

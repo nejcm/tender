@@ -651,6 +651,8 @@ test("a reply read before its question is read back reaches the session once, as
     h.step(5000);
     h.say("c1", "yes", h.now());
     h.say("c2", "and be quick", h.now() + 1);
+    const waits = async () => (await h.call(h.owner, "/v1/why?ref=T-1")).body.reasons.find((r: { code: string }) => r.code === "ask_open")?.text.includes("a comment on its ticket waits");
+    expect(await waits()).toBe(true);
     expect(await poll()).toEqual([["early"], []]);
     expect(await poll()).toEqual(NOTHING);
     h.on.hidden = !found;

@@ -10,18 +10,18 @@ import { type Assessment, mergeDecision, parseAssessment, policyBlocked, policyH
 import { unmention } from "../review/findings";
 import { cloned } from "../session/clone";
 import type { Config, Io, NotifyAbout, Repo, Session, Ticket, Tracker } from "../types";
-import { agentBranch, clean, defang, NoAnswer, put, remove, within } from "../util";
+import { agentBranch, clean, defang, hasLabel, NoAnswer, put, remove, within } from "../util";
 import { freeAreas, trespass } from "./areas";
 import { BLOCKER_READ_MS, printable } from "./intake";
 import { human as humanOf } from "./messages";
-import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
+import { feedbackExtra, gateSaid, humanHeld, prFeedback, ticketFeedback } from "./feedback";
 import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, GATE_MADE, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 import { fault } from "../warnings";
 
-type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; refuse: (reason: string, once: string, quiet: boolean) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; look: <T>(read: Promise<T>) => Promise<T>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; refuse: (reason: string, once: string, quiet: boolean) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; look: <T>(read: Promise<T>) => Promise<T>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; judged: (text: string) => void; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -72,7 +72,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   };
   const pr = await forge.viewPr(io, r.key, n, ["branch", ...extra]);
   // Merged only after the attempt started.
-  if (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  if (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since))) return hub.judged("not judged: the PR is not this attempt's own"), void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
   prField(pr.base || undefined, "base");
   const f = join(dir, `${t.id}.merge`);
   // Head SHA, then its patch-id, then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
@@ -129,6 +129,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
   const mode = prMode(r, pr.files);
+  hub.judged(mode === "shadow" ? `shadow mode never merges, so a person must (${d.merge === true ? "it would auto-merge" : "it would not auto-merge"}: ${d.reason})` : d.merge === true ? `it may merge: ${d.reason}` : d.merge ? `not merged yet: ${d.reason}` : `not auto-merged: ${d.reason}`);
   // The Ready to merge note says it, so a hold a person set gets no comment of its own.
   const noted = !!d.chosen && (mode === "off" ? prMode({ ...r, trust: [] }) : mode) !== "shadow" && !!tr.toReadyToMerge;
   if (noted) pr.held = `not auto-merged: ${safe(d.reason)}`;
@@ -437,6 +438,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     };
     const step = (to: keyof typeof NEXT, reason: string, once?: string) => moved(to, reason, once).ok;
     const read = now();
+    const said = (text: string, more: { head?: string; held?: "pause" | "label" } = {}) => gateSaid(db, id, { attempt: rep.attempt, at: read, text: clean(text, 600), ...more });
     try {
       const v = await look(hit.tracker.view(hit.ticket));
       const t = { ...hit.ticket, repo: slug, labels: v.labels };
@@ -450,7 +452,12 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         return found;
       };
       const held = () => seen(paused(db, id)) || parkQueued(db, id);
-      const labelled = async () => seen(await look(hit.tracker.parked(t)));
+      let labelParked = false;
+      const labelled = async () => {
+        const found = await look(hit.tracker.parked(t));
+        labelParked ||= found;
+        return seen(found);
+      };
       // One marker a task: a merge already sent for another PR still open blocks this one until the reconcile retires it.
       const merging = {
         free: () => db.query("SELECT 1 FROM tasks WHERE id = ? AND merging IS NOT NULL AND merging <> ?").get(id, forgeOf(slug).prKey(url)) === null || (io.log(`merge T-${id}: a merge sent for another PR of it is unresolved, so ${url} waits`), false),
@@ -487,10 +494,17 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), refuse: (reason, once, quiet) => moved("bounced", reason, once, quiet).alerted, scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, look, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
+      let verdict = judged ? undefined : unloaded ? "nothing is merged while its repo's .tender/ cannot be read" : "autoMerge is off, so a person must merge it";
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { judged: (text) => (verdict = text), url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), refuse: (reason, once, quiet) => moved("bounced", reason, once, quiet).alerted, scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, look, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
+      const label = "label" in hit ? (hit.label as string) : undefined;
+      const pausedHere = paused(db, id);
+      const byLabel = labelParked || (label !== undefined && hasLabel(v.labels, label)) || (!pausedHere && parkQueued(db, id));
+      if (parked) verdict = `held for a human: no merge and no feedback round until ${[pausedHere && `it is unparked (\`tender task unpark T-${id}\`)`, byLabel && label && `the ${label} label is removed`].filter(Boolean).join(" and ") || "it is unparked"}`;
+      else if (got === "pending") verdict = `${verdict ?? "not judged"}; it waits about 2 minutes for new comments or commits on its PR to settle`;
+      if (verdict && v.open && REVIEWING.includes(stateNow()!)) said(verdict, { head: pr?.headSha, ...(parked && { held: byLabel ? "label" : "pause" }) });
       // A round dropped by a PR closed and then reopened never reports, so the move to review it cut off is sent from here.
       // A session's PR has no rounds, so only its own attempt's dropped move comes back; one on the session's own branch may not have been read above.
       const n = !rounds && droppedReview(db, id, rep.attempt) && forgeOf(slug).prNumber(slug, url);
@@ -520,6 +534,12 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
     } catch (e) {
       io.log(`gate T-${id} failed: ${(e as Error).message}`);
       if (!viaPlugin(system)) fault(io, "gate_check", slug, `T-${id}`, e);
+      try {
+        said(`its last look failed: ${printable(e)}`);
+      } catch (x) {
+        // The store itself may be what failed: the round goes on.
+        io.log(`gate T-${id}: its verdict was not stored: ${(x as Error).message}`);
+      }
     }
   }
   if (stopped()) return steps;

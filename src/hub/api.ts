@@ -873,7 +873,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           const repo = slug(t.repo_id);
           if (!grants(c.caller.scopes.repos, repo)) throw unknown;
           ownTask(c.caller, t.id);
-          return { task: `T-${t.id}`, ticket: wire(t).ticket?.id ?? null, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold }) };
+          return { task: `T-${t.id}`, ticket: wire(t).ticket?.id ?? null, repo, ...why(db, c.at, t, repo, { viewer: c.caller.identityId, pace: pace(repo), ticketHold, started }) };
         }
         const colon = ref.indexOf(":");
         let hit: ReturnType<TicketRoute>;

@@ -19,7 +19,7 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const fail = { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "https://github.com/acme/web/actions/runs/42/job/1" };
 const rerun = { ...fail, status: "IN_PROGRESS", conclusion: "" };
 const cursor = (d: ReturnType<typeof gateRig>) => {
-  const { ticketSeq: _, ...c } = JSON.parse(d.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks WHERE id = 1").get()!.c);
+  const { ticketSeq: _, gate: _said, ...c } = JSON.parse(d.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks WHERE id = 1").get()!.c);
   return c;
 };
 const reported = (d: ReturnType<typeof gateRig>, comments?: number, head?: string) => {

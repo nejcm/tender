@@ -1,6 +1,8 @@
 export const STATES = ["open", "claimed", "working", "in_review", "verifying", "done", "blocked", "failed", "canceled", "orphaned", "requeued"] as const;
 export type State = (typeof STATES)[number];
 export type BlockCause = "awaiting_human" | "scope" | "retries_exhausted" | "agent_model" | "possible_duplicate" | "pr_unmergeable" | "tracker";
+/** Starts the line of a stall's note that says why the runner took no PR file; `why` reads it back. */
+export const PR_REFUSED = "tender refused its PR file: ";
 export const CLOSED: State[] = ["done", "failed", "canceled"];
 export const PLANNER = "plan";
 /** Only a runner that opts in to intake claims it. */
@@ -24,6 +26,8 @@ export const FINDINGS_CAP = 20;
 export const NATIVE_ID = /^T-\d+$/;
 /** How the hub takes a task; any other name is looked up first. */
 export const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
+/** One word a person means as a task, so a status without its text; a URL is text. */
+export const LONE_TASK = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:[^\s/]\S*)$/i;
 export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
 
 export const COMMENTS_PAGE = 500;

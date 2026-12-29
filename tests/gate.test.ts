@@ -12,7 +12,7 @@ import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
 import { queue } from "../src/hub/queue";
 import { cancel, claim, claimNext, findTask, follow, linkRef, park, propose, reopen, report, unpark } from "../src/hub/tasks";
-import { holds } from "../src/hub/why";
+import { holds, why } from "../src/hub/why";
 import { task } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
@@ -1319,4 +1319,72 @@ test("a tracker that falls silent on a reopened PR's ticket merges nothing that 
   expect([views, h.merges()]).toEqual([1, []]);
   await h.round();
   expect([h.merges().length, h.state()]).toEqual([1, "done"]);
+});
+
+test("a pause set and lifted while the gate looks is not kept as a label's hold", async () => {
+  const h = setup("all");
+  // The gate's own record of the pause lifts it, so nothing later in the round sees one.
+  h.db.run("CREATE TRIGGER lift AFTER UPDATE OF feedback_cursor ON tasks WHEN new.paused BEGIN UPDATE tasks SET paused = 0 WHERE id = new.id; END");
+  let looks = 0;
+  answer(h, (a) => (a[1] === "pr" && a[2] === "view" && !looks++ ? (h.db.run("UPDATE tasks SET paused = 1"), undefined) : undefined));
+  await h.round(() => ({ tracker: h.f.tr, ticket: t1(), label: "needs-human" }));
+  const t = findTask(h.db, "T-1")!;
+  expect([t.paused, JSON.parse(t.feedback_cursor!).gate.held]).toEqual([0, "pause"]);
+});
+
+test("a store that fails while the gate looks costs that ticket only: both failures are logged and the round goes on", async () => {
+  const h = setup("intelligent");
+  answer(h, (a) => (a[1] === "pr" && a[2] === "view" ? { code: 1, err: "HTTP 502" } : undefined));
+  h.db.run("CREATE TRIGGER full BEFORE UPDATE OF feedback_cursor ON tasks BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  await h.round();
+  expect(h.logs.filter((l) => l.startsWith("gate T-1")).slice(-2)).toEqual(["gate T-1 failed: gh pr view: HTTP 502", "gate T-1: its verdict was not stored: disk full"]);
+});
+
+test("why quotes the gate's last look at a PR: a pending check, a park, shadow mode, and a failed look", async () => {
+  const pending = { statusCheckRollup: [{ ...greenCheck, status: "IN_PROGRESS", conclusion: null }] };
+  const said = (h: ReturnType<typeof setup>) => why(h.db, T0, findTask(h.db, "T-1")!, "acme/web", { viewer: 1, pace: {} }).reasons.filter((r) => r.code === "gate").map((r) => r.text.replace(/^the gate's last look, at \S+?(?: on commit \w{12})?: /, ""));
+  const h = setup("intelligent");
+  h.gh.files = [{ filename: "package.json", status: "modified", additions: 10, deletions: 5 }];
+  await h.round();
+  expect(said(h)).toEqual(["not auto-merged: touches critical path package.json"]);
+  h.gh.files = [{ filename: "src/a.ts", status: "modified", additions: 10, deletions: 5 }];
+  h.gh.pr = facts({ ...pending, headRefOid: "b".repeat(40) });
+  await h.round();
+  expect(said(h)).toEqual(["not merged yet: checks pending or mergeability unknown"]);
+  answer(h, (a) => (a[1] === "pr" && a[2] === "view" ? { code: 1, err: "HTTP 502" } : undefined));
+  await h.round();
+  expect(said(h)).toEqual([expect.stringMatching(/^its last look failed: .*HTTP 502/)]);
+
+  const shadow = setup("shadow");
+  await shadow.round();
+  expect(said(shadow)).toEqual(["shadow mode never merges, so a person must (it would auto-merge: small change)"]);
+  const off = setup("off");
+  await off.round();
+  expect(said(off)).toEqual(["autoMerge is off, so a person must merge it"]);
+  const parked = setup();
+  parked.f.tr.parked = async () => true;
+  await parked.round();
+  expect(said(parked)).toEqual(["held for a human: no merge and no feedback round until it is unparked"]);
+
+  const both = setup("all", undefined, ["needs-human"]);
+  const labelled = (system: string, externalId: string) => (system === "github" && externalId === "acme/web#1" ? { tracker: both.f.tr, ticket: t1(), label: "needs-human" } : undefined);
+  both.f.tr.parked = async () => true;
+  await both.round(labelled);
+  expect(said(both)).toEqual(["held for a human: no merge and no feedback round until the needs-human label is removed"]);
+  both.db.run("UPDATE tasks SET paused = 1");
+  await both.round(labelled);
+  expect(said(both)).toEqual(["held for a human: no merge and no feedback round until it is unparked (`tender task unpark T-1`) and the needs-human label is removed"]);
+  both.f.tr.view = async () => ({ title: "", body: "", labels: [], open: true });
+  both.f.tr.parked = async () => false;
+  await both.round(labelled);
+  expect(said(both)).toEqual(["held for a human: no merge and no feedback round until it is unparked (`tender task unpark T-1`)"]);
+
+  const pushed = setup("intelligent");
+  pushed.gh.files = [{ filename: "package.json", status: "modified", additions: 10, deletions: 5 }];
+  const cursor = () => JSON.parse(pushed.db.query<{ c: string }, []>("SELECT feedback_cursor AS c FROM tasks").get()!.c).gate;
+  await pushed.round();
+  expect(cursor()).toMatchObject({ at: T0, head: "a".repeat(40) });
+  pushed.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  await pushed.round();
+  expect(cursor().head).toBe("b".repeat(40));
 });

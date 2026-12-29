@@ -51,6 +51,9 @@ test("a session's tender is refused another task, any other command, and a token
   const h = await setup();
   await expect(h.run("task", "show", "T-2")).rejects.toMatchObject({ code: "scope_denied" });
   await expect(h.run("task", "claim", "T-2")).rejects.toThrow("in this session tender runs only");
+  h.sent.length = 0;
+  for (const argv of [["task", "status", "T-1"], ["task", "status", "gh-37", " "], ["msg", "gh-37", "bogus", "hi"], ["msg", "gh-37", "status", " "], ["msg", "gh-37", "status", "hi", "--reply-to", "x"]]) await expect(h.run(...argv)).rejects.toThrow("in this session tender runs only");
+  expect(h.sent).toEqual([]);
   await expect(h.run("msg", "a", "b", "c", "d")).rejects.toThrow("in this session tender runs only");
   await h.send(h.agent, "/v1/tasks/T-1/release", { attempt_id: h.c.attempt_id, fence: h.c.fence, reason: "never_started" });
   await expect(h.run("task", "show")).rejects.toMatchObject({ code: "token_revoked" });
