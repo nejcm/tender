@@ -85,6 +85,8 @@ test("stats: the window bounds PRs and events, and a full page reaching past it 
   const r = await s.go(30);
   expect(s.cmds.find((c) => c.startsWith("gh pr list"))).toContain("created:>=2026-05-02");
   expect(s.cmds.filter((c) => c.startsWith("gh pr list"))).toHaveLength(1);
+  expect(statsTable(r)).toContain("(30 days)");
+  expect(statsTable(await s.go(1))).toContain("(1 day)");
   expect(r.repos[0]).toMatchObject({ truncated: false, paths: [{ path: "docs/**", merged: 1, rounds: 0, shadow: { agreed: 0, total: 0 } }] });
 });
 

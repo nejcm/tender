@@ -254,9 +254,15 @@ test("team lists another owner's in-scope session and a worker's claim on its ta
   await Bun.write(node.tokenFile, `${other}\n`);
   expect(teamLines(await team(io, node), T0 + 2 * MIN)).toEqual(["session claude via other  working  acme/web  T-1  fix-login  seen 2m ago", "runner claude via other  pool other-pool  seen 2m ago", ...claims]);
 
+  await Bun.write(`${root}/bad.token`, "tdr_nope\n");
+  expect(await team(io, { ...node, tokenFile: `${root}/bad.token` })).toMatchObject({ code: "token_invalid" });
   const down = await team({ fetch: (async () => Promise.reject(new Error("connection refused"))) as unknown as typeof fetch }, node);
   expect(down).toEqual({ error: "connection refused" });
   expect(teamLines(down)).toEqual(["connection refused"]);
+  const failing = (code: unknown) => ({ fetch: (async () => Promise.reject(Object.assign(new Error("no answer"), { code }))) as unknown as typeof fetch });
+  expect(await team(failing(23), node)).toEqual({ error: "no answer" });
+  expect(await team(failing("ECONNREFUSED"), node)).toEqual({ error: "hub http://hub.test: no answer" });
+  expect(hubLines(node.hub, await hubStatus(failing("ECONNREFUSED"), node))).toEqual(["hub http://hub.test  no answer"]);
 
   await Bun.write(node.tokenFile, `${nejc}\n`);
   const s = await hubStatus(io, node);

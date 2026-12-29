@@ -332,6 +332,7 @@ test("agent new and pool new save a --repos name in the config's spelling, merge
   const typed = "acme/web,ACME/WEB,ACME/kit,Other/Repo,other/repo";
   const code = await tenderCli("agent", "new", "laptop", "--repos", typed);
   const secret = await tenderCli("pool", "new", "pods", "--max", "1", "--repos", typed);
+  for (const r of [code, secret]) expect(r.err.split("\n").filter((l) => l.startsWith("WARN --repos"))).toEqual(["Other/Repo", "other/repo"].map((x) => `WARN --repos ${x} is not in this config's repos, so it is saved as typed and the hub compares it exactly`));
   const db = openHubDb(hubFile(await loadConfig(path(root, "tender.json"))));
   const tokens = [join(db, Date.now(), code.out), enroll(db, Date.now(), secret.out, "pod-a")];
   for (const { token } of tokens) expect(authenticate(db, Date.now(), token).scopes.repos).toEqual(["Acme/Web", "acme/Kit", "Other/Repo", "other/repo"]);

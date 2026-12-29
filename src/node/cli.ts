@@ -183,6 +183,11 @@ const bodyOf = (opts: Opts) => {
   }
 };
 
+const asOwner = (command: string) => (e: Error & { code?: string }): never => {
+  if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender ${command} --config <that file>\``;
+  throw e;
+};
+
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown, wait: Sleep = sleep) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
   const [id = "", arg] = args;
@@ -202,12 +207,7 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
     return show(r);
   }
   if (sub === "cancel" || sub === "reopen" || sub === "park" || sub === "unpark")
-    return show(
-      await call(io, node, "POST", `${at(id)}/${sub}`, undefined, retry).catch((e: Error & { code?: string }) => {
-        if (e.code === "forbidden") e.message += `; on the hub host, run \`tender hub owner-token <you>\` with the hub's config, save the token to a file, set \`"dev": {"hub": "<its URL>", "token": "file:<it>"}\` in a second tender.json and, from your own shell (not an agent session), run \`tender task ${sub} ${quote(id)} --config <that file>\``;
-        throw e;
-      }),
-    );
+    return show(await call(io, node, "POST", `${at(id)}/${sub}`, undefined, retry).catch(asOwner(`task ${sub} ${quote(id)}`)));
   if (sub === "renew") return show(renewed((await call(io, node, "POST", "/v1/renew", { holds: [{ task: id, ...hold }] }, retry)).leases?.[0]));
   if (sub === "report") return show(await call(io, node, "POST", `${at(id)}/report`, { ...hold, outcome: arg, pr: opts["--pr"] }, retry));
   throw new Error(`unknown task command ${sub}`);
@@ -246,7 +246,7 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[], wait: Sleep = sleep) {
   const retry: CallOpts = { retry: true, wait };
   if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
-  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, retry));
+  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, retry).catch(asOwner(`asks ${sub} ${args[0]}${sub === "answer" ? " <text>" : ""}`)));
 }
 
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {

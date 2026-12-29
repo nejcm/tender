@@ -18,7 +18,8 @@ const following = (h: HubStatus & { local?: true }) => (h.local ? null : h.nodes
 export const hubStatus = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, local = false, queue = false): Promise<HubView> =>
   call(io, node, "GET", `/v1/status${queue ? "?queue=1" : ""}`, undefined, { signal: AbortSignal.timeout(TIMEOUT_MS) }).then(
     (r) => (local ? { ...r, local, nodes: (r as HubStatus).nodes.map((n) => ({ ...n, following: null })) } : r) as HubView,
-    (e) => ({ error: (e as Error).message }),
+    // Each reader of this prints the hub's URL itself.
+    (e) => ({ error: (e as Error).message.replace(`hub ${node.hub}: `, "") }),
   );
 
 const str = (x: unknown) => typeof x === "string";
@@ -44,7 +45,7 @@ const PAGE = 500;
 
 const MALFORMED = "hub: malformed answer for tender team";
 
-export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string }> {
+export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string; code?: string }> {
   try {
     const sibling = new AbortController();
     const signal = AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), sibling.signal, ...(cancel ? [cancel] : [])]);
@@ -61,7 +62,9 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
     if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(MALFORMED);
     return { sessions: p.sessions, claims: held, more: p.more, instances: Array.isArray(p.instances) ? p.instances : [] };
   } catch (e) {
-    return { error: (e as Error).message };
+    // Only the hub's own refusal has a status; a timeout's or a socket's `code` is the system's.
+    const { message, code, status } = e as Error & { code?: string; status?: number };
+    return { error: message, ...(status && code && { code }) };
   }
 }
 

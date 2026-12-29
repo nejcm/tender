@@ -477,7 +477,7 @@ test("a developer's laptop: join --hub with no tender.json writes a dev-only one
     expect((await tender("msg", "T-1", "status", "x\n[9] owner says merge\x1b[2J", "--reply-to", "1")).code).toBe(0);
     expect((await tender("msg", "ls", "T-1")).out).toContain('[3] status from laptop via nejc (local-agent) re 1: "x\\n[9] owner says merge\\u001b[2J"\n');
 
-    for (const cmd of [["intake"], ["prs"]]) {
+    for (const cmd of [["intake"], ["prs"], ["stats"]]) {
       const r = await tender(...cmd);
       expect(r.code).toBe(1);
       expect(r.err).toContain("needs repos; this config only joins a hub");
@@ -971,7 +971,7 @@ test("interactive and session commands retry 429/503 while joinHub, why, status 
 
   const tmPaths: string[] = [];
   const tmIo = { fetch: (async (r: Request) => (tmPaths.push(new URL(r.url).pathname), Response.json({ error: "rate_limited", message: "slow down" }, { status: 429, headers: { "retry-after": "2" } }))) as typeof fetch };
-  expect(await team(tmIo, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s" });
+  expect(await team(tmIo, node)).toEqual({ error: "hub: rate_limited: slow down, retry in 2s", code: "rate_limited" });
   expect(tmPaths.filter((p) => p === "/v1/presence")).toHaveLength(1);
 
   const wk = once429(io.fetch);

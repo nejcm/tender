@@ -90,7 +90,10 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
   for (const key of Object.keys(cfg.repos)) {
     const forge = forgeOf(key);
     const name = await forge.canonical(io, key);
-    if (!name || !forge.sameRepo(name, key)) continue;
+    if (!name || !forge.sameRepo(name, key)) {
+      lines.push(`- ${key}: ${name ? "skipped, GitHub resolves it to another repo" : "repo lookup failed"}`);
+      continue;
+    }
     let list: OpenPr[];
     try {
       list = await forge.listOpenPrs(io, key, LIMIT);

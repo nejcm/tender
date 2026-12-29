@@ -39,6 +39,7 @@ const matchesOnly = (id: string, only: string) => {
   return only === name || (isOperatorRule(id) && only === `${OPERATOR_PREFIX}${name}`);
 };
 
+/** False when the rule named by `only` failed or is not enabled; a full pass only logs its failures. */
 export async function intake(
   cfg: Config,
   io: Io,
@@ -49,15 +50,17 @@ export async function intake(
     route = refRouter(cfg, io),
     runOperator,
   }: { only?: string; now?: number; tracker?: (s: Source) => Tracker; route?: Route; runOperator?: OperatorRunner } = {},
-) {
+): Promise<boolean> {
+  let ok = true;
+  const bad = () => void (ok = only === undefined);
   const active = activeIds(cfg);
   const file = hubFile(cfg);
   if (!cfg.intake) {
     io.log("intake: no intake in tender.json");
-    if (only !== undefined || io.dry || !existsSync(file)) return;
+    if (only !== undefined || io.dry || !existsSync(file)) return only === undefined;
   }
   const ids = active.filter((id) => only === undefined || matchesOnly(id, only));
-  if (only !== undefined && !ids.length) return io.log(`intake: ${only} is not enabled in tender.json`);
+  if (only !== undefined && !ids.length) return io.log(`intake: ${only} is not enabled in tender.json`), false;
   if (!io.dry) for (const d of [cfg.workspaceRoot, dirname(file)]) mkdirSync(d, { recursive: true });
   if (!io.dry && only === undefined && cfg.intake) heartbeat(cfg, now);
   // A dry run starts from an empty store, so it writes nothing and sees every rule due.
@@ -68,9 +71,10 @@ export async function intake(
     // Asks still in flight spend this pass's budget, so slow runners never stack up more than maxPerRun agent calls.
     const budget = { left: (cfg.judge?.maxPerRun ?? 0) - asking(io, db, now, cfg, only === undefined && !io.dry) };
     const vis = new Map<string, string>();
-    for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget, runOperator).catch((e) => io.log(`intake ${id}: failed: ${e.message}`));
+    for (const id of ids) await rule(cfg, io, db, id, only !== undefined, now, tracker, vis, budget, bad, runOperator).catch((e) => (bad(), io.log(`intake ${id}: failed: ${e.message}`)));
     if (only === undefined) await triage(cfg, io, db, budget, route, now).catch((e) => io.log(`triage: failed: ${e.message}`));
     if (cfg.judge?.guardrails && only === undefined) await guardrails(cfg, io, db, budget, tracker, now).catch((e) => io.log(`guardrail: failed: ${e.message}`));
+    return ok;
   } finally {
     db.close();
   }
@@ -128,19 +132,20 @@ function retire(io: Io, db: Database, at: number, id: string, why: string) {
   });
 }
 
-async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }, exec?: OperatorRunner) {
+async function rule(cfg: Config, io: Io, db: Database, id: string, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, budget: { left: number }, bad: () => void, exec?: OperatorRunner) {
   const name = id.slice(id.lastIndexOf(":") + 1);
   const op = isOperatorRule(id) ? cfg.intake?.rules?.find((x) => operatorRuleId(x.repo, x.name) === id) : undefined;
   if (isOperatorRule(id) && !op) return;
   const r = await loadSession(io, cfg.repos[op ? op.repo : id.slice(0, id.lastIndexOf(":"))]!, SLOW_SECS);
-  if (!r) return;
+  if (!r) return bad();
   const def = op ?? r.intake.find((x) => x.name === name);
   if (!def) {
+    bad();
     if (!io.dry) budget.left += retire(io, db, now, id, `no rule ${name} in .tender/config.yaml`);
     return io.log(`intake ${id}: no rule ${name} in .tender/config.yaml on ${r.baseBranch}`);
   }
-  if (op) await runOperator(cfg, io, db, id, r, op, force, now, tracker, exec);
-  else await runs(cfg, io, db, id, r, def, force, now, tracker, vis);
+  if (op) await runOperator(cfg, io, db, id, r, op, force, now, tracker, bad, exec);
+  else await runs(cfg, io, db, id, r, def, force, now, tracker, vis, bad);
   // Every pass, not only when the rule is due, so tickets the cap or a failed call left over wait 15 minutes, not `every`.
   if (!cfg.judge) return;
   const s = intakeSource(cfg, r);
@@ -158,16 +163,18 @@ export const ticketId = (system: string, id: string) => {
 
 // An operator rule's result waits in `unfiled` until filed, as a repo rule's waits on its task, so a failed filing retries it without running the script again.
 // Every visibility check here reads afresh (a new map, never the pass's), since an earlier rule's script or this rule's fetch may outlast that answer.
-async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, exec?: OperatorRunner) {
+async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Session, op: OperatorIntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, bad: () => void, exec?: OperatorRunner) {
   const save: Save = (sql, ...params) => (io.dry ? undefined : db.run(sql, params).changes);
   const c: RuleRun = { cfg, io, db, save, id, r, rule: op, now, tracker };
   const run = db.query<{ ran_at: string; unfiled: string | null }, [string]>("SELECT ran_at, unfiled FROM intake_runs WHERE rule = ?").get(id);
   const fail = (e: Error, ...more: string[]) => {
+    bad();
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean([e.message, ...more].join("; "), 300), id);
   };
   const file = async (p: Pending, resolved?: string[]) => {
     const filed = await settle(c, { label: "the last run", ...p }, new Map(), resolved);
+    if (!filed || filed.length) bad();
     save("UPDATE intake_runs SET filed = 0, state = CASE WHEN ? THEN COALESCE(?, state) ELSE state END, unfiled = NULL WHERE rule = ?", filed ? 1 : 0, "findings" in p.result ? (p.result.state ?? null) : null, id);
     return filed;
   };
@@ -184,7 +191,7 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
   let pending: Pending;
   try {
     const ok = await preflight(cfg, io, r, op, tracker, new Map());
-    if (!ok) return;
+    if (!ok) return bad();
     if (typeof ok === "string") throw new Error(ok);
     const rechecks = (await sweep(io, save, db, ok.tr, ok.s, r.key, id, op, now)).slice(0, MAX_RECHECKS);
     if (io.dry) return io.log(`dry: intake ${id}: would run${rechecks.length ? ` rechecking ${rechecks.map((x) => x.key).join(", ")}` : ""}`);
@@ -199,12 +206,13 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
   await file(pending, resolved ?? []).catch((e: Error) => fail(e, ...(resolved ?? [])));
 }
 
-async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>) {
+async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, rule: IntakeRule, force: boolean, now: number, tracker: (s: Source) => Tracker, vis: Map<string, string>, bad: () => void) {
   const save: Save = (sql, ...params) => (io.dry ? undefined : db.run(sql, params).changes);
   const c: RuleRun = { cfg, io, db, save, id, r, rule, now, tracker };
   const run = db.query<{ ran_at: string; task_id: number | null }, [string]>("SELECT ran_at, task_id FROM intake_runs WHERE rule = ?").get(id);
   const last = run?.task_id ? findTask(db, `T-${run.task_id}`) : undefined;
   const fail = (e: Error) => {
+    bad();
     io.log(`intake ${id}: failed: ${e.message}`);
     save("UPDATE intake_runs SET error = ? WHERE rule = ?", clean(e.message, 300), id);
   };
@@ -217,6 +225,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     // Pending until filed: a result that fails to file is filed again on the next pass, and the rule waits for it.
     const filed = last.state === "done" && (await settle(c, taskRun(db, last), vis).catch((e: Error) => (fail(e), undefined)));
     if (filed === undefined) return;
+    if (!filed || filed.length) bad();
     collected = !!filed;
     if (last.state !== "done") {
       const why = db.query<{ end_reason: string | null }, [number | null]>("SELECT end_reason FROM attempts WHERE id = ?").get(last.attempt_id)?.end_reason;
@@ -226,14 +235,14 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(next_state, state) ELSE state END, next_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
   if (!collected && hasFiling(db, id)) await resolveRuleFiling(c).catch(fail);
-  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(c, force, vis).catch(fail);
+  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(c, force, vis, bad).catch(fail);
 }
 
-async function schedule({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, force: boolean, vis: Map<string, string>) {
+async function schedule({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, force: boolean, vis: Map<string, string>, bad: () => void) {
   // Marked first, unless a run is pending: a rule that cannot run waits for its next slot like one that ran.
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at WHERE intake_runs.task_id IS NULL", id, new Date(now).toISOString());
   const ok = await preflight(cfg, io, r, rule, tracker, vis);
-  if (!ok) return;
+  if (!ok) return bad();
   if (typeof ok === "string") throw new Error(ok);
   const body: IntakeRun = { rule: id, rechecks: (await sweep(io, save, db, ok.tr, ok.s, r.key, id, rule, now)).slice(0, MAX_RECHECKS), ...(rule.private && { private: true as const }) };
   if (io.dry) return io.log(`dry: intake ${id}: would schedule a run${body.rechecks.length ? ` rechecking ${body.rechecks.map((x) => x.key).join(", ")}` : ""}`);

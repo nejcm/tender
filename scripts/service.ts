@@ -10,4 +10,9 @@ if (!spec || !bun) {
   console.error(spec ? "bun not found on PATH" : "usage: bun scripts/service.ts <run|intake|prs|hub|node|backup> [--print]");
   process.exit(1);
 }
-for (const line of installService(serviceJob(name, [bun, "tender.ts"], "tender.json", TENDER_DIR, false), print)) console.log(line);
+try {
+  for (const line of installService(serviceJob(name, [bun, "tender.ts"], "tender.json", TENDER_DIR, false), print)) console.log(line);
+} catch (e) {
+  console.error(`service ${name}: ${(e as Error).message}`);
+  process.exit(1);
+}
