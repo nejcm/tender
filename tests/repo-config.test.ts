@@ -16,7 +16,7 @@ import type { Io, Tracker } from "../src/types";
 import { check } from "../tender";
 import { parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
-import { alertComments, config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
+import { alertComments, CLI_TIMEOUT, config, fakeIo, fast, hubTracker as fakeTracker, noPr, repoFiles, raw, root, setBaseSha, ticket, useTempRoot, web, windowsOut, withOdd, hubPass as pass, tenderFixture, listsFiles } from "./helpers";
 
 useTempRoot();
 
@@ -93,6 +93,15 @@ test("repo config: types replace the profile's by name in place, new ones go bef
   expect(err(`types:\n${t("c", "", "instructions/a.md")}`)).toBe("types[0] (c).match: { labels: [label, …] }, 1-20 labels");
   for (const md of ["instructions/nope.md", "../outside.md", "instructions/out.md", "/etc/passwd.md", "instructions/a.txt", "instructions"])
     expect(err(`types:\n${t("c", "x", md)}`)).toBe(`types[0] (c).instructions: ${JSON.stringify(md)} is not a .md file in the profile ${dir}`);
+  writeFileSync(join(dir, "instructions/void.md"), " \n");
+  writeFileSync(join(dir, "instructions/bin.md"), "a\0b");
+  expect(err(`types:\n${t("c", "x", "instructions/void.md")}`)).toBe('types[0] (c).instructions: "instructions/void.md" is empty');
+  expect(err(`types:\n${t("c", "x", "instructions/bin.md")}`)).toBe('types[0] (c).instructions: "instructions/bin.md" is not text');
+  if (process.getuid!() !== 0) {
+    writeFileSync(join(dir, "instructions/shut.md"), "x", { mode: 0 });
+    expect(err(`types:\n${t("c", "x", "instructions/shut.md")}`)).toBe('types[0] (c).instructions: "instructions/shut.md" cannot be read: EACCES');
+  }
+  expect(err(`types:\n${t("c", "x", "instructions/my file.md")}`)).toEndWith(`the profile ${dir}; its path may hold only A-Z, a-z, 0-9, _ . - and /`);
   expect(parse(`types:\n${t("c", "x", "instructions/a.md", ", needs: { ports: 2, compose: dev/compose.yaml }")}`)[1]!.needs).toEqual({ ports: 2, compose: "dev/compose.yaml" });
   expect(err(`types:\n${t("c", "x", "instructions/a.md", ", needs: { ports: 0 }")}`)).toBe("types[0] (c).needs.ports: integer 1-10");
   expect(err(`types:\n${t("c", "x", "instructions/a.md", ", needs: { ports: 11, compose: ../x.yaml, port: 1 }")}`)).toBe("types[0] (c).needs: mapping with ports and compose\n  types[0] (c).needs.ports: integer 1-10\n  types[0] (c).needs.compose: a path inside the repo");
@@ -637,3 +646,30 @@ test("repo config: a registered adapter's tracker block parses through its parse
     expect(secret("ODDHOOK_KEY")).toContain("intake[0] (errs).secrets: env var names");
   });
 });
+
+test("repo config: a key given twice in one mapping is refused, at any depth", () => {
+  expect(errors([file("config.yaml", 'criticalPaths: ["src/billing/**"]\nautoMerge: "off"\ncriticalPaths: []\n')])).toBe('config.yaml: the key "criticalPaths" is given twice in one mapping');
+  expect(errors([file("config.yaml", "scopes: { api: [a/**], web: [b/**], api: [c/**] }\n")])).toBe('config.yaml: the key "api" is given twice in one mapping');
+});
+
+test("repo config: the refusal of an intake label states the rule it breaks", () => {
+  const label = (l: string) => errors([file("config.yaml", `intake:\n  - { name: errs, run: a.sh, labels: ["${l}"] }\n`)]);
+  for (const l of ["a:b", "good first issue"]) expect(label(l)).toBe("");
+  for (const l of ["bug!", "a,b", "a  b"]) expect(label(l)).toBe("intake[0] (errs).labels: at most 5 label names, each of at most 50 letters (a-z, A-Z), digits, _ . / : - and single spaces between them");
+});
+
+test("tender check says when it read no config.yaml or the origin is no configured repo, on stderr", () => {
+  const tender = join(TENDER_DIR, "tender.ts");
+  const run = (...argv: string[]) => {
+    const r = Bun.spawnSync(["bun", tender, "check", root, ...argv], { env: { ...process.env, HOME: root } });
+    return [r.exitCode, r.stderr.toString(), !!JSON.parse(r.stdout.toString()).agent];
+  };
+  expect(run()).toEqual([0, `no ${root}/.tender/config.yaml: these are the defaults\n`, true]);
+  mkdirSync(join(root, ".tender"));
+  writeFileSync(join(root, ".tender/config.yml"), "autoMerge: all\n");
+  expect(run()).toEqual([0, `WARN ${root}/.tender/config.yml is not read; name it config.yaml\n`, true]);
+  writeFileSync(join(root, ".tender/config.yaml"), "");
+  expect(run()).toEqual([0, "", true]);
+  writeFileSync(join(root, "tender.json"), JSON.stringify(raw()));
+  expect(run("--config", join(root, "tender.json"))[1]).toContain(`WARN the origin of ${root} matches no repo in this config's repos`);
+}, CLI_TIMEOUT);

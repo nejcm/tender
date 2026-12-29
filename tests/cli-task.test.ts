@@ -197,7 +197,7 @@ test("a following feed retries a hub that went down from its cursor with backoff
   expect(events.map((e) => e.kind)).toEqual(["identity.created", "token.issued", "task.created", "task.created"]);
   expect(new Set(events.map((e) => e.id)).size).toBe(4);
   expect(waits).toEqual([500, 1000]);
-  expect(logs).toEqual(["feed: Unable to connect. Is the computer able to access the url?; retrying in 0.5s", "feed: Unable to connect. Is the computer able to access the url?; retrying in 1s"]);
+  expect(logs).toEqual(["feed: hub http://hub.test: Unable to connect. Is the computer able to access the url?; retrying in 0.5s", "feed: hub http://hub.test: Unable to connect. Is the computer able to access the url?; retrying in 1s"]);
   expect(polls.slice(1).map((u) => new URL(u).searchParams.get("after"))).toEqual(Array(3).fill(String(events[2].id)));
 
   const cut = () => new Response(new ReadableStream({ pull: (c) => c.error(new Error("connection reset while reading body")) }), { status: 200 });

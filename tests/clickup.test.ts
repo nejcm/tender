@@ -201,7 +201,7 @@ test("clickup claim assigns the bot and moves; park, parked, reopen and dry runs
 
 test("clickup closed: a closed or done status is done unless listed as canceled, which is canceled at any type; ClickUp's deleted answer is deleted, any other 404 or a 401 kept", async () => {
   const w = clickupWorld([{ n: 1 }, { n: 2, status: "complete" }, { n: 3, status: "canceled" }, { n: 4, status: "shipped" }, { n: 5, status: "in review" }, { n: 6, status: "deleted" }]);
-  const tr = clickup(source({ canceled: ["canceled", "in review"] }), w.io);
+  const tr = clickup(source({ inReview: "in progress", canceled: ["canceled", "in review"] }), w.io);
   expect(await Promise.all(["ENG-1", "ENG-2", "ENG-3", "ENG-4", "ENG-5"].map((id) => tr.closed(id, "acme/web")))).toEqual([undefined, "done", "canceled", "done", "canceled"]);
   expect(await tr.closed("ENG-6", "acme/web")).toBe("deleted");
   expect(await tr.closed("ENG-9", "acme/web").catch((e) => [e.constructor.name, e.key])).toEqual(["Kept", `ENG-9: clickup 404: {"err":"Task not found","ECODE":"ITEM_013"}`]);

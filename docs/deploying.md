@@ -207,7 +207,7 @@ Name your runners (`tender agent new alice-1`, `tender pool new alice-gpu --max 
 A runner still takes unrouted tickets too. To keep one private, for work routed to it only, its owner sets `"accept": {"routedOnly": true}` in its own `tender.json`'s `runner` section ([`runner.accept`](config.md#runner)), no hub admin needed, also on a pool's instances:
 
 ```json
-{ "host": "alice-1", "repos": ["acme/web"], "runner": { "hub": "http://hub.tailnet:7420", "token": "file:node.token", "accept": { "routedOnly": true } } }
+{ "host": "alice-1", "defaults": { "sandbox": "nono" }, "repos": ["acme/web"], "runner": { "hub": "http://hub.tailnet:7420", "token": "file:node.token", "accept": { "routedOnly": true } } }
 ```
 
 - It then takes no intake runs or judge tasks, which are never routed: keep at least one runner without `runner.accept` (`routedOnly` or `from: "owner"`) for intake, or intake rules and the judge wait. A local hub whose only runner sets it runs no intake.
@@ -313,6 +313,6 @@ It also answers 503 when the checks themselves last ran over a minute ago. The r
 
 1. `tender status` on each machine lists every node, with `last_seen_at` recent (on a hub-only host with several owners, only through a config whose [`dev.hub`](config.md#local-hub) names the hub).
 2. A ready ticket on a throwaway repo goes through pickup, PR, review feedback, Ready to merge and done (see [Lifecycle](lifecycle.md)), with auto-merge `off` or `shadow`.
-3. Stop one worker's network for 10 minutes: its claims lapse and are requeued, and the worker resumes from its cursor when it is back.
+3. Stop one worker's network for 20 minutes: about 15 minutes in, the worker stops its sessions and, 10 seconds later, the hub requeues its claims; when it is back, the worker resumes from its cursor.
 4. Run the restore drill.
 5. Watch memory (`systemctl --user status tender-hub`) for a week under real load; `bun scripts/soak.ts` is the local version of this check.

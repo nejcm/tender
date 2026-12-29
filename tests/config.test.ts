@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { attributionOf, feedbackWarnings, maxFindingsOf, noneWarnings, parseConfig } from "../src/config/config";
+import { attributionOf, feedbackWarnings, loadConfig, maxFindingsOf, noneWarnings, parseConfig } from "../src/config/config";
 import { defaultProfile } from "../src/config/profile";
 import { parseRepoConfig } from "../src/config/repo-config";
 import type { Config } from "../src/types";
@@ -553,4 +553,36 @@ test("config: runner.accept.routedOnly is a boolean and from is \"anyone\" or \"
   expect(config({ runner: { accept: { routedOnly: true, from: "anyone" } } }).accept).toEqual({ routedOnly: true });
   for (const from of ["alice", "Owner", true, null]) expect(() => config({ runner: { accept: { from } } })).toThrow('runner.accept.from: "anyone" | "owner"');
   expect(() => config({ runner: { accept: true } })).toThrow("runner.accept: object with routedOnly, from");
+});
+
+test("config: a source whose labels or states clash in any case is refused, naming both keys", () => {
+  const load = (over: object) => config({ hub: { sources: [src(over)] } });
+  expect(() => load({ needsHumanLabel: "Agent" })).toThrow('hub.sources[0] (web): readyLabel and needsHumanLabel are both "Agent"; each needs its own name');
+  expect(() => load({ inProgressLabel: "agent" })).toThrow("readyLabel and inProgressLabel are both");
+  expect(() => load({ readyLabel: "a,b" })).toThrow("hub.sources[0] (web).readyLabel: one label name, with no comma");
+  const linear = { tracker: "linear", team: "ENG" };
+  expect(() => load({ ...linear, inProgress: "todo" })).toThrow('todo and inProgress are both "todo"');
+  expect(() => load({ ...linear, done: ["Shipped", "In Review"] })).toThrow('inReview and done are both "In Review"');
+  expect(() => load({ ...linear, needsHumanLabel: "AGENT" })).toThrow("readyLabel and needsHumanLabel are both");
+  expect(load({ ...linear, inReview: "In Progress" }).sources[0]).toMatchObject({ inReview: "In Progress" });
+});
+
+test("config: a hub URL holds no user or password, and the refusal does not repeat it", () => {
+  const msg = (() => {
+    try {
+      config({ runner: { hub: "http://u:s3cret@hub:7420", token: "file:t" } });
+    } catch (e) {
+      return (e as Error).message;
+    }
+  })();
+  expect(msg).toContain('runner.hub: the hub\'s URL, "http(s)://host:port" with no user or password');
+  expect(msg).not.toContain("s3cret");
+});
+
+test("config: a tender.json that starts with a byte order mark loads", async () => {
+  const path = join(root, "tender.json");
+  writeFileSync(path, `\uFEFF${JSON.stringify(raw())}`);
+  expect((await loadConfig(path)).host).toBe("box");
+  writeFileSync(path, JSON.stringify(raw()).replace("{", '{ "host": "other", '));
+  await expect(loadConfig(path)).rejects.toThrow('the key "host" is given twice in one mapping');
 });

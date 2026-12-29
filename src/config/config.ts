@@ -10,7 +10,7 @@ import { loadPlugins, plugins as loadedPlugins, said } from "../trackers/plugins
 import { NATIVE } from "../node/tender";
 import { NOTIFY_KINDS } from "../notify";
 import { parseWindow } from "../start-window";
-import { GIT, localGit, validBranch } from "../util";
+import { GIT, localGit, parseJson, validBranch } from "../util";
 import { DB_FILE } from "../db";
 import { forgeOf } from "../forges";
 import { NAME as AGENT_NAME } from "../hub/auth";
@@ -146,9 +146,20 @@ const inside = (p: string, dir: string) => {
 // Inert, so a plugin's make runs at load without commands or network.
 const PROBE_IO: Io = { run: () => Promise.reject(new Error("no commands at config load")), fetch: (() => Promise.reject(new Error("no network at config load"))) as unknown as typeof fetch, dry: true, log: () => {}, home: homedir() };
 
+// Tender finds a ticket's step by these names, so one name in two groups makes a ticket ready again, or done, or never ready.
+const NAME_GROUPS = [
+  [["readyLabel"], ["needsHumanLabel"], ["inProgressLabel"], ["inReviewLabel"], ["readyToMergeLabel"]],
+  [["todo"], ["inProgress", "inReview", "readyToMerge"], ["done"], ["canceled"]],
+];
+const clashes = (s: Record<string, any>) =>
+  NAME_GROUPS.flatMap((groups) => {
+    const names = groups.map((ks) => ks.flatMap((k) => [s[k]].flat().flatMap((v) => (typeof v === "string" ? [{ k, v }] : []))));
+    return names.flatMap((g, i) => g.flatMap((x) => names.slice(i + 1).flat().filter((y) => y.v.toLowerCase() === x.v.toLowerCase()).map((y) => `${x.k} and ${y.k} are both ${JSON.stringify(y.v)}; each needs its own name`)));
+  });
+
 /** Reads and validates the tender.json at `path`; `plugins` only for a config named with --config or the user config, never one found in tender's checkout. */
 export async function loadConfig(path: string, plugins = false): Promise<Config> {
-  const raw = JSON.parse(readFileSync(path, "utf8"));
+  const raw = parseJson(readFileSync(path, "utf8")) as Record<string, any>;
   await loadPlugins(plugins ? join(dirname(path), "trackers") : undefined, Array.isArray(raw?.hub?.sources) ? raw.hub.sources.map((s: any) => s?.tracker) : []);
   const cfg = parseConfig(raw, dirname(path));
   for (const s of cfg.sources) {
@@ -345,7 +356,7 @@ export function parseConfig(raw: any, base: string): Config {
   const node = run ?? dev ?? {};
   const remote = node.hub !== undefined || node.token !== undefined;
   if (remote) {
-    check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s]+\/?$/.test(node.hub) && URL.canParse(node.hub), `${link}.hub: the hub's URL, "http(s)://host:port", set with ${link}.token`);
+    check(typeof node.hub === "string" && /^https?:\/\/[^/?#\s@]+\/?$/.test(node.hub) && URL.canParse(node.hub), `${link}.hub: the hub's URL, "http(s)://host:port" with no user or password, set with ${link}.token`);
     check(typeof node.token === "string" && /^file:./.test(node.token), `${link}.token: "file:<path>" of the file that holds this machine's hub token, set with ${link}.hub`);
   }
   check(remote || hub || !(run || dev), `${link}.hub: required without a "hub" section, whose in-process hub ${link} would otherwise use`);
@@ -371,6 +382,7 @@ export function parseConfig(raw: any, base: string): Config {
       throw p ? new Error(`${p.file}: ${said(e)}`) : e;
     }
     const s = { ...common, ...parsed } as Source;
+    for (const why of clashes(s)) check(false, `${at}: ${why}`);
     if (a) for (const k of Object.keys(r)) check(Object.hasOwn(s, k), `${at}.${k}: not a ${s.tracker} source key`);
     return s;
   });

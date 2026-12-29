@@ -5,7 +5,7 @@ import { minorOf } from "../src/protocol";
 import { sanitized } from "../src/review/findings";
 import { prText } from "../src/session/publish";
 import { answerFrame, historyFrame } from "../src/session/question";
-import { clean, defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, retryAfter, stamped, tenderVersion, truncate, writeRun } from "../src/util";
+import { clean, defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, retryAfter, stamped, tenderVersion, truncate, writeRun, parseJson, yaml } from "../src/util";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -173,4 +173,37 @@ test("text cut for people never ends in half an emoji", () => {
     const c = { id: "1", body: s, createdAt: "2026-01-01T00:00:00Z", trust: "owner" };
     for (const t of [clean(s), clean(s, 199), title, body, pr.title, pr.body, answerFrame(c, "gh-1"), historyFrame([c], "gh-1")]) expect(t.isWellFormed()).toBe(true);
   }
+});
+
+test("yaml: refuses a key given twice in one mapping, and only that", () => {
+  for (const t of ["a: 1\na: 2\nb: [': [Ss]kip']", "a: 1\na: 2\nb: \": x\"", "'a': ': x'\na: 2", "a: 1 # it's\na: 2 # 'b"]) expect(() => yaml(t)).toThrow("is given twice in one mapping");
+  for (const t of ["? a\n: 1\n? a\n: 2"]) expect(() => yaml(t)).toThrow("its keys could not be checked for repeats");
+  for (const t of ["a: 1\na: 2", "a          : 1\na: 2", "x: { b: 1, b: 2 }", '{"a":1,"a":2}', "'a' : 1\na: 2", "- x: 1\n  y: 2\n  x: 3", "x: &b {a: 1}\ny:\n  <<: *b\n  a: 2\n  a: 3"]) expect(() => yaml(t)).toThrow("is given twice in one mapping");
+  for (const t of ["a: 1\nb: { a: 1 }", "x: &b {a: 1}\ny:\n  <<: *b\n  a: 2", "a: |\n  k: 1\n  k: 2", "- a: 1\n- a: 2", 'a: "\\"hi\\": k: k:"', "a: &x { b: 1 }\nc: *x\nd: *x", "u: http://x:80\nu__1: 2", "# a: 1\na: 2", "", "a: [': [Ss]kip']", "a: {'b': 'x: y', \"c\":\"d: e\"}", "# it's 'a: 1\nb: 2", "a: |\n  'tis: so\n  \"b: c\nd: 1", "'it''s: x': 1", "a: 'x # y: z' # b: c", "a: >-\n  say \": \"\nb: 2"]) expect(yaml(t)).toEqual(Bun.YAML.parse(t));
+});
+
+test("parseJson refuses a key given twice in one object, at any depth and however it is spelled", () => {
+  for (const [text, key] of [
+    ['{"a":1,"a":2}', "a"],
+    ['{"a":{"b":[{"c":1,\t"c"\n:2}]}}', "c"],
+    ['{"a":1,"b":{"a":1},"\\u0061":2}', "a"],
+    ['\uFEFF{"":1,"":2}', ""],
+    ['{"q\\"":1,"x":"}","q\\u0022":2}', 'q"'],
+    ['{"__proto__":1,"__proto__":2}', "__proto__"],
+  ] as const)
+    expect(() => parseJson(text), text).toThrow(`the key ${JSON.stringify(key)} is given twice in one mapping`);
+});
+
+test("parseJson reads every valid text without a repeated key as JSON.parse does", () => {
+  for (const text of ['{\t"a"\t:\t1,\r\n"b":"a"}', '{"a":"\\"a\\":1","b":"{\\"a\\":","c":"\\\\","d":"a"}', '{"a":{"a":{"a":1}},"b":{"a":1}}', '[{"a":1},{"a":2},"a","a"]', '{"a":["a","a"],"A":1,"a ":2}', '"a"', "null", "1"])
+    expect(parseJson(text), text).toEqual(JSON.parse(text));
+  const parts = ['"', "\\", ":", "{", "}", "[", "]", ",", " ", "\t", "\n", "a", "'", "#", "\u2028", "é"];
+  const pick = (n: number) => Math.floor(Math.random() * n);
+  const word = () => Array.from({ length: pick(5) }, () => parts[pick(parts.length)]).join("");
+  const value = (depth: number): unknown => (depth && pick(3) ? (pick(2) ? Array.from({ length: pick(4) }, () => value(depth - 1)) : Object.fromEntries(Array.from({ length: pick(4) }, () => [word(), value(depth - 1)]))) : word());
+  for (let i = 0; i < 3000; i++) {
+    const text = JSON.stringify(value(4), null, ["", "\t", " "][pick(3)]);
+    expect(parseJson(text), text).toEqual(JSON.parse(text));
+  }
+  expect(parseJson(JSON.stringify({ a: "\\\"x".repeat(300_000) }))).toBeTruthy();
 });

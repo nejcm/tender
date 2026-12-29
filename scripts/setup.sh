@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
-# Usage: scripts/setup.sh [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]   Idempotent; never overwrites real files. Writes tender.json for the repos given: no tracker (hub tasks on a local hub) unless --github adds the GitHub source (and creates its labels) --linear the example Linear one, --plane the example Plane one, or --clickup the example ClickUp one.
+# Usage: scripts/setup.sh [--github] [--linear] [--plane] [--clickup] [--jira] [--sandbox=none] [owner/repo ...]   Idempotent; never overwrites real files. Writes tender.json for the repos given: no tracker (hub tasks on a local hub) unless --github adds the GitHub source (and creates its labels) --linear the example Linear one, --plane the example Plane one, --clickup the example ClickUp one, or --jira the example Jira one.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
-host=$(hostname -s)
+usage="usage: $0 [--github] [--linear] [--plane] [--clickup] [--jira] [--sandbox=none] [owner/repo ...]"
+host=$(hostname -s 2>/dev/null) || host=$(uname -n)
+host=${host%%.*}
 export PATH="$HOME/.local/bin:$PATH"
 # ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
-github=0 linear=0 plane=0 clickup=0 sandbox=nono repos=()
+github=0 linear=0 plane=0 clickup=0 jira=0 sandbox=nono repos=()
 for a in "$@"; do
   case $a in
     --github) github=1 ;;
     --linear) linear=1 ;;
     --plane) plane=1 ;;
     --clickup) clickup=1 ;;
+    --jira) jira=1 ;;
     --sandbox=none) sandbox=none ;;
-    -*) echo "usage: $0 [--github] [--linear] [--plane] [--clickup] [--sandbox=none] [owner/repo ...]"; exit 1 ;;
-    *) repos+=("$a") ;;
+    -h | --help) echo "$usage"; exit 0 ;;
+    -*) echo "$usage" >&2; exit 1 ;;
+    *) [[ $a =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$ && $a != *..* && $a != */. && ! $a =~ \.[Gg][Ii][Tt]$ ]] || { printf 'not an owner/repo: %q\n%s\n' "$a" "$usage" >&2; exit 1; }
+      repos+=("$a") ;;
   esac
 done
 
 link() {
-  if [ -L "$2" ]; then echo "ok   $2"; return; fi
+  if [ -L "$2" ]; then [ -e "$2" ] && echo "ok   $2" || echo "WARN: $2 links to $(readlink "$2"), which does not exist"; return; fi
   if [ -e "$2" ]; then echo "skip $2 (exists, not a symlink)"; return; fi
   if [ ! -e "$1" ]; then echo "skip $2 ($1 missing)"; return; fi
   ln -s "$1" "$2" && echo "link $2 -> $1"
@@ -55,18 +60,18 @@ scripts/codex-hooks.sh ~/.codex-tender/config.toml
 
 [ "$(uname)" = Darwin ] || bun -e 'import { landlockAbi, landlockProblem } from "./src/session/needs"; const abi = landlockAbi(); console.log(landlockProblem(abi) ? `WARN: ${landlockProblem(abi)}` : `ok   Landlock ABI ${abi}`)'
 
-[ -e .env ] || { install -m 600 .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp)"; }
+[ -e .env ] || { install -m 600 .env.example .env && echo "write .env (set LINEAR_API_KEY if you use Linear, PLANE_API_KEY if you use Plane, CLICKUP_API_KEY if you use ClickUp, JIRA_EMAIL and JIRA_API_TOKEN if you use Jira)"; }
 [ -z "$(find -L .env -perm -040 -o -perm -004)" ] || echo "WARN: other users can read .env and its keys; run: chmod 600 .env"
 if [ ! -e tender.json ]; then
   login=$(gh api user --jq .login 2>/dev/null) || login=
   bun -e '
-    const [host, sandbox, github, linear, plane, clickup, login, ...repos] = process.argv.slice(1);
+    const [host, sandbox, github, linear, plane, clickup, jira, login, ...repos] = process.argv.slice(1);
     const c = await Bun.file("tender.example.json").json();
     Object.assign(c, { host, defaults: { ...c.defaults, sandbox } }, repos.length && { repos });
     c.repos = c.repos.map((r) => ({ ...(typeof r === "string" ? { name: r } : r), feedbackAuthors: login ? [login] : [] }));
-    c.hub.sources = c.hub.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1"));
+    c.hub.sources = c.hub.sources.filter((s) => (s.tracker === "github" && github === "1") || (s.tracker === "linear" && linear === "1") || (s.tracker === "plane" && plane === "1") || (s.tracker === "clickup" && clickup === "1") || (s.tracker === "jira" && jira === "1"));
     await Bun.write("tender.json", JSON.stringify(c, null, 2) + "\n");
-  ' "$host" "$sandbox" "$github" "$linear" "$plane" "$clickup" "$login" ${repos[@]+"${repos[@]}"}
+  ' "$host" "$sandbox" "$github" "$linear" "$plane" "$clickup" "$jira" "$login" ${repos[@]+"${repos[@]}"}
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
@@ -110,6 +115,7 @@ todos=$(bun -e '
 grep -Eq '"tracker": *"linear"' tender.json && echo "Linear sources: create labels agent and needs-human in the team, and set LINEAR_API_KEY in .env."
 grep -Eq '"tracker": *"plane"' tender.json && echo "Plane sources: set baseUrl, workspace and project in tender.json, PLANE_API_KEY in .env, and see docs/trackers/plane.md."
 grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team and space (and prefix, with Custom Task IDs) in tender.json, CLICKUP_API_KEY in .env, and see docs/trackers/clickup.md."
+grep -Eq '"tracker": *"jira"' tender.json && echo "Jira sources: set site and project in tender.json, JIRA_EMAIL and JIRA_API_TOKEN in .env, and see docs/trackers/jira.md."
 bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; }
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
 grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."

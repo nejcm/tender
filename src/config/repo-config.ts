@@ -8,7 +8,7 @@ import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { DURATION } from "../intake-protocol";
 import { MAX_AREA_CHARS, MAX_AREA_PATHS } from "../protocol";
-import { GIT, read, TENDER_DIR, truncate, write } from "../util";
+import { GIT, read, TENDER_DIR, truncate, write, yaml as parseYaml } from "../util";
 
 const MAX_FILE = 64 * 1024;
 export const REPO_CONFIG_KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes", "share"];
@@ -43,7 +43,7 @@ export function parseRepoConfig(entries: Entry[], profile: Profile = defaultProf
   }
   let raw: any = {};
   try {
-    raw = yaml === undefined ? {} : (Bun.YAML.parse(yaml) ?? {});
+    raw = yaml === undefined ? {} : (parseYaml(yaml) ?? {});
   } catch (e) {
     errs.push(`config.yaml: ${(e as Error).message}`);
   }
@@ -145,7 +145,7 @@ export function parseIntake(
     check(list(rule.secrets, (x) => typeof x === "string" && SECRET.test(x) && !reserved(x)), `${at}.secrets: env var names (no ${trackerPrefixes().map((p) => `${p}_`).join(", ")} or other reserved names)${taken.length ? `; reserved: ${taken.join(", ")}` : ""}`);
     check(list(rule.network, (x) => typeof x === "string" && DOMAIN.test(x)), `${at}.network: list of lowercase host names the script may reach`);
     check(list(rule.autoLabel, (x) => obj(x) && Object.keys(x).length > 0 && Object.entries(x).every(([k, v]) => FACT.test(k) && (typeof v === "string" || Number.isFinite(v)))), `${at}.autoLabel: list of { fact: value, minFact: number } rules`);
-    check(list(rule.labels, (x) => typeof x === "string" && LABEL.test(x), 5), `${at}.labels: at most 5 label names, no commas or colons`);
+    check(list(rule.labels, (x) => typeof x === "string" && LABEL.test(x), 5), `${at}.labels: at most 5 label names, each of at most 50 letters (a-z, A-Z), digits, _ . / : - and single spaces between them`);
     for (const k of ["recheck", "private", "loopback"] as const) check(typeof rule[k] === "boolean", `${at}.${k}: boolean`);
     const back: unknown = or(o.onReturn, "ignore");
     check(["ignore", "reopen", "new"].includes(back as string), `${at}.onReturn: ignore, reopen or new`);
