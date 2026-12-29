@@ -149,7 +149,7 @@ test("a replacement's heartbeats never hold its predecessor's claim: 24 h of the
   await send(first.token, "/v1/tasks/T-1/report", { attempt_id: c.attempt_id, fence: c.fence, outcome: "working" });
   const deadline = T0 + LEASE + ORPHAN_GRACE;
   const again = enroll(db, T0 + 1, secret, "pod-a");
-  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: [] });
+  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: [], repos: ["acme/web"] });
   const state = () => db.query<{ state: string }, []>("SELECT state FROM tasks WHERE id = 1").get()!.state;
   for (; clock < T0 + 24 * 3_600_000; clock += 60_000) {
     await send(again.token, "/v1/renew", { holds: [] });
@@ -159,7 +159,7 @@ test("a replacement's heartbeats never hold its predecessor's claim: 24 h of the
   const d = await send(again.token, "/v1/tasks/T-2/claim", {});
   const third = enroll(db, clock, secret, "pod-a");
   expect((await send(third.token, "/v1/renew", { holds: [{ task: "T-2", attempt_id: d.attempt_id, fence: d.fence }] })).leases[0]).toMatchObject({ task: "T-2" });
-  expect(await send(third.token, "/v1/startup", { holds: [] })).toEqual({ requeued: ["T-2"] });
+  expect(await send(third.token, "/v1/startup", { holds: [] })).toEqual({ requeued: ["T-2"], repos: ["acme/web"] });
 });
 
 test("enrolling an instance again replaces only its runner token: its session token is refused as revoked, not replaced", async () => {
@@ -223,10 +223,10 @@ test("a startup frees at once only claims taken under the caller's own token: a 
   expect(await send(first.token, "/v1/tasks/T-1/claim", {})).toMatchObject({ fence: 1 });
   const before = row();
   const again = enroll(db, T0, secret, "pod-a");
-  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: [] });
+  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: [], repos: ["acme/web"] });
   expect(row()).toEqual(before);
   await send(again.token, "/v1/tasks/T-2/claim", {});
-  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: ["T-2"] });
+  expect(await send(again.token, "/v1/startup", { holds: [] })).toEqual({ requeued: ["T-2"], repos: ["acme/web"] });
 });
 
 test("a claim's Idempotency-Key replays only to the token that claimed: a replacement retrying it gets a conflict", async () => {

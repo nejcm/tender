@@ -1,3 +1,4 @@
+import { PLAN } from "./agents/failure";
 import { excerpt, printable, real } from "./util";
 
 const REDACTED = "[redacted]";
@@ -252,9 +253,6 @@ function hideDirs(s: string, dirs: [dir: string, label: string][]) {
 
 // Not a git remote or other URL's user, an ssh error, a package version (`a@1.2.0-rc.next`), a file name with an ending that is no top-level domain (`icon@2x.png`), or a host or address of no person.
 const EMAIL = /(?<![\p{L}\p{N}_.%+-]|\/\/)(?!noreply@)[\p{L}\p{N}_.%+-]{1,64}@(?!v?\d+\.\d+\.\d+-(?:alpha|beta|canary|dev|experimental|next|nightly|pre|rc)\b|(?:v?\d+(?:\.\d+){1,3}|[\p{L}\p{N}-]{1,63})\.(?:png|jpe?g|webp|gif|svg|avif|ico|[cm]?js|jsx|tsx?|s?css|html|json|tgz)(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}]))(?:[\p{L}\p{N}-]{1,63}\.){1,8}(?!(?:local|localdomain|internal|lan|invalid)\b)(?:xn--[a-z0-9-]{2,59}|\p{L}{2,24})(?![\p{L}\p{N}_-]|\.[\p{L}\p{N}]|:[\w.~-]{0,100}\/|: Permission denied)/gu;
-
-// An agent CLI's start banner names the plan of the runner's own login.
-const PLAN = /\b(?:Google AI (?:Pro|Ultra|Plus)|Antigravity Starter Quota|Claude (?:Pro|Max|Team|Enterprise)|ChatGPT (?:Free|Go|Plus|Pro|Team|Business|Enterprise|Edu))\b/g;
 
 const flat = (s: string) => s.replace(/\s+/g, " ");
 

@@ -254,7 +254,7 @@ function openWarningSkipped(r: Repo, c: RepoConfig | undefined, opIntake = false
   return `${r.key}: network "open" with ${inputs.join(" and ")}: private-repo warning skipped, the remote's visibility is not cached`;
 }
 
-// `git clone --revision`, which makes every session's clone: https://github.com/git/git/blob/master/Documentation/RelNotes/2.49.0.adoc
+// `git clone --revision`, which makes every session's clone, came with git 2.49 (its RelNotes/2.49.0.adoc).
 const MIN_GIT = [2, 49];
 
 /** Undefined too when git's answer holds no version. */

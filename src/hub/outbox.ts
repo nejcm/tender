@@ -17,7 +17,7 @@ import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet,
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
 const MAX_BACKOFF = 3_600_000;
-// Longer than any one write's plugin calls (2 min each) or `gh` commands (65 s each) take in all, since a `gh` outlives a stopped hub.
+// Longer than any one write's plugin calls (2 min each) or code-host commands (65 s each) take in all, since such a command outlives a stopped hub.
 const SEND_MS = 10 * 60_000;
 // How far back a lost write is looked for: room for a tracker whose clock is behind the hub's.
 const SKEW = 3_600_000;

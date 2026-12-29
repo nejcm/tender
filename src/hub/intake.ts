@@ -72,7 +72,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
           if (follow(db, at, actor, task.id, to)) changed++;
           if (was === 1 && to === "ready" && task.state === "done") enqueue(db, at, null, task.id, { op: "comment", body: `T-${task.id} is done, so reopening this ticket starts nothing; file a new ticket for what is left` }, `reopened:T-${task.id}:${crypto.randomUUID()}`, undefined, own);
           // A park sent since the read began is newer than this snapshot's labels.
-          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? fitTitle(t.title) : null)!.labels;
+          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && fitTitle(t.title).trim() ? fitTitle(t.title) : null)!.labels;
           if (stored !== task.labels) changed++;
           author(db, task.id, w.system, t.authorId);
           if (to === "closed") unlabel(db, at, task.id, own, labels, w.stateLabels);
@@ -269,7 +269,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
       const hit = r.hit;
       const own = r.ref;
       const ticket = "error" in r ? Promise.reject(r.error) : (hit!.ticket.repo ?? t.repo) !== t.repo ? Promise.reject(new Error(`its ticket is in ${hit!.ticket.repo}`)) : Promise.resolve(hit!.ticket);
-      const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? { l: JSON.stringify(v.labels), title: typeof v.title === "string" && v.title.trim() ? v.title : null, author: typeof v.authorId === "string" && v.authorId ? v.authorId : null } : Promise.reject(new Error("not a list of labels")))) : null;
+      const seen = labels === null ? ticket.then((x) => hit!.tracker.view(x)).then((v) => (stringList(v?.labels) ? { l: JSON.stringify(v.labels), title: typeof v.title === "string" && fitTitle(v.title).trim() ? v.title : null, author: typeof v.authorId === "string" && v.authorId ? v.authorId : null } : Promise.reject(new Error("not a list of labels")))) : null;
       const why = ticket
         .then((x) => (hit!.tracker.blockers ? hit!.tracker.blockers(x) : []))
         .then((b) => {

@@ -10,7 +10,7 @@ import { cancel, claim, findTask, LEASE, park, propose, release, report, reserve
 import { NODE_DB, openNodeDb } from "../src/node/client";
 import { bindClaim, linkState, repoShare, tend } from "../src/node/link";
 import { observe } from "../src/node/observe";
-import { bind, hook, presence, pull, register, reportPresence, sessionProcess, setShare } from "../src/node/registry";
+import { bind, hook, presence, pull, register, reportPresence, senderTag, sessionProcess, setShare } from "../src/node/registry";
 import { branchTicket, refRouter } from "../src/trackers";
 import { parseArgs } from "../src/args";
 import { spawnRun } from "../src/run";
@@ -98,6 +98,7 @@ test("a task held by another or reserved for another owner is only linked, and i
   expect(h.row()).toEqual({ task: "T-1", attempt_id: null, ticket: "ENG-123" });
   expect(findTask(h.hubDb, "T-1")).toMatchObject({ state: "claimed", claimed_by: h.cloud });
   expect(h.events("task.message").map((m) => m.kind)).toEqual(["status"]);
+  expect(h.events("task.message")[0].sender).toBe(senderTag({ cli: "claude", id: "s" }));
   expect(h.events("message.mentioned")).toHaveLength(1);
 
   const g = setup();

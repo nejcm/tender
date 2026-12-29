@@ -75,18 +75,30 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   // Sent with every claim-next and renew: one without it clears what the hub shows this runner accepts.
   const accept = cfg.accept && { accept: { ...(cfg.accept.routedOnly && { routed_only: true }), ...(cfg.accept.from && { from: cfg.accept.from }) } };
   const waiting = new Map<string, string>();
-  const heard = (x: Wire) => {
+  // The configured repos the token leaves out, by the hub's last answer.
+  const uncovered = new Set<string>();
+  let [calls, last] = [0, 0];
+  // Made as a call is sent: an answer to one sent before the last one heard may hold an older scope.
+  const hears = (n = ++calls) => (x: Wire) => {
+    if (n < last) return x;
+    last = n;
     hearHub(x.logins);
+    const beyond = Object.keys(cfg.repos).filter((k) => x.repos && !x.repos.includes(k));
+    const fresh = beyond.filter((k) => !uncovered.has(k));
+    uncovered.clear();
+    for (const k of beyond) uncovered.add(k);
+    if (fresh.length) io.log(`WARN this runner's token does not cover ${fresh.join(", ")}: it gets no work there; on the hub host, run tender agent new <name> --force --repos <all its repos> and join again, or drop them from repos`);
     return x;
   };
   const tell = () => {
     const said = JSON.stringify(auth);
+    const heard = hears();
     return post("/v1/renew", { holds: [], auth, ...accept }).then((x) => ((told = said), heard(x)), (e: Error) => io.log(`heartbeat failed: ${e.message}`));
   };
   // One request for every hold; each answer settles as that claim's own call would, and a failed request fails them all.
   const renew = (holds: object[], ms?: number): Promise<Wire>[] => {
     if (!holds.length) return [];
-    const got = post("/v1/renew", { holds, ...(auth && { auth }), ...accept }, undefined, ms).then(heard);
+    const got = post("/v1/renew", { holds, ...(auth && { auth }), ...accept }, undefined, ms).then(hears());
     return holds.map((_, i) => got.then((x) => renewed(x.leases?.[i])));
   };
   const refused = (e: unknown) => LOST.includes((e as { code?: string }).code ?? "") || (!!dead && Object.hasOwn(TOKEN_EXIT, (e as { code?: string }).code ?? ""));
@@ -297,7 +309,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       for (const [g, run] of intakes) if (!unsent.has(g) && intakeLeft(run) <= 0) run.stop.abort(new Error("lease ran out unrenewed"));
       const grants = [...granted.values()].filter((g) => !intakes.get(g)?.stop.signal.aborted);
       // An idle runner still heartbeats, so the hub keeps its pool slot and the runner learns of a refused token.
-      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }), ...accept }).then(heard).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
+      if (!rows.length && !grants.length) return void (await post("/v1/renew", { holds: [], ...(auth && { auth }), ...accept }).then(hears()).catch((e: Error) => io.log(`heartbeat failed: ${e.message}`)));
       const sent = stamp();
       const late: Row[] = [], rest: Row[] = [];
       for (const r of rows) (due(r) ? late : rest).push(r);
@@ -441,7 +453,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const startup = () =>
     serial(async (): Promise<string[]> => {
       const holds = db.query<Row, []>("SELECT * FROM attempts WHERE state = 'held'").all().map((r) => ({ task: r.task, ...hold(r) }));
-      const got = heard(await post("/v1/startup", { holds }));
+      const got = await post("/v1/startup", { holds }).then(hears());
       announced = true;
       return got.requeued;
     });
@@ -523,7 +535,9 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
       await giveBackAgain();
       // The hub leaves out judge tasks by the logins it last heard.
       if (o.intake && auth && JSON.stringify(auth) !== told) await tell();
-      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos: o.repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), ...accept, skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
+      const repos = o.repos.filter((k) => !uncovered.has(k));
+      if (!repos.length && !unanswered) return [];
+      const req = unanswered ?? { key: crypto.randomUUID(), body: { max: o.max, repos, ...(o.limits && { limits: o.limits }), ...(o.review_full && { review_full: o.review_full }), ...(o.kinds && { kinds: o.kinds }), ...(o.intake && { intake: true }), ...accept, skip: [...passed, ...waiting.keys(), ...[...intakes.keys()].map((g) => g.task.id)] } };
       const sent = Date.now();
       const mono = performance.now();
       let got: Wire;
