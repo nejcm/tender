@@ -1,6 +1,6 @@
 import { dlopen, FFIType, type Pointer, read as peek } from "bun:ffi";
 import { chmodSync, closeSync, constants as C, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { constants as OS } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -306,11 +306,35 @@ export function remove(io: Io, path: string) {
   if (!io.dry) rmSync(path, { recursive: true, maxRetries: 3 });
 }
 
-/** `remove` off the event loop, for a tree a session filled. */
+/** Never follows symlinks or leaves the filesystem; macOS's own rm, as a GNU one earlier on PATH refuses `-x`. */
+export const rmTree = (dir: string, platform = process.platform) => (platform === "darwin" ? ["/bin/rm", "-rf", "-x", "--", dir] : ["rm", "-rf", "--one-file-system", "--", dir]);
+
+const UNLOCK_DEPTH = 200;
+// rm cannot unlink inside a dir without `w`. Pinned at each level, so a dir swapped for a symlink never leads out of the tree.
+async function unlock(dir: string, dev?: number, depth = 0) {
+  const d = openSync(dir, PIN | C.O_DIRECTORY | C.O_NOFOLLOW);
+  try {
+    const at = fdPath(d);
+    const st = statSync(at);
+    if ((dev !== undefined && st.dev !== dev) || depth > UNLOCK_DEPTH) return;
+    if ((st.mode & 0o700) !== 0o700) chmodSync(at, (st.mode & 0o7777) | 0o700);
+    for (const e of await readdir(at, { withFileTypes: true })) if (e.isDirectory()) await unlock(`${at}/${e.name}`, st.dev, depth + 1).catch(() => {});
+  } finally {
+    closeSync(d);
+  }
+}
+
+/** Deletes a tree a session filled, read-only directories included. */
 export async function removeTree(io: Io, path: string) {
-  if (!existsSync(path)) return;
-  io.log(`${io.dry ? "dry: " : ""}rm ${path}`);
-  if (!io.dry) await rm(path, { recursive: true, maxRetries: 3 });
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  const rm = () => ours("rm", write(io, rmTree(path), undefined, SLOW_SECS));
+  try {
+    await rm();
+  } catch (e) {
+    if ((e as { exit?: number }).exit !== 1) throw e;
+    await unlock(path).catch(() => {});
+    await rm();
+  }
 }
 
 /** Labels compare case-insensitively, as GitHub resolves them. */

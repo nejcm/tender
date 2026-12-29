@@ -458,14 +458,14 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
           return;
         }
         parks.ended(x.io, dir, id);
+        const w = wins.get(winName(r.key, id));
+        if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return recordClose(x.io, r.key, dir, id, end);
+        if (end !== "canceled" && !w && (mtime(join(dir, `${id}.kept`)) ?? 0) > Date.now() - 3_600_000) return;
         if (end === "done") {
           const pr = existsSync(join(dir, `${id}.pr`)) ? readFileSync(join(dir, `${id}.pr`), "utf8") : "";
           // Keyed like merge's: a cleanup retried every poll, or after tender's own done, records it once.
           x.io.event?.("done", r.key, id, pr ? { pr } : undefined, pr);
         }
-        const w = wins.get(winName(r.key, id));
-        if (end === "canceled" && !w && existsSync(join(dir, `${id}.ended`))) return recordClose(x.io, r.key, dir, id, end);
-        if (end !== "canceled" && !w && (mtime(join(dir, `${id}.kept`)) ?? 0) > Date.now() - 3_600_000) return;
         await stopSession(cfg, x.io, r.key, id, wins);
         // A hub cancel is acked only by the holder's proof of exit.
         if (end === "canceled" || end === "completed") await worker.exited(r.key, id);

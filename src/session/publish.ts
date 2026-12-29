@@ -10,7 +10,7 @@ import { readPhases } from "../review/phases";
 import type { Worker } from "../node/worker";
 import type { Io, Repo, Ticket } from "../types";
 import { redact } from "../redact";
-import { agentBranch, clean, Kept, GIT, localGit, once, put, read, readRun, remove, strip, write } from "../util";
+import { agentBranch, clean, Kept, GIT, localGit, once, put, read, readRun, remove, strip, warned } from "../util";
 
 export const PR_TITLE_MAX = 120;
 export const PR_BODY_MAX = 16_000;
@@ -92,6 +92,17 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   const pushed = new Set<string>(existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : []);
   const due = phases.filter((p) => p.status === "done" && !pushed.has(p.key));
   if (!due.length) return;
+  const at = `${t.repo}/${t.id}:push`;
+  try {
+    await pushBranch(r, t, io, dir, tenderDir, worker, secrets, at);
+  } catch (e) {
+    throw e instanceof Kept ? e : new Kept((e as Error).message, `${at}:${(e as Error).message}`);
+  }
+  for (const p of due) pushed.add(p.key);
+  put(io, file, JSON.stringify([...pushed]));
+}
+
+async function pushBranch(r: Repo, t: Ticket & { repo: string }, io: Io, dir: string, tenderDir: string, worker: Pick<Worker, "fresh">, secrets: string[], at: string) {
   const wt = join(dir, t.id);
   if (!lstatSync(join(wt, ".git"), { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${wt}/.git is not a directory`);
   const ref = `refs/heads/${agentBranch(t.id)}`;
@@ -104,8 +115,9 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
   const check = nono ? nonoRun("tender-check", tenderDir, [["--read", wt], ["--read", objects]]) : [];
   // C locale, so git's errors and the pre-push hook read the same whatever locale the runner inherited.
   const hostEnv = { ...Object.fromEntries(Object.entries(withoutSessionSecrets(secrets)).filter(([k]) => !k.startsWith("LC_"))), LC_ALL: "C" };
-  const ahead = (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", ref, ...(base ? ["--not", base] : [])], undefined, undefined, { env: localGit(hostEnv) })).trim();
-  if (ahead) {
+  const beyond = async (tip: string, ...not: string[]) => (await read(io, [...check, ...GIT, "-c", "core.commitGraph=false", ...pinned, "rev-list", "-n", "1", tip, ...(not.length ? ["--not", ...not] : []), "--"], undefined, undefined, { env: localGit(hostEnv) })).trim();
+  const known = base ? [base] : [];
+  if (await beyond(ref, ...known)) {
     await worker.fresh(t.repo, t.id);
     // The push runs where the session's own would: its sandbox and credential, its pre-push hook.
     const box = nono ? nonoRun("tender-push", tenderDir, [["--allow", wt], ["--read", objects]]) : [];
@@ -113,8 +125,11 @@ export async function pushPhases(r: Repo, t: Ticket & { repo: string }, io: Io, 
     // On nono too: a missing or empty token file is refused here by name, where nono would answer git with a bare 503.
     const none = forge.sessionEnv(wt, false);
     const env = { ...hostEnv, ...(nono ? forge.sessionEnv(wt, true) : none) };
-    await write(io, [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`], undefined, undefined, { env });
+    const push = [...box, ...GIT, "-c", `core.hooksPath=${join(wt, ".git", "hooks")}`, ...pinned, "push", "origin", `${ref}:${ref}`];
+    // Tried again each poll until it lands, so named once.
+    once(io, `${io.dry ? "dry: " : ""}${push.join(" ")}`, at);
+    if (!io.dry) await read(io, push, undefined, undefined, { env });
   }
-  for (const p of due) pushed.add(p.key);
-  put(io, file, JSON.stringify([...pushed]));
+  if (await beyond("HEAD", ref, ...known)) throw new Kept(`HEAD has commits that ${agentBranch(t.id)} lacks, so they are not pushed`, `${at}:head`);
+  for (const key of [at, `${at}:head`]) warned.delete(key);
 }

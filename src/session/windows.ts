@@ -125,6 +125,9 @@ export const sourceOf = (dir: string, id: string) => {
   return existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
 };
 
-export const worktreeIds = (dir: string) => subdirs(dir).filter((d) => SAFE_ID.test(d));
+/** Where a clone goes for its delete, which a stop can cut short. */
+export const trashOf = (wt: string) => `${wt}.trash`;
+/** One whose clone is only half deleted counts too, so its delete is finished. */
+export const worktreeIds = (dir: string) => [...new Set(subdirs(dir).map((d) => d.replace(/\.trash$/, "")))].filter((d) => SAFE_ID.test(d));
 
 export const IN_REVIEW_FILE = ".in-review";

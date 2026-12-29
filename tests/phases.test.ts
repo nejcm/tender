@@ -80,7 +80,7 @@ test("phases: a malformed step leaves progress, mirroring and the WIP push worki
   expect(JSON.parse(readFileSync(join(dir, "gh-1.phases.json"), "utf8"))).toEqual({ a: "in-progress", b: "in-progress" });
   const { tr } = fakeTracker({ inProgress: [ticket(1)] });
   const tip = "b".repeat(40);
-  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("rev-list") ? { out: `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${tip}\n` } : noPr(a)));
+  const { io, cmds } = fakeIo((a) => (a[1] === "list-windows" ? windowsOut(["acme/web/gh-1"]) : a.includes("rev-list") ? { out: a.includes("HEAD") ? "" : `${"c".repeat(40)}\n` } : a.includes("for-each-ref") ? { out: `${tip}\n` } : noPr(a)));
   await pass(config(), io, () => tr, tenderFixture());
   expect(cmds.filter((x) => x.includes(" push origin refs/heads/agent/gh-1:refs/heads/agent/gh-1"))).toHaveLength(1);
   expect(JSON.parse(readFileSync(join(dir, "gh-1.pushed"), "utf8"))).toEqual(["a"]);
