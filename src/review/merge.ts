@@ -1,8 +1,8 @@
 import { AUTO_MERGE } from "../config/config";
 import { forgeOf } from "../forges";
 import type { Pr, PrFile } from "../forges/forge";
-import { matchesAny } from "./glob";
-import { hatchInWorker } from "./hatch";
+import { matchesAny, standsIn } from "./glob";
+import { addedLines, hatchInWorker } from "./hatch";
 import type { AutoMerge, Io, Session } from "../types";
 
 export const MAX_MERGE_BYTES = 4 * 1024;
@@ -39,6 +39,8 @@ export const CRITICAL_PATHS: readonly string[] = [
   ".eslintignore", "jsconfig.json", "deno.json*", ".flake8", "pylintrc", ".pylintrc", "pyrightconfig.json", ".mypy.ini", "clippy.toml", ".clippy.toml", "**/.cargo/**", "go.work*",
   "vite.config.*", "vitest.workspace.*", "karma.conf.*", ".mocharc*", "cypress.config.*", "noxfile.py", ".coveragerc", ".nycrc*", "codecov.y*ml", ".codecov.y*ml", ".c8rc*", "nyc.config.*", "jest.setup.*", "vitest.setup.*", "phpunit.xml*", "justfile", ".justfile", "Taskfile*.y*ml", "Rakefile", "turbo.json", "nx.json", "lefthook*.y*ml", ".lefthook*.y*ml", "lefthook*.toml", ".lefthook*.toml", "lefthook*.json*", ".lefthook*.json*", ".oxlintrc*",
   ".circleci/**", ".buildkite/**", "azure-pipelines*.yml", "Jenkinsfile", ".travis.yml", ".drone.yml", "appveyor.yml", ".appveyor.yml", ".gitattributes",
+  "pom.xml", "build.gradle*", "settings.gradle*", "composer.json", "composer.lock", "Pipfile*", "build.rs", "flake.nix", "flake.lock", "mise.toml", ".mise.toml", "webpack.config.*", "rollup.config.*", "babel.config.*", ".babelrc*", "next.config.*",
+  ".gitlab-ci.yml", "action.y*ml", "**/.vscode/tasks.json", "**/.devcontainer/**", ".devcontainer.json", "AGENTS.override.md", "opencode.json*", "CODEOWNERS",
   "node_modules",
 ];
 
@@ -50,7 +52,7 @@ export const globRe = (glob: string) => {
   const g = glob.replace(/\/+$/, "");
   return new RegExp(`^${g.includes("/") ? "" : "(?:.*/)?"}${g.replace(/^\//, "").replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (m) => ({ "**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]" })[m] ?? `\\${m}`)}${/[*?][^/]*$/.test(g) ? "" : "(?:/.*)?"}$`, "is");
 };
-export const isCritical = (path: string, extra: readonly string[] = []) => matchesAny(CRITICAL_PATHS, path) || matchesAny(extra, path);
+export const isCritical = (path: string, extra: readonly string[] = []) => [CRITICAL_PATHS, extra].some((globs) => matchesAny(globs, path) || standsIn(globs, path));
 export const isTest = (path: string, extra: readonly string[] = []) => matchesAny(TEST_PATHS, path) || matchesAny(extra, path);
 
 type Trust = Pick<Session, "autoMerge" | "ceiling" | "trust">;
@@ -66,7 +68,12 @@ function ask<T>(files: PrFile[], s: object, what: string, f: () => T): T {
   if (!a.of.has(what)) a.of.set(what, f());
   return a.of.get(what) as T;
 }
-const trusted = (s: Trust, files: PrFile[]) => ask(files, s, "trust", () => files.flatMap(paths).map((path) => ({ path, mode: trustRule(s, path)?.autoMerge })));
+// A rule for a directory whose name `path` takes may lower the mode, never lift it.
+function trustMode(s: Trust, path: string) {
+  const mode = trustRule(s, path)?.autoMerge;
+  return s.trust.filter((t) => standsIn(t.paths, path)).reduce((m, t) => (rank(t.autoMerge) < rank(m ?? s.autoMerge) ? t.autoMerge : m), mode);
+}
+const trusted = (s: Trust, files: PrFile[]) => ask(files, s, "trust", () => files.flatMap(paths).map((path) => ({ path, mode: trustMode(s, path) })));
 
 /** Without files, the highest mode any file could get. */
 export function prMode(s: Trust, files?: PrFile[]): AutoMerge {
@@ -113,6 +120,7 @@ export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session
     if (hit) return no(`touches critical path ${hit}`);
   }
   if (pr.files && mode !== "all") {
+    if (!pr.changedFiles) return no("changes no file");
     // A modified file with 0/0 lines is binary (or mode-only), so its deletions are uncountable.
     const rewritten = ask(pr.files, s, "rewritten", () => pr.files!.find((f) => (f.deletions > 0 || ["removed", "renamed"].includes(f.status) || (f.status === "modified" && !f.additions)) && paths(f).some((p) => isTest(p, s.testPaths))));
     if (rewritten) return no(`changes existing test ${rewritten.filename} (${rewritten.status}, ${rewritten.deletions} deletions)`);
@@ -143,16 +151,19 @@ export const policyBlocked = (pr: Pick<Pr, "review" | "mergeState">) => pr.revie
 
 export const WOULD = "would ";
 
+// An empty or odd answer shows no added line, which must not pass for a clean diff.
+const unread = (diff: string, pr: Pick<Pr, "additions" | "changedFiles">) => (pr.changedFiles > 0 && !/^diff --git /m.test(diff)) || (pr.additions > 0 && !addedLines(diff).length);
+
 export const hatchCache = new Map<string, { key: string; hatch: string }>();
 
 // Pinned to both SHAs, so a head pushed after the view cannot land in the cache under it; `head` bounds what is buffered.
-export async function prHatch(io: Io, repo: string, pr: Pick<Pr, "number" | "baseSha" | "headSha">, extra: string[]) {
+export async function prHatch(io: Io, repo: string, pr: Pick<Pr, "number" | "baseSha" | "headSha" | "additions" | "changedFiles">, extra: string[]) {
   const range = `${pr.baseSha}...${pr.headSha}`;
   const key = `${range}\0${extra.join("\0")}`;
   const hit = hatchCache.get(`${repo}#${pr.number}`);
   if (hit?.key === key) return hit.hatch;
   const out = await forgeOf(repo).diff(io, repo, pr.baseSha, pr.headSha, MAX_DIFF_BYTES);
-  const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(out, extra);
+  const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : unread(out, pr) ? "its diff could not be read in full" : await hatchInWorker(out, extra);
   hatchCache.delete(`${repo}#${pr.number}`);
   hatchCache.set(`${repo}#${pr.number}`, { key, hatch });
   if (hatchCache.size > 256) hatchCache.delete(hatchCache.keys().next().value!);

@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { append } from "../db";
-import { matchesAny } from "../review/glob";
+import { fixed, matchesAny } from "../review/glob";
 import { clean } from "../util";
-import { CUT, fixed, OBSERVED_MS, overlapping } from "./areas";
+import { CUT, OBSERVED_MS, overlapping } from "./areas";
 import { STALE_MS } from "./presence";
 import { inSet } from "./tasks";
 import { CLOSED } from "../protocol";

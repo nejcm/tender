@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { append, tx } from "../db";
 import { forgeOf } from "../forges";
-import { type Area, conflicts, fixed, freeAreas, holdArea, observedBy, overlapping } from "./areas";
+import { type Area, conflicts, freeAreas, holdArea, observedBy, overlapping } from "./areas";
+import { fixed } from "../review/glob";
 import { HubError } from "./auth";
 import { hasLabel } from "../util";
 import { AUTHOR, authorOf, IN_SCOPE, notOwnerText, ROUTED, ROUTED_HERE, routedText, routedTo, routeOf, whoIs } from "./routing";
