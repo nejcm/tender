@@ -4,11 +4,16 @@ import { join, resolve } from "node:path";
 import { capturePath, install, render, which, type Job, type Schedule } from "@nejcm/oncue";
 import { AGENT_NAMES, AGENTS } from "./agents";
 import { forgeOf } from "./forges";
+import { TOKEN_EXIT } from "./node/cli";
+
+const KEEP_ALIVE = { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 } as const;
+// A restart cannot fix a refused token, and `tender join` is refused while a runner lives.
+const JOINED = { ...KEEP_ALIVE, stopOnExitCodes: Object.values(TOKEN_EXIT) };
 
 export const JOBS: Record<string, { description: string; schedule: Schedule; hint: string; args?: string[] }> = {
   run: {
     description: "tender: start agent sessions for ready tickets",
-    schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
+    schedule: JOINED,
     hint: "systemctl --user status tender-run; sessions: tmux attach -t tender",
     args: ["runner", "run"],
   },
@@ -24,13 +29,13 @@ export const JOBS: Record<string, { description: string; schedule: Schedule; hin
   },
   hub: {
     description: "tender: serve the hub API and run its sweeper, intake and gate",
-    schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
+    schedule: KEEP_ALIVE,
     hint: "systemctl --user status tender-hub; logs: journalctl --user -u tender-hub",
     args: ["hub", "serve"],
   },
   node: {
     description: "tender: follow the hub feed and deliver to this machine's sessions",
-    schedule: { kind: "keepAlive", restart: "on-failure", delaySeconds: 30 },
+    schedule: JOINED,
     hint: "systemctl --user status tender-node; logs: journalctl --user -u tender-node",
   },
   backup: {

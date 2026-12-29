@@ -18,7 +18,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@nejcm/oncue": "github:nejcm/oncue#v0.1.0",
+    "@nejcm/oncue": "github:nejcm/oncue#v0.4.0",
     "@opentui/core": "0.8.4"
   }
 }
