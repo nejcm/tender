@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DB_FILE, openDb, recorder } from "../src/db";
 import { candidates, guardrailMarker, guardrailPrompt, guardrails, parseProposal, rejected } from "../src/guardrail";
 import { intake } from "../src/hub/intake-rules";
+import { MAX_PROMPT } from "../src/judge";
 import { SPECS } from "../src/intake-protocol";
 import { callJudge } from "../src/session/intake";
 import { register } from "../src/trackers";
@@ -166,6 +167,29 @@ test("invalid reply or failed call: logged, nothing filed or recorded, retried n
     expect(s.prompts).toHaveLength(2);
     s.db.close();
   }
+});
+
+test("an ask that keeps failing is sent three times, once more a day later, then recorded as skipped", async () => {
+  const s = setup({ reply: () => ({}) });
+  for (let i = 0; i < 5; i++) await s.go();
+  expect(s.prompts).toHaveLength(3);
+  expect(s.decisions()).toEqual([]);
+  s.db.run("UPDATE tasks SET created_at = created_at - 86400000");
+  await s.go();
+  await s.go();
+  expect(s.prompts).toHaveLength(4);
+  expect(s.logs.some((l) => l.startsWith("guardrail acme/web#1: failed, given up after 4 asks: proposal: must be"))).toBe(true);
+  expect(s.decisions()).toEqual([{ ticket: "gh-1", pr: PR(1), skipped: "the judge gave no usable answer" }]);
+});
+
+test("the prompt drops files, then the last feedback, until it fits one argument", () => {
+  const feedback = Array.from({ length: 20 }, (_, i) => ({ from: "op", body: `${i} ${"漢".repeat(1997)}` }));
+  const p = guardrailPrompt({ repo: "acme/web", pr: PR(1), files: ["a.ts"], feedback });
+  expect(Buffer.byteLength(p)).toBeLessThanOrEqual(MAX_PROMPT);
+  const data = JSON.parse(p.split("\n").at(-2)!);
+  expect([data.repo, data.files]).toEqual(["acme/web", []]);
+  expect(data.feedback).toEqual(feedback.slice(0, data.feedback.length));
+  expect(data.feedback.length).toBeGreaterThan(10);
 });
 
 test("a proposal whose ticket fails to file is filed next run from the same answer, never asked again", async () => {

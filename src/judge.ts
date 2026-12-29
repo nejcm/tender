@@ -12,6 +12,10 @@ import { findTask, propose, type Task } from "./hub/tasks";
 import { adapter } from "./trackers";
 
 const MAX_CANDIDATES = 20;
+/** The most UTF-8 bytes of a judge prompt: it reaches the judge CLI as one argument, which Linux caps at 128 KiB. */
+export const MAX_PROMPT = 100 * 1024;
+const MAX_ASKS = 4;
+const LAST_ASK_MS = 86_400_000;
 export const JUDGE_MARK = "tender: judge ";
 export const JUDGED = "SELECT 1 AS one FROM events WHERE kind = 'judge' AND repo = ? AND ticket = ? AND actor_id IS NULL";
 export const ASKS = ["intake:judge:", "intake:guardrail:", "intake:triage:"] as const;
@@ -46,11 +50,14 @@ export function parseVerdict(raw: unknown, candidates: string[]): Verdict {
   return { worth: o.worth as number, fixable: o.fixable as number, size: o.size as Verdict["size"], ...(dup && { duplicateOf: dup }), reason: o.reason as string };
 }
 
-/** The ticket is JSON between nonce-tagged lines, so its text can neither close the block nor read as instructions. */
-export function judgePrompt(t: { title: string; body: string }, facts: object, candidates: { ref: string; key: string; facts: object }[], nonce = crypto.randomUUID()) {
+/** The ticket is JSON between nonce-tagged lines, so its text can neither close the block nor read as instructions. The oldest candidates go first when it is over `MAX_PROMPT`. */
+export function judgePrompt(t: { title: string; body: string }, facts: object, candidates: { ref: string; key: string; facts: object }[], nonce: string = crypto.randomUUID()) {
   const text = sanitized(t.title, t.body);
-  const data = JSON.stringify({ title: text.title, body: text.body, facts, candidates });
-  return `${INSTRUCTIONS}\n\nBEGIN TICKET DATA ${nonce}\n${data}\nEND TICKET DATA ${nonce}`;
+  for (let kept = candidates; ; kept = kept.slice(1)) {
+    const prompt = `${INSTRUCTIONS}\n\nBEGIN TICKET DATA ${nonce}\n${JSON.stringify({ title: text.title, body: text.body, facts, candidates: kept })}\nEND TICKET DATA ${nonce}`;
+    // With no candidates it always fits: title, body and facts are capped far below.
+    if (!kept.length || Buffer.byteLength(prompt) <= MAX_PROMPT) return prompt;
+  }
 }
 
 /** The judge comment's reason: one line, no mentions, nothing that reads as one of tender's own lines or markers. */
@@ -61,9 +68,12 @@ export function decide(rule: IntakeRule, v: Verdict, facts: Record<string, unkno
   if (!j) return { labels: [], why: "The rule has no judge thresholds, so the ticket stays in shadow." };
   if (securityFact(facts.categories)) return { labels: [], why: "A SECURITY finding never gets the ready label; a human decides." };
   if (v.size === "l") return { labels: [], why: "Too large for an agent: a human needs to scope or split it first." };
+  if (v.duplicateOf) return { labels: [], why: "Maybe a duplicate, so it gets no ready label; a human decides." };
   if (v.worth < j.minWorth || v.fixable < j.minFixable) return { labels: [], why: `Below the rule's thresholds (worth ${j.minWorth}, fixable ${j.minFixable}), so it stays in shadow.` };
   return { labels: ready, why: `Meets the rule's thresholds, so it gets ${ready.join(", ")}.` };
 }
+
+export const AGAIN = { yes: "retried next run", later: "retried a day after the last ask", never: `given up after ${MAX_ASKS} asks` };
 
 type Row = { key: string; ticket_url: string; facts: string | null; seq: number };
 
@@ -96,6 +106,12 @@ export function askState<T>(task: Task | undefined, got: JudgeResult | undefined
   }
 }
 
+/** Whether an ask that got no usable answer is sent again: three times at once, then a last time a day later, so an agent that is down for hours does not use up every ticket's tries. */
+export function askAgain(db: Database, key: string, now: number): "yes" | "later" | "never" {
+  const { n, at } = db.query<{ n: number; at: number }, [string, number, string]>("SELECT count(*) AS n, max(created_at) AS at FROM tasks WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND state <> 'canceled'").get(INTAKE_KIND, key.length, key)!;
+  return n >= MAX_ASKS ? "never" : n === MAX_ASKS - 1 && now - at < LAST_ASK_MS ? "later" : "yes";
+}
+
 export function ask(cfg: Config, db: Database, now: number, repo: string, title: string, key: string, run: Omit<JudgeRun, "agent" | "model">) {
   const body: JudgeRun = { ...run, agent: cfg.judge!.agent, model: cfg.judge!.model };
   return propose(db, now, adapterIdentity(db, now, "intake"), { repo, title, body: JSON.stringify(body), kind: INTAKE_KIND, dedupeKey: `${key}${new Date(now).toISOString()}` }).task;
@@ -123,9 +139,11 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
     const prior = lastAsk(db, key);
     const last = askState(prior, prior && answerOf(db, prior), (reply, t) => parseVerdict(reply, runOf(t).candidates!.map((c) => c.ref)));
     if (last.state === "waiting") continue;
-    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, retried next run: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
-    // Before any tracker read: with no verdict to file, a ticket past the budget costs nothing.
-    if (last.state !== "answered" && spent()) continue;
+    const again = "why" in last ? askAgain(db, key, now) : "yes";
+    if ("why" in last) io.log(`judge ${id} ${t.id}: failed, ${AGAIN[again]}: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
+    if (again === "later") continue;
+    // Before any tracker read: with nothing to file, a ticket past the budget costs nothing.
+    if (last.state !== "answered" && again === "yes" && spent()) continue;
     try {
       const view = await tr.view(t);
       if (!view.open || hasLabel(view.labels, s.readyLabel) || hasLabel(view.labels, s.needsHumanLabel)) continue;
@@ -144,6 +162,11 @@ export async function judgeRule(cfg: Config, io: Io, db: Database, id: string, r
         io.event?.("judge", r.key, t.id, { rule: id, ...v, labels }, "verdict");
         io.log(`judge ${id} ${t.id}: worth ${v.worth}, fixable ${v.fixable}, size ${v.size}`);
         if (labels.length) await tr.addLabels(t, labels).then(() => io.log(`judge ${id} ${t.id}: labelled ${labels.join(", ")}`), (e) => io.log(`judge ${id} ${t.id}: labelling failed, add ${labels.join(", ")} by hand: ${e.message}`));
+        continue;
+      }
+      if (again === "never") {
+        await tr.comment(t, `judge gave up: ${MAX_ASKS} asks got no usable answer (tender's log says why), so the ticket gets no verdict and no label. A human decides.`);
+        io.event?.("judge", r.key, t.id, { rule: id, gaveUp: true }, "verdict");
         continue;
       }
       if (spent()) continue;

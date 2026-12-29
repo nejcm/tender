@@ -4,7 +4,7 @@ import { byOperator } from "./session/question";
 import { forgeOf } from "./forges";
 import { prItems, unaltered } from "./hub/feedback";
 import { loadSession } from "./config/repo-config";
-import { answerOf, ask, ASKS, askState, lastAsk, runOf, safeReason } from "./judge";
+import { AGAIN, answerOf, ask, askAgain, ASKS, askState, lastAsk, MAX_PROMPT, runOf, safeReason } from "./judge";
 import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import type { Config, Io, Session, Source, Tracker } from "./types";
@@ -63,7 +63,10 @@ export function rejected(p: Proposal) {
 }
 
 export function guardrailPrompt(data: { repo: string; pr: string; files: string[]; feedback: { from: string; on?: string; body: string }[] }, nonce: string = crypto.randomUUID()) {
-  return `${INSTRUCTIONS}\n\nBEGIN PULL REQUEST DATA ${nonce}\n${JSON.stringify(data)}\nEND PULL REQUEST DATA ${nonce}`;
+  for (let { files, feedback } = data; ; files.length ? (files = files.slice(0, -1)) : (feedback = feedback.slice(0, -1))) {
+    const prompt = `${INSTRUCTIONS}\n\nBEGIN PULL REQUEST DATA ${nonce}\n${JSON.stringify({ ...data, files, feedback })}\nEND PULL REQUEST DATA ${nonce}`;
+    if (Buffer.byteLength(prompt) <= MAX_PROMPT) return prompt;
+  }
 }
 
 type Candidate = { repo: string; ticket: string; pr: string };
@@ -117,7 +120,13 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
     try {
       const last = askState(prior, prior && answerOf(db, prior), parseProposal);
       if (last.state === "waiting") continue;
-      if ("why" in last) io.log(`guardrail ${c.repo}#${n}: failed, retried next run: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
+      const again = "why" in last ? askAgain(db, key, now) : "yes";
+      if ("why" in last) io.log(`guardrail ${c.repo}#${n}: failed, ${AGAIN[again]}: ${last.state === "timed out" ? "timed out: " : ""}${last.why}`);
+      if (again === "later") continue;
+      if (again === "never") {
+        decide({ skipped: "the judge gave no usable answer" });
+        continue;
+      }
       // A failed write leaves the answer to file again next run, never a new ask.
       if (last.state === "answered") {
         const p = last.answer;

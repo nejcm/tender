@@ -1,14 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { tx } from "./db";
 import { sanitized } from "./review/findings";
-import { answerOf, ask, ASKS, type AskState, askState, lastAsk, runOf } from "./judge";
+import { answerOf, ask, ASKS, type AskState, askState, lastAsk, MAX_PROMPT, runOf } from "./judge";
 import type { JudgeResult, JudgeRun } from "./protocol";
 import { type Decision, filing, heldFindings, release, type Route, settle } from "./hub/outbox";
 import type { Config, Io, Tracker } from "./types";
 import { clean, truncate } from "./util";
 
-/** The most UTF-8 bytes of a triage prompt: it reaches the judge CLI as one argument, which Linux caps at 128 KiB. */
-export const MAX_PROMPT = 100 * 1024;
 const MAX_ISSUE_BODY = 500;
 const MAX_LABELS = 10;
 

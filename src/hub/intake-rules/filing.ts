@@ -7,7 +7,7 @@ import { sanitized, unmention } from "../../review/findings";
 import { plugins } from "../../trackers/plugins";
 import type { Finding, IntakeResult, IntakeRun } from "../../protocol";
 import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker, With } from "../../types";
-import { agentBranch, clean, defang, hasLabel, landed, truncate } from "../../util";
+import { agentBranch, clean, defang, hasLabel, Kept, landed, truncate } from "../../util";
 import { adapterIdentity } from "../intake";
 import { propose, unread } from "../tasks";
 
@@ -108,9 +108,9 @@ export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">
   for (const row of rows(db, id).filter((x) => ["open", "reopened", "done", "rechecking", "returning"].includes(x.state))) {
     const t = ticketAt(row.ticket_url!, repo, [s]);
     if (!t) continue;
-    const st = await tr.closed(t.id, repo);
     const begun = row.state === "rechecking" || row.state === "returning";
     try {
+      const st = await tr.closed(t.id, repo);
       if (!st) {
         if (row.state === "done") set(row.key, "open");
         // Open with a reopen begun: tender's reopen may have landed; without its marked comment it never got that far, so a human reopened it.
@@ -150,7 +150,7 @@ export async function sweep(io: Io, save: Save, db: Database, tr: With<"reopen">
       }
       due.push({ key: row.key, done_at: doneAt });
     } catch (e) {
-      // A ticket the tracker will not reopen must not stop the rule's runs; one whose reopen began is tried again next run.
+      // A ticket the tracker will not read or reopen must not stop the rule's runs; its row stays as it is, so the next run tries again.
       io.log(`intake ${id}: ${row.state === "returning" ? "return of" : "recheck"} ${row.key} failed: ${(e as Error).message}`);
     }
   }
@@ -280,6 +280,8 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
 
 async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" | "fileTicket" | "reopen">, s: Source, target: Target, id: string, rule: IntakeRule, found: Finding[], now: number, resolved = false) {
   const errors = resolved ? [] : await resolveFiling(io, db, save, tr, s, target, id, rule, now);
+  // One failed finding never stops the others, but keeps the result pending, so the next pass files it.
+  const failed: string[] = [];
   const iso = new Date(now).toISOString();
   // Counted across retries of the same result, so a replay never files past maxPerRun.
   let filed = db.query<{ filed: number }, [string]>("SELECT filed FROM intake_runs WHERE rule = ?").get(id)?.filed ?? 0;
@@ -301,7 +303,11 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       const since = Date.parse(row.commented_at ?? row.filed_at ?? iso);
       const note = old && open && now - since >= DAY && changed(JSON.parse(row.facts ?? "{}"), f.facts);
       save(`UPDATE intake_seen SET last_seen_at = ?${note ? ", facts = ?, commented_at = ?" : ""} WHERE rule = ? AND key = ?`, iso, ...(note ? [JSON.stringify(f.facts), iso] : []), id, f.key);
-      if (note && old) await tr.comment(old, `intake ${id} still sees this: ${defang(factLine(f.facts, s.tracker))}`);
+      if (note && old)
+        await tr.comment(old, `intake ${id} still sees this: ${defang(factLine(f.facts, s.tracker))}`).catch((e) => {
+          io.log(`intake ${id}: comment on ${f.key} (${old.id}) failed: ${e.message}`);
+          errors.push(`comment on ${f.key} failed`);
+        });
       if (open) task(old);
     } else if (row?.state === "quarantined") save("UPDATE intake_seen SET last_seen_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
     if (row && !(old && returned(io, id, rule, f, row, now))) continue;
@@ -343,22 +349,25 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
         "INSERT OR REPLACE INTO intake_seen (rule, key, ticket_url, filed_at, last_seen_at, state, facts, done_at, seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         id, f.key, url, iso, iso, state, JSON.stringify(f.facts), doneAt, seq,
       );
-    const failLookup = (e: Error): never => {
-      io.log(`intake ${id}: ${f.key}: ${e.message}`);
-      throw new Error(`marker lookup failed for ${f.key}`);
-    };
     let last: ({ seq: number; url: string; ticket: Ticket } & Awaited<ReturnType<typeof adoptedState>>) | undefined;
     let why: string | undefined;
-    // Past a Done filing there may be a later one, which a lost db no longer names.
-    for (; !last || last.doneAt; seq++) {
-      const hits = await markerLookup(tr, target, marker(id, f.key, seq)).catch(failLookup);
-      if (!hits.length) break;
-      const match = markerMatch(hits, target.repo, s);
-      if ("why" in match) {
-        why = match.why;
-        break;
+    try {
+      // Past a Done filing there may be a later one, which a lost db no longer names.
+      for (; !last || last.doneAt; seq++) {
+        const hits = await markerLookup(tr, target, marker(id, f.key, seq));
+        if (!hits.length) break;
+        const match = markerMatch(hits, target.repo, s);
+        if ("why" in match) {
+          why = match.why;
+          break;
+        }
+        last = { seq, url: match.hit.url, ticket: match.ticket, ...(await adoptedState(io, tr, match.ticket, target.repo, rule, iso)) };
       }
-      last = { seq, url: match.hit.url, ticket: match.ticket, ...(await adoptedState(io, tr, match.ticket, target.repo, rule, iso).catch(failLookup)) };
+    } catch (e) {
+      io.log(`intake ${id}: ${f.key}: ${(e as Error).message}`);
+      // A ticket out of reach may stay so, and must not keep the rule waiting.
+      (e instanceof Kept ? errors : failed).push(`marker lookup failed for ${f.key}`);
+      continue;
     }
     if (why) {
       io.log(`intake ${id}: quarantined ${f.key}: ${why}; nothing filed`);
@@ -385,9 +394,31 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       marked = true;
     };
     // A plugin may never call `go`, so its create counts as maybe sent from the call on.
-    if (plugins().some((p) => p.system === s.tracker)) mark();
+    const plugin = plugins().some((p) => p.system === s.tracker);
+    if (plugin) mark();
     const body = draft(old && `This problem came back after ${old.url} was closed as done; it last happened ${f.happened}.\n\n`);
-    const url = await tr.fileTicket(target, title, body, labels, mark);
+    let url: string;
+    try {
+      url = await tr.fileTicket(target, title, body, labels, mark);
+    } catch (e) {
+      const status = plugin ? undefined : refusal(e as Error);
+      if (status && marked) {
+        filed--;
+        tx(db, () => {
+          save("UPDATE intake_runs SET filed = ? WHERE rule = ?", filed, id);
+          save("DELETE FROM intake_seen WHERE rule = ? AND key = ?", id, f.key);
+          if (row) save(`INSERT INTO intake_seen (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+        });
+      }
+      if (status === 422) {
+        io.log(`intake ${id}: ${f.key} refused, a later run may file it: ${(e as Error).message}`);
+        errors.push(`${f.key} refused: ${(e as Error).message}`);
+        continue;
+      }
+      // Any other failure ends the pass: a tracker that fails creates would leave one more key unresolved for each.
+      failed.push((e as Error).message);
+      break;
+    }
     if (io.dry) continue;
     mark();
     const t = ticketAt(url, target.repo, [s]);
@@ -400,7 +431,14 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
     io.event?.("intake-filed", target.repo, t.id, { rule: id, key: f.key, labels, ...(old && { after: old.id }) });
     task(t, ready, body);
   }
+  if (failed.length) throw new Error([...errors, ...failed].join("; "));
   return errors;
+}
+
+// Statuses with which a tracker creates nothing for certain; gh and Linear give theirs only in the message.
+function refusal(e: Error & { response?: { status: number } }) {
+  const status = e.response?.status ?? Number(/\bHTTP (\d{3})\b|^linear (\d{3}):/.exec(e.message)?.slice(1).find(Boolean));
+  return [401, 403, 422].includes(status) ? status : undefined;
 }
 
 // The ticket stays the record, so a hub that refuses only costs the task, which the next run proposes again.

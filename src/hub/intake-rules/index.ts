@@ -184,9 +184,10 @@ async function runOperator(cfg: Config, io: Io, db: Database, id: string, r: Ses
     if (filed === undefined) return;
     if (filed) resolved = filed;
   }
-  // Before the sweep, whose status reads may fail, so a create that may have landed is searched every pass.
+  // Before the slot check, so a create that may have landed is searched every pass.
   if (!resolved && hasFiling(db, id)) resolved = await resolveRuleFiling(c).catch((e: Error) => (fail(e), [e.message]));
-  if (!force && run && slotOf(Date.parse(run.ran_at), op.every) >= slotOf(now, op.every)) return;
+  // Not `<`: a clock that ran ahead and was set back must not stop the rule until that time.
+  if (!force && run && slotOf(Date.parse(run.ran_at), op.every) === slotOf(now, op.every)) return;
   save("INSERT INTO intake_runs (rule, ran_at) VALUES (?, ?) ON CONFLICT (rule) DO UPDATE SET ran_at = excluded.ran_at", id, new Date(now).toISOString());
   let pending: Pending;
   try {
@@ -235,7 +236,7 @@ async function runs(cfg: Config, io: Io, db: Database, id: string, r: Session, r
     save("UPDATE intake_runs SET task_id = NULL, filed = 0, state = CASE WHEN ? THEN COALESCE(next_state, state) ELSE state END, next_state = NULL WHERE rule = ? AND task_id = ?", filed ? 1 : 0, id, last.id);
   }
   if (!collected && hasFiling(db, id)) await resolveRuleFiling(c).catch(fail);
-  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) < slotOf(now, rule.every)) await schedule(c, force, vis, bad).catch(fail);
+  if (force || !run || slotOf(Date.parse(run.ran_at), rule.every) !== slotOf(now, rule.every)) await schedule(c, force, vis, bad).catch(fail);
 }
 
 async function schedule({ cfg, io, db, save, id, r, rule, now, tracker }: RuleRun, force: boolean, vis: Map<string, string>, bad: () => void) {

@@ -97,7 +97,8 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
   for (const c of seen.comments) {
     const externalId = idText(c?.externalId);
     const id = idText(c?.id);
-    const wrong = Object.entries({ externalId, id, body: c?.body }).find(([, v]) => typeof v !== "string")?.[0];
+    const authorId = idText(c?.authorId ?? "");
+    const wrong = Object.entries({ externalId, id, body: c?.body, author: c?.author ?? "", authorId }).find(([, v]) => typeof v !== "string")?.[0];
     if (wrong) {
       log(`${w.adapter}: a comment${typeof externalId === "string" ? ` on ${externalId}` : ""} skipped: its ${wrong} is not a string`);
       continue;
@@ -115,9 +116,9 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     }
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!.slug;
     const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
-    const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
+    const mapped = authorId ? trustOf(db, w.system, authorId) : "other";
     const trust = mapped === "other" && listed ? "allowlisted" : mapped;
-    const askId = mayAnswer(db, w.system, task.id, c, listed);
+    const askId = mayAnswer(db, w.system, task.id, { ...c, authorId }, listed);
     append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt, ...(askId && { ask_id: askId }) }, once });
     if (askId) replied.add(task.id);
     changed++;

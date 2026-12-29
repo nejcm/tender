@@ -474,7 +474,7 @@ test("an operator result that fails before its create is sent stays on the run r
   expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
 });
 
-test("a due operator run whose ticket status read fails still searches an unresolved filing's marker first", async () => {
+test("a due operator run searches an unresolved filing's marker first, and a ticket whose status cannot be read does not stop it", async () => {
   const s = setupOp(() => ({ out: [line("k1"), line("k2")].join("\n") }), { rule: { every: "15m" } });
   const { fileTicket, closed } = s.tr;
   s.tr.fileTicket = async (target, title, body, labels, go) => (body.includes(":k2") ? (go?.(), "https://elsewhere.example/x") : fileTicket(target, title, body, labels, go));
@@ -491,10 +491,19 @@ test("a due operator run whose ticket status read fails still searches an unreso
     return closed(id, repo);
   };
   await s.go(T0 + 15 * 60_000);
-  expect(s.runs).toHaveLength(1);
+  expect(s.runs).toHaveLength(2);
   expect(searched).toEqual(["tender-intake: host:acme/web:audit:k2"]);
   expect(seenRows()[1]).toEqual({ rule: "host:acme/web:audit", key: "k2", state: "open", ticket_url: "https://github.com/acme/web/issues/7" });
-  expect(s.logs).toContain("intake host:acme/web:audit: failed: status read failed");
+  expect(s.logs).toContain("intake host:acme/web:audit: recheck k1 failed: status read failed");
+  expect(seenRows()[0]).toMatchObject({ key: "k1", state: "open" });
+});
+
+test("a rule whose last run lies in the future, after the clock was set back, runs again", async () => {
+  const s = setupOp(() => ({ out: line("k1") }), { rule: { every: "15m" } });
+  await s.go(T0 + 24 * HOUR);
+  await s.go(T0);
+  await s.go(T0 + 60_000);
+  expect(s.runs).toHaveLength(2);
 });
 
 test("a private operator result reads the target's visibility again after the script ran, and files nothing once the repo turned public", async () => {

@@ -1349,7 +1349,7 @@ test("a malformed ticket or comment is skipped and named, the ones beside it are
   const said = (over: object = {}) => ({ id: "c1", externalId: "A-2", body: "hi", createdAt: "2026-11-01T00:00:00Z", author: "ana", ...over });
   const logs: string[] = [];
   const log = (m: string) => void logs.push(m);
-  tx(db, () => apply(db, T0, w, { tickets: [null, seen(1, { externalId: undefined }), seen(2, { priority: "high" }), seen(3, { priority: 9 }), seen(4, { priority: 2 })], comments: [null, said({ body: null }), said({ id: undefined }), said()] } as never, log));
+  tx(db, () => apply(db, T0, w, { tickets: [null, seen(1, { externalId: undefined }), seen(2, { priority: "high" }), seen(3, { priority: 9 }), seen(4, { priority: 2 })], comments: [null, said({ body: null }), said({ id: undefined }), said({ author: { login: "ana" } }), said({ authorId: {} }), said()] } as never, log));
   expect(logs).toEqual([
     "acme: a ticket skipped: its externalId is not a string",
     "acme: a ticket skipped: its externalId is not a string",
@@ -1358,6 +1358,8 @@ test("a malformed ticket or comment is skipped and named, the ones beside it are
     "acme: a comment skipped: its externalId is not a string",
     "acme: a comment on A-2 skipped: its body is not a string",
     "acme: a comment on A-2 skipped: its id is not a string",
+    "acme: a comment on A-2 skipped: its author is not a string",
+    "acme: a comment on A-2 skipped: its authorId is not a string",
   ]);
   expect(["A-2", "A-3", "A-4"].map((id) => findTask(db, `acme:${id}`)!.priority)).toEqual([null, null, 2]);
   expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'task.tracker_comment'").get()!.n).toBe(1);
