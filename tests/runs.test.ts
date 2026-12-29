@@ -102,6 +102,10 @@ test("one JSON line per finished attempt, with every run-log field; a task still
   h.db.run("UPDATE tokens SET scopes = ? WHERE id = ?", [JSON.stringify({ repos: ["acme/api"], actions: ["runs:read"] } satisfies Scopes), authenticate(h.db, T0, narrow).tokenId]);
   expect((await h.lines("", narrow)).text.trimEnd().split("\n").map((l) => JSON.parse(l).task)).toEqual(["T-4"]);
   expect(JSON.parse((await h.send(h.owner, "GET", "/v1/runs?since=soon")).text).error).toBe("bad_request");
+
+  h.step(30 * 86_400_000);
+  expect((await h.lines()).text.trimEnd().split("\n").map((l) => JSON.parse(l).task)).toEqual(["T-3"]);
+  expect((await h.lines("?since=0")).text.trimEnd().split("\n")).toHaveLength(5);
 });
 
 test("a jq one-liner counts merged and parked runs per week", async () => {

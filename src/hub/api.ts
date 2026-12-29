@@ -279,9 +279,10 @@ const forMe = (c: Caller, v: unknown) => {
   if (c.kind !== "human" && c.kind !== "agent") throw bad(`a ${c.kind} token has no owner to reserve for`);
   return c.kind === "human" ? c.identityId : c.ownerId!;
 };
-const since = (q: URLSearchParams) => {
+const RUNS_MS = 30 * 86_400_000;
+const since = (q: URLSearchParams, now: number) => {
   const v = q.get("since");
-  const at = v === null ? 0 : /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+  const at = v === null ? now - RUNS_MS : /^\d+$/.test(v) ? Number(v) : Date.parse(v);
   if (Number.isNaN(at)) throw bad("since must be epoch milliseconds or an ISO date");
   return at;
 };
@@ -1186,7 +1187,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "runs:read",
       run: (c) => {
         const head = runSchema(c.query);
-        return new Response(runs(db, since(c.query), c.caller.scopes.repos).map((r) => `${JSON.stringify({ ...head, ...r })}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } });
+        return new Response(runs(db, since(c.query, c.at), c.caller.scopes.repos).map((r) => `${JSON.stringify({ ...head, ...r })}\n`).join(""), { headers: { "content-type": "application/x-ndjson" } });
       },
     },
     {
