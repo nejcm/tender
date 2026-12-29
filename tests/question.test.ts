@@ -445,6 +445,19 @@ test("answer to a session that has shown no state 10 minutes after its launch: w
   }
 });
 
+test("answer to a session without a state but with a live inbox waiter goes to the inbox, with no comment", async () => {
+  const d = deliver({ agent: "claude", respond: waiter(true), state: async () => "unknown" });
+  const sh = join(root, "acme/web/gh-1.sh");
+  writeFileSync(sh, "");
+  utimesSync(sh, new Date(Date.now() - 11 * 60_000), new Date(Date.now() - 11 * 60_000));
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  await d.run();
+  expect([d.sidecar().answerId, existsSync(inbox())]).toEqual(["ask:1", true]);
+  expect(d.calls.some((c) => c.includes("type in its window"))).toBe(false);
+});
+
 test("a draft holds back neither an interrupt nor a message or answer that goes to a live inbox waiter", async () => {
   const codex = deliver();
   typedAgo(codex, 1);

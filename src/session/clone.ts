@@ -11,7 +11,7 @@ export async function cloneAll(cfg: Config, io: Io) {
 /** False when GitHub now resolves it to another repo. */
 export async function cloned(cfg: Config, io: Io, r: Repo) {
   const name = existsSync(r.path) ? r.key : await forgeOf(r.key).canonical(io, r.key, true);
-  if (!name) throw new Error(`${r.key}: GitHub lookup failed`);
+  if (!name) throw new Error(`${r.key}: GitHub lookup failed; check its name in tender.json and that \`gh\` can read it`);
   if (!forgeOf(r.key).sameRepo(name, r.key)) return false;
   await ensureClone(cfg, io, r);
   return true;

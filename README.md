@@ -15,13 +15,19 @@ Move a GitHub, Linear, Jira, Plane or ClickUp ticket to **ready**, and `tender` 
 
 ## Quick start
 
+On Linux with `bun`, `git`, `gh` (logged in), `tmux` and an agent CLI ([versions and the rest](docs/setup.md#1-requirements)):
+
 ```bash
+git clone https://github.com/nejcm/tender && cd tender
 bun install
 scripts/setup.sh owner/repo   # config dirs, .env, tender.json for these repos (no tracker; --github for issues and their labels), nono if a repo needs it, login check, `tender runner doctor`
+bun tender.ts task new owner/repo "Fix the typo in the README"   # without a tracker; with one, label a ticket instead
 scripts/run.sh                # preflight (tender runner doctor), then poll in the foreground
 ```
 
-Label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
+In the docs and in messages, `tender` stands for `bun tender.ts` in this clone.
+
+With a tracker, label a ticket `type:planned` and its session posts a plan and asks for your approval before it writes code.
 Reply on the ticket to approve the plan or ask for changes; [First run](docs/setup.md#5-first-run) says whose replies count and how to answer from the terminal.
 
 Details in [docs/setup.md](docs/setup.md).

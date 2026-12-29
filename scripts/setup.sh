@@ -6,9 +6,10 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 usage="usage: $0 [--github] [--linear] [--plane] [--clickup] [--jira] [--sandbox=none] [owner/repo ...]"
 host=$(hostname -s 2>/dev/null) || host=$(uname -n)
 host=${host%%.*}
+case ":$PATH:" in *":$HOME/.local/bin:"* | *":$HOME/.local/bin/:"*) onpath=1 ;; *) onpath=0 ;; esac
 export PATH="$HOME/.local/bin:$PATH"
 # ${repos[@]+...}: before Bash 4.4 (macOS ships 3.2), set -u fails on an empty array.
-github=0 linear=0 plane=0 clickup=0 jira=0 sandbox=nono repos=()
+github=0 linear=0 plane=0 clickup=0 jira=0 sandbox=nono todo=0 repos=()
 for a in "$@"; do
   case $a in
     --github) github=1 ;;
@@ -31,7 +32,7 @@ link() {
   ln -s "$1" "$2" && echo "link $2 -> $1"
 }
 
-for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c"; exit 1; }; done
+for c in bun git gh tmux pgrep $([ "$(uname)" = Darwin ] && echo gtimeout || echo timeout systemd-run systemctl); do command -v "$c" >/dev/null || { echo "MISSING: $c (see docs/setup.md#1-requirements)"; exit 1; }; done
 gh auth status >/dev/null 2>&1 || { echo "MISSING: gh login (gh auth login)"; exit 1; }
 [ -d node_modules/@nejcm/oncue ] || { echo "MISSING: node_modules (run: bun install)"; exit 1; }
 
@@ -75,6 +76,8 @@ if [ ! -e tender.json ]; then
   echo "write tender.json (check repos and sources)"
   [ -n "$login" ] || echo "WARN: gh api user failed; feedbackAuthors left empty in tender.json: add your GitHub login, or answers and PR comments never reach sessions"
   [ "$linear" = 0 ] || echo "Linear: add your Linear email to each repo's feedbackAuthors in tender.json, so your Linear replies reach sessions"
+else
+  for r in ${repos[@]+"${repos[@]}"}; do grep -Fqi "\"$r\"" tender.json || { todo=1; echo "TODO: tender.json exists, so it was not changed: add \"$r\" to its repos"; }; done
 fi
 
 clis=$(bun -e 'import { loadConfig } from "./src/config/config"; import { AGENT_NAMES, AGENTS, optedIn } from "./src/agents"; const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(AGENT_NAMES.filter((a) => optedIn(c, a)).map((a) => AGENTS[a].binary).join(" "))' 2>/dev/null || echo claude codex)
@@ -83,7 +86,11 @@ for c in $clis; do command -v "$c" >/dev/null && echo "ok   $c" || echo "WARN: $
 sandboxes=" $(bun -e 'import { loadConfig } from "./src/config/config"; try { const c = await loadConfig(`${process.cwd()}/tender.json`); console.log(Object.values(c.repos).map((r) => r.sandbox).join(" ")); } catch (e) { console.error(`FAILED: tender.json: ${(e as Error).message}`); process.exit(1); }') " || { echo "fix tender.json, then run setup again"; exit 1; }
 case $sandboxes in
   *" nono "*)
-    command -v nono >/dev/null || scripts/install-nono.sh "$HOME/.local/bin"
+    if ! command -v nono >/dev/null; then
+      command -v curl >/dev/null || { echo "MISSING: curl (it downloads nono)"; exit 1; }
+      scripts/install-nono.sh "$HOME/.local/bin"
+    fi
+    [ "$onpath" = 1 ] || [ "$(command -v nono)" != "$HOME/.local/bin/nono" ] || { todo=1; echo "TODO: put ~/.local/bin on your PATH, or tender does not find nono: export PATH=\"\$HOME/.local/bin:\$PATH\""; }
     for f in nono/tender-*.json; do nono profile validate "$f" >/dev/null && echo "ok   $f"; done ;;
 esac
 
@@ -100,7 +107,6 @@ esac
   done
 done
 
-todo=0
 todos=$(bun -e '
   import { homedir } from "node:os";
   import { loadConfig } from "./src/config/config";
@@ -118,5 +124,6 @@ grep -Eq '"tracker": *"clickup"' tender.json && echo "ClickUp sources: set team 
 grep -Eq '"tracker": *"jira"' tender.json && echo "Jira sources: set site and project in tender.json, JIRA_EMAIL and JIRA_API_TOKEN in .env, and see docs/trackers/jira.md."
 bun tender.ts runner doctor || { echo "WARN: tender runner doctor reported failures (exit $?)"; todo=1; }
 [ "$todo" = 0 ] && echo "Setup done. Next: scripts/run.sh"
+[ "$todo" = 0 ] || echo "Fix the lines above, then run setup again."
 grep -Eq '"sources": *\[\]' tender.json && echo "No tracker: add work with \`bun tender.ts task new <owner/repo> <title>\`; scripts/run.sh runs it on a local hub."
 exit 0

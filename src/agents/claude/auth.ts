@@ -54,7 +54,7 @@ const viaNono = apiKey("anthropic_oauth", CLAUDE_TOKEN, { upstream: "https://api
 // A setup token cannot be inspected: it ends on the date given when stored, else a year from its mint date.
 const health: AuthSource["health"] = (io, _nono, now = Date.now()) => {
   const path = join(io.home, CLAUDE_TOKEN);
-  if (viaNono.health(io, true).status !== "ok") return { status: "broken", reason: `${path} must be a private file holding the token \`claude setup-token\` prints (chmod 600)` };
+  if (viaNono.health(io, true).status !== "ok") return { status: "broken", reason: `${path} must be a private file holding the token \`claude setup-token\` prints (chmod 600): run \`tender auth claude\`` };
   if (!shaped(path)) return { status: "broken", reason: `${path} does not hold a whole \`claude setup-token\` token (sk-ant-oat…, at least 105 characters): run \`tender auth claude\`` };
   const end = expiry(recorded(io.home));
   if (end === undefined) return { status: "ok" };

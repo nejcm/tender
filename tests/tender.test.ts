@@ -446,6 +446,7 @@ const localCli = (sources: object[] = [], tmux = "exit 1", vars: Record<string, 
   mkdirSync(bin);
   writeFileSync(join(bin, "tmux"), `#!/bin/sh\n${tmux}\n`, { mode: 0o755 });
   writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$@" >> ${ghLog}\n${sources.length ? `[ "$1 $2" = "repo view" ] && echo '{"nameWithOwner":"'$3'"}' && exit 0\n` : ""}exit 1\n`, { mode: 0o755 });
+  writeFileSync(join(bin, "nono"), "#!/bin/sh\n", { mode: 0o755 });
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...vars };
   const tender = (...argv: string[]) => Bun.spawn(["bun", resolve(import.meta.dir, "../tender.ts"), ...argv, "--config", cfg], { env, stdout: "pipe", stderr: "pipe" });
   const done = async (p: ReturnType<typeof tender>) => ({ code: await p.exited, err: await new Response(p.stderr).text() });

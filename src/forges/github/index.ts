@@ -379,6 +379,7 @@ export const githubForge: Forge = {
   baseFailures,
   merge,
   mergeCmd: "gh pr merge",
+  cli: { bin: "gh", min: [2, 94], url: "https://cli.github.com" },
   loggedIn: async (io) => void (await read(io, ["gh", "auth", "status"])),
   queueNoDelete: QUEUE_NO_DELETE,
   noSuchPr: /Could not resolve to a PullRequest/,

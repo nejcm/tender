@@ -1,7 +1,7 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
-import { bareKeyWarnings, type Check, checks, cliVersions, doctor, hostChecks, preflight, script, startsCheck, verdicts } from "../src/doctor";
+import { bareKeyWarnings, type Check, checks, cliVersions, doctor, hostChecks, preflight, toolProblem, script, startsCheck, verdicts } from "../src/doctor";
 import { probeSources } from "../src/local";
 import { AGENTS } from "../src/agents";
 import { CURATED } from "../src/config/network";
@@ -447,6 +447,16 @@ test("preflight checks a configured API-key file without starting a login flow",
   expect(cmds.some((c) => /claude|codex/.test(c))).toBe(false);
 });
 
+test("a gh too old for a GitHub source and a missing nono are named, each only where it is needed", async () => {
+  const answers = (gh: string, nono: number) => fakeIo((a) => (a[1] !== "--version" ? undefined : a[0] === "gh" ? { out: `gh version ${gh} (2026-01-01)` } : a[0] === "nono" ? { code: nono } : undefined)).io;
+  const [github, none] = [config(), config({ hub: { sources: [] }, defaults: { sandbox: "none" } })];
+  expect(await toolProblem(github, answers("2.46.0", 0), "linux")).toStartWith("gh 2.46.0 is too old: github sources need gh 2.94 or later");
+  expect(await toolProblem(github, answers("2.94.0", 0), "linux")).toBeUndefined();
+  expect(await toolProblem(github, answers("2.94.0", 127), "linux")).toStartWith("nono is not on PATH: ");
+  expect(await toolProblem(github, answers("2.94.0", 127), "darwin")).toBeUndefined();
+  expect(await toolProblem(none, answers("2.46.0", 127), "linux")).toBeUndefined();
+});
+
 test("preflight fails on a git without clone --revision; one whose version cannot be read passes", async () => {
   for (const [out, want] of [
     ["git version 2.47.3", ["git 2.47.3 is too old: sessions need git 2.49 or later (clone --revision)"]],
@@ -476,7 +486,7 @@ test("preflight fails an explicit Claude token that is missing in either sandbox
   rmSync(join(root, ".claude-tender"), { recursive: true });
   const { io } = fakeIo();
   const logs: string[] = [];
-  const reason = `${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600)`;
+  const reason = `${root}/.claude-tender/oauth-token must be a private file holding the token \`claude setup-token\` prints (chmod 600): run \`tender auth claude\``;
   for (const cfg of [config({ runner: { auth: { claude: "token" } } }), config({ defaults: { sandbox: "none" }, ...BARE, runner: { ...BARE.runner, auth: { claude: "token" } } })]) {
     logs.length = 0;
     expect(await preflight(cfg, io, async () => {}, (m) => logs.push(m))).toBe(false);
