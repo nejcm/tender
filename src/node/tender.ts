@@ -2,7 +2,7 @@ import { CLOSED, type FeedEvent, INTAKE_KIND, NATIVE_ID, PLANNER, type State } f
 import type { Wire } from "./cli";
 import type { Worker } from "./worker";
 import type { Config, HubTracker, Io, Source, Ticket } from "../types";
-import { hasLabel, Kept, once, SAFE_ID } from "../util";
+import { hasLabel, Kept, once, SAFE_ID, truncate } from "../util";
 
 export const NATIVE: Source = { name: "tender", tracker: "tender", readyLabel: "", needsHumanLabel: "needs-human" };
 export const runsNative = (cfg: Config) => Object.keys(cfg.repos).length > 0;
@@ -91,7 +91,7 @@ export function tenderTracker(worker: Worker, repos: string[], io: Io): HubTrack
       const ref = taskOf(t);
       return !!ref && parkedTask(await task(ref));
     },
-    comment: async (t, body) => (ticketed(t) ? worker.track(t.repo!, t.id, { op: "comment", body }) : io.log(`${t.id}: not posted, a hub task has no ticket: ${body.split("\n")[0]!.slice(0, 80)}`)),
+    comment: async (t, body) => (ticketed(t) ? worker.track(t.repo!, t.id, { op: "comment", body }) : io.log(`${t.id}: not posted, a hub task has no ticket: ${truncate(body.split("\n")[0]!, 80)}`)),
     comments: async (t) => (ticketed(t) ? worker.comments(t.repo!, t.id) : []),
     view: async (t) => {
       const got = await task(taskOf(t) ?? t.id);

@@ -10,7 +10,7 @@ import { parseProposal } from "../guardrail";
 import { parseTriage } from "../triage";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { clean, has, hasLabel, strip } from "../util";
+import { clean, has, hasLabel, strip, truncate } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -410,7 +410,7 @@ const decode = (s: string) => {
 };
 const grants = (granted: string[], wanted: string) => granted.includes("*") || granted.includes(wanted);
 // Kept in the idempotency table: a message may echo the refused input.
-const failure = (e: HubError) => JSON.stringify({ error: e.code, message: redact(e.message).slice(0, MAX_REFUSAL), ...e.extra });
+const failure = (e: HubError) => JSON.stringify({ error: e.code, message: truncate(redact(e.message), MAX_REFUSAL), ...e.extra });
 const skewOf = (hub: string | undefined, sent: string | null) => {
   const minor = hub && minorOf(hub);
   if (!minor || (sent && minorOf(sent) === minor)) return undefined;

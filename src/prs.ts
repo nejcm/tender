@@ -8,7 +8,7 @@ import { handedOff, NO_SESSION, setAside, sourceOf, windows, winName } from "./s
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./node/tender";
 import type { Config, Io, Source, Tracker } from "./types";
-import { agentBranch, clean, passLocked, SAFE_ID, strip } from "./util";
+import { agentBranch, clean, passLocked, SAFE_ID, strip, truncate } from "./util";
 
 const DAY = 86_400_000;
 const LIMIT = 1000;
@@ -86,6 +86,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
   const lines: string[] = [];
   let open = 0;
   let closed = 0;
+  let read = 0;
   for (const key of Object.keys(cfg.repos)) {
     const forge = forgeOf(key);
     const name = await forge.canonical(io, key);
@@ -98,6 +99,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
       lines.push(`- ${key}: PR list failed`);
       continue;
     }
+    read++;
     if (list.length >= LIMIT) lines.push(`- ${key}: over ${LIMIT} open PRs, only the first ${LIMIT} swept`);
     open += list.length;
     for (const pr of list) {
@@ -130,6 +132,8 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
   }
   const report = [`tender prs on ${cfg.host}, ${new Date(now).toISOString()}: ${open} open PRs, ${closed} orphans closed, stale after ${cfg.prs.staleDays} days`, "", ...(lines.length ? lines : ["Nothing to report."])].join("\n");
   if (cfg.prs.digestIssue) await digest(io, cfg.prs.digestIssue, report);
+  // The report still prints, but the timer's unit shows as failed.
+  if (!read) process.exitCode = 1;
   return report;
 }
 
@@ -163,7 +167,7 @@ async function close(io: Io, key: string, pr: OpenPr, id: string, end: string) {
 
 async function digest(io: Io, issue: string, report: string) {
   const [repo, n] = issue.split("#") as [string, string];
-  const body = report.length > MAX_DIGEST ? `${report.slice(0, MAX_DIGEST)}\n\n…cut, see the journal for the rest` : report;
+  const body = report.length > MAX_DIGEST ? `${truncate(report, MAX_DIGEST)}\n\n…cut, see the journal for the rest` : report;
   if (io.dry) return io.log(`dry: rewrite ${issue}`);
   await forgeOf(repo).editIssueBody(io, repo, n, body).catch((e) => io.log(`digest ${issue} not updated: ${e.message}`));
 }

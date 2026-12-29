@@ -6,7 +6,7 @@ import { type Agent, fdCwd, jsonl, ownedTranscript, readTail, recent, withFile }
 import type { Failure } from "../agents/failure";
 import { repoDir, validRepo } from "../config/config";
 import type { Config } from "../types";
-import { clean, diskRepos, mtime, runMtime, SAFE_ID } from "../util";
+import { clean, diskRepos, mtime, runMtime, SAFE_ID, truncate } from "../util";
 
 const CHUNK = 256 * 1024;
 
@@ -108,7 +108,7 @@ export function stamp(wt: string, agent?: AgentName, home = homedir(), since = 0
 
 /** Falls back to configured repos so a finished ticket's transcript is still found. */
 export function worktreesFor(cfg: Config, id: string) {
-  if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(id.slice(0, 70))}`);
+  if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(truncate(id, 70))}`);
   const onDisk = diskRepos(cfg).filter((k) => existsSync(join(repoDir(cfg, k), id)));
   return (onDisk.length ? onDisk : Object.keys(cfg.repos)).map((k) => ({ key: k, wt: join(repoDir(cfg, k), id) }));
 }
@@ -152,7 +152,7 @@ export function follower() {
 export function ticketTarget(target: string): { repo?: string; id: string } {
   const i = target.lastIndexOf("/");
   const [repo, id] = [i < 0 ? undefined : target.slice(0, i), target.slice(i + 1)];
-  if (repo !== undefined && !validRepo(repo)) throw new Error(`invalid repo ${JSON.stringify(repo.slice(0, 70))}`);
+  if (repo !== undefined && !validRepo(repo)) throw new Error(`invalid repo ${JSON.stringify(truncate(repo, 70))}`);
   return { repo, id };
 }
 

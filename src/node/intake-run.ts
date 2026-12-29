@@ -5,6 +5,7 @@ import { INTAKE_CMD_MS } from "../session/intake";
 import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/windows";
 import { redact, redactLeaves } from "../redact";
 import type { Config, Io } from "../types";
+import { truncate } from "../util";
 import { fault, warn } from "../warnings";
 import { type Sent, stamp, type Wire } from "./cli";
 import type { Grant } from "./tender";
@@ -84,7 +85,7 @@ export function intakeRunner(
     if (e.status === 400 && !p.fallback) {
       // A verdict is the agent's own reply; a result was checked here before it was sent, but for a token in a name its script chose.
       if ("result" in p.answer && tokenless(p.answer.result)) warn(io, "intake_result.refused", g.task.repo, g.task.id, { by: "hub" });
-      const error = `the hub refused the answer: ${e.message}`.slice(0, 500);
+      const error = truncate(`the hub refused the answer: ${e.message}`, 500);
       unsent.set(g, { answer: "verdict" in p.answer ? { verdict: { error } } : { result: { error, rechecks: [] } }, key: `${p.key}:refused`, fallback: true });
       return deliver(g, again);
     }
@@ -130,7 +131,7 @@ export function intakeRunner(
       let got: unknown = await serial(() => intakeReport(g, { outcome: "working" })).catch((e: Error) => e);
       // A report the hub may have committed (a lost or malformed reply) is settled by one renew, so it charges no retry.
       if (!usable(got) && !(got instanceof Error && refused(got))) (sent = stamp()), (got = await serial(() => renew([grantOf(g)])[0]!).catch((e: Error) => e));
-      const why = got instanceof Error ? got.message : !usable(got) ? `the hub answered ${String(JSON.stringify(got)).slice(0, 200)}, not a working lease` : undefined;
+      const why = got instanceof Error ? got.message : !usable(got) ? `the hub answered ${truncate(String(JSON.stringify(got)), 200)}, not a working lease` : undefined;
       if (why) {
         io.log(`intake ${g.task.id}: not run: ${why}`);
         finish(g);

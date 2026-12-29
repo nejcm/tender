@@ -5,7 +5,7 @@ import { adapter } from "../trackers";
 import { refused, savedType } from "./phases";
 import { FINDINGS_CAP, MAX_ARTIFACT, MAX_FINDINGS } from "../protocol";
 import type { Io, RunnerTracker, Ticket } from "../types";
-import { clean, put, readRun, readIn, runMtime, strip } from "../util";
+import { clean, put, readRun, readIn, runMtime, strip, truncate } from "../util";
 import { invalidRunFile } from "../warnings";
 
 export interface Finding {
@@ -22,8 +22,8 @@ const MAX_SENT_BYTES = 16 * 1024;
 export const unmention = (s: string, to?: string) => (adapter(to ?? "")?.escape?.(s) ?? s).replace(/(?<!\w)@(?=\w)/g, "@\u200b");
 
 export const sanitized = (title: string, body: string, to?: string) => ({
-  title: unmention(clean(title, 120), to).slice(0, 120),
-  body: unmention(body.split("\n").map((l) => strip(l).trimEnd()).join("\n").trim().slice(0, 4000), to).slice(0, 4000),
+  title: truncate(unmention(clean(title, 120), to), 120),
+  body: truncate(unmention(truncate(body.split("\n").map((l) => strip(l).trimEnd()).join("\n").trim(), 4000), to), 4000),
 });
 
 /** Agent-written, so untrusted: a wrong shape throws. */

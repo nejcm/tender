@@ -10,7 +10,7 @@ import { readPhases } from "../review/phases";
 import type { Worker } from "../node/worker";
 import type { Io, Repo, Ticket } from "../types";
 import { redact } from "../redact";
-import { agentBranch, clean, Kept, GIT, localGit, once, put, read, readRun, remove, strip, warned } from "../util";
+import { agentBranch, clean, Kept, GIT, localGit, once, put, read, readRun, remove, strip, truncate, warned } from "../util";
 
 export const PR_TITLE_MAX = 120;
 export const PR_BODY_MAX = 16_000;
@@ -18,8 +18,8 @@ export const PR_BODY_MAX = 16_000;
 export function prText(raw: string) {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   const at = lines.findIndex((l) => clean(l));
-  const title = at < 0 ? "" : unmention(clean(lines[at]!).replace(/^#+\s*/, "").slice(0, PR_TITLE_MAX)).slice(0, PR_TITLE_MAX);
-  const body = unmention(lines.slice(at + 1).map((l) => strip(l).trimEnd()).join("\n").trim()).slice(0, PR_BODY_MAX);
+  const title = at < 0 ? "" : truncate(unmention(truncate(clean(lines[at]!).replace(/^#+\s*/, ""), PR_TITLE_MAX)), PR_TITLE_MAX);
+  const body = truncate(unmention(lines.slice(at + 1).map((l) => strip(l).trimEnd()).join("\n").trim()), PR_BODY_MAX);
   return { title, body };
 }
 

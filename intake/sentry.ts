@@ -33,7 +33,7 @@ const env: Record<string, string> = a.environment ? { environment: a.environment
 async function get(path: string, q: Record<string, string> = {}) {
   const url = path.startsWith("http") ? path : `${org}${path}?${new URLSearchParams(q)}`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error(`${res.status} from ${url.split("?")[0]}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`${res.status} from ${url.split("?")[0]}: ${(await res.text()).slice(0, 200).replace(/[\ud800-\udbff]$/, "")}`);
   const next = /<([^>]+)>;\s*rel="next";\s*results="true"/.exec(res.headers.get("link") ?? "")?.[1];
   return { body: (await res.json()) as any, next };
 }
@@ -72,7 +72,7 @@ for (let pages = 1; ; pages++) {
   page = await get(page.next);
 }
 
-const frame = (f: any) => `- \`${f.module || f.filename || f.absPath || "?"}${f.lineNo ? `:${f.lineNo}` : ""}\` in \`${f.function || "?"}\``.slice(0, 200);
+const frame = (f: any) => `- \`${f.module || f.filename || f.absPath || "?"}${f.lineNo ? `:${f.lineNo}` : ""}\` in \`${f.function || "?"}\``.slice(0, 200).replace(/[\ud800-\udbff]$/, "");
 for (const [n, i] of issues.slice(0, 100).entries()) {
   const ev = n < top ? (await get(`/issues/${i.id}/events/latest/`, env)).body : undefined;
   const frames = (ev?.entries ?? []).filter((e: any) => e.type === "exception").flatMap((e: any) => e.data?.values ?? []).flatMap((v: any) => v.stacktrace?.frames ?? []);

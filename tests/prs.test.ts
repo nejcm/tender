@@ -258,3 +258,16 @@ test("prs: lists up to 1000 open PRs per repo", async () => {
   await s.go();
   expect(s.cmds.find((c) => c.startsWith("gh pr list"))).toContain("--state open --limit 1000 ");
 });
+
+test("prs reports but exits 1 when no repo's PRs could be read, and 0 when one could", async () => {
+  const cfg = config({ repos: ["acme/web", "acme/api"].map((name) => ({ name, path: join(root, name.replace("/", "-")) })) });
+  const only = (ok?: string) => fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? (a.includes(ok!) ? { out: "[]" } : { code: 1, err: "HTTP 502" }) : undefined)).io;
+  const was = process.exitCode;
+  try {
+    process.exitCode = 0;
+    expect([await prs(cfg, only("acme/api")), process.exitCode]).toEqual([expect.stringContaining("- acme/web: PR list failed"), 0]);
+    expect([await prs(cfg, only()), process.exitCode]).toEqual([expect.stringContaining("- acme/api: PR list failed"), 1]);
+  } finally {
+    process.exitCode = was ?? 0;
+  }
+});

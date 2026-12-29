@@ -125,7 +125,10 @@ export const stamped = (s: string, at = new Date()) => s.split("\n").map((l) => 
 export const json = (v: unknown, indent?: number) =>
   JSON.stringify(v, null, indent).replace(new RegExp(`[\\x7f-\\x9f${BIDI}${INVISIBLE}]`, "gu"), (c) => c.split("").map((u) => `\\u${u.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
 
-export const clean = (s: string, max = 200) => strip(s).replace(/\s+/g, " ").trim().slice(0, max);
+/** The first `max` UTF-16 units of `s`, less one where the cut would split an emoji. */
+export const truncate = (s: string, max: number) => s.slice(0, max).replace(/[\ud800-\udbff]$/, "");
+
+export const clean = (s: string, max = 200) => truncate(strip(s).replace(/\s+/g, " ").trim(), max);
 
 export const dur = (ms: number | null) => {
   if (ms === null) return "-";
@@ -161,7 +164,7 @@ export const SLOW_SECS = 900;
 
 export async function read(io: Io, argv: string[], cwd?: string, secs?: number, opts?: Parameters<Io["run"]>[3]) {
   const r = await io.run(argv, cwd, secs, opts);
-  if (r.code !== 0) throw Object.assign(new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim().slice(-4096) || `exit ${r.code}`}`), { exit: r.code });
+  if (r.code !== 0) throw Object.assign(new Error(`${argv.slice(0, 3).join(" ")}: ${r.err.trim().slice(-4096).replace(/^[\udc00-\udfff]/, "") || `exit ${r.code}`}`), { exit: r.code });
   return r.out;
 }
 

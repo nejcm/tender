@@ -26,7 +26,7 @@ import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
 import { exitLines, noteExcerpt, paneText, redactedFirstLine } from "./redact";
-import { TENDER_DIR, agentBranch, clean, diskFull, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
+import { TENDER_DIR, agentBranch, clean, diskFull, excerpt, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, SAFE_ID, once, step, strip, SYSTEMD, warned, write } from "./util";
 import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
 
 // Sent with the PR report, since the hub's gate has no clone to read it from; the hub reads it as untrusted.
@@ -368,7 +368,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         // Joined after the redaction: an unfinished key block in the agent's text takes out everything below it.
         const note = [noteExcerpt(said ?? launch, exited === undefined ? values : [], noteDirs(cfg, io)), killed].filter(Boolean).join("\n\n") || undefined;
         if (!(await worker.exited(key, t.id, note, ending, diskFull(cfg.workspaceRoot)))) return;
-        if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${clean(note, Infinity).slice(-500)}`);
+        if (launch && note) io.log(`${t.id}: session ended before its agent said anything: ${excerpt(clean(note, Infinity), 500)}`);
         dropLogins(io, join(dir, t.id));
         // The hub comments from the exit (`alert.session_dead`).
         put(io, join(dir, `${t.id}.ended`), new Date().toISOString());

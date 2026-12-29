@@ -218,7 +218,7 @@ test("what each reader says of a finding in every state, and which ones triage m
   expect(await say(verdict("new"))).toBe("queued 0: held 0, filing true, settled 0");
   expect(await say(free, (s) => drain(s.db, () => T0, () => undefined, () => {}))).toBe("queued 1: held 0, filing true, settled 0");
   expect(await say(free, lose)).toBe("queued 1: held 0, filing true, settled 0");
-  expect(await say(free, go)).toBe("sent 1: held 0, filing false, settled 0");
+  expect(await say(free, go)).toBe("sent 1: held 0, filing true, settled 0");
   expect(await say(free, (s) => delete (s.f.tr as Partial<typeof s.f.tr>).createTicket, go)).toBe("unsupported 1: held 0, filing false, settled 0");
   expect(await say(free, lose, (s) => (delete (s.f.tr as Partial<typeof s.f.tr>).findMarker, drain(s.db, () => T0 + BACKOFF + 1, s.route, () => {})))).toBe("unconfirmed 2: held 0, filing false, settled 0");
   expect(await say(verdict("update"))).toBe("triaged 0: held 0, filing false, settled 0");

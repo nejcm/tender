@@ -6,7 +6,7 @@ import { AGENTS, type AgentName, recordedAgent } from "../agents";
 import type { Lookup } from "../agents/agent";
 import { resolve, type State } from "./state";
 import type { Io, NotifyAbout, RunnerTracker, Ticket, TicketComment } from "../types";
-import { attr, INVISIBLE, mtime, strip, put, quote, read, readRun, remove, removeRun, runMtime, SYSTEMD, write, writeRun } from "../util";
+import { attr, INVISIBLE, mtime, strip, put, quote, read, readRun, remove, removeRun, runMtime, SYSTEMD, truncate, write, writeRun } from "../util";
 
 const MAX_QUESTION_BYTES = 64 * 1024;
 export const MAX_QUESTION_CHARS = 8000;
@@ -195,7 +195,7 @@ async function waiterLive(io: Io, unit: string, agent: AgentName | undefined) {
 }
 
 export function answerFrame(c: TicketComment, id: string, tag: "answer" | "message" = "answer") {
-  const body = c.body.length > MAX_ANSWER_CHARS ? `${c.body.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : c.body;
+  const body = c.body.length > MAX_ANSWER_CHARS ? `${truncate(c.body, MAX_ANSWER_CHARS)}\n[truncated]` : c.body;
   return `<${tag} from="${authorAttr(c)}" ticket="${id}">\n${body.replace(new RegExp(`</(${tag})`, "gi"), "&lt;/$1")}\n</${tag}>\n`;
 }
 
@@ -204,7 +204,7 @@ export function historyFrame(comments: TicketComment[], id: string) {
   const items = comments.filter((c) => c.trust === "hub" || fromOperator(c)).sort((a, b) => at(a) - at(b)).map((c) => {
     const own = c.trust === "hub";
     const raw = own ? c.body.replace(OWN, "") : c.body;
-    const cut = raw.length > MAX_ANSWER_CHARS ? `${raw.slice(0, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
+    const cut = raw.length > MAX_ANSWER_CHARS ? `${truncate(raw, MAX_ANSWER_CHARS)}\n[truncated]` : raw;
     const body = cut.replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(history|operator|tender)\b/gi, "&lt;$1$2");
     const when = at(c) ? ` at="${new Date(at(c)).toISOString()}"` : "";
     return own ? `<tender${when}>\n${body}\n</tender>\n` : `<operator from="${authorAttr(c)}"${when}>\n${body}\n</operator>\n`;

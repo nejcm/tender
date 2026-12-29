@@ -8,6 +8,7 @@ import { MAX_MESSAGE } from "./messages";
 import { enqueue, ticketRef } from "./outbox";
 import { held, type Hold, repoOf } from "./tasks";
 import { type State } from "../protocol";
+import { truncate } from "../util";
 
 export const MAX_ASK = 16_000;
 export const MAX_ANSWER = 8000;
@@ -68,7 +69,7 @@ export function trackerAnswer(db: Database, at: number, system: string, taskId: 
   const a = db.query<{ id: number; owner: number; created_at: number }, [number]>("SELECT id, to_owner_id AS owner, created_at FROM asks WHERE task_id = ? AND kind = 'question' AND state = 'open' ORDER BY id DESC LIMIT 1").get(taskId);
   if (!a || !(Date.parse(c.createdAt) > a.created_at)) return;
   const mapped = !!c.authorId && !!db.query("SELECT 1 FROM external_identities WHERE identity_id = ? AND tracker = ? AND external_user_id = ? AND trust IN ('owner', 'allowlisted')").get(a.owner, system, userKey(system, c.authorId));
-  if ((listed && !!c.author) || mapped) answer(db, at, a.owner, a.id, c.body.trim().slice(0, MAX_ANSWER), "tracker", c.id);
+  if ((listed && !!c.author) || mapped) answer(db, at, a.owner, a.id, truncate(c.body.trim(), MAX_ANSWER), "tracker", c.id);
 }
 
 export const asks = (db: Database, identityId: number, repos: string[], taskId?: number, state?: string) =>

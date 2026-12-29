@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { redact } from "../redact";
 import type { Ticket, Tracker } from "../types";
-import { hasLabel } from "../util";
+import { hasLabel, truncate } from "../util";
 import { asks } from "./asks";
 import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import type { Cursor } from "./feedback";
@@ -144,7 +144,7 @@ function stopped(db: Database, t: Task, repo: string, viewer: number, ticketed: 
   if (t.block_cause === "scope") return [{ code: "scope_conflict", text: `blocked${when}: its area overlaps one held by ${(d.held_by ?? []).map((id) => `T-${id}`).join(", ")}; it opens again when that area is released` }];
   if (t.block_cause === "awaiting_human") {
     const q = (asks(db, viewer, [repo], t.id, "open") as { id: number; question: string }[]).find((a) => a.id === d.ask_id);
-    return [{ code: "ask_open", text: q ? `waits on an answer to ask ${q.id}: ${q.question.slice(0, 200)}; its owner answers with tender asks answer ${q.id} <answer>` : `waits on its owner's answer to ask ${d.ask_id}` }];
+    return [{ code: "ask_open", text: q ? `waits on an answer to ask ${q.id}: ${truncate(q.question, 200)}; its owner answers with tender asks answer ${q.id} <answer>` : `waits on its owner's answer to ask ${d.ask_id}` }];
   }
   const cause = t.block_cause ?? d.cause;
   const what = [cause !== "tracker" && cause, d.duplicate_of?.length && `of ${d.duplicate_of.map((id) => `T-${id}`).join(", ")}`, d.end_reason && d.end_reason !== cause && `(${d.end_reason})`, d.seen && `its ticket was seen ${d.seen}`, d.why, d.reason].filter(Boolean).join(" ");

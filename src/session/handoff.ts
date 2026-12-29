@@ -10,11 +10,11 @@ import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { ticketTarget, transcript } from "../ui/tail";
 import type { Config, Io } from "../types";
-import { agentBranch, diskRepos, fdPath, passLocked, put, remove, SAFE_ID } from "../util";
+import { agentBranch, diskRepos, fdPath, passLocked, put, remove, SAFE_ID, truncate } from "../util";
 
 export function ticketClone(cfg: Config, target: string) {
   const { repo, id } = ticketTarget(target);
-  if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(id.slice(0, 70))}`);
+  if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(truncate(id, 70))}`);
   const keys = (repo ? [repo] : diskRepos(cfg).filter(validRepo)).filter((k) => lstatSync(join(repoDir(cfg, k), id), { throwIfNoEntry: false })?.isDirectory());
   if (keys.length > 1) throw new Error(`${id} is in several repos (${keys.sort().join(", ")}); use <owner/repo>/${id}`);
   if (!keys[0]) throw new Error(`${target} has no worktree`);

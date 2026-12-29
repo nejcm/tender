@@ -8,7 +8,7 @@ import { answerOf, ask, ASKS, askState, lastAsk, runOf, safeReason } from "./jud
 import { canFile, intakeSource, intakeTarget, markerLookup, ownLabels } from "./intake";
 import { GUARDRAIL_KINDS, MAX_PROPOSAL_BODY as MAX_BODY, MAX_TITLE, SPECS } from "./intake-protocol";
 import type { Config, Io, Session, Source, Tracker } from "./types";
-import { agentBranch, clean, defang, hasLabel, SLOW_SECS } from "./util";
+import { agentBranch, clean, defang, hasLabel, SLOW_SECS, truncate } from "./util";
 
 export const KINDS = GUARDRAIL_KINDS;
 export const LABEL = "guardrail";
@@ -172,7 +172,7 @@ export async function guardrails(cfg: Config, io: Io, db: Database, budget: { le
       const delivered = new Set(db.query<{ id: string }, [string, string, string]>(DELIVERED).all(c.repo, c.ticket, c.pr).map((x) => String(x.id)));
       const feedback = (await unaltered(io, forge, c.pr, prItems(pr, lines).filter((x) => ok(x) && delivered.has(x.id))))
         .slice(0, MAX_ITEMS)
-        .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: sanitized("", x.body).body.slice(0, MAX_BODY) }));
+        .map((x) => ({ from: x.author!, ...(x.on && { on: x.on }), body: truncate(sanitized("", x.body).body, MAX_BODY) }));
       if (!feedback.length) {
         decide({ propose: false, reason: "no review comments to learn from" });
         continue;

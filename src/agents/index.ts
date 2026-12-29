@@ -8,6 +8,7 @@ import { codex } from "./codex";
 import { NODE_DB, openNodeDb, tx } from "../db";
 import { type AuthState, type FailureCause, type HubLoginState, MAX_PAUSE } from "../protocol";
 import type { AgentConfig, Config, Io } from "../types";
+import { truncate } from "../util";
 
 export const AGENT_NAMES = ["claude", "codex", "antigravity"] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
@@ -130,7 +131,7 @@ export function authTodos(cfg: Config, home: string, installed = (a: AgentName) 
   if (cfg.hub && !cfg.runner) return [];
   return AGENT_NAMES.filter((a) => optedIn(cfg, a) && installed(a) && authState(cfg, { home }, a).status === "broken").map((a) => `TODO: bun tender.ts auth ${a}`);
 }
-const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: String(s.reason).slice(0, 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
+const hubLogin = (s: any): HubLoginState | undefined => (s?.status === "broken" ? { status: "broken", reason: truncate(String(s.reason), 500) } : s?.status === "ok" ? { status: "ok" } : undefined);
 export const hearHub = (logins: any) => {
   for (const n of AGENT_NAMES) for (const s of Object.values(AGENTS[n].auth)) s.hubState?.(hubLogin(logins?.[n]));
 };

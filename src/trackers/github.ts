@@ -1,7 +1,7 @@
 import type { PrFeed, SeenPr } from "../forges/forge";
 import { FIELDS, pollIssues, prFeed, sameRepo } from "../forges/github";
 import type { Changes, Check, Io, Seen, Ticket, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, write } from "../util";
+import { hasLabel, hasMarker, Kept, labelPriority, nonEmpty, quote, read, truncate, write } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { type Marked, markOwn } from "./shared";
 
@@ -161,7 +161,7 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
       go?.();
       const n = (await write(io, ["gh", "api", "graphql", "-f", "query=mutation($repo: ID!, $parent: ID!, $title: String!, $body: String!) { createIssue(input: {repositoryId: $repo, parentIssueId: $parent, title: $title, body: $body}) { issue { number } } }", "-f", `repo=${ids.id ?? ""}`, "-f", `parent=${ids.issue?.id ?? ""}`, "-f", `title=${title}`, "-f", `body=${body}`, "--jq", ".data.createIssue.issue.number"])).trim();
       if (io.dry) return "";
-      if (!/^\d+$/.test(n)) throw new Error(`gh api graphql createIssue: unexpected output ${n.slice(0, 200)}`);
+      if (!/^\d+$/.test(n)) throw new Error(`gh api graphql createIssue: unexpected output ${truncate(n, 200)}`);
       return n;
     },
     async createTicket(from, title, body, go, label) {
