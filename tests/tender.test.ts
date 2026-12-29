@@ -158,12 +158,13 @@ test("an argument error shows no escape sequence of an argument, and object buil
 });
 
 test("number flags take plain decimal digits only", () => {
-  for (const v of ["0x10", "1e2", "+5", " 7", "5."]) {
+  for (const v of ["0x10", "1e2", "+5", " 7", "5.", "2147484"]) {
     expect(parseArgs(["stats", "--days", v])).toEqual({ error: "--days must be an integer from 1 to 3650" });
     expect(parseArgs(["runner", "tail", "PER-1", "-n", v])).toEqual({ error: "-n must be an integer from 1 to 10000" });
-    expect(parseArgs(["watch", "--interval", v])).toEqual({ error: "--interval must be a number of seconds, at least 1" });
+    expect(parseArgs(["watch", "--interval", v])).toEqual({ error: "--interval must be a number of seconds from 1 to 2147483" });
   }
   expect(parseArgs(["watch", "--interval", "2.5"])).toMatchObject({ interval: 2.5 });
+  expect(parseArgs(["watch", "--interval", "2147483"])).toMatchObject({ interval: 2147483 });
 });
 
 test("help prints usage to stdout and exits 0; bad arguments print a reason and exit 2", () => {
@@ -282,7 +283,7 @@ test("status CLI hides ended rows by default, shows them with --all, and lists a
   expect(def.out).toContain("PER-2");
   expect(def.out).toContain("cleanup blocked: 2 local commits not on any remote branch");
   expect(def.out).not.toContain("PER-1");
-  expect(def.out).toContain("1 ended row hidden; pass --all to show");
+  expect(def.out).toContain("1 ended row hidden; tender status --all shows it");
 
   const all = await run("status", "--all");
   expect(all.code).toBe(0);

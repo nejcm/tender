@@ -1429,7 +1429,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       knownKeys(url.pathname, b);
       const joined = url.pathname === "/v1/join" ? join(db, at, str(b, "code")) : enroll(db, at, str(b, "secret"), str(b, "name"));
       notify();
-      return Response.json({ token: joined.token, agent_id: joined.agentId });
+      return Response.json({ token: joined.token, agent_id: joined.agentId, agent: db.query<{ name: string }, [number]>("SELECT name FROM identities WHERE id = ?").get(joined.agentId)!.name });
     }
     const m = match(req.method, url.pathname);
     const bearer = /^Bearer (\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];

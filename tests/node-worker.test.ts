@@ -356,7 +356,7 @@ test("a claim lost on renew drops <ID>.parked even when the exit proof's answer 
   expect((await h.send(h.owner, "/v1/tasks/T-1/cancel")).status).toBe(200);
   a.live.drop = "/exited";
   await a.w.tick();
-  expect(a.logs).toContainEqual(expect.stringMatching(/^stop acme\/web\/gh-1 failed: timeout/));
+  expect(a.logs).toContainEqual(expect.stringMatching(/^stop acme\/web\/gh-1 failed: its session is stopped, but the hub has not heard so: timeout/));
   expect(existsSync(mark)).toBe(false);
 });
 

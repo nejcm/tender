@@ -245,7 +245,7 @@ function isLinked(store: string, tracker: string, user: string) {
 }
 
 function agentCommand(db: ReturnType<typeof openHubDb>, at: number, sub: string, name: string, owner: string | undefined, argv: string[], opts: Record<string, string>) {
-  if (sub === "revoke") return revoked(revokeTokensOf(db, at, "agent", name), `agent ${name}`);
+  if (sub === "revoke") return `${revoked(revokeTokensOf(db, at, "agent", name), `agent ${name}`)}, and any unused join code`;
   const force = argv.includes("--force");
   const interactive = argv.includes("--interactive");
   const [repos, kinds, labels] = ["--repos", "--kinds", "--labels"].map((f) => opts[f]?.split(","));
@@ -783,11 +783,11 @@ async function main(argv: string[]) {
       plain: argv.includes("--plain"),
       tty: !!process.stdout.isTTY && !!process.stdin.isTTY,
       dash: () => dashboard(cfg, io, interval, viewer, inProc),
-      fallback: async () => {
+      fallback: async (why) => {
         // The forge login is checked once per watch, not every redraw: each check is a network call.
         const forge = cfg.runner ? forgeLogin(cfg, io) : undefined;
         for (;;) {
-          piped(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n\n${await status(cfg, io, viewer, inProc, unbuilt, forge, true)}`);
+          piped(`\x1b[H\x1b[2J${new Date().toLocaleTimeString()}  every ${interval}s, Ctrl-C to stop\n${why ? `${why}\n` : ""}\n${await status(cfg, io, viewer, inProc, unbuilt, forge)}`);
           await Bun.sleep(interval * 1000);
         }
       },

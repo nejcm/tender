@@ -1,5 +1,5 @@
 import type { Board, BoardTask, HubStatus } from "../protocol";
-import { call, sleep, token, type Sleep, type Wire } from "../node/cli";
+import { call, sleep, TASK_PAGE, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
 import { clean, dur } from "../util";
 import { AUTH_EXPIRY_WARN_MS } from "./dash/view";
@@ -41,8 +41,6 @@ export const board = (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>):
     (e) => ({ error: (e as Error).message }),
   );
 
-const PAGE = 500;
-
 const MALFORMED = "hub: malformed answer for tender team";
 
 export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>, cancel?: AbortSignal): Promise<Team | { error: string; code?: string }> {
@@ -56,7 +54,7 @@ export async function team(io: Pick<Io, "fetch">, node: NonNullable<Config["node
       if (!Array.isArray(tasks) || tasks.some((t) => typeof t?.id !== "string" || t.holder === undefined)) throw new Error(MALFORMED);
       got.push(...tasks);
       signal.throwIfAborted();
-      return tasks.length < PAGE ? got : claims(tasks.at(-1).id, got);
+      return tasks.length < TASK_PAGE ? got : claims(tasks.at(-1).id, got);
     };
     const [p, held] = await Promise.all([get("/v1/presence"), claims()]).finally(() => sibling.abort());
     if (!Array.isArray(p.sessions) || typeof p.more !== "boolean") throw new Error(MALFORMED);

@@ -514,3 +514,10 @@ test("stats: an unreadable .tender/ keeps the totals but recommends nothing, and
   expect(r.recommendations).toEqual([]);
   expect(statsTable(r)).toContain("  no recommendations: .tender/ unreadable, paths assume no trust rules:");
 });
+
+test("stats: a repo whose lookup failed is not called renamed", async () => {
+  const cfg = config({ repos: [{ name: "acme/lost", path: join(root, "src-lost") }] });
+  openDb(join(root, "tender.db")).close();
+  const r = await stats(cfg, fakeIo((a) => (a[1] === "repo" ? { code: 1, err: "HTTP 502" } : undefined)).io, { now: NOW });
+  expect(r.repos[0]!.error).toBe("repo lookup failed");
+});

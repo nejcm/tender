@@ -102,7 +102,7 @@ export function mintJoinCode(db: Database, at: number, by: number, agentId: numb
 export function ownerNamed(db: Database, owner?: string) {
   const humans = db.query<{ id: number; name: string }, []>("SELECT id, name FROM identities WHERE kind = 'human'").all();
   const match = owner === undefined ? humans : humans.filter((h) => h.name === owner);
-  if (match.length !== 1) throw new HubError("bad_owner", 400, owner !== undefined ? `no owner named ${owner}` : humans.length ? "more than one owner; pass --owner <name>" : "no owner yet; run `tender hub owner-token <name>` first");
+  if (match.length !== 1) throw new HubError("bad_owner", 400, owner !== undefined ? `no owner named ${owner}; run \`tender hub owner-token <name>\` first` : humans.length ? "more than one owner; pass --owner <name>" : "no owner yet; run `tender hub owner-token <name>` first");
   return match[0]!.id;
 }
 

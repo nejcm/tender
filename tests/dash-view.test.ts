@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authChip, card, chips, counts, detail, event, layout, type Model, screen, segments, sortRows, tailView } from "../src/ui/dash/view";
+import { authChip, card, chips, counts, detail, event, layout, type Model, screen, segments, sortRows, tailView, when } from "../src/ui/dash/view";
 import { clip, cut, type Line, meter, palette, scroll, wrap } from "../src/ui/spans";
 import { hubChip } from "../src/ui/hub";
 import { boardTask as task, statusRow as row } from "./helpers";
@@ -851,4 +851,16 @@ test("under 110 columns, in a short window and maximised, the history changes no
   const history = { items: [past(1)], total: 1 };
   for (const [w, h, max] of [[109, 40, false], [80, 24, false], [40, 10, false], [160, 13, false], [160, 40, true]] as const)
     expect(screen(model({ max, history }), w, h, C).lines).toEqual(screen(model({ max }), w, h, C).lines);
+});
+
+test("a time over 20 hours away shows its local date", () => {
+  const was = process.env.TZ;
+  try {
+    process.env.TZ = "Asia/Tokyo";
+    const at = Date.parse("2026-12-26T16:30:00Z");
+    expect(when(at, at + 24 * 3_600_000)).toBe("12-27 01:30");
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 });

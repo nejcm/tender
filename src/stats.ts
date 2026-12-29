@@ -156,7 +156,8 @@ async function repoStats(cfg: Config, io: Io, key: string, evs: Ev[], seen: Seen
   let s: Session;
   try {
     const name = await forge.canonical(io, key);
-    if (!name || !forge.sameRepo(name, key)) throw new Error("GitHub resolves it to another repo");
+    if (!name) throw new Error("repo lookup failed");
+    if (!forge.sameRepo(name, key)) throw new Error("GitHub resolves it to another repo");
     let configError: string | undefined;
     ({ s, configError } = await session(io, cfg, key));
     if (configError) out.configError = configError;

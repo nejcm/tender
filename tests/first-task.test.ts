@@ -158,7 +158,7 @@ test("a step stuck for 5 minutes prints the reasons of tender why once, and agai
   await show();
   expect(await after(4.9)).toEqual([]);
   expect(said.asked).toBe(0);
-  const host = ["  this host:", "    sessions: this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (no cap)", expect.stringContaining("in_review: ")];
+  const host = ["  this host:", "    sessions: this host runs 0 sessions (maxConcurrent 2), 0 in acme/web (no cap)"];
   expect(await after(5)).toEqual(["First task: T-1 has not moved for 5m, next step: claimed", "  T-1 acme/web open", "    claimable: nothing holds it back", ...host]);
   expect(await after(6)).toEqual([]);
   expect(await after(30)).toEqual([]);
@@ -166,11 +166,11 @@ test("a step stuck for 5 minutes prints the reasons of tender why once, and agai
   expect(await after(31)).toEqual(["First task: T-1 has not moved for 31m, next step: claimed", "  T-1 acme/web open", expect.stringMatching(/^ {4}needs_open: waits on T-2 red *$/), ...host]);
   expect(await after(32)).toEqual([]);
   said.text = "paused until 2026-12-23 05:09 UTC (usage limit)";
-  expect(await after(32.1)).toHaveLength(6);
+  expect(await after(32.1)).toHaveLength(5);
   said.text = "paused until 2027-01-01 16:11 UTC (usage limit)";
   expect(await after(32.2)).toEqual([]);
   said.text = "waits on T-3 red";
-  expect(await after(33)).toHaveLength(6);
+  expect(await after(33)).toHaveLength(5);
 });
 
 test("a restart waits its own 5 minutes, and a step that moved starts the count again", async () => {

@@ -85,7 +85,7 @@ test("the bootstrap needs one owner, or --owner to pick one", () => {
   ownerToken(db, T0, "nejc");
   ownerToken(db, T0, "ana");
   expect(() => newAgent(db, T0, "claude")).toThrow("more than one owner");
-  expect(() => newAgent(db, T0, "claude", "bob")).toThrow("no owner named bob");
+  expect(() => newAgent(db, T0, "claude", "bob")).toThrow("no owner named bob; run `tender hub owner-token <name>` first");
   newAgent(db, T0, "claude", "ana");
   newAgent(db, T0, "codex", "nejc");
   expect(db.query("SELECT i.name, o.name AS owner FROM identities i JOIN identities o ON o.id = i.owner_id ORDER BY i.id").all()).toEqual([
@@ -399,7 +399,7 @@ test("agent revoke and hub revoke-owner work from the CLI, each on its own kind 
   const tokens = [await tenderCli("hub", "owner-token", "alice"), await tenderCli("hub", "owner-token", "alice")].map((r) => r.out);
   await tenderCli("agent", "new", "laptop");
   await tenderCli("pool", "new", "cloud", "--max", "1");
-  expect(await said("agent", "revoke", "laptop")).toBe("0 0 live tokens of agent laptop revoked");
+  expect(await said("agent", "revoke", "laptop")).toBe("0 0 live tokens of agent laptop revoked, and any unused join code");
   expect(await said("agent", "revoke", "alice")).toBe("1 no agent alice");
   expect(await said("agent", "revoke", "cloud")).toBe("1 no agent cloud");
   expect(await said("hub", "revoke-owner", "laptop")).toBe("1 no owner laptop");

@@ -325,9 +325,25 @@ test("follow never goes back to an older transcript when the newer one turns unr
 
 test("the initial view reads only the trailing chunk and drops its partial first line", async () => {
   const wt = join(root, "acme/web/PER-12");
-  claudeFile(wt, "s.jsonl", say("too old"), say("x".repeat(300 * 1024)), say("recent"));
-  const out = await run("PER-12");
-  expect(out.slice(1).map((l) => l.slice(16))).toEqual(["recent"]);
+  const old = Array.from({ length: 400 }, () => say("old".repeat(300)));
+  claudeFile(wt, "s.jsonl", say("too old"), ...old, say("recent"));
+  const out = (await run("PER-12", 10_000)).slice(1).map((l) => l.slice(16));
+  expect([out.length > 200 && out.length < 400, out.at(-1)]).toEqual([true, "recent"]);
+  expect(out).not.toContain("too old");
+});
+
+test("a line longer than the trailing chunk, as a screenshot's, hides nothing written before it, on the first read, while following and for the last failure", async () => {
+  const wt = join(root, "acme/web/PER-12");
+  const big = JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_01", content: [{ type: "image", source: { data: "x".repeat(700 * 1024) } }] }] } });
+  const file = claudeFile(wt, "s.jsonl", say("before"), big, big);
+  expect((await run("PER-12")).slice(1).map((l) => l.slice(16))).toEqual(["before"]);
+  expect(lastSay(wt, "claude")).toBe("before");
+  let n = 0;
+  const out = await run("PER-12", 20, true, async () => {
+    if (n === 0) appendFileSync(file, `${say("again")}\n${big}\n${big.slice(0, 400 * 1024)}`);
+    return n++ < 2;
+  });
+  expect(out.slice(1).map((l) => l.slice(16))).toEqual(["before", "again"]);
 });
 
 test("hostile JSON shapes never crash formatting", () => {

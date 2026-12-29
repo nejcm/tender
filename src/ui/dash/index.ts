@@ -161,14 +161,13 @@ export function exclusive(fn: () => Promise<void>) {
   };
 }
 
-export async function watch(o: { plain: boolean; tty: boolean; dash: () => Promise<void>; fallback: () => Promise<void>; warn?: (m: string) => void }) {
-  if (!o.plain && o.tty)
-    try {
-      return await o.dash();
-    } catch (e) {
-      (o.warn ?? console.error)(`tender: dashboard unavailable (${clean(String((e as Error)?.message ?? e), 160)}), using plain output`);
-    }
-  return o.fallback();
+export async function watch(o: { plain: boolean; tty: boolean; dash: () => Promise<void>; fallback: (why?: string) => Promise<void> }) {
+  if (o.plain || !o.tty) return o.fallback();
+  try {
+    return await o.dash();
+  } catch (e) {
+    return o.fallback(`dashboard unavailable (${clean(String((e as Error)?.message ?? e), 160)}), using plain output`);
+  }
 }
 
 const MAX_TAIL = 500;
