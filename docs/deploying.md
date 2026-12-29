@@ -299,7 +299,7 @@ The hub is a single instance on a local SQLite file: no failover, and recovery i
 
 | Check | Fails when |
 |---|---|
-| `store` | the last test write, made every 10 seconds, failed: a read-only store or a full disk (the hub can go on writing into space its `-wal` file already holds; the check fails when its writes do) |
+| `store` | the last test write, made every 10 seconds, failed: a read-only store or a full disk (the hub can go on writing into space its `-wal` file already holds; the check fails when its writes do). On a full disk reads still answer, writes get a 500, and the log says so once a minute |
 | `tracker` | a polled source, or the forge's PR feed, had no good poll for over 5 minutes, counted from the hub's start at first. GitHub fails only when no repo could be read. Webhook-only sources are not checked |
 | `backup` | `<store>.bak` is over 3 hours old, dated over a minute in the future, missing, empty, or not a readable file, so install the hourly [backup](#backups) first |
 

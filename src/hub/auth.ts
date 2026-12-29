@@ -172,14 +172,23 @@ export function authenticate(db: Database, clock: number | (() => number), token
   if (!row) throw refusal(db, hash(token));
   const caller: Caller = { tokenId: row.id, identityId: row.identity_id, kind: row.kind, ownerId: row.owner_id, scopes: JSON.parse(row.scopes), sessionKey: row.session_key, bound: row.attempt_id === null ? null : { taskId: row.task_id, attemptId: row.attempt_id, fence: row.fence } };
   // Only a known token takes the write lock, and its writes commit as one; a slow request never moves the idle window back.
-  if (touch !== false)
+  const recheck = () => {
+    at = Math.max(at, time());
+    if (!live()) throw refusal(db, hash(token));
+  };
+  if (touch === false) return caller;
+  try {
     txUnsynced(db, () => {
       // Read again under the write lock: the wait for it may outlast the token's idle window, and another process (a `pool revoke`) may have revoked it.
-      at = Math.max(at, time());
-      if (!live()) throw refusal(db, hash(token));
+      recheck();
       db.run("UPDATE tokens SET idle_expires_at = ?1 + idle_expires_at - last_used_at, last_used_at = ?1 WHERE id = ?2 AND last_used_at < ?1", [at, row.id]);
       touch?.(caller, at);
     });
+  } catch (e) {
+    // On a full disk reads still work, and a write fails on its own.
+    if ((e as { code?: string }).code !== "SQLITE_FULL") throw e;
+    recheck();
+  }
   return caller;
 }
 

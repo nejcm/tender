@@ -27,7 +27,15 @@ export type LoopOptions = {
 export function serve(db: Database, hostname: string, port: number, log: (m: string) => void = console.error, o: Partial<Omit<LoopOptions, "now" | "health">> & Omit<HubOptions, "nodeCap" | "health" | "crashed"> & { heartbeat?: string } = {}) {
   const { route = () => undefined, watches = [], gate = async () => 0, gateMs = POLL_MS, areasOf, hopLimit, mention, pace, spelled, app, io, logins, judge, maxFindings, attribution, version, heartbeat } = o;
   const health = hubHealth(db, watches, log, heartbeat === undefined ? undefined : { url: heartbeat, fetch: io?.fetch ?? fetch });
-  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, maxFindings, version, health: health.report, crashed: (e) => log(Bun.inspect(e)) });
+  let fullSaid = -Infinity;
+  const crashed = (e: unknown) => {
+    if ((e as { code?: string }).code !== "SQLITE_FULL") return log(Bun.inspect(e));
+    // Every write fails until space is freed, and a stack for each would fill the log's disk too.
+    if (performance.now() - fullSaid < 60_000) return;
+    fullSaid = performance.now();
+    log(`${db.filename}: ${(e as Error).message}: writes are refused until there is space`);
+  };
+  const api = hub(db, Date.now, watches, log, { areasOf, hopLimit, pace, spelled, route, app, logins, judge, maxFindings, version, health: health.report, crashed });
   // Bun's maximum: its 10 s default cuts long polls short, and a proxy that keeps idle connections longer than this answers 502 when it reuses one just closed.
   const server = Bun.serve({ hostname, port, fetch: api.fetch, idleTimeout: 255, maxRequestBodySize: MAX_REQUEST });
   const stop = loops(db, api, log, { route, watches, gate, gateMs, mention, now: Date.now, io, logins, attribution, health });

@@ -10,7 +10,7 @@ import { trackerWrite } from "../src/hub/outbox";
 import { runs } from "../src/hub/runs";
 import { enroll, newPool } from "../src/hub/pools";
 import { AUTHOR, authorOf, ROUTED, ROUTED_HERE, routedHere, routedTo, routeOf, whoIs } from "../src/hub/routing";
-import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, park, type Proposal, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
+import { cancel, claim, claimNext, DUPLICATE_TITLE, exited, findTask, follow, GIVEN_BACK_SPAN, heartbeat, LEASE, linkRef, MAX_GIVEN_BACK, ORPHAN_GRACE, park, type Proposal, propose, RETRIES, release, renew, reopen, report, startup, sweep, unpark } from "../src/hub/tasks";
 import { type FailureCause, INTAKE_KIND, MAX_PAUSE, PLANNER, START_LEASE } from "../src/protocol";
 import { fast, root, useTempRoot, refusal } from "./helpers";
 import { userKey } from "../src/trackers";
@@ -1108,4 +1108,36 @@ test("a child with no runner: label of its own follows its parent's route; its o
   expect(open(held, b1)).toBe(false);
   relabel(parent, ["agent"]);
   expect(who(sessionChild)).toEqual([true, true, true]);
+});
+
+test("a silent claim requeues on time though its token was last used while the clock ran ahead, and one still used does not", () => {
+  for (const [used, after] of [[T0 + 2 * 3_600_000, "requeued"], [T0 + LEASE + ORPHAN_GRACE, "orphaned"]] as const) {
+    const { db, owner, agent } = hub();
+    const id = task(db, owner);
+    const token = issue(db, T0, agent, SESSION_LIFE).id;
+    const c = claim(db, T0, agent, id, { tokenId: token });
+    report(db, T0, agent, { taskId: id, attemptId: c.attemptId, fence: c.fence, outcome: "working" });
+    db.run("UPDATE tokens SET last_used_at = ? WHERE id = ?", [used, token]);
+    expect(sweep(db, T0 + LEASE).orphaned).toEqual([id]);
+    sweep(db, T0 + LEASE + ORPHAN_GRACE - 1);
+    expect(state(db, id)).toBe("orphaned");
+    sweep(db, T0 + LEASE + ORPHAN_GRACE);
+    expect(state(db, id)).toBe(after);
+  }
+});
+
+test("runs asks the store as often for many tasks as for one", () => {
+  const { db, owner, agent } = hub();
+  let asked = 0;
+  const counted = new Proxy(db, { get: (d, k) => (k === "query" ? (sql: string) => (asked++, d.query(sql)) : Reflect.get(d, k)) });
+  const count = () => ((asked = 0), [runs(counted, 0, ["*"]).length, asked]);
+  const finish = (n: number) => {
+    const id = task(db, owner, `t${n}`);
+    const c = claim(db, T0, agent, id);
+    report(db, T0 + 1, agent, { taskId: id, attemptId: c.attemptId, fence: c.fence, outcome: "failed" });
+  };
+  finish(0);
+  const [one, queries] = count();
+  for (const n of [1, 2, 3, 4]) finish(n);
+  expect([one, count()]).toEqual([1, [5, queries!]]);
 });
