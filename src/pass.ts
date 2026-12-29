@@ -240,7 +240,7 @@ async function paneNote(cfg: Config, io: Io, dir: string, id: string, win: strin
   return paneExcerpt(rows, secretValues(cfg, wt), noteDirs(cfg, io), prompt);
 }
 
-async function parkQuiet(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, stamp: string, data: { quietMinutes: number; at?: "idle" | "start" }, note: string | undefined, about: NotifyAbout) {
+async function parkQuiet(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, stamp: string, data: { quietMinutes: number; at?: "idle" | "start" | "unknown" }, note: string | undefined, about: NotifyAbout) {
   await tr.park(t);
   // The hub comments from the stall event.
   io.event?.("stall", t.repo, t.id, { ...data, ...(note && { note }) }, stamp);
@@ -308,7 +308,7 @@ async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, t
   const all = [note, refusal && `${PR_REFUSED}${refusal}`, silent && (await split(io, win)) && "A second pane is open in its window; close it too, as the session starts again only then."].filter(Boolean).join("\n\n") || undefined;
   // A PR file, a question or other activity may have come in meanwhile.
   if (asks(wt) || last() !== at) return;
-  await parkQuiet(cfg, s, t, tr, io, dir, `${silent ? "start" : "idle"}:${at}`, { quietMinutes: Math.floor((now - at) / 60_000), at: silent ? "start" : "idle" }, all, about);
+  await parkQuiet(cfg, s, t, tr, io, dir, `${silent ? "start" : "idle"}:${at}`, { quietMinutes: Math.floor((now - at) / 60_000), at: silent ? "start" : live }, all, about);
 }
 
 // Closing the window would close a person's shell with it.
@@ -446,7 +446,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           if (sent) return;
           // An answer just delivered may still lie in the inbox.
           const asking = openQuestion(dir, t.id);
-          await step(io, `answer ${t.id}`, () => deliverAnswer(w, tr, io, dir, win, unit, () => state(dir, t.id), (askId) => worker.answer(key, t.id, askId), !pr));
+          await step(io, `answer ${t.id}`, () => deliverAnswer(w, tr, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (askId) => worker.answer(key, t.id, askId), !pr));
           const bad = refusal ? `tender could not open your PR: ${refusal}. Fix that, and write .tender/run/pr.md again if its text must change; tender tries again by itself.` : phases && `tender could not read your phases file: ${phases}. Write .tender/run/phases.json again.`;
           if (bad && !parked && !asking) await step(io, `tell ${t.id}`, async () => void (sent = await tellOnce(io, dir, t.id, win, unit, bad, cfg.repos[key]!.stallMinutes * 60_000, () => state(dir, t.id))));
           if (sent) return;

@@ -3006,7 +3006,10 @@ test("stall: an antigravity session whose hooks never fired gets no resume promp
   const other = stall({ agent: "claude" });
   other.setState("unknown");
   await other.run();
-  expect(other.calls.map((c) => c.slice(0, 42))).toEqual(["park gh-1", "comment gh-1 T-1: its agent ended its turn"]);
+  expect(other.calls.map((c) => c.slice(0, 42))).toEqual(["park gh-1", "comment gh-1 T-1: its session reports no s"]);
+  expect(other.calls[1]).toContain("type in its window what it should do (a comment here may not reach it unless it starts with `!`), then remove the park label");
+  expect(other.calls[1]).not.toContain("comment here what it should do");
+  expect(other.calls[1]).toContain("Last output:");
   expect(typed(other.cmds)).toEqual([]);
 });
 
@@ -4776,7 +4779,7 @@ test("idle: an Antigravity session whose hooks do not report but that wrote its 
   r.over.ps = "";
   await r.pass();
   expect([r.parks(), r.typed()]).toEqual([1, []]);
-  expect(r.calls[1]).toContain("its agent ended its turn 31 minutes ago");
+  expect(r.calls[1]).toContain("its session reports no state and wrote nothing for 31 minutes");
 });
 
 test.each(["codex", "claude"])("idle: a %s session that wrote its transcript but whose state is unknown is told nothing and parked as idle at the limit, not while it is in use; unparked, it is left alone until its clock runs out again", async (agent) => {
@@ -4806,7 +4809,7 @@ test.each(["codex", "claude"])("idle: a %s session that wrote its transcript but
   rmSync(r.run("gh-1", "pr.md"));
   await r.pass();
   expect([r.parks(), r.typed()]).toEqual([1, []]);
-  expect(r.calls.at(-1)).toContain("its agent ended its turn 31 minutes ago");
+  expect(r.calls.at(-1)).toContain("its session reports no state and wrote nothing for 31 minutes");
   r.back(60, `${r.wt}.stall`);
   r.unpark();
   await r.pass();
