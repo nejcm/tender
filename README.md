@@ -100,3 +100,5 @@ tender was inspired by [Vercel Board](https://github.com/vercel/board) and [mult
 ## License
 
 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
+
+The exclusion covers Anthropic, its affiliates, and people or systems acting for them. Anyone else may use tender under the licence, also with Claude Code or another tool of their choice, as long as it is not for Anthropic's purposes.
