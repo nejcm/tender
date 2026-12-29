@@ -749,15 +749,15 @@ test("pushedHead: the clone's own newest push, forced and merged ones too, never
 test("pushedHead: a git that fails or answers no commit, or a .git that is no directory, gives none", async () => {
   const { r, wts } = await fixture([1]);
   const wt = wts[0]!;
-  const found = (out: { code?: number; out?: string }) => {
+  const found = (out: { code?: number; out?: string; err?: string }) => {
     const { io, logs } = fakeIo(() => out);
-    return pushedHead(io, r, wt, "agent/gh-1", "/tender", []).then((head) => [head, logs.filter((l) => l.includes("last push not read")).length]);
+    return pushedHead(io, r, wt, "agent/gh-1", "/tender", []).then((head) => [head, logs.filter((l) => l.includes("last push not read"))]);
   };
-  expect(await found({ out: `${"a".repeat(40)}\n` })).toEqual(["a".repeat(40), 0]);
-  expect(await found({ out: "warning: x" })).toEqual([undefined, 0]);
-  expect(await found({ code: 128 })).toEqual([undefined, 1]);
+  expect(await found({ out: `${"a".repeat(40)}\n` })).toEqual(["a".repeat(40), []]);
+  expect(await found({ out: "warning: x" })).toEqual([undefined, []]);
+  expect(await found({ code: 128, err: "nono v1\n\nfatal: bad object\n\nCommand exited with code 128.\n\nNo path denials were observed during this session.\nThe failure may be unrelated to sandbox restrictions.\n" })).toEqual([undefined, [`${wt}: last push not read: fatal: bad object`]]);
   rmSync(join(wt, ".git"), { recursive: true });
-  expect(await found({ out: "a".repeat(40) })).toEqual([undefined, 0]);
+  expect(await found({ out: "a".repeat(40) })).toEqual([undefined, []]);
 });
 
 test("a directory over the scan's cap keeps the clone before its entries are sorted or read", async () => {

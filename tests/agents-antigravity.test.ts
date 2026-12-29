@@ -225,6 +225,7 @@ test("a Stop whose turn found no connection records a network failure until the 
   expect(after({ error: "Error 502, Message: <html>Bad Gateway</html>, Status: 502 Bad Gateway, Details: []" })).toBeUndefined();
   expect(after(post("dial tcp: lookup h: no such host"))).toEqual(network);
   expect(after({ terminationReason: "USER_CANCELED" })).toBeUndefined();
+  expect(after(post("Bad Gateway"))).toEqual(network);
   expect(after(post("context canceled"))).toBeUndefined();
   expect(after({ error: "Error 429, Message: quota", lastUserInput: JSON.stringify(lost) })).toBeUndefined();
   expect(after({ terminationReason: "NO_TOOL_CALL", error: "", lastUserInput: JSON.stringify(lost), pad: "x".repeat(1 << 21) })).toBeUndefined();

@@ -85,7 +85,7 @@ function appEnv(dir: string, id: string) {
 // gh prints only `Validation Failed`; the reasons are in the response body.
 function reasons(out: string) {
   try {
-    return (JSON.parse(out).errors as { message?: unknown }[]).flatMap((e) => (typeof e.message === "string" ? e.message : [])).join("; ");
+    return (JSON.parse(out).errors as ({ message?: unknown } | null)[]).flatMap((e) => (typeof e?.message === "string" ? e.message : [])).join("; ");
   } catch {
     return "";
   }

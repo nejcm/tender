@@ -67,8 +67,8 @@ const autostashed = async (git: Git, gitDir: string) => holds(gitDir, "rebase-me
 
 const never = (n: number) => `${n} local commit${n === 1 ? "" : "s"} never pushed`;
 
-// The last line: nono prints its banner before the reason.
-const lastLine = (e: unknown) => clean(((e as Error).message ?? "").trim().split("\n").at(-1) ?? "");
+// The last line: nono prints its banner before the reason, and its report after a command that failed.
+const lastLine = (e: unknown) => clean(((e as Error).message ?? "").split(/\n+Command exited with code \d/)[0]!.trim().split("\n").at(-1) ?? "");
 const checkFailed = (io: Io, wt: string, e: unknown) => once(io, `${wt}: clone check failed: ${lastLine(e)}`);
 
 // Only the log says how it failed: git's message can name what the session chose.

@@ -228,8 +228,8 @@ const STATE_FILE = "antigravity-state.json";
 const STATE_HOOK = "tender-state";
 // agy runs a hook in the config dir, so the clone's path is absolute. A subagent's events carry its own conversationId, and the prompt can be idle while one works.
 const ROOT_EVENT = `[ "$(printf '%s\\n' "$i" | grep -E '^"(rootC|c)onversationId"' | cut -d: -f2 | sort -u | wc -l)" -eq 1 ]`;
-// Go's error for a request that got no connection; when nono cannot reach the host its proxy answers `Upstream connect failed`, or on a key route a 502 with that JSON. A quote inside a JSON string is escaped, so quoted text never matches a key.
-const NO_CONNECTION = String.raw`"error":"([^"\\]|\\.)*(Post \\"[^"]*\\": (Upstream connect failed: |(proxyconnect tcp: )?dial tcp[ :])|Error 502, Message: [{]\\"error\\":\\"Bad Gateway\\"[}])`;
+// Go's error for a request that got no connection; when nono cannot reach the host its proxy answers `Upstream connect failed` (`Bad Gateway` behind an upstream proxy), or on a key route a 502 with that JSON. A quote inside a JSON string is escaped, so quoted text never matches a key.
+const NO_CONNECTION = String.raw`"error":"([^"\\]|\\.)*(Post \\"[^"]*\\": (Upstream connect failed: |Bad Gateway|(proxyconnect tcp: )?dial tcp[ :])|Error 502, Message: [{]\\"error\\":\\"Bad Gateway\\"[}])`;
 const FIELDS = `i=$(grep -oE '"(rootC|c)onversationId":"[^"]*"|"terminationReason":"ERROR"|${NO_CONNECTION}')`;
 const FAILED = `f=; [ "$(printf '%s\\n' "$i" | grep -cE '^"(error|terminationReason)"')" -eq 2 ] && f=',"failed":"network"'`;
 const record = (wt: string, state: "working" | "idle") =>

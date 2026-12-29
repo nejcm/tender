@@ -203,6 +203,9 @@ export async function typing(io: Io, win: string, quietMs: number) {
   return rows.some(([w, active, stack, output, key]) => w === win && recent(key) && (active === "1" || (stack !== "0" && recent(output))));
 }
 
+// A session with working hooks has shown a state this long after its launch.
+const STATELESS_MS = 600_000;
+
 // How long a draft in the window holds back an answer or a comment, which would send it along.
 const DRAFT_MS = 120_000;
 
@@ -284,7 +287,7 @@ export function notesFrame(n: { handoff: string }, id: string) {
 }
 
 // answerId is recorded right before the paste: a crash or failure before it tries again, one after it loses the paste, never repeats it. Text never goes through keys. Only the hub's answer counts: the owner's, or the ticket reply it took as one.
-export async function deliverAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: string, win: string, unit: string, state: () => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>, busyOk = true) {
+export async function deliverAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: string, win: string, unit: string, state: (raw?: boolean) => Promise<State>, hub: (askId: number) => Promise<TicketComment | undefined>, busyOk = true) {
   const file = join(dir, `${t.id}.question`);
   const q = readQuestionSidecar(file);
   if (!q || q.askId === undefined || q.answerId !== undefined || !/^@\d+$/.test(win)) return;
@@ -293,8 +296,13 @@ export async function deliverAnswer(t: Ticket, tr: RunnerTracker, io: Io, dir: s
   const agent = recordedAgent(dir, t.id);
   const live = await state();
   // A busy session takes the answer only through a live inbox waiter, as deliverMessages does.
-  if (live === "ended" || (live !== "idle" && !(busyOk && agent && AGENTS[agent].inboxWaiter))) return;
-  const pane = await deliveryPane(io, agent, win, `${join(dir, t.id)}.sh`, unit);
+  const byInbox = busyOk && agent && AGENTS[agent].inboxWaiter;
+  if (live === "ended" || (live !== "idle" && live !== "unknown" && !byInbox)) return;
+  const pane = live === "idle" || byInbox ? await deliveryPane(io, agent, win, `${join(dir, t.id)}.sh`, unit) : undefined;
+  if (live === "unknown" && pane !== null) {
+    if (Date.now() - (mtime(`${join(dir, t.id)}.sh`) ?? Date.now()) < STATELESS_MS || (await state(true)) !== "unknown" || !(await takeAnswer(t, tr, io, dir, hub))) return;
+    return tr.comment(t, "the answer is in .tender/run/answer.md, but its session reports no state, so it was not told; type in its window: read .tender/run/answer.md");
+  }
   if (pane === undefined || (live !== "idle" && pane !== null) || (pane !== null && (await typing(io, win, DRAFT_MS)))) return;
   const wt = join(dir, t.id);
   io.log(`${io.dry ? "dry: " : ""}answer ${t.id} from ${a.author} to ${wt}/.tender/run/answer.md`);

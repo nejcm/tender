@@ -428,6 +428,23 @@ test("answer and message: a draft typed in the window in the last 2 minutes hold
   expect([seen(), d.keys().slice(3)]).toEqual([seqOf(d, "m1"), pasted(MESSAGE_POINTER)]);
 });
 
+test("answer to a session that has shown no state 10 minutes after its launch: written once, and the ticket says to type in its window", async () => {
+  for (const [minutes, raw, told] of [[9, "unknown", false], [11, "working", false], [11, "unknown", true]] as const) {
+    const d = deliver({ state: async (_d, _id, _now, r) => (r ? raw : "unknown") });
+    const sh = join(root, "acme/web/gh-1.sh");
+    writeFileSync(sh, "");
+    utimesSync(sh, new Date(Date.now() - minutes * 60_000), new Date(Date.now() - minutes * 60_000));
+    ask("Which DB?");
+    await d.run();
+    d.answer();
+    await d.run();
+    await d.run();
+    expect([existsSync(answered()), d.sidecar().answerId, existsSync(question()), d.keys()]).toEqual([told, told ? "ask:1" : undefined, !told, []]);
+    expect(d.calls.filter((c) => c.includes("type in its window: read .tender/run/answer.md")).length).toBe(told ? 1 : 0);
+    rmSync(join(root, "acme"), { recursive: true });
+  }
+});
+
 test("a draft holds back neither an interrupt nor a message or answer that goes to a live inbox waiter", async () => {
   const codex = deliver();
   typedAgo(codex, 1);
