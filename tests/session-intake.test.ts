@@ -177,11 +177,11 @@ test("runTask: a judge body asks the agent and answers a bounded verdict, never 
   expect(await runTask(cfg, io, TENDER_DIR, judge(), "", reply({ worth: 1 }))).toEqual({ verdict: { reply: { worth: 1 } } });
   expect(dirs).toEqual([join(cfg.workspaceRoot, ".intake")]);
   const none = await runTask(cfg, io, TENDER_DIR, judge(), "", async () => JSON.stringify({ is_error: false, result: "no schema" }));
-  expect(none).toEqual({ verdict: { error: "claude answered no structured reply" } });
+  expect(none).toEqual({ verdict: { error: "claude answered no structured reply", answered: true } });
   if ("verdict" in none) expect(parseJudgeResult(JSON.parse(JSON.stringify(none.verdict)))).toEqual(none.verdict);
   expect(() => parseJudgeResult({ reply: undefined })).toThrow("must be { reply }");
   const big = await runTask(cfg, io, TENDER_DIR, judge(), "", reply("x".repeat(MAX_VERDICT)));
-  expect(big).toEqual({ verdict: { error: expect.stringContaining(`at most ${MAX_VERDICT}`) } });
+  expect(big).toEqual({ verdict: { error: expect.stringContaining(`at most ${MAX_VERDICT}`), answered: true } });
   if ("verdict" in big) expect(parseJudgeResult(big.verdict)).toEqual(big.verdict);
   expect(await runTask(cfg, io, TENDER_DIR, judge({ agent: "x" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });
   expect(await runTask(cfg, io, TENDER_DIR, judge({ model: "a b" }), "", reply(1))).toEqual({ verdict: { error: "not a judge task this runner can run" } });

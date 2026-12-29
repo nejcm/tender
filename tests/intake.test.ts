@@ -7,7 +7,7 @@ import { autoLabels, changed, intakeSource, marker, ticketAt } from "../src/inta
 import { parseCollect, parseRecheck, parseResult } from "../src/intake-protocol";
 import { intake } from "../src/hub/intake-rules";
 import { runIntake } from "../src/session/intake";
-import { quote, TENDER_DIR } from "../src/util";
+import { Kept, quote, TENDER_DIR } from "../src/util";
 import { openDb, openHubDb, recorder } from "../src/db";
 import { createIdentity } from "../src/hub/auth";
 import { claimNext, findTask, propose, report } from "../src/hub/tasks";
@@ -314,7 +314,7 @@ test("judge: runs after filing on every intake run, not only when the rule is du
   await s.go();
   await s.go(T0 + 15 * 60_000);
   await s.go(T0 + 30 * 60_000);
-  expect(s.logs.filter((l) => l.startsWith("judge acme/web:errs gh-101: failed, retried next run"))).toHaveLength(2);
+  expect(s.logs.filter((l) => l.startsWith("judge acme/web:errs gh-101: failed, asked again"))).toHaveLength(2);
   expect(s.calls.filter((c) => c.startsWith("intake "))).toHaveLength(1);
 });
 
@@ -393,7 +393,9 @@ test("judge: an ask whose rule is no longer enabled, or gone from .tender/config
   await intake(s.cfg, s.io, { now: T0 + 45 * 60_000, tracker: () => s.tr });
   expect(asks()[2]!.state).toBe("canceled");
   expect(s.logs.some((l) => l.endsWith(`judge ask T-${next!.id} canceled`))).toBe(true);
-  expect(s.logs.filter((l) => l.startsWith("guardrail: maxPerRun"))).toEqual([]);
+  // Guardrails asked longer ago than the rule, so they ran before it was found gone: the budget its ask held is theirs a pass later.
+  await intake(s.cfg, s.io, { now: T0 + 60 * 60_000, tracker: () => s.tr });
+  expect(s.logs.filter((l) => l.startsWith("guardrail: maxPerRun"))).toHaveLength(1);
 });
 
 test("recheck: a Done ticket deleted before recheckAfter is closed, never rechecked or reopened", async () => {
@@ -973,6 +975,57 @@ test("a create refused for good keeps no key: 422 skips the finding until a late
     await s.go(T0 + (pending ? 60_000 : 2 * HOUR));
     expect([err.message, seen().map((x) => [x.key, x.state])]).toEqual([err.message, [["a", "open"], ["b", "open"]]]);
   }
+});
+
+test("a create that failed with a server error may have landed, so its row stays filing and nothing sends it again", async () => {
+  for (const err of ["gh issue create: HTTP 500: oops", "linear 500: oops", "gh issue create: HTTP 502: see HTTP 422 below", "gh issue create: failed: see HTTP 422 below"]) {
+    const s = setup(script("a"));
+    const db = new Database(join(root, "tender.db"));
+    for (const t of ["intake_seen", "intake_runs", "tasks"]) if (db.query("SELECT 1 FROM sqlite_master WHERE name = ?").get(t)) db.run(`DELETE FROM ${t}`);
+    db.close();
+    let sent = 0;
+    s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), sent++, Promise.reject(new Error(err)));
+    await s.go();
+    await s.go(T0 + 2 * HOUR);
+    expect([err, sent, seen()]).toEqual([err, 1, [{ key: "a", state: "filing", ticket_url: null }]]);
+  }
+});
+
+test("a run recorded in the future does not stop a repo rule until that time", async () => {
+  const s = setup(script());
+  await s.go(T0 + 48 * HOUR);
+  await s.go(T0);
+  expect(s.runs).toHaveLength(2);
+});
+
+test("a found ticket out of the tracker's reach is the rule's error and does not hold its result", async () => {
+  const s = setup(script("a", "b"), { markerTickets: { "tender-intake: acme/web:errs:a": [{ url: "https://github.com/acme/web/issues/7", body: "", own: true }] } });
+  s.tr.closed = async () => Promise.reject(new Kept("gone (HTTP 404)"));
+  await s.go();
+  expect(seen().map((x) => x.key)).toEqual(["b"]);
+  expect(runRow()).toMatchObject({ task_id: null, error: "marker lookup failed for a" });
+});
+
+test("judge: the budget held by the ask of a rule gone from .tender/config.yaml is the next turn's in the same pass", async () => {
+  const more = "  - name: more\n    run: .tender/intake/errs.sh\n";
+  const s = setup(script("a"), {}, { hub: { intake: { enabled: ["acme/web:errs", "acme/web:more"] }, judge: { agent: "claude", model: "sonnet", maxPerRun: 2 } } }, RULE + more);
+  await s.go();
+  const db = openHubDb(join(root, "tender.db"));
+  db.run("UPDATE tasks SET state = 'canceled' WHERE dedupe_key LIKE 'intake:judge:acme/web:more:%'");
+  db.close();
+  const asked = () => s.logs.flatMap((l) => /^judge acme\/web:(\w+) .*: asked T-/.exec(l)?.[1] ?? []);
+  expect(asked()).toEqual(["errs", "more"]);
+  repoFiles["config.yaml"] = `intake:\n${more}`;
+  setBaseSha("c".repeat(40));
+  await intake({ ...s.cfg, judge: { ...s.cfg.judge!, maxPerRun: 1 } }, s.io, { now: T0 + 15 * 60_000, tracker: () => s.tr });
+  expect(asked()).toEqual(["errs", "more", "more"]);
+});
+
+test("rules share the judge's budget in turn, so one whose tickets keep failing does not hold up another's", async () => {
+  const s = setup(script("a"), {}, { hub: { intake: { enabled: ["acme/web:errs", "acme/web:more"] }, judge: { agent: "claude", model: "sonnet", maxPerRun: 1 } } }, `${RULE}  - name: more\n    run: .tender/intake/errs.sh\n`);
+  for (let i = 0; i < 4; i++) await s.go(T0 + i * 60_000);
+  const asked = s.logs.filter((l) => / asked T-/.test(l)).map((l) => l.split(" ")[1]);
+  expect(asked.slice(0, 4)).toEqual(["acme/web:errs", "acme/web:more", "acme/web:errs", "acme/web:more"]);
 });
 
 test("a refused follow-up ticket leaves the closed row it would have replaced", async () => {

@@ -9,7 +9,7 @@ import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseCollect, pa
 import type { IntakeResult, IntakeRun, JudgeResult, JudgeRun } from "../protocol";
 import { dropNonoBanner, redact } from "../redact";
 import type { Config, IntakeRule, Io, OperatorIntakeRule, Repo } from "../types";
-import { clean, findExe, GIT, read, removeScratch, strip } from "../util";
+import { BadReply, clean, findExe, GIT, read, removeScratch, strip } from "../util";
 import { hostCli, isolated, nonoAuthProfile, nonoRun, refuseLoginGrants } from "./grants";
 
 const JUDGE_SECS = 180;
@@ -253,9 +253,9 @@ export async function callJudge(cfg: Config, io: Io, root: string, tenderDir: st
     if (held.some((x) => texts.some((t) => t.includes(x)))) throw new Error(`${agent}'s output holds a token of its login copy, so it is not passed on`);
     // `spawnRun` names a failed command by its first three words, which unboxed are the wrapper script with the key file's path.
     const named = (s: string) => (nono ? s : s.replaceAll(argv.slice(0, 3).join(" "), agent));
+    if (res.code === 0) return res.out;
     const why = `${agent} exited ${res.code}: ${reason({ ...res, err: named(res.err) }, named(res.out))}`;
-    if (res.code !== 0) throw ranOut(res) ? new Timeout(why) : new Error(why);
-    return res.out;
+    throw ranOut(res) ? new Timeout(why) : new Error(why);
   } finally {
     await scrap(io, dir);
   }
@@ -266,12 +266,14 @@ export async function runJudge(cfg: Config, io: Io, tenderDir: string, run: Judg
   try {
     if (!Object.hasOwn(AGENTS, run.agent) || !MODEL.test(run.model) || !Object.hasOwn(SPECS, run.ask) || typeof run.prompt !== "string") throw new Error("not a judge task this runner can run");
     const agent = run.agent as AgentName;
-    const reply = agentReply(agent, await call(cfg, io, root, tenderDir, run.prompt, { agent, model: run.model }, SPECS[run.ask], sandbox));
-    if (reply === undefined) throw new Error(`${agent} answered no structured reply`);
-    if (jsonBytes({ reply }) > MAX_VERDICT) throw new Error(`reply: ${jsonBytes({ reply })} bytes of JSON, at most ${MAX_VERDICT}`);
+    const out = await call(cfg, io, root, tenderDir, run.prompt, { agent, model: run.model }, SPECS[run.ask], sandbox);
+    if (!out.trim()) throw new Error(`${agent} answered nothing`);
+    const reply = agentReply(agent, out);
+    if (reply === undefined) throw new BadReply(`${agent} answered no structured reply`);
+    if (jsonBytes({ reply }) > MAX_VERDICT) throw new BadReply(`reply: ${jsonBytes({ reply })} bytes of JSON, at most ${MAX_VERDICT}`);
     return { reply };
   } catch (e) {
-    return { error: clean(redact((e as Error).message), 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }) };
+    return { error: clean(redact((e as Error).message), 500) || "failed", ...(e instanceof Timeout && { timeout: true as const }), ...(e instanceof BadReply && { answered: true as const }) };
   }
 }
 

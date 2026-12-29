@@ -19,6 +19,9 @@ export class Kept extends Error {
 
 export class NoAnswer extends Error {}
 
+/** A judge's answer that came back but cannot be used, unlike a run that failed. */
+export class BadReply extends Error {}
+
 /** Rejects with `NoAnswer` once `ms` pass; the work itself is not stopped. */
 export function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: Timer | undefined;

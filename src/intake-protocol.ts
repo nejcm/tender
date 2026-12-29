@@ -116,10 +116,10 @@ export function parseResult(v: unknown): IntakeResult {
 
 /** The hub checks the reply itself when it files it. */
 export function parseJudgeResult(v: unknown): JudgeResult {
-  if (!obj(v) || !(("reply" in v && v.reply !== undefined && Object.keys(v).length === 1) || (typeof v.error === "string" && v.error.trim() && Object.keys(v).every((k) => k === "error" || k === "timeout") && (v.timeout === undefined || v.timeout === true))))
-    throw new Error("verdict: must be { reply } or { error, timeout? }");
+  if (!obj(v) || !(("reply" in v && v.reply !== undefined && Object.keys(v).length === 1) || (typeof v.error === "string" && v.error.trim() && Object.keys(v).every((k) => k === "error" || ((k === "timeout" || k === "answered") && (v[k] === undefined || v[k] === true))))))
+    throw new Error("verdict: must be { reply } or { error, timeout?, answered? }");
   if (jsonBytes(v) > MAX_VERDICT) throw new Error(`verdict: at most ${MAX_VERDICT} bytes of JSON`);
-  return "reply" in v ? { reply: v.reply } : { error: clean(redact(v.error), 500), ...(v.timeout && { timeout: true as const }) };
+  return "reply" in v ? { reply: v.reply } : { error: clean(redact(v.error), 500), ...(v.timeout && { timeout: true as const }), ...(v.answered && { answered: true as const }) };
 }
 
 export type Spec = { schema: object; system: string };

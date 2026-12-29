@@ -12,7 +12,7 @@ import type { Session } from "../../node/registry";
 import { withoutTrackerSecrets } from "../../trackers/registry";
 import type { Io } from "../../types";
 import { redact } from "../../redact";
-import { clean, quote } from "../../util";
+import { BadReply, clean, quote } from "../../util";
 
 const QUEUE_SECS = 30;
 const API_KEY_FILE = ".codex-tender/api-key";
@@ -109,7 +109,7 @@ export const codex: Agent = {
       try {
         return JSON.parse(out);
       } catch {
-        throw new Error(`codex answered no JSON: ${clean(redact(out))}`);
+        throw new BadReply(`codex answered no JSON: ${clean(redact(out))}`);
       }
     },
   },

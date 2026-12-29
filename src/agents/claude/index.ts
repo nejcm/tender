@@ -8,7 +8,7 @@ import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
 import { redact } from "../../redact";
-import { clean, inDir, procStat, quote, readIn, truncate } from "../../util";
+import { BadReply, clean, inDir, procStat, quote, readIn, truncate } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
 const MAX_SESSION = 64 * 1024;
@@ -163,7 +163,7 @@ export const claude: Agent = {
       try {
         o = JSON.parse(out);
       } catch {
-        throw new Error(`claude answered no JSON: ${clean(redact(out), 200)}`);
+        throw new BadReply(`claude answered no JSON: ${clean(redact(out), 200)}`);
       }
       if (o?.is_error) throw new Error(`claude: ${clean(redact(String(o.result ?? o.subtype)), 200)}`);
       return o?.structured_output;

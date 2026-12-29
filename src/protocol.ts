@@ -11,7 +11,8 @@ export const INTAKE_KIND = "intake";
 export type IntakeRun = { rule: string; rechecks: { key: string; done_at: string }[]; private?: true };
 /** `candidates` and a triage's outbox `rows` are the hub's own, read back when it files the verdict. */
 export type JudgeRun = { ask: "verdict" | "proposal" | "triage"; agent: string; model: string; prompt: string; candidates?: { ref: string; url: string; externalId?: string; open?: boolean }[]; rows?: number[] };
-export type JudgeResult = { reply: unknown } | { error: string; timeout?: true };
+/** `answered`: the agent did reply, with nothing usable. */
+export type JudgeResult = { reply: unknown } | { error: string; timeout?: true; answered?: true };
 export type Finding = { key: string; title: string; body: string; facts: Record<string, string | number>; fixes?: string; happened?: string };
 export type IntakeResult = ({ findings: Finding[]; state?: string } | { error: string; timeout?: true }) & { rechecks: ({ key: string; state: "gone" | "still"; detail: string } | { key: string; error: string })[] };
 export const minorOf = (version: string) => /^(\d+\.\d+)\.\d+/.exec(version)?.[1];
