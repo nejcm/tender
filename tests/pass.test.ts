@@ -2842,6 +2842,13 @@ test("stall: the pane excerpt is redacted before it is cut, so the cut cannot ke
   expect(d.calls[1]).not.toContain("FAKE_PRIVATE_VALUE");
 });
 
+test("stall: the pane excerpt leaves out the prompt the session shows, and an account's address and plan", async () => {
+  const d = stall({ agent: "antigravity", pane: "row above\nAntigravity CLI ann@example.com (Google AI Pro)\n> You work on ticket gh-1: fix the login\n  page, then push the branch.\nPress enter to sign in\n" });
+  writeFileSync(join(root, "acme/web/gh-1.prompt.md"), "You work on ticket gh-1: fix the login page, then push the branch.\n");
+  await d.run();
+  expect(d.calls[1]).toEndWith("```\nAntigravity CLI [redacted] ([redacted])\nPress enter to sign in\n```");
+});
+
 test("stall and exit notes show the home directory as ~", async () => {
   const d = stall({ pane: `row above\nerror at ${root}/acme/web/gh-1/a.ts\n` });
   await d.run();
