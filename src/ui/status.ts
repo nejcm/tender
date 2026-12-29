@@ -6,7 +6,7 @@ import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
-import { cloneState, IN_REVIEW_FILE, running, tasksOf, windows, winName, worktreeIds } from "../session/windows";
+import { cloneState, IN_REVIEW_FILE, overParked, running, tasksOf, windows, winName, worktreeIds } from "../session/windows";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus, savedType, type Step } from "../review/phases";
@@ -228,8 +228,9 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   const counts = inReviewCounts(cfg);
   const reviewing = Object.values(counts).reduce((a: number, b) => a + (Number(b) || 0), 0);
   // No tmux session at all runs nothing; any other listing failure leaves the count unknown.
-  const [all, here] = wins.listed || wins.absent ? [running(wins), running(wins, key)] : [];
-  const full = all !== undefined && (all >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
+  const [all, here] = wins.listed || wins.absent ? [running(cfg, wins), running(cfg, wins, key)] : [];
+  const over = overParked(cfg, wins);
+  const full = all !== undefined && (all + over >= cfg.maxConcurrent || here! >= (r.maxConcurrent ?? Infinity));
   const closed = closedNote(cfg.startWindow, Date.now());
   // A pass counts only while some limit is set.
   const limited = cfg.maxInReview !== undefined || Object.values(cfg.repos).some((x) => x.maxInReview !== undefined);
@@ -237,7 +238,7 @@ export function hostWhy(cfg: Config, wins: Awaited<ReturnType<typeof windows>>, 
   const waits = task && taskWaits(cfg, wins, task);
   return [
     ...(waits ? [{ code: waits, text: WAITS[waits] }] : []),
-    all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})` },
+    all === undefined ? { code: "sessions", text: "this host's tmux windows could not be listed, so its running sessions are unknown" } : { code: full ? "at_cap" : "sessions", text: `this host runs ${all} sessions (maxConcurrent ${cfg.maxConcurrent}), ${here} in ${key} (${cap(r.maxConcurrent)})${over ? `; ${over} more idle parked than that, each keeping a slot from new work` : ""}` },
     ...(limited ? [{ code: reviewFull ? "review_cap" : "in_review", text: `its last pass counted ${reviewing} in work or in review toward maxInReview, ${Number(counts[key]) || 0} in ${key} (host ${cap(cfg.maxInReview)}, repo ${cap(r.maxInReview)})` }] : []),
     ...(closed ? [{ code: "outside_window", text: closed }] : []),
   ];

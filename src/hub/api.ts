@@ -673,9 +673,11 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   const room = (c: Ctx) => {
-    const open = db.query<{ n: number }, [number]>(`SELECT count(*) AS n FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).get(c.caller.identityId)!.n;
+    const claims = db.query<Task, [number]>(`SELECT * FROM tasks WHERE claimed_by = ? AND state IN ${inSet(HOLDING)}`).all(c.caller.identityId);
     const cap = nodeCap?.is(c.caller.identityId) ? nodeCap.claims : OPEN_CLAIMS;
-    if (open >= cap) throw new Limited(60, `${open} open claims; report or release one first`);
+    // A claim parked for a human leaves room for another, up to twice the cap in all.
+    const open = Math.max(claims.length - cap, claims.filter((t) => !t.paused && ticketHold(t)?.code !== "paused").length);
+    if (open >= cap) throw new Limited(60, `${claims.length} open claims; report or release one first`);
     return cap - open;
   };
   // A direct claim carries no `accept`, so it follows the one the runner's last claim-next or renew stored.

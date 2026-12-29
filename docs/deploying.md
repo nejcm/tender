@@ -14,7 +14,7 @@ For more agents at once, add workers, not hubs: any number of machines, each tak
 
 What a growing fleet meets first:
 
-- **Claims:** a worker holds at most 8 at once on a served hub, whatever its `maxConcurrent` ([limits](hub-api.md#requests)). For more, add workers.
+- **Claims:** a worker holds at most 8 at once on a served hub, those parked for a human aside, whatever its `maxConcurrent` ([limits](hub-api.md#requests)). For more, add workers.
 - **No fairness between workers:** each pull takes the most urgent, then oldest, task it may, so a worker that asks more often gets more. [Route](#routing-tickets-to-a-runner) tickets or limit tokens to keep work apart.
 - **Pacing:** a repo at its [`maxInReview`](config.md#repos-and-defaults) starts nothing new, and `hub.limits.staggerSeconds` spaces out a planner's children, however many workers are idle.
 - **Tracker reads:** without webhooks the hub polls every 20 seconds. Each poll reads the blockers of at most 5 tasks per tracker, and a ticket waits for that read before a worker may claim it, so a large batch reaches workers over several polls.

@@ -9,7 +9,7 @@ import { forgeOf } from "../src/forges";
 import { canonCache } from "../src/forges/github";
 import { launcher, render, resume, socketWarning, start as startSession } from "../src/session/launcher";
 import { agentExeGrant, sessionHosts } from "../src/session/grants";
-import { hasRoom, intakeRoot, intakeRuns, scopeUnit, sweepScopes } from "../src/session/windows";
+import { hasRoom, intakeRoot, intakeRuns, overParked, running, scopeUnit, sweepScopes } from "../src/session/windows";
 import { seedClaude } from "../src/agents/claude";
 import { claudeToken } from "../src/agents/claude/auth";
 import { netProfile, writeAuthFiles } from "../src/agents/agent";
@@ -4313,12 +4313,12 @@ const idleRig = (o: Parameters<typeof waitingRig>[0] & { agent?: string; silent?
   const park = async () => (await r.pass(), waited(), await r.pass());
   return { ...r, wt, over, ago, say, spawn, idle, back, lines, typed, typing, waited, park, unpark: () => void (r.tickets[0]!.labels = []), parks: () => r.calls.filter((c) => c.startsWith("park")).length };
 };
-// Its window is never closed and no other session takes its slot.
+// Its window is never closed.
 const kept = (r: ReturnType<typeof idleRig>) => [r.kills(), r.opens(), r.has("gh-1.waiting"), r.wins().includes("acme/web/gh-1")];
 const KEPT = [0, [], false, true];
 
-test("idle: half way a session whose turn ended with nothing handed in is told once; at the limit it is parked with its last message, its window and slot kept", async () => {
-  const r = idleRig({ ago: 14, runner: { maxConcurrent: 1 }, ready: [ticket(2)] });
+test("idle: half way a session whose turn ended with nothing handed in is told once; at the limit it is parked with its last message and its window kept", async () => {
+  const r = idleRig({ ago: 14 });
   await r.pass();
   expect(r.typed()).toEqual([]);
   r.idle(16);
@@ -4328,10 +4328,128 @@ test("idle: half way a session whose turn ended with nothing handed in is told o
   r.idle(31);
   r.waited();
   await r.pass();
-  expect(r.calls).toEqual(["park gh-1", "comment gh-1 T-2: its agent ended its turn 31 minutes ago with no PR file and no question, so it was parked; comment here what it should do, then remove the park label (`needs-human` by default) to let it go on, or close the ticket if nothing is left to do. Last output:\n\n```\nNothing left to change, [redacted].\n```"]);
+  expect(r.calls).toEqual(["park gh-1", "comment gh-1 T-1: its agent ended its turn 31 minutes ago with no PR file and no question, so it was parked; comment here what it should do, then remove the park label (`needs-human` by default) to let it go on, or close the ticket if nothing is left to do. Last output:\n\n```\nNothing left to change, [redacted].\n```"]);
   await r.pass();
   await r.pass();
   expect([r.calls.length, r.typed(), kept(r), r.task()]).toMatchObject([2, [IDLE], KEPT, { attempt_id: 1, fence: 1 }]);
+});
+
+// gh-1 parked as idle beside gh-2 and gh-3, which wait for answers and hold both slots; `free` has the next pass stop gh-2 after it looked at gh-1.
+const parkedBeside = async () => {
+  const r = idleRig({ ids: [1, 2, 3], runner: { maxConcurrent: 2 }, ready: [ticket(4)] });
+  await r.park();
+  return { ...r, free: () => r.age(15, "gh-2"), claims: () => r.calls.filter((c) => c.startsWith("claim")) };
+};
+
+test("idle: a parked session frees its slot for new work, but past maxConcurrent parked ones each keeps one from it", async () => {
+  const r = idleRig({ runner: { maxConcurrent: 1 }, ready: [ticket(2), ticket(3)] });
+  await r.park();
+  expect([r.parks(), r.wins(), kept(r)[0]]).toEqual([1, ["acme/web/gh-1", "acme/web/gh-2"], 0]);
+  writeFileSync(join(root, "acme/web/gh-2.stall"), "idle:1");
+  const wins = new Map(r.wins().map((n) => [n, "@0"]));
+  expect([running(r.cfg, wins), overParked(r.cfg, wins), hasRoom(r.cfg, wins, "acme/web", 0)]).toEqual([0, 1, true]);
+  r.tickets[0]!.labels = ["needs-human"];
+  await r.pass();
+  expect(r.wins()).toEqual(["acme/web/gh-1", "acme/web/gh-2"]);
+});
+
+test.each(["start:1", String(Date.now())])("a session parked with %s, as never started or stalled, keeps its slot", (stamp) => {
+  const r = idleRig();
+  writeFileSync(`${r.wt}.stall`, stamp);
+  expect(running(r.cfg, new Map([["acme/web/gh-1", "@0"]]))).toBe(1);
+});
+
+test("idle: an unparked session waits for a free slot, and gets it before new work", async () => {
+  const r = await parkedBeside();
+  r.unpark();
+  await r.pass();
+  await r.pass();
+  expect([r.typed(), r.claims()]).toEqual([[IDLE], []]);
+  r.free();
+  await r.pass();
+  expect([r.wins(), r.typed(), r.claims()]).toEqual([["acme/web/gh-1", "acme/web/gh-3"], [IDLE], []]);
+  await r.pass();
+  expect([r.wins(), r.typed(), r.claims()]).toEqual([["acme/web/gh-1", "acme/web/gh-3"], [IDLE, UNPARKED], []]);
+});
+
+test("idle: with more sessions parked than slots, an unparked one still goes on", async () => {
+  const r = idleRig({ ids: [1, 2, 3], runner: { maxConcurrent: 2 }, repo: { maxConcurrent: 1 } });
+  for (const id of ["gh-1", "gh-2", "gh-3"]) writeFileSync(join(root, `acme/web/${id}.stall`), "idle:1");
+  for (const t of r.tickets.slice(1)) t.labels = ["needs-human"];
+  await r.pass();
+  expect([r.typed(), running(r.cfg, new Map(r.wins().map((n) => [n, "@0"])))]).toEqual([[UNPARKED], 1]);
+});
+
+test("idle: an unparked session waits for its repo's own limit too, and a refused PR file wakes it no sooner", async () => {
+  const r = idleRig({ ids: [1, 2], runner: { maxConcurrent: 3, releaseWaitingAfter: undefined }, repo: { maxConcurrent: 1 } });
+  await r.park();
+  r.unpark();
+  await r.pass();
+  writeFileSync(r.run("gh-1", "pr.md"), "not a title\n");
+  await r.pass();
+  expect(r.typed()).toEqual([IDLE]);
+  r.cfg.repos["acme/web"]!.maxConcurrent = 2;
+  await r.pass();
+  expect([r.typed().length, r.typed()[1], running(r.cfg, new Map(r.wins().map((n) => [n, "@0"])))]).toEqual([2, expect.stringContaining("tender could not open your PR"), 2]);
+});
+
+test("idle: a session that hands in its PR while it waits for a slot holds none back", async () => {
+  const r = await parkedBeside();
+  r.unpark();
+  await r.pass();
+  r.live.pr = true;
+  await r.pass();
+  expect([r.task().state, readFileSync(`${r.wt}.stall`, "utf8")]).toEqual(["in_review", "unparked"]);
+});
+
+test.each([[true], [false]])("idle: a parked session given a comment takes its slot back in that pass, its park still on: %p", async (parked) => {
+  const r = idleRig({ repo: { feedbackAuthors: ["op"] }, runner: { maxConcurrent: 1 } });
+  writeFileSync(`${r.wt}.steer`, JSON.stringify({ seq: 0 }));
+  r.back(40, `${r.wt}.steer`);
+  await r.park();
+  r.back(5, `${r.wt}.stall`);
+  r.tr.comments = async () => [{ id: "c-9", body: "Use the other table", createdAt: new Date().toISOString(), author: "op" }];
+  if (!parked) r.unpark();
+  await r.pass();
+  expect([r.typed(), running(r.cfg, new Map([["acme/web/gh-1", "@0"]]))]).toEqual([[IDLE, MESSAGE_POINTER], 1]);
+});
+
+test("idle: parked sessions count toward how many may be stopped while they wait", async () => {
+  const r = idleRig({ ids: [1, 2], runner: { maxConcurrent: 1 } });
+  await r.park();
+  r.age(15, "gh-2");
+  await r.pass();
+  expect(r.wins()).toEqual(["acme/web/gh-1", "acme/web/gh-2"]);
+});
+
+test("idle: a session parked again while it waited for a slot holds none back", async () => {
+  const r = await parkedBeside();
+  r.unpark();
+  await r.pass();
+  r.tickets[0]!.labels = ["needs-human"];
+  r.free();
+  await r.pass();
+  expect([r.typed(), r.claims()]).toEqual([[IDLE], ["claim gh-4"]]);
+});
+
+test("idle: a session that asks a question while it waited for a slot holds none back", async () => {
+  const r = await parkedBeside();
+  r.unpark();
+  await r.pass();
+  r.ask("Which DB?");
+  r.free();
+  await r.pass();
+  expect([r.typed(), r.claims()]).toEqual([[IDLE], ["claim gh-4"]]);
+});
+
+test("idle: a parked session someone types to takes its slot back, its park still on", async () => {
+  const r = idleRig();
+  await r.park();
+  const slots = () => running(r.cfg, new Map([["acme/web/gh-1", "@0"]]));
+  expect(slots()).toBe(0);
+  r.live.state = "working";
+  await r.pass();
+  expect([slots(), r.typed()]).toEqual([1, [IDLE]]);
 });
 
 test("idle: each removed park is told to a session still idle once, and starts its clock again: it is parked again with a new comment", async () => {
