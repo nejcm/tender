@@ -4,6 +4,7 @@ import type { Worker } from "../node/worker";
 import { adapter } from "../trackers";
 import { refused, savedType } from "./phases";
 import { FINDINGS_CAP, MAX_ARTIFACT, MAX_FINDINGS } from "../protocol";
+import { redact } from "../redact";
 import type { Io, RunnerTracker, Ticket } from "../types";
 import { clean, NO_RUN_DIR, put, readRun, readIn, runMtime, strip, truncate } from "../util";
 import { invalidRunFile } from "../warnings";
@@ -39,7 +40,7 @@ export function parseFindings(raw: string, to?: string): Finding[] {
   return a.flatMap((f, i) => {
     const ok = f && typeof f === "object" && Object.keys(f).every((k) => ["title", "body", "type"].includes(k)) && typeof f.title === "string" && typeof (f.body ?? "") === "string";
     if (!ok) throw new Error(`findings[${i}]: invalid`);
-    const s = sanitized(f.title, f.body ?? "", to);
+    const s = sanitized(redact(f.title), redact(f.body ?? ""), to);
     return s.title ? [{ ...s, ...(f.type !== undefined && { type: f.type }) }] : [];
   });
 }

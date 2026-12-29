@@ -25,7 +25,7 @@ import { type HubJudge, INTAKE_KIND, MAX_NOTES_ARTIFACT, MAX_PAUSE } from "./pro
 import type { Worker } from "./node/worker";
 import type { Config, HubTracker, Io, NotifyAbout, Source, Ticket } from "./types";
 import { fault, reporting } from "./warnings";
-import { exitLines, hide, noteExcerpt, paneText, redactedFirstLine } from "./redact";
+import { exitLines, hide, noteExcerpt, paneExcerpt, redact, redactedFirstLine } from "./redact";
 import { TENDER_DIR, agentBranch, clean, diskFull, excerpt, Kept, hasLabel, mtime, noSpace, put, read, readRun, remove, removeTree, runMtime, SAFE_ID, once, step, strip, warned } from "./util";
 import { busy } from "./session/idle";
 import { labelFails, labelPr, openPr, pushPhases } from "./session/publish";
@@ -193,7 +193,7 @@ function stopped(cfg: Config, io: Io, t: Ticket & { repo: string }, f: NonNullab
 // Agent-written: read pinned, stripped, and cut to the head so its JSON, at most 2 characters per one kept, fits the hub's cap.
 async function storeNotes(worker: Worker, key: string, dir: string, id: string) {
   const text = readRun(join(dir, id), "handoff.md", MAX_NOTES_ARTIFACT);
-  const handoff = [...(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").trim()].slice(0, MAX_NOTES_ARTIFACT / 2 - 16).join("");
+  const handoff = [...redact(text ?? "").split("\n").map((l) => strip(l).trimEnd()).join("\n").trim()].slice(0, MAX_NOTES_ARTIFACT / 2 - 16).join("");
   if (handoff) await worker.attach(key, id, "notes", { handoff });
 }
 
@@ -235,7 +235,7 @@ async function paneNote(cfg: Config, io: Io, dir: string, id: string, win: strin
   const pane = await agentPane(io, win, `${wt}.sh`).catch(() => undefined);
   const rows = pane ? await read(io, ["tmux", "capture-pane", "-J", "-p", "-t", pane, "-S", "-20"]).catch(() => "") : "";
   const prompt = existsSync(`${wt}.prompt.md`) ? readFileSync(`${wt}.prompt.md`, "utf8") : undefined;
-  return noteExcerpt(paneText(rows), secretValues(cfg, wt), noteDirs(cfg, io), prompt);
+  return paneExcerpt(rows, secretValues(cfg, wt), noteDirs(cfg, io), prompt);
 }
 
 async function parkQuiet(cfg: Config, s: Source, t: Ticket & { repo: string }, tr: HubTracker, io: Io, dir: string, stamp: string, data: { quietMinutes: number; at?: "idle" | "start" }, note: string | undefined, about: NotifyAbout) {

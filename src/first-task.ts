@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { why } from "./node/cli";
 import { INTAKE_KIND, PLANNER } from "./protocol";
+import { redactPlain } from "./redact";
 import { windows } from "./session/windows";
 import type { Config, Io } from "./types";
 import { hostWhy } from "./ui/status";
@@ -40,7 +41,7 @@ export function progress(t: Progress, was?: Progress): string[] {
   const done = STEPS.slice(0, t.steps).map((s) => `  ok  ${s.label}${s.kind === "start" ? `     tender runner tail ${clean(t.ticket)}` : ""}`);
   const next = STEPS[t.steps];
   return [
-    ...(same ? done.slice(was.steps) : [`First task: T-${t.id} ${clean(t.title)}`, ...done, ...(next ? [`  ..  ${next.label}`] : [])]),
+    ...(same ? done.slice(was.steps) : [`First task: T-${t.id} ${clean(redactPlain(t.title))}`, ...done, ...(next ? [`  ..  ${next.label}`] : [])]),
     ...(next ? [] : ["Setup works. Next: review the PR, or label more issues agent."]),
   ];
 }

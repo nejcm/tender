@@ -1,14 +1,14 @@
 import { repoDir } from "./config/config";
 import { forgeOf } from "./forges";
 import type { OpenPr } from "./forges/forge";
-import { redact } from "./redact";
+import { redactPlain } from "./redact";
 import { unmention } from "./review/findings";
 import { adapter, makeTracker } from "./trackers";
 import { handedOff, NO_SESSION, setAside, sourceOf, windows, winName } from "./session/windows";
 import { call, token, type Wire } from "./node/cli";
 import { NATIVE } from "./node/tender";
 import type { Config, Io, Source, Tracker } from "./types";
-import { agentBranch, clean, passLocked, SAFE_ID, strip, truncate } from "./util";
+import { agentBranch, clean, passLocked, SAFE_ID, truncate } from "./util";
 
 const DAY = 86_400_000;
 const LIMIT = 1000;
@@ -141,7 +141,7 @@ export async function prs(cfg: Config, io: Io, { now = Date.now(), tracker = (s:
 }
 
 // Zero-width spaces around each ":" and "." break the "scheme:", "www." and domain matches of GitHub's autolinker.
-const literal = (s: string, max: number) => unmention(clean(redact(strip(s)), max)).replace(/[:.]/g, "\u200b$&\u200b").replace(/[\\`*_[\]()<>!|~&#]/g, "\\$&");
+const literal = (s: string, max: number) => unmention(clean(redactPlain(s), max)).replace(/[:.]/g, "\u200b$&\u200b").replace(/[\\`*_[\]()<>!|~&#]/g, "\\$&");
 
 
 async function blocker(cfg: Config, io: Io, key: string, id: string) {

@@ -1,4 +1,5 @@
 import { type Finding, type IntakeResult, type JudgeResult, MAX_REQUEST } from "./protocol";
+import { redact } from "./redact";
 import { clean } from "./util";
 
 /** A rule script's bounds: seconds per call, stdout bytes, collect lines. */
@@ -38,7 +39,7 @@ function parseFacts(v: unknown, at: string): Finding["facts"] {
   if (v === undefined) return {};
   const ok = obj(v) && Object.keys(v).length <= 20 && Object.entries(v).every(([k, x]) => FACT.test(k) && (typeof x === "string" || Number.isFinite(x)));
   if (!ok) throw new Error(`${at}.facts: flat map of at most 20 numbers and strings`);
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? clean(x, 200) : x]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" ? clean(redact(x), 200) : x]));
 }
 
 // The round trip refuses what `Date` rolls over to another day, such as February 30 or 24:00.
@@ -55,7 +56,7 @@ function parseFinding(o: unknown, at: string, keys: Set<string>): Finding {
   keys.add(o.key);
   if (typeof o.title !== "string" || !o.title.trim() || typeof o.body !== "string") throw new Error(`${at}: title must be a non-empty string, body a string`);
   if (o.fixes !== undefined && !(typeof o.fixes === "string" && SHORT_ID.test(o.fixes))) throw new Error(`${at}.fixes: an issue short ID like WEB-1A2`);
-  return { key: o.key, title: o.title, body: o.body, facts: parseFacts(o.facts, at), ...(o.fixes !== undefined && { fixes: o.fixes }), ...(o.happened !== undefined && { happened: parseTime(o.happened, `${at}.happened`) }) };
+  return { key: o.key, title: redact(o.title), body: redact(o.body), facts: parseFacts(o.facts, at), ...(o.fixes !== undefined && { fixes: o.fixes }), ...(o.happened !== undefined && { happened: parseTime(o.happened, `${at}.happened`) }) };
 }
 
 export function parseCollect(out: string): Finding[] {
@@ -82,7 +83,7 @@ export function parseRecheck(out: string) {
   }
   if (!obj(o) || !["gone", "still"].includes(o.state) || !(o.detail === undefined || typeof o.detail === "string") || !Object.keys(o).every((k) => k === "state" || k === "detail"))
     throw new Error(`recheck: must be { "state": "gone" | "still", "detail"? }`);
-  return { state: o.state as "gone" | "still", detail: clean(o.detail ?? "", 500) };
+  return { state: o.state as "gone" | "still", detail: clean(redact(o.detail ?? ""), 500) };
 }
 
 export function parseResult(v: unknown): IntakeResult {
@@ -97,7 +98,7 @@ export function parseResult(v: unknown): IntakeResult {
     asked.add(r.key);
     if (r.error !== undefined) {
       if (typeof r.error !== "string" || Object.keys(r).length !== 2) throw new Error(`${at}: must be { key, error }`);
-      return { key: r.key, error: clean(r.error, 500) };
+      return { key: r.key, error: clean(redact(r.error), 500) };
     }
     if (!Object.keys(r).every((k) => ["key", "state", "detail"].includes(k))) throw new Error(`${at}: must be { key, state, detail? }`);
     return { key: r.key, ...parseRecheck(JSON.stringify({ state: r.state, detail: r.detail })) };
@@ -105,7 +106,7 @@ export function parseResult(v: unknown): IntakeResult {
   if (v.error !== undefined) {
     if (typeof v.error !== "string" || !v.error.trim()) throw new Error("result.error: a non-empty string");
     if (v.timeout !== undefined && v.timeout !== true) throw new Error("result.timeout: true or absent");
-    return { error: clean(v.error, 500), ...(v.timeout && { timeout: true as const }), rechecks };
+    return { error: clean(redact(v.error), 500), ...(v.timeout && { timeout: true as const }), rechecks };
   }
   if (!Array.isArray(v.findings) || v.findings.length > LIMITS.lines) throw new Error(`result.findings: an array of at most ${LIMITS.lines}`);
   if (v.state !== undefined && !(typeof v.state === "string" && BASE64.test(v.state) && Buffer.from(v.state, "base64").length <= MAX_STATE)) throw new Error(`result.state: base64 of at most ${MAX_STATE} bytes`);
@@ -118,7 +119,7 @@ export function parseJudgeResult(v: unknown): JudgeResult {
   if (!obj(v) || !(("reply" in v && v.reply !== undefined && Object.keys(v).length === 1) || (typeof v.error === "string" && v.error.trim() && Object.keys(v).every((k) => k === "error" || k === "timeout") && (v.timeout === undefined || v.timeout === true))))
     throw new Error("verdict: must be { reply } or { error, timeout? }");
   if (jsonBytes(v) > MAX_VERDICT) throw new Error(`verdict: at most ${MAX_VERDICT} bytes of JSON`);
-  return "reply" in v ? { reply: v.reply } : { error: clean(v.error, 500), ...(v.timeout && { timeout: true as const }) };
+  return "reply" in v ? { reply: v.reply } : { error: clean(redact(v.error), 500), ...(v.timeout && { timeout: true as const }) };
 }
 
 export type Spec = { schema: object; system: string };

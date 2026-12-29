@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { exitLines, noteExcerpt, paneText, redact, redactEnv, redactLeaves, TOKEN_SHAPES } from "../src/redact";
+import { exitLines, noteExcerpt, paneExcerpt, redact, redactEnv, redactedFirstLine, redactLeaves, redactPlain, TOKEN_SHAPES } from "../src/redact";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ const SHORTEST = [
   `github_pat_${"a".repeat(20)}`,
   `sk-${"a".repeat(19)}1`,
   `AKIA${"A".repeat(16)}`,
+  `AIza${"a".repeat(35)}`,
   "xoxb-1234567890",
   `lin_api_${"a".repeat(20)}`,
   "eyJhbGciOi.e3.abcdefg",
@@ -36,6 +37,7 @@ test("real-looking tokens of each family are redacted", () => {
     `sk-ant-api03-${"Ab1_-".repeat(10)}`,
     `sk-proj-${"Ab1".repeat(15)}`,
     "ASIAIOSFODNN7EXAMPLE",
+    `AIzaSy${"D-9_x".repeat(6)}abc`,
     "xoxp-123456789012-123456789012-abcdef",
     `lin_api_${"Ab1".repeat(14)}`,
     ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"].join("."),
@@ -159,6 +161,7 @@ test("a glued token is redacted at its full length and kept one character short,
     [["tdr_", "tdo_"], 43],
     [["tdj_"], 20],
     [["tdp_"], 32],
+    [["AIza"], 35],
   ];
   for (const [prefixes, n] of floors) {
     for (const p of prefixes) {
@@ -166,6 +169,68 @@ test("a glued token is redacted at its full length and kept one character short,
       expect(redact(`x${p}1${"a".repeat(n - 2)}`)).toBe(`x${p}1${"a".repeat(n - 2)}`);
     }
   }
+});
+
+test("a color code, invisible or control character inside or before a token does not hide it, and the text around it stays as it was", () => {
+  const split = ["\u200b", "\u200d", "\u00ad", "\ufeff", "\u2060", "\u202e", "\ufe0f", "\u{e0041}", "\0", "\x1b[31m", "\x1b[0m\x1b[1;32m", "\x1b]8;;https://x.example\x1b\\", "\x1b]0;t\x07"];
+  for (const t of [FAKE_TOKEN, `AIzaSy${"D9x".repeat(11)}`, "Authorization: Bearer abcdefghij", "-----BEGIN PRIVATE KEY-----\nFAKE\n-----END PRIVATE KEY-----"])
+    for (const c of split)
+      for (const i of [1, 6, t.length - 1]) expect([c, redact(`on ${c}it ${t.slice(0, i)}${c}${t.slice(i)}\n\tend`)]).toEqual([c, `on ${c}it [redacted]\n\tend`]);
+  expect(redact(`\x1b[31m${FAKE_TOKEN}\x1b[0m, then ${FAKE_TOKEN}`)).toBe("\x1b[31m[redacted]\x1b[0m, then [redacted]");
+  expect(redactLeaves({ a: [`gh\u200bp_${"a1".repeat(18)}`] })).toEqual({ a: ["[redacted]"] });
+});
+
+test("a token keeps its boundary where a color code or invisible character stood between it and a word", () => {
+  const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx.${"Ab1_-".repeat(9)}`;
+  for (const t of [`sk-proj-${"Ab1".repeat(8)}`, "AKIAIOSFODNN7EXAMPLE", jwt, `Authorization: Bearer ${"s3".repeat(9)}`, `AIzaSy${"D9x".repeat(11)}`])
+    for (const c of ["\x1b[31m", "\u200b", "\0", "\u202e", "\u200d"])
+      for (const i of [2, 5, t.length - 1]) {
+        const text = `foo${c}${t.slice(0, i)}${c}${t.slice(i)}`;
+        expect([text, redact(text)]).toEqual([text, `foo${c}[redacted]`]);
+        for (const out of [noteExcerpt(text)!, redactPlain(text), exitLines(`\n${text}\nexit status 1\n`), paneExcerpt(`\n${text}`)!, redactedFirstLine(text, [])!]) {
+          expect(out).toMatch(/^foo.?\[redacted\]/u);
+          expect(out.replace(/\nexit status 1$/, "")).toEndWith("[redacted]");
+        }
+      }
+  expect(redact("AKIA\x1b[1mIOSFODNN7EXAMPLE\x1b[0mfoo")).toBe("[redacted]\x1b[0mfoo");
+  for (const c of ["\0", "\b", "\x0c", "\ufeff"]) {
+    expect(redact(`${c}\x1b[0mAKIAIOSFODNN7EXAMPLE`)).toBe(`${c}\x1b[0m[redacted]`);
+    expect(redact(`AKIA${c}\x1b[0mIOSFODNN7EXAMPLE`)).toBe("[redacted]");
+  }
+  expect(noteExcerpt("AKIA\x1b[1mIOSFODNN7EXAMPLE\x1b[0mfoo")).toBe("[redacted]foo");
+  expect(redact(`\x1b]0;title ${FAKE_TOKEN.slice(0, 9)}\u200b${FAKE_TOKEN.slice(9)}\x07done`)).toBe("\x1b]0;title [redacted]\x07done");
+});
+
+test("noteExcerpt hides a split token without losing the secret-like name around it, and text that holds its marker characters loses nothing else", () => {
+  expect(noteExcerpt("BUILD_\u200btdj_20261215_release_PASSWORD=hunter2 ok")).not.toContain("hunter2");
+  expect(noteExcerpt("a \ufdd0b\ufdd1 c")).toBe("a \ufffdb\ufffd c");
+  const forged = "foo\x1b[31mAuthorization: Bearer \x1b[0m\ufdd1SUPER_SECRET_TOKEN_999\ufdd0x";
+  for (const out of [noteExcerpt(forged), redactedFirstLine(forged, []), exitLines(`\n${forged}\nexit status 1\n`).split("\n")[0]]) expect(out).toBe("foo[redacted]");
+  expect(noteExcerpt("👩‍💻 fixed ❤️ it, می‌خواهم")).toBe("👩‍💻 fixed ❤️ it, می‌خواهم");
+});
+
+test("a split key block inside a quoted value, a token split by a title with no end, and one that ends a cut key block hide what they hold", () => {
+  expect(noteExcerpt('API_KEY="-----BEGIN\u200d PRIVATE KEY-----\nline1\n-----END PRIVATE KEY-----LEAKED_TAIL" ok')).toBe("API_KEY=[redacted] ok");
+  const split = "ghp_1234\x1b]0;junk\x1b[0m5678\u200d90abcdef1234567890abcdef1234";
+  for (const out of [redact(split), redactPlain(split), noteExcerpt(split)]) expect(out).toBe("[redacted]");
+  expect(redact(`\x1b]0;${FAKE_TOKEN.slice(0, 9)}\u200b${FAKE_TOKEN.slice(9)}`)).toBe("\x1b]0;[redacted]");
+  expect(redact(`\x1b]0;x\nghp_1234\x1b[0m567890abcdef1234567890abcdef1234`)).toBe("\x1b]0;x\n[redacted]");
+  expect(redact("ok -----BEGIN PRIVATE KEY-----\nAKIAIOSFODNN7EXAMPLE\x1b[0m")).toBe("ok [redacted]\x1b[0m");
+});
+
+test("ordinary text with emoji, joiners, right-to-left marks, links, code and colors is left alone", () => {
+  for (const s of ["👩‍💻 fixed ❤️ it 🏴󠁧󠁢󠁥󠁮󠁧󠁿", "می‌خواهم שלום\u200f!", "see [docs](https://x.example/a?b=c#d_e-f)", "```ts\n\tconst a = `x${b}`;\r\n```", "\x1b[31mred\x1b[0m \x1b]0;title", "soft\u00adhyphen", "\x1b", ""]) expect(redact(s)).toBe(s);
+});
+
+test("a token that shows its shape only once the text is stripped is redacted then", () => {
+  expect(redactPlain("\0\x1b[0mAKIAIOSFODNN7EXAMPLE")).toBe(" [redacted]");
+  expect(redactedFirstLine("AKIAIOS\udb40\u00ad\udc61FODNN7EXAMPLE", [])).toBe("[redacted]");
+});
+
+test("text full of invisible characters is redacted in linear time", () => {
+  const start = performance.now();
+  for (const c of ["\u200b", "a\u200b", "\x1b", "\x1b]", "\x1b[", "\x1b[1;", "ghp_\u200b", "\x1b[31mtdr_", "eyJ\u200b", "eyJaaaaaaa\u200b", "AKIA\u200b", "sk-a\0"]) redact(c.repeat(2 ** 20 / c.length)), noteExcerpt(c.repeat(2 ** 20 / c.length));
+  expect(performance.now() - start).toBeLessThan(8000);
 });
 
 test("redactEnv also drops NAME=value secrets in machine output; redact leaves them for prose", () => {
@@ -206,7 +271,7 @@ test("a cut PGP block's line breaks, backslash runs and escaped breaks in armour
 });
 
 test("a 1 MiB run of any prefixed shape's prefix, alone or joined by a separator, is redacted in linear time", () => {
-  const prefixes = ["ghp_", "ghs_", "ghs_1_eyJ", "github_pat_", "sk-", "AKIA", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
+  const prefixes = ["ghp_", "ghs_", "ghs_1_eyJ", "github_pat_", "sk-", "AKIA", "AIza", "xoxb-", "lin_api_", "eyJ", "tdr_", "Authorization: Bearer "];
   const runs = prefixes.flatMap((p) => ["", "-", "_", ".", "a-", "Aa1_-"].map((sep) => (p + sep).repeat(Math.ceil(2 ** 20 / (p + sep).length))));
   for (const s of [...runs, "eyJ-".repeat(260_000), `eyJabcdefg.${"eyJ-".repeat(260_000)}`]) {
     const start = performance.now();
@@ -552,7 +617,7 @@ test("exitLines pairs PGP key markers: a whole block is redacted and a cut one i
 test("exitLines and the stall note pair a BEGIN only with an END of its own kind, so a cut key's short last line is dropped", () => {
   const pane = ["top row", "-----BEGIN PRIVATE KEY-----", "FAKEPEM1FAKEPEM1FAKEPEM1", "SHORT_TAIL", "log: -----END PGP PRIVATE KEY BLOCK-----", "exit status 1", ""].join("\n");
   expect(exitLines(pane)).toBe("exit status 1");
-  expect(noteExcerpt(paneText(pane))).toBeUndefined();
+  expect(paneExcerpt(pane)).toBeUndefined();
 });
 
 test("BEGIN/END pairing compares the full key label across redact, redactEnv, exitLines, paneText and Authorization headers", () => {
@@ -568,14 +633,14 @@ test("BEGIN/END pairing compares the full key label across redact, redactEnv, ex
       expect(f(`Authorization: Bearer ${raw}`)).toBe("[redacted]");
     }
     expect(exitLines(`top\nbefore\n${raw}\nexit status 1\n`)).toBe("before\nexit status 1");
-    expect(noteExcerpt(paneText(`top\nbefore\n${raw}`))).toBe("before");
-    expect(noteExcerpt(paneText(`top\n${raw}`))).toBeUndefined();
+    expect(paneExcerpt(`top\nbefore\n${raw}`)).toBe("before");
+    expect(paneExcerpt(`top\n${raw}`)).toBeUndefined();
   }
   const matched = ["-----BEGIN OPENSSH PRIVATE KEY-----", "FAKEOSH0", "-----END OPENSSH PRIVATE KEY-----", "after"].join("\n");
   expect(redact(matched)).toBe("[redacted]\nafter");
   expect(redactEnv(matched)).toBe("[redacted]\nafter");
   expect(exitLines(`top\n${matched}\nexit status 1\n`)).toBe("[redacted]\nafter\nexit status 1");
-  expect(noteExcerpt(paneText(`top\n${matched}`))).toBe("[redacted]\nafter");
+  expect(paneExcerpt(`top\n${matched}`)).toBe("[redacted]\nafter");
 });
 
 test("paneText and exitLines drop a PGP body whose BEGIN scrolled out, even when its END is indented, prefixed, space-padded, CRLF-terminated or in JSON", () => {
@@ -586,11 +651,11 @@ test("paneText and exitLines drop a PGP body whose BEGIN scrolled out, even when
     ["first continuation", "FAKEPGP0", "=AbCd", "-----END PGP PRIVATE KEY BLOCK-----", "waiting"].join("\r\n"),
   ];
   for (const rows of cases) {
-    expect(noteExcerpt(paneText(rows))).toBe("waiting");
+    expect(paneExcerpt(rows)).toBe("waiting");
     expect(exitLines(`${rows}\nexit status 1\n`)).toBe("waiting\nexit status 1");
   }
   const jsonTail = 'first continuation\nFAKEPGP0\\n=AbCd\\n-----END PGP PRIVATE KEY BLOCK-----"';
-  expect(noteExcerpt(paneText(jsonTail))).toBeUndefined();
+  expect(paneExcerpt(jsonTail)).toBeUndefined();
   expect(exitLines(`${jsonTail}\nexit status 1\n`)).toBe("exit status 1");
 });
 
@@ -602,9 +667,9 @@ test("the 64 KiB body bound counts everything between BEGIN and END markers for 
       expect(f(over)).toBe("[redacted]");
       expect(f(fit)).toBe("[redacted]\nafter");
     }
-    expect(noteExcerpt(paneText(`top\n${over}`))).toBe("[redacted]");
+    expect(paneExcerpt(`top\n${over}`)).toBe("[redacted]");
     expect(exitLines(`top\n${over}\nexit status 1\n`)).toBe("[redacted]\nexit status 1");
-    expect(noteExcerpt(paneText(`top\n${fit}`))).toBe("[redacted]\nafter");
+    expect(paneExcerpt(`top\n${fit}`)).toBe("[redacted]\nafter");
     expect(exitLines(`top\n${fit}\nexit status 1\n`)).toBe("[redacted]\nafter\nexit status 1");
   }
 });
@@ -697,12 +762,12 @@ test("noteExcerpt: hiding e-mail addresses stays linear on long rows of address 
 test("a pane's rows lose the plan an agent's banner names, and the rows of the prompt it shows", () => {
   const prompt = "You work on ticket gh-1.\n\nFix the login page so that a wrong password shows an error, then push.\n";
   const pane = ["cut", "Antigravity CLI  ann@example.com (Google AI Pro)", "│ > You work on ticket gh-1.                 │", "│ Fix the login page so that a wrong         │", "│ password shows an error, then push.        │", "Connecting…", "push."].join("\n");
-  expect(noteExcerpt(paneText(pane), [], [], prompt)).toBe("Antigravity CLI  [redacted] ([redacted])\nConnecting…\npush.");
+  expect(paneExcerpt(pane, [], [], prompt)).toBe("Antigravity CLI  [redacted] ([redacted])\nConnecting…\npush.");
 });
 
 test("a pane's rows of a prompt that holds an address, a value or a plan are left out, wrapped inside the address too", () => {
   const prompt = "Roll out private feature GREENSTUFF for ann@example.com tomorrow, on Claude Max with FAKEVALUE set\n";
-  for (const rows of [prompt.trim(), "Roll out private feature GREENSTUFF for ann@exam\nple.com tomorrow, on\nClaude Max with FAKEVALUE set"]) expect(noteExcerpt(paneText(`cut\n${rows}\nConnecting…`), ["FAKEVALUE"], [], prompt)).toBe("Connecting…");
+  for (const rows of [prompt.trim(), "Roll out private feature GREENSTUFF for ann@exam\nple.com tomorrow, on\nClaude Max with FAKEVALUE set"]) expect(paneExcerpt(`cut\n${rows}\nConnecting…`, ["FAKEVALUE"], [], prompt)).toBe("Connecting…");
 });
 
 test("noteExcerpt: the home directory, by either name of a linked one, becomes ~ after redaction, in its dashed form too, and a longer or nested path is kept", () => {

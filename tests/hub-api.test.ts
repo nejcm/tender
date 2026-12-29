@@ -180,6 +180,22 @@ test("a proposal's title, body, kind, key, refs and paths are bounded, and the r
   expect(await send({ title: "é".repeat(500), body: `${"x".repeat(31_990)}\n\t👩‍💻` })).toBe("ok");
 });
 
+test("a token split by a color code or an invisible character is redacted in every text field the hub stores", async () => {
+  const h = setup();
+  const hidden = `\x1b[31m${FAKE_TOKEN.slice(0, 2)}\u200b${FAKE_TOKEN.slice(2, 10)}\x1b[1m${FAKE_TOKEN.slice(10)}`;
+  const post = async (path: string, body: object) => expect([path, (await h.call(h.agent, "POST", path, body)).status]).toEqual([path, 200]);
+  expect((await h.call(h.agent, "POST", "/v1/tasks/propose", { repo: "acme/web", title: `a${hidden.replaceAll("\x1b[31m", " ").replaceAll("\x1b[1m", "\u200b")}`, body: hidden })).status).toBe(200);
+  const own = (await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {})).body;
+  const at = { attempt_id: own.attempt_id, fence: own.fence };
+  await post("/v1/tasks/T-1/messages", { kind: "status", body: hidden });
+  await post("/v1/tasks/T-1/artifacts", { ...at, kind: "finding", body: { title: "t", body: hidden } });
+  await post("/v1/asks", { task: "T-1", kind: "hold", question: hidden, session: "claude:s1" });
+  await post("/v1/tasks/T-1/release", { ...at, reason: hidden });
+  const all = JSON.stringify(["tasks", "events", "asks", "artifacts"].map((t) => h.db.query(`SELECT * FROM ${t}`).all()));
+  expect(all.match(/\[redacted\]/g)!.length).toBeGreaterThanOrEqual(6);
+  expect(all).not.toContain(FAKE_TOKEN.slice(-10));
+});
+
 test("a named repo outside the token, a malformed attempt, a bad path and a wrong method each say what is wrong", async () => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });

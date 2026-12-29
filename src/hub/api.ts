@@ -10,7 +10,7 @@ import { parseProposal } from "../guardrail";
 import { parseTriage } from "../triage";
 import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
-import { clean, has, hasLabel, strip, truncate } from "../util";
+import { clean, has, hasLabel, truncate } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
 import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
@@ -36,7 +36,7 @@ import { webhook } from "./webhook";
 import { untasked, why } from "./why";
 import { type Accept, AREA_PATH, type AuthState, COMMENTS_PAGE, FAILURE_CAUSES, type FailureCause, type HubJudge, INTAKE_KIND, type IntakeResult, type JudgeResult, LAUNCH_MARGIN, MAX_ARTIFACT, MAX_AREA_CHARS, MAX_AREA_PATHS, MAX_FINDINGS, MAX_NOTES_ARTIFACT, MAX_OBSERVED_SESSIONS, MAX_PAUSE, MAX_REQUEST, minorOf, PLANNER, REQUEST_TOO_LARGE, STATES, topLevel } from "../protocol";
 import { parseJudgeResult, parseResult } from "../intake-protocol";
-import { noteExcerpt, redact, redactLeaves } from "../redact";
+import { noteExcerpt, redact, redactLeaves, redactPlain } from "../redact";
 import { intakeState, reportResult } from "./intake-rules";
 import { checkWarning } from "../warnings";
 
@@ -142,8 +142,8 @@ const authIn = (v: unknown, at: number) => {
       if (!AGENT.test(agent) || !AGENT.test(source)) throw bad("an auth agent and its source must be lowercase names");
       if (!AUTH_STATUS.includes(status)) throw bad(`auth.${agent}.status must be one of ${AUTH_STATUS.join(", ")}`);
       if (status === "expiry") return [agent, { source, status, expires_at: dateMs(a, "expires_at") }];
-      if (status === "broken") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500) }];
-      if (status === "paused") return [agent, { source, status, reason: clean(redact(strip(str(a, "reason"))), 500), until: pauseEnd(a, at) }];
+      if (status === "broken") return [agent, { source, status, reason: clean(redactPlain(str(a, "reason")), 500) }];
+      if (status === "paused") return [agent, { source, status, reason: clean(redactPlain(str(a, "reason")), 500), until: pauseEnd(a, at) }];
       return [agent, { source, status }];
     }),
   ) as Record<string, AuthState>;
@@ -229,7 +229,7 @@ const failureIn = (b: Body, at: number): Exit | undefined => {
   if (agent !== undefined && !AGENT.test(agent)) throw bad("agent must be an agent name");
   refuseTokens([agent], () => "agent");
   const model = optStr(b, "model");
-  return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redact(strip(model)), 100) || undefined };
+  return { cause: cause as FailureCause, until: b.until === undefined ? undefined : pauseEnd(b, at), agent, model: model === undefined ? undefined : clean(redactPlain(model), 100) || undefined };
 };
 const diskFull = (b: Body) => {
   if (b.disk_full !== undefined && typeof b.disk_full !== "boolean") throw bad("disk_full must be a boolean");

@@ -5,6 +5,7 @@ import { apiKey } from "../api-key";
 import { claudeHome } from "../claude";
 import { codexHome } from "../codex";
 import type { Io } from "../../types";
+import { redact } from "../../redact";
 import { clean, inDir, quote } from "../../util";
 
 const API_KEY_FILE = ".antigravity-tender/api-key";
@@ -339,16 +340,16 @@ export const antigravity: Agent = {
     reply: (out) => {
       const events = out.trim().split("\n").map((l) => JSON.parse(l));
       const o = events.at(-1)?.result;
-      if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(String(o?.status))}${typeof o?.error === "string" ? `: ${clean(o.error)}` : ""}`);
+      if (o?.status !== "SUCCESS") throw new Error(`antigravity: status ${clean(redact(String(o?.status)))}${typeof o?.error === "string" ? `: ${clean(redact(o.error))}` : ""}`);
       if (events[0]?.init?.agent !== JUDGE_AGENT) throw new Error(`antigravity: the run did not start as ${JUDGE_AGENT}`);
       // Both end in SUCCESS and exit 0: a call agy denied is in `denied_actions`, one of a tool the agent file does not list only in its step.
       const odd = events.slice(1, -1).find((e) => !JUDGE_STEPS.includes(e?.step_update?.step_type));
-      if (odd !== undefined) throw new Error(`antigravity: the judge tried a tool: ${clean(String(odd?.step_update?.tool_name ?? JSON.stringify(odd)))}`);
+      if (odd !== undefined) throw new Error(`antigravity: the judge tried a tool: ${clean(redact(String(odd?.step_update?.tool_name ?? JSON.stringify(odd))))}`);
       const denied = o.denied_actions ?? [];
-      if (!Array.isArray(denied) || denied.length) throw new Error(`antigravity: the judge tried a tool: ${clean(JSON.stringify(denied))}`);
+      if (!Array.isArray(denied) || denied.length) throw new Error(`antigravity: the judge tried a tool: ${clean(redact(JSON.stringify(denied)))}`);
       // `response` joins every attempt, those the schema refused included.
       const answer = o.structured_output;
-      if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error(`antigravity answered no structured output: ${clean(String(o.response))}`);
+      if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error(`antigravity answered no structured output: ${clean(redact(String(o.response)))}`);
       return answer;
     },
   },

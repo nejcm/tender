@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { redact } from "../redact";
+import { redact, redactPlain } from "../redact";
 import type { Ticket, Tracker } from "../types";
 import { hasLabel, truncate } from "../util";
 import { asks } from "./asks";
@@ -177,7 +177,7 @@ export async function untasked(hit: { tracker: Pick<Tracker, "view">; ticket: Ti
   try {
     v = await hit.tracker.view(hit.ticket);
   } catch (e) {
-    return [{ code: "ticket_unread", text: `its tracker failed to read it: ${redact(printable(e))}` }];
+    return [{ code: "ticket_unread", text: `its tracker failed to read it: ${redactPlain(printable(e))}` }];
   }
   if (!v.open) return [{ code: "ticket_closed", text: "its ticket is closed" }];
   const out: Reason[] = [];
