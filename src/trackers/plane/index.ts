@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, With } from "../../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../../util";
 import type { Adapter, SourceBase } from "../adapter";
-import { type Marked, markOwn, restJson, ticketRepo } from "../shared";
+import { listIn, type Marked, markOwn, newPlaces, restJson, ticketRepo } from "../shared";
 
 export type PlaneSource = SourceBase & {
   tracker: "plane";
@@ -89,11 +89,12 @@ async function rest(io: Io, base: string, method: string, path: string, body?: o
 // A lookup that is asked again after it fails.
 const cached = <T>(f: () => Promise<T>) => {
   let p: Promise<T> | undefined;
-  return () =>
+  const get = () =>
     (p ??= f().catch((e) => {
       p = undefined;
       throw e;
     }));
+  return Object.assign(get, { drop: () => void (p = undefined) });
 };
 
 export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownComments" | "createTicket" | "blockers" | "fileTicket" | "findMarker" | "reopen" | "addLabels" | "removeLabels" | "linkPr"> {
@@ -102,7 +103,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
   const url = (key: string) => browse(l, key);
   const key = (i: any) => `${l.project}-${i.sequence_id}`;
   const projectId = cached(async () => {
-    const p = ((await api("GET", `${ws}projects/?per_page=1000`)).results ?? []).find((x: any) => x?.identifier === l.project);
+    const p = listIn(await api("GET", `${ws}projects/?per_page=1000`), "results", "plane projects").find((x: any) => x?.identifier === l.project);
     if (!nonEmpty(p?.id)) throw new Error(`plane: no project ${l.project} in workspace ${l.workspace}`);
     return p.id as string;
   });
@@ -113,7 +114,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     return d.id as string;
   });
   const states = cached(async () => {
-    const all: any[] = (await api("GET", `${await proj()}states/?per_page=1000`)).results ?? [];
+    const all = listIn(await api("GET", `${await proj()}states/?per_page=1000`), "results", "plane states");
     const named = (n: string) => all.find((s) => same(s?.name, n))?.id as string | undefined;
     const missing = [l.todo, l.inProgress, l.inReview, l.readyToMerge, ...l.done].filter((n): n is string => n !== undefined && !named(n));
     if (missing.length) throw new Error(`plane ${l.project}: no state ${missing.map((n) => JSON.stringify(n)).join(", ")}`);
@@ -123,15 +124,16 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
   const pages = async (stop: (i: any) => boolean = () => false, max = LIST_PAGES) => {
     const all: any[] = [];
     const counts = new Set<unknown>();
+    const next = newPlaces("plane work items");
     let cursor = "";
     for (let page = 0; page < max; page++) {
       const r = await api("GET", `${await proj()}work-items/?${EXPAND}&order_by=-updated_at&per_page=1000${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
-      const items: any[] = r.results ?? [];
+      const items = listIn(r, "results", "plane work items");
       const kept = items.filter((i) => !stop(i));
       all.push(...kept);
       counts.add(r.total_count);
       if (!r.next_page_results || kept.length < items.length) return { all, more: false, shifted: counts.size > 1 };
-      cursor = String(r.next_cursor);
+      cursor = next(String(r.next_cursor));
     }
     return { all, more: true, shifted: counts.size > 1 };
   };
@@ -142,7 +144,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     const i = await api("GET", `${await proj()}work-items/${u}/`);
     return { path: `${await proj()}work-items/${u}/`, labels: (i.labels ?? []).map(String) as string[], assignees: (i.assignees ?? []).map(String) as string[] };
   };
-  const labelIds = async () => new Map<string, string>(((await api("GET", `${await proj()}labels/?per_page=1000`)).results ?? []).map((x: any) => [String(x.name).toLowerCase(), String(x.id)]));
+  const labelIds = async () => new Map<string, string>(listIn(await api("GET", `${await proj()}labels/?per_page=1000`), "results", "plane labels").map((x: any) => [String(x.name).toLowerCase(), String(x.id)]));
   // Creating a label needs a project admin, so tender only uses labels that exist.
   const labelId = (name: string, known: Map<string, string>) => {
     const id = known.get(name.toLowerCase());
@@ -182,26 +184,29 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     const path = `${await proj()}work-items/${await uuid(t)}/comments/?expand=actor&per_page=100`;
     const all: any[] = [];
     const counts = new Set<unknown>();
+    const next = newPlaces(`plane comments of ${t.id}`);
     let cursor = "";
     for (let page = 0; page < max; page++) {
       const r = await api("GET", `${path}${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
-      const cs: any[] = r.results ?? [];
+      const cs = listIn(r, "results", `plane comments of ${t.id}`);
       all.push(...cs);
       // A comment deleted between offset pages shifts the next one past this read, so the count must hold.
       if (counts.add(r.total_count).size > 1) throw new Error(`plane comments of ${t.id}: changed while read`);
       // Stops only at a comment strictly older than `since`, compared as Plane stamps it, so a page in the same millisecond is still read.
       const older = (c: any) => micros(String(c.created_at)) < since * 1000;
       if (!r.next_page_results || cs.some(older)) return all.filter((c) => !older(c)).map((c) => note(t.id, c));
-      cursor = String(r.next_cursor);
+      cursor = next(String(r.next_cursor));
     }
     throw new Error(`plane comments: more than ${max * 100} on ${t.id}`);
   };
+  // A state deleted and made again has a new id, so a refused move asks for them again.
+  const patchState = (path: string, body: { state: string; [k: string]: unknown }) => api("PATCH", path, body).catch((e) => (states.drop(), Promise.reject(e)));
   // The write follows `go` in the same tick, so the fence cannot lapse between them.
   const move = async (t: Ticket, status: string, go?: () => void | Promise<void>) => {
     const [state, u, p] = await Promise.all([states(), uuid(t), proj()]);
     const waiting = go?.();
     if (waiting) await waiting;
-    await api("PATCH", `${p}work-items/${u}/`, { state: state(status) });
+    await patchState(`${p}work-items/${u}/`, { state: state(status) });
   };
   const addLabels = async (t: Ticket, names: string[], go?: () => void | Promise<void>) => {
     const [r, known] = await Promise.all([raw(t), labelIds()]);
@@ -234,7 +239,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     },
     async claim(t, by) {
       const [r, state, bot] = await Promise.all([raw(t), states(), me()]);
-      await api("PATCH", r.path, { state: state(l.inProgress), assignees: [...new Set([...r.assignees, bot])] });
+      await patchState(r.path, { state: state(l.inProgress), assignees: [...new Set([...r.assignees, bot])] });
       // Best-effort: once the ticket is in progress the claim has succeeded; a throw would only report it as failed.
       await comment(t, `picked up${by ? ` on ${by}` : ""}`).catch((e) => io.log(`${t.id}: picked-up comment failed: ${e.message}`));
     },
@@ -272,7 +277,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     async reopen(t) {
       const [r, state, bot, known] = await Promise.all([raw(t), states(), me(), labelIds()]);
       const ready = known.get(l.readyLabel.toLowerCase());
-      await api("PATCH", r.path, { state: state(l.todo), labels: r.labels.filter((x) => x !== ready), assignees: r.assignees.filter((x) => x !== bot) });
+      await patchState(r.path, { state: state(l.todo), labels: r.labels.filter((x) => x !== ready), assignees: r.assignees.filter((x) => x !== bot) });
     },
     async view(t) {
       const i = await item(t.ref);
@@ -295,7 +300,7 @@ export function plane(l: PlaneSource, io: Io, repos: string[] = []): With<"ownCo
     // Plane refuses a second link with the same URL, so an existing one is left as is.
     async linkPr(t, u) {
       const path = `${await proj()}work-items/${await uuid(t)}/links/`;
-      if (((await api("GET", `${path}?per_page=1000`)).results ?? []).some((x: any) => x?.url === u)) return;
+      if (listIn(await api("GET", `${path}?per_page=1000`), "results", `plane links of ${t.id}`).some((x: any) => x?.url === u)) return;
       await api("POST", path, { url: u, title: "Pull request" });
     },
     verifyWebhook: async (req) => signed(process.env.PLANE_WEBHOOK_SECRET, new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("x-plane-signature")),

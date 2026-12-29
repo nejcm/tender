@@ -42,6 +42,22 @@ export async function restJson(io: Io, name: string, base: string, path: string,
   return text ? JSON.parse(text) : {};
 }
 
+/** The list `answer[key]`; one that is missing throws, since read as empty it would pass for "nothing there". */
+export function listIn(answer: any, key: string, what: string): any[] {
+  if (!Array.isArray(answer?.[key])) throw new Error(`${what}: the answer has no ${key} list`);
+  return answer[key];
+}
+
+/** Throws once a server hands out the same page place twice, as following it would never end. */
+export function newPlaces(what: string) {
+  const seen = new Set<string>();
+  return (place: string) => {
+    if (seen.has(place)) throw new Error(`${what}: the server gave the same page twice`);
+    seen.add(place);
+    return place;
+  };
+}
+
 /** For trackers whose comments take no Markdown; a tender marker that dropping marks would form is broken. */
 export function plainText(md: string) {
   const parts: string[] = [];

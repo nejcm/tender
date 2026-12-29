@@ -1292,3 +1292,43 @@ test("a plugin ticket whose labels are not all strings leaves its labels unread,
   tx(db, () => apply(db, T0, { ...w, stateLabels: ["in-progress"] }, { tickets: [{ ...seen(2, ["agent", 5]), state: "closed" as const }], comments: [] }, (m) => logs.push(m)));
   expect(logs).toEqual(["acme: A-2's labels left unread: not a list of labels"]);
 });
+
+test("a malformed ticket or comment is skipped and named, the ones beside it are taken, and an answer that is no list fails the poll with its field", async () => {
+  const { db } = hub();
+  const w = { adapter: "acme", system: "acme" };
+  const seen = (n: number, over: object = {}) => ({ id: `a-${n}`, ref: `${n}`, repo: "acme/web", externalId: `A-${n}`, title: `Fix ${n}`, body: "", url: "", state: "ready" as const, labels: [], ...over });
+  const said = (over: object = {}) => ({ id: "c1", externalId: "A-2", body: "hi", createdAt: "2026-11-01T00:00:00Z", author: "ana", ...over });
+  const logs: string[] = [];
+  const log = (m: string) => void logs.push(m);
+  tx(db, () => apply(db, T0, w, { tickets: [null, seen(1, { externalId: undefined }), seen(2, { priority: "high" }), seen(3, { priority: 9 }), seen(4, { priority: 2 })], comments: [null, said({ body: null }), said({ id: undefined }), said()] } as never, log));
+  expect(logs).toEqual([
+    "acme: a ticket skipped: its externalId is not a string",
+    "acme: a ticket skipped: its externalId is not a string",
+    "acme: A-2's priority ignored: not 1 to 4",
+    "acme: A-3's priority ignored: not 1 to 4",
+    "acme: a comment skipped: its externalId is not a string",
+    "acme: a comment on A-2 skipped: its body is not a string",
+    "acme: a comment on A-2 skipped: its id is not a string",
+  ]);
+  expect(["A-2", "A-3", "A-4"].map((id) => findTask(db, `acme:${id}`)!.priority)).toEqual([null, null, 2]);
+  expect(db.query<{ n: number }, []>("SELECT count(*) AS n FROM events WHERE kind = 'task.tracker_comment'").get()!.n).toBe(1);
+  for (const [answer, why] of [[undefined, "no cursor"], [{ tickets: [], comments: [] }, "no cursor"], [{ comments: [], cursor: "c" }, "no list of tickets"], [{ tickets: [], comments: {}, cursor: "c" }, "no list of comments"]] as const)
+    await expect(poll(db, () => T0, { ...w, tracker: { changes: async () => answer as never } }, log)).rejects.toThrow(`its answer has ${why}`);
+});
+
+test("a plugin's whole-number ids are read as their decimal text, a delivery of either form is taken once, and any other id is skipped", () => {
+  const { db } = hub();
+  const w = { adapter: "acme", system: "acme" };
+  const seen = (externalId: unknown) => ({ id: "a", ref: "a", repo: "acme/web", externalId, title: "Fix", body: "", url: "", state: "ready" as const, labels: [] });
+  const said = (id: unknown, externalId: unknown) => ({ id, externalId, body: "hi", createdAt: "2026-11-01T00:00:00Z", author: "ana" });
+  const logs: string[] = [];
+  const take = (tickets: unknown[], comments: unknown[]) => tx(db, () => apply(db, T0, w, { tickets, comments } as never, (m) => void logs.push(m)));
+  take([seen(12)], [said(7, 12)]);
+  take([seen("12")], [said("7", "12")]);
+  expect(tasks(db)).toHaveLength(1);
+  expect(findTask(db, "acme:12")).toBeDefined();
+  expect(db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'task.tracker_comment'").all().map((e) => JSON.parse(e.data).comment_id)).toEqual(["7"]);
+  expect(logs).toEqual([]);
+  take([seen(1.5), seen(2 ** 60)], [said(1.5, 12), said(true, 12)]);
+  expect(logs).toEqual(["acme: a ticket skipped: its externalId is not a string", "acme: a ticket skipped: its externalId is not a string", "acme: a comment on 12 skipped: its id is not a string", "acme: a comment on 12 skipped: its id is not a string"]);
+});

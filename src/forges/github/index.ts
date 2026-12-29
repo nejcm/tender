@@ -4,7 +4,7 @@ import { BadPr, type Forge, HOST_LOGIN, type OpenPr, type Pr, type PrFeed, type 
 import { API, GITHUB_MS, repoToken } from "./app";
 import { checkName, checkState, toFile, toPr } from "./pr";
 import type { Io } from "../../types";
-import { agentBranch, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, validBranch, write } from "../../util";
+import { agentBranch, ghBody, GIT, Kept, mtime, put, quote, read, signed, SLOW_SECS, validBranch, write } from "../../util";
 
 const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
@@ -184,7 +184,10 @@ const mergedPrs = (io: Io, repo: string, branch: string) => list<Pick<Pr, "merge
 
 const closePr = (io: Io, repo: string, n: number, comment: string, secs: number) => write(io, ["gh", "pr", "close", String(n), "--repo", repo, "--comment", comment], undefined, secs);
 
-const comment = (io: Io, repo: string, n: string, body: string) => write(io, ["gh", "pr", "comment", n, "--repo", repo, "--body", body]);
+const comment = (io: Io, repo: string, n: string, body: string) => {
+  const [args, opts] = ghBody(body);
+  return write(io, ["gh", "pr", "comment", n, "--repo", repo, ...args], undefined, undefined, opts);
+};
 
 const deleteBranch = (io: Io, repo: string, branch: string, secs: number) => write(io, ["gh", "api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`], undefined, secs);
 

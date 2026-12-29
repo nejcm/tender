@@ -6,7 +6,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { projectMap } from "../src/local";
 import { watches } from "../src/trackers";
-import { config, fakeIo, hubMirror, lin, noPr, phase, root, setBaseSha, src, two, useTempRoot, windowsOut, withLinearKey } from "./helpers";
+import { config, fakeIo, hubMirror, lin, noPr, phase, root, setBaseSha, src, ticket, two, useTempRoot, windowsOut, withLinearKey } from "./helpers";
 import { Kept } from "../src/util";
 import type { Config, Io, Tracker } from "../src/types";
 
@@ -423,7 +423,7 @@ test("linear adapter: claim survives a failed pickup comment; a move Linear repo
   });
 });
 
-test("linear adapter: a trashed issue is deleted, one missing from the response canceled", async () => {
+test("linear adapter: a trashed issue is deleted; a response without the issue is unread, never an end", async () => {
   const l = lin(config({ hub: { sources: [src({ tracker: "linear", team: "ENG" })] } }));
   let issue: object | null = null;
   const queries: string[] = [];
@@ -431,7 +431,7 @@ test("linear adapter: a trashed issue is deleted, one missing from the response 
   io.fetch = (async (_url: string, init: any) => (queries.push(JSON.parse(init.body).query), Response.json({ data: { issue } }))) as any;
   const tr = linear(l, io);
   await withLinearKey(async () => {
-    expect(await tr.closed("ENG-1", "acme/web")).toBe("canceled");
+    for (issue of [null, undefined] as any[]) await expect(tr.closed("ENG-1", "acme/web")).rejects.toThrow("linear issue ENG-1 not found");
     issue = { trashed: true, state: { name: "In Progress", type: "started" } };
     expect(await tr.closed("ENG-1", "acme/web")).toBe("deleted");
     issue = { trashed: false, state: { name: "In Progress", type: "started" } };
@@ -626,5 +626,31 @@ test("linear changes: a failed read says so, a read that worked does not", async
     expect(await tr.changes!()).not.toHaveProperty("failed");
     down = true;
     expect(await tr.changes!("2026-11-28T10:00:00.000Z")).toEqual({ tickets: [], comments: [], cursor: "2026-11-28T10:00:00.000Z", failed: true });
+  });
+});
+
+test("linear: a refused move or create asks for the state ids again, and an answer with no comment list is an error", async () => {
+  let id = "";
+  let refusal: object = {};
+  const { io } = fakeIo();
+  io.fetch = (async (_u: string, init: any) => {
+    const { query, variables } = JSON.parse(init.body);
+    if (query.includes("workflowStates")) return Response.json({ data: { workflowStates: { nodes: ["Done", "Todo"].map((name) => ({ id, name, team: { id: "t" } })) } } });
+    if (/issue(Update|Create)/.test(query)) return Response.json(variables.i.stateId === "new" ? { data: { issueUpdate: { success: true }, issueCreate: { issue: { id: "i", url: "https://linear.app/i" } } } } : refusal);
+    return Response.json({ data: {} });
+  }) as any;
+  type T = ReturnType<typeof linear>;
+  const done = (tr: T) => tr.done(ticket(1));
+  const phase = (tr: T) => tr.createPhase!(ticket(1), "t", "b");
+  const gone = { errors: [{ message: "Entity not found: WorkflowState" }] };
+  await withLinearKey(async () => {
+    for (const [write, answer, why] of [[done, gone, "WorkflowState"], [done, { data: { issueUpdate: { success: false } } }, "not successful"], [phase, gone, "WorkflowState"], [phase, { data: { issueCreate: { issue: null } } }, "no id returned"]] as const) {
+      const tr = linear(lin(two(), 1), io);
+      [id, refusal] = ["old", answer];
+      await expect(write(tr)).rejects.toThrow(why);
+      id = "new";
+      await write(tr);
+    }
+    await expect(linear(lin(two(), 1), io).comments(ticket(1), 0)).rejects.toThrow("has no nodes list");
   });
 });

@@ -540,3 +540,37 @@ test("plane changes: a failed read says so, a read that worked does not", async 
   w.state.down = true;
   expect(await tr.changes!("c")).toEqual({ tickets: [], comments: [], cursor: "c", failed: true });
 });
+
+test("plane: a move refused for a state id that is gone asks for the states again, so the next try works", async () => {
+  const w = planeWorld([{ seq: 1 }]);
+  const real = w.io.fetch;
+  let old = true;
+  w.io.fetch = (async (url: string, init: any) => {
+    if (url.includes("/states/") && old) return Response.json({ results: ["Todo", "In Progress", "In Review", "Done"].map((name) => ({ id: `old-${name}`, name })) });
+    if (init.method === "PATCH" && String(JSON.parse(init.body).state).startsWith("old-")) return Response.json({ state: ["Invalid pk - object does not exist."] }, { status: 400 });
+    return (real as any)(url, init);
+  }) as any;
+  const tr = plane(source(), w.io);
+  const t = (await tr.changes!()).tickets[0]!;
+  await expect(tr.done(t)).rejects.toThrow("Invalid pk");
+  old = false;
+  await tr.done(t);
+  expect((await tr.view(t)).open).toBe(false);
+});
+
+test("plane: a listing or comment read that is handed the same page place twice fails instead of never ending", async () => {
+  const w = planeWorld([{ seq: 1 }], { 1: [{ id: "c1", comment_html: "<p>hi</p>", created_at: "2026-11-28T10:00:00.000000Z", actor: NEJC }] });
+  const real = w.io.fetch;
+  let loop = "work-items/";
+  w.io.fetch = (async (url: string, init: any) => {
+    const r = await (real as any)(url, init);
+    return url.split("?")[0]!.endsWith(loop) ? Response.json({ ...(await r.json()), next_page_results: true, next_cursor: "1000:1:0" }) : r;
+  }) as any;
+  const poll = async () => (await plane(source(), w.io).changes!("2026-11-28T09:59:30.000000Z")).failed;
+  expect(await poll()).toBe(true);
+  loop = "comments/";
+  expect(await poll()).toBe(true);
+  expect(w.logs.filter((l) => l.includes("the server gave the same page twice"))).toHaveLength(2);
+  loop = "none";
+  expect(await poll()).toBeUndefined();
+});
