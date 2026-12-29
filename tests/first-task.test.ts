@@ -63,6 +63,25 @@ test("a task in review leads, then the furthest that is not stopped; a done one 
   expect(lead([row(1, { state: "done" })])).toBeUndefined();
 });
 
+test("the task shown stays while it can move, so other tasks that overtake it print no new header", () => {
+  const events = [event("start", 2, 1)];
+  const lead = (tasks: ReturnType<typeof row>[], was?: number, es = events) => leading(tasks, es, was)?.id;
+  expect(lead([row(1), row(2)], 1)).toBe(1);
+  expect(lead([row(1, { state: "blocked" }), row(2)], 1)).toBe(2);
+  expect(lead([row(1), row(2)], 1, [...events, event("review", 2, 2)])).toBe(2);
+});
+
+test("an intake ticket's task that waits for its ready label is no first task", async () => {
+  const h = store();
+  const show = h.printer();
+  h.add("Filed by intake", { untilReady: true, dedupeKey: "contract:a" });
+  await show();
+  expect(h.logs).toEqual([]);
+  h.add("Labelled");
+  await show();
+  expect(h.logs[0]).toContain("First task: T-2 Labelled");
+});
+
 test("a later attempt's events do not move a step's time", () => {
   expect(leading([row(1)], [event("start", 1, 2), event("start", 1, 9)])).toMatchObject({ steps: 2, movedAt: T0 + 2 * 60_000 });
 });
