@@ -66,7 +66,9 @@ export function github(l: GitHubSource, io: Io, repos: string[], bases: Record<s
   // REST follows a transferred issue's 301 to the issue in its new repo, which is not this ticket: undefined then.
   const restIssue = async (repo: string, n: number) => {
     const i = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/issues/${n}`, "--jq", FIELDS]));
-    return i.number === n && String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/issues/${n}`.toLowerCase()) ? i : undefined;
+    const at = (kind: string) => i.number === n && String(i.html_url ?? "").toLowerCase().endsWith(`/${repo}/${kind}/${n}`.toLowerCase());
+    if (at("pull")) throw new Error(`${repo}#${n} is a pull request, not an issue`);
+    return at("issues") ? i : undefined;
   };
   const feed = prFeed(io, repos, bases);
   // gh's LabelsToIDs says `'<x>' not found`; `issue create` and `issue edit` wrap it differently.

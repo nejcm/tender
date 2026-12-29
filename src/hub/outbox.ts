@@ -5,14 +5,14 @@ import { createHash } from "node:crypto";
 import { sanitized, unmention } from "../review/findings";
 import { footer, MAX_PHASES, PHASE_MARK, type Phase, RANK, ROUND_KEYS } from "../review/phases";
 import { type Io, PHASES, type Source, type Ticket, type Tracker } from "../types";
-import { clean, defang, excerpt, has, hasLabel, landed, strip } from "../util";
+import { clean, defang, excerpt, has, hasLabel, landed, strip, withId } from "../util";
 import { plugins } from "../trackers/plugins";
 import { markerLookup, ownLabels } from "../intake";
 import { CLOSED, MAX_FINDINGS } from "../protocol";
 import { fault } from "../warnings";
 import { asked, settledAsk } from "./asks";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing, ticketWork } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -50,6 +50,14 @@ const backoff = (attempt: number) => Math.min(BACKOFF * 2 ** (attempt - 1), MAX_
 export const TICKET_ROW = (id: string) => `SELECT rowid FROM external_refs WHERE task_id = ${id} AND kind = 'ticket' ORDER BY role <> 'origin', rowid LIMIT 1`;
 export const ticketRef = (db: Database, taskId: number) =>
   db.query<{ system: string; external_id: string; url: string | null; completed: number | null }, [number]>(`SELECT system, external_id, url, completed FROM external_refs WHERE rowid = (${TICKET_ROW("?")})`).get(taskId);
+
+/** Task `id` as a comment on task `on`'s ticket names it: `#4 (T-4)`, `acme/api#4 (T-4)` from another repo, or `T-4` with no ticket. */
+export const taskName = (db: Database, id: number, on: number) => {
+  const [ref, own] = [ticketRef(db, id), ticketRef(db, on)];
+  const [, repo, n] = /^(.+)(#\d+)$/.exec(ref?.external_id ?? "") ?? [];
+  const same = n && own?.system === ref!.system && own.external_id.startsWith(`${repo}#`);
+  return withId(ref ? clean(same ? n : ref.external_id) : `T-${id}`, `T-${id}`);
+};
 
 export const routed = (db: Database, route: Route, taskId: number) => {
   const ref = ticketRef(db, taskId);
@@ -244,7 +252,8 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
     const stale = fresh.labels.filter((l) => hasLabel(p.labels, l));
     if (stale.length) await tr.removeLabels(t, stale);
   } else if (r.op === "update") {
-    if (!(await tr.view(t)).open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped, its finding filed as new: ${r.adapter_id}:${p.external_id} is closed`);
+    const gone = (await tr.view(t)).open ? ticketWork(db, r.adapter_id, p.external_id) : "closed";
+    if (gone) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped, its finding filed as new: ${r.adapter_id}:${p.external_id} is ${gone}`);
     await tr.comment(t, text);
   } else {
     const unfound = "the question was sent, but its comment was not found on the ticket";
@@ -405,7 +414,7 @@ const CAUSES: Record<string, (p: Alert) => string> = {
 };
 const stopped = (p: Alert) =>
   [Object.hasOwn(CAUSES, String(p.cause)) && CAUSES[String(p.cause)]!(p), p.disk_full && `${p.runner ?? "its runner"}'s disk is full; free some space there`].filter(Boolean).join(", and ") || undefined;
-const ALERTS: Record<string, (p: Alert) => string> = {
+const ALERTS: Record<string, (p: Alert, name: (task: string) => string) => string> = {
   stall: (p) => {
     const mins = `${p.quiet_minutes ?? "some"} minute${p.quiet_minutes === 1 ? "" : "s"}`;
     const unpark = p.thread ? `run \`tender task unpark ${p.task}\`` : "remove the park label (`needs-human` by default)";
@@ -430,7 +439,7 @@ const ALERTS: Record<string, (p: Alert) => string> = {
     if (p.cause === "model") return `its session stopped and it is blocked: ${why}`;
     return `its session stopped: ${why}; it was requeued for another try${p.cause === "context" ? ", which starts fresh with the run notes" : ""}`;
   },
-  need_closed: (p) => `it was claimed though ${(p.needs as { task: string; state: string }[]).map((n) => `${n.task} (${n.state})`).join(", ")}, which it needs, will not be done`,
+  need_closed: (p, name) => `it was claimed though work it needs will not be done: ${(p.needs as { task: string; state: string }[]).map((n) => `${name(n.task)} ${n.state}`).join(", ")}`,
   no_runner: (p) => `no runner that may take it has been heard from for ${p.hours} hours${p.more ? `, and ${p.more} more ${p.more === 1 ? "task" : "tasks"} in its repo ${p.more === 1 ? "waits" : "wait"} with nobody to take ${p.more === 1 ? "it" : "them"}` : ""}; \`tender why ${p.task}\` lists the runners and what each is refused for`,
   merged_after_cancel: (p) => `it was canceled while verifying, and its PR ${p.pr} has since merged`,
   sync_failed: (p) => (p.outcome === "unconfirmed" ? `a tracker write (${p.op}) may have landed and is not retried: ${p.error}` : `a tracker write (${p.op}) failed ${p.attempts} times and is still retried: ${p.error}`),
@@ -465,7 +474,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
       if (!ref) continue;
       const system = ticket ? ref.system : forgeOf().name;
       const kind = e.kind.slice("alert.".length);
-      const say = clean(ALERTS[kind]?.(p) ?? e.kind, 600);
+      const say = clean(ALERTS[kind]?.(p, (t) => taskName(db, Number(t.slice(2)), taskId)) ?? e.kind, 600);
       if (kind === "session_dead" && p.disk_full) {
         const before = db
           .query<{ data: string }, [number, number, string, string]>(
@@ -473,7 +482,7 @@ export function notifyOwners(db: Database, at: number, mention: Record<string, s
           )
           .all(e.id, taskId, ref.system, ref.external_id)
           .map((r) => JSON.parse(r.data) as Alert);
-        if (before.some((was) => clean(ALERTS.session_dead!(was), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
+        if (before.some((was) => clean(ALERTS.session_dead!(was, String), 600) === say && [undefined, killed(was)].includes(killed(p)))) continue;
       }
       const note = NOTES[kind] && typeof p.note === "string" ? quoted(p.at === "idle" ? "Last output" : NOTES[kind], p.note, system) : "";
       enqueue(db, at, null, taskId, { op: "comment", body: `${mention[system] ? `${mention[system]} ` : ""}${p.task}: ${unmention(say, system)}${note}`, ...(!ticket && p.thread?.branch && { branch: p.thread.branch }) }, `alert:${e.id}`, undefined, ref);

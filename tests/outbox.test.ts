@@ -5,7 +5,7 @@ import { join as path } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { join, newAgent, ownerToken } from "../src/hub/auth";
-import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, HOLD_MS, hubMarker, notifyOwners, quoted, readyHead, release as releaseHeld, type Route, settle, trackerWrite } from "../src/hub/outbox";
+import { ALERT_AFTER, BACKOFF, drain, enqueue, fromHub, HOLD_MS, hubMarker, notifyOwners, quoted, readyHead, release as releaseHeld, type Route, settle, taskName, trackerWrite } from "../src/hub/outbox";
 import { MAX_ARTIFACTS, MAX_PHASES_ARTIFACT } from "../src/hub/messages";
 import { parsePhases } from "../src/review/phases";
 import { serve } from "../src/hub/serve";
@@ -1446,4 +1446,13 @@ test("a retry looks for its lost comment from an hour before the write was queue
   s.f.tr.comment = comment;
   await drain(s.db, () => T0 + BACKOFF, s.route, () => {});
   expect([asked, s.rows()[0]!.done_at]).toEqual([[T0 - 3_600_000], T0 + BACKOFF]);
+});
+
+test("a comment names another task by its ticket as the tracker shows it, and by its own ID alone with no ticket", () => {
+  const db = memoryDb();
+  ownerToken(db, T0, "nejc");
+  const add = (system?: string, externalId?: string) => propose(db, T0, 1, { repo: "acme/web", title: `t ${externalId}`, refs: system ? [{ system, externalId: externalId!, kind: "ticket" }] : [] }).task.id;
+  const [web, near, far, eng, none] = [add("github", "acme/web#1"), add("github", "acme/web#4"), add("github", "acme/webs#4"), add("linear", "ENG-7"), add()];
+  expect([near, far, eng, none].map((id) => taskName(db, id, web))).toEqual(["#4 (T-2)", "acme/webs#4 (T-3)", "ENG-7 (T-4)", "T-5"]);
+  expect([eng, none].map((on) => taskName(db, near, on))).toEqual(["acme/web#4 (T-2)", "acme/web#4 (T-2)"]);
 });

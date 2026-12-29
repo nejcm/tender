@@ -155,6 +155,41 @@ test("an update whose issue closed by send time, or that is in another repo, fil
   expect(s.files().map((r) => r.outcome)).toEqual(["sent", "sent"]);
 });
 
+test("the judge is told which open issues the hub works on, and an update of one files the finding as new, while a skip stays", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "update", "5"), d(2, "skip", "7"), d(3, "update", "8")] }) });
+  s.f.tr.listRecent = async () => [issue(5), issue(7), issue(8), issue(9)];
+  s.session(5);
+  s.session(7);
+  s.session(8);
+  s.db.run("UPDATE tasks SET state = 'done' WHERE title = 'Fix 8'");
+  propose(s.db, T0, adapterIdentity(s.db, T0, "intake"), { repo: "acme/web", title: "Fix 9", refs: [{ system: "github", externalId: "acme/web#9", kind: "ticket" }] });
+  s.db.run("UPDATE tasks SET state = 'in_review' WHERE title = 'Fix 7'");
+  await s.post("A", "B", "C");
+  await triageCycle(s.cfg, s.io, s.db, { left: 10 }, s.route, s.call, T0 + 1);
+  const data = JSON.parse(s.prompts[0]!.split("\n").at(-2)!);
+  expect(data.issues.map((i: { ref: string; state: string }) => [i.ref, i.state])).toEqual([["5", "open, in work"], ["7", "open, in review"], ["8", "open"], ["9", "open"]]);
+  expect(s.events().map((e) => [e.action, e.ref, e.reason])).toEqual([
+    ["new", null, "https://github.com/acme/web/issues/5 is in work, so it is filed as new: same stack trace"],
+    ["skip", "7", "same stack trace"],
+    ["update", "8", "same stack trace"],
+  ]);
+  await s.send(T0 + 2);
+  expect(s.files().map((r) => r.outcome)).toEqual(["sent", "skipped", "triaged"]);
+  expect(s.f.calls.filter((c) => c.startsWith("comment")).map((c) => c.split(" ")[1])).toEqual(["gh-8", "gh-12"]);
+});
+
+test("an update of an issue the hub picked up after the question, or after the verdict, files the finding as new", async () => {
+  for (const when of ["asked", "decided"]) {
+    const s = setup({ reply: () => (when === "asked" && s.session(5), { decisions: [d(1, "update", "5")] }), cfg: judged({}, { db: join(root, `${when}.db`) }) });
+    await s.post("A");
+    await triageCycle(s.cfg, s.io, s.db, { left: 10 }, s.route, s.call, T0 + 1);
+    if (when === "decided") s.session(5);
+    await s.send(T0 + 2);
+    expect(s.files().map((r) => r.outcome), when).toEqual(["sent"]);
+    expect(s.f.calls.filter((c) => c.startsWith("comment gh-5")), when).toEqual([]);
+  }
+});
+
 test("a dropped update records a triage event for its refile, and one that already landed before its route changed is never refiled", async () => {
   const s = setup({ reply: () => ({ decisions: [d(1, "update", "5"), d(2, "update", "7")] }) });
   s.f.tr.listRecent = async () => [issue(5), issue(7, true, { externalId: "acme/api#7" })];

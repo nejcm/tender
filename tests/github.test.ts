@@ -200,6 +200,7 @@ test("github adapter: a ticket's creator is its numeric user id on a poll, a web
     if (a[2] === "repos/acme/web/issues/1") return { out: rest(1) };
     if (a[2] === "repos/acme/web/issues/2") return { out: rest(2, { state: "closed", user_id: null }) };
     if (a[2] === "repos/acme/web/issues/3") return { out: rest(9, { html_url: "https://github.com/acme/other/issues/9" }) };
+    if (a[2] === "repos/acme/web/issues/4") return { out: rest(4, { html_url: "https://github.com/acme/web/pull/4" }) };
   });
   const tr = github(gh(), io, ["acme/web"]);
   expect((await tr.changes!()).tickets.map((t) => t.authorId)).toEqual(["7001"]);
@@ -208,6 +209,7 @@ test("github adapter: a ticket's creator is its numeric user id on a poll, a web
   expect(cmds.at(-1)).toStartWith("gh api repos/acme/web/issues/1 --jq {number,");
   expect(await tr.view(ticket(2))).toMatchObject({ open: false, authorId: undefined });
   await expect(tr.view(ticket(3))).rejects.toThrow("moved to another repo");
+  await expect(tr.view(ticket(4))).rejects.toThrow("acme/web#4 is a pull request, not an issue");
   expect(cmds.some((c) => c.startsWith("gh issue view"))).toBe(false);
   const req = new Request("http://hub", { method: "POST", headers: { "x-github-event": "issues" }, body: JSON.stringify({ action: "edited", repository: { full_name: "acme/web" }, issue: { number: 1 } }) });
   expect((await (await tr.webhook!(req)).changes()).tickets.map((t) => t.authorId)).toEqual(["7001"]);
