@@ -922,6 +922,74 @@ test("filing: a result that fails to file stays pending, files on the next pass 
   expect(s.runs).toHaveLength(1);
 });
 
+const script = (...keys: string[]) => () => ({ out: keys.map((k) => line(k)).join("\n") });
+
+test("a finding whose lookup or comment fails costs only itself: the rest file, and the failed lookup is tried again", async () => {
+  const s = setup(script("a", "b"));
+  const lookup = s.tr.markerTickets!;
+  s.tr.markerTickets = async (t, m) => (m.endsWith(":a") ? Promise.reject(new Error("boom")) : lookup(t, m));
+  await s.go();
+  expect(seen()).toEqual([{ key: "b", state: "open", ticket_url: "https://github.com/acme/web/issues/101" }]);
+  expect(runRow()).toMatchObject({ task_id: 1, error: "marker lookup failed for a", filed: 1 });
+  s.tr.markerTickets = lookup;
+  await s.go(T0 + 60_000);
+  expect(seen().map((x) => [x.key, x.state])).toEqual([["a", "open"], ["b", "open"]]);
+  expect(runRow()).toMatchObject({ task_id: null, error: null });
+
+  const box = { out: [line("a", { events: 1 }), line("b")].join("\n") };
+  const c = setup(() => box, {}, {}, RULE.replace("errs\n", "errs\n    every: 24h\n"));
+  const db = new Database(join(root, "tender.db"));
+  db.run("DELETE FROM intake_seen");
+  db.run("DELETE FROM intake_runs");
+  db.close();
+  await c.go(T0 + 48 * HOUR);
+  box.out = [line("a", { events: 5000 }), line("b"), line("c")].join("\n");
+  c.fail.add("comment");
+  await c.go(T0 + 96 * HOUR);
+  expect(c.logs).toContain("intake acme/web:errs: comment on a (gh-101) failed: comment failed");
+  expect(seen().map((x) => [x.key, x.state])).toEqual([["a", "open"], ["b", "open"], ["c", "open"]]);
+  expect(runRow()).toMatchObject({ task_id: null, error: "comment on a failed" });
+});
+
+test("a create refused for good keeps no key: 422 skips the finding until a later run, 401 and 403 keep the result pending", async () => {
+  for (const [err, pending] of [
+    [new Error("gh issue create: HTTP 422: Validation Failed"), false],
+    [Object.assign(new Error("jira: refused"), { response: { status: 422 } }), false],
+    [new Error("linear 401: denied"), true],
+    [new Error("gh issue create: HTTP 403: Resource not accessible"), true],
+  ] as const) {
+    const s = setup(script("a", "b"));
+    const db = new Database(join(root, "tender.db"));
+    for (const t of ["intake_seen", "intake_runs", "tasks"]) if (db.query("SELECT 1 FROM sqlite_master WHERE name = ?").get(t)) db.run(`DELETE FROM ${t}`);
+    db.close();
+    const file = s.tr.fileTicket;
+    let refuse = true;
+    s.tr.fileTicket = async (t, ti, b, l, go) => (refuse && ti.startsWith("Err a ") ? (go?.(), Promise.reject(err)) : file(t, ti, b, l, go));
+    await s.go();
+    expect([err.message, seen().map((x) => x.key)]).toEqual([err.message, pending ? [] : ["b"]]);
+    expect(runRow()).toMatchObject({ error: pending ? err.message : `a refused: ${err.message}`, filed: 0 });
+    expect(runRow()!.task_id === null).toBe(!pending);
+    refuse = false;
+    await s.go(T0 + (pending ? 60_000 : 2 * HOUR));
+    expect([err.message, seen().map((x) => [x.key, x.state])]).toEqual([err.message, [["a", "open"], ["b", "open"]]]);
+  }
+});
+
+test("a refused follow-up ticket leaves the closed row it would have replaced", async () => {
+  const back = (happened?: string) => JSON.stringify({ key: "a", title: "Err a", body: "b", facts: {}, ...(happened && { happened }) });
+  const box = { out: back() };
+  const s = setup(() => box, {}, {}, "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n    every: 1h\n    recheck: false\n    onReturn: new\n");
+  await s.go();
+  s.done.push("gh-101");
+  await s.go(T0 + 2 * HOUR);
+  expect(seen()).toMatchObject([{ key: "a", state: "closed" }]);
+  box.out = back(new Date(T0 + 40 * HOUR).toISOString());
+  s.tr.fileTicket = async (_t, _ti, _b, _l, go) => (go?.(), Promise.reject(new Error("gh issue create: HTTP 422: no")));
+  await s.go(T0 + 41 * HOUR);
+  expect(ruleError()).toContain("a refused");
+  expect(seen()).toEqual([{ key: "a", state: "closed", ticket_url: "https://github.com/acme/web/issues/101" }]);
+});
+
 test("filing safety: a create that fails after go is never sent again across retries and restarts; lagging search stays unresolved until an own match adopts it", async () => {
   const s = setup(() => ({ out: [line("a"), line("b"), line("c")].join("\n") }));
   const file = s.tr.fileTicket;

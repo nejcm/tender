@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDb, recorder } from "../src/db";
-import { judgePrompt, judgeRule, parseVerdict, safeReason } from "../src/judge";
+import { judgePrompt, judgeRule, MAX_PROMPT, parseVerdict, safeReason } from "../src/judge";
 import { agentReply, judgeArgv, runJudge } from "../src/session/intake";
 import { AGENTS } from "../src/agents";
 import { judgeOff, parseFeatures } from "../src/agents/codex";
@@ -40,7 +40,7 @@ function setup({ rows = [1, 2, 3], judge = { minWorth: 0.5, minFixable: 0.5 } as
     await pass({ left: 0 });
   };
   const verdicts = () => db.query<{ ticket: string; data: string }, []>("SELECT ticket, data FROM events WHERE kind = 'judge' ORDER BY id").all();
-  return { db, io, logs, calls, prompts, go, pass, answer: () => runAsks(cfg, io, db, now, call), verdicts, tr };
+  return { db, io, logs, calls, prompts, go, pass, later: (ms: number) => (now += ms), answer: () => runAsks(cfg, io, db, now, call), verdicts, tr };
 }
 
 test("selection: only open shadow tickets without a verdict or needs-human, in filing order, capped by maxPerRun across rules", async () => {
@@ -163,6 +163,8 @@ test("duplicateOf: a candidate of the same rule adds a link line; anything else 
   await s.go();
   expect(s.prompts[0]).toContain('"candidates":[{"ref":"#2","key":"k2","facts":{}}]');
   expect(s.calls[0]).toContain(`Possible duplicate of ${url(2)}; nothing was closed.`);
+  expect(s.calls[0]).toEndWith("Maybe a duplicate, so it gets no ready label; a human decides.");
+  expect(s.calls.filter((c) => c.startsWith("label "))).toEqual(["label gh-2 [agent]"]);
   expect(s.calls.find((c) => c.startsWith("comment gh-2"))).not.toContain("duplicate");
   expect(s.calls.filter((c) => /^(done|reopen) /.test(c))).toEqual([]);
   expect(JSON.parse(s.verdicts()[1]!.data).duplicateOf).toBeUndefined();
@@ -315,4 +317,31 @@ test("a tracker without ownComments is never judged: no model call, comment or v
   expect(s.calls).toEqual([]);
   expect(s.verdicts()).toEqual([]);
   expect(s.logs).toEqual(["source no-own: no judge, its tracker has no ownComments"]);
+});
+
+test("prompt: it fits one argument with every candidate, fact and body at its limit, dropping the oldest candidates", () => {
+  const facts = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, "漢".repeat(200)]));
+  const p = judgePrompt({ title: "漢".repeat(200), body: "漢".repeat(50_000) }, facts, Array.from({ length: 20 }, (_, i) => ({ ref: `#${i}`, key: `k${i}`, facts })));
+  expect(Buffer.byteLength(p)).toBeLessThanOrEqual(MAX_PROMPT);
+  expect(p).toStartWith("You triage one ticket");
+  const data = JSON.parse(p.split("\n").at(-2)!);
+  expect([data.body, data.facts]).toEqual(["漢".repeat(4000), facts]);
+  expect(data.candidates.length).toBeGreaterThan(2);
+  expect(data.candidates.at(-1).ref).toBe("#19");
+});
+
+test("an ask that keeps failing is sent three times, once more a day later, then given up in one comment that leaves the ticket to a human", async () => {
+  const s = setup({ rows: [1, 2], reply: (p) => (p.includes('"title":"Ticket gh-1"') ? verdict({ worth: 2 }) : verdict()) });
+  const asks = () => s.prompts.filter((p) => p.includes('"title":"Ticket gh-1"')).length;
+  for (let i = 0; i < 5; i++) await s.go();
+  expect(asks()).toBe(3);
+  expect(s.logs.at(-1)).toStartWith(`judge ${ID} gh-1: failed, retried a day after the last ask: verdict: must be`);
+  expect(s.calls.filter((c) => c.startsWith("comment gh-1"))).toEqual([]);
+  s.later(86_400_000);
+  await s.go();
+  expect(asks()).toBe(4);
+  expect(s.calls.filter((c) => c.includes("gh-1"))).toEqual(["comment gh-1 judge gave up: 4 asks got no usable answer (tender's log says why), so the ticket gets no verdict and no label. A human decides."]);
+  expect(s.verdicts().map((v) => [v.ticket, JSON.parse(v.data).gaveUp])).toEqual([["gh-2", undefined], ["gh-1", true]]);
+  await s.go();
+  expect([asks(), s.calls.filter((c) => c.startsWith("comment gh-1")).length]).toEqual([4, 1]);
 });

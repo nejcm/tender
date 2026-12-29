@@ -150,6 +150,7 @@ test("stats: judge verdicts against what happened next, for repo and operator ru
     ev("judge", "gh-4", { rule, labels: [] }, ago(2));
     ev("start", "gh-4");
     ev("judge", "gh-5", { rule, fromComment: true }, ago(2));
+    ev("judge", "gh-5", { rule, gaveUp: true }, ago(2));
     ev("judge", "gh-6", { rule, labels: [] }, ago(2));
     ev("judge", "gh-7", { rule, labels: [] }, ago(2));
     ev("judge", "gh-8", { rule, labels: ["agent"] }, ago(2));

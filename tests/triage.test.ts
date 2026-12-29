@@ -11,7 +11,8 @@ import { drain, HOLD_MS, hubMarker, type Route } from "../src/hub/outbox";
 import { cancel, claim, claimNext, findTask, propose, requeue } from "../src/hub/tasks";
 import { SPECS } from "../src/intake-protocol";
 import { INTAKE_KIND } from "../src/protocol";
-import { MAX_PROMPT, parseTriage, triage, triagePrompt } from "../src/triage";
+import { parseTriage, triage, triagePrompt } from "../src/triage";
+import { MAX_PROMPT } from "../src/judge";
 import type { Config } from "../src/types";
 import { config, fakeIo, fakeTracker, root, runAsks, src, ticket, triageCycle, useTempRoot } from "./helpers";
 

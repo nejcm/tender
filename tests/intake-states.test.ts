@@ -143,3 +143,12 @@ test("an unresolved filing's error says whether the lookup failed or its row cou
     expect(s.db.query("SELECT error FROM intake_runs").get()).toEqual({ error });
   }
 });
+
+test("sweep: a ticket whose status cannot be read keeps its row and is not due, and the rows after it are swept", async () => {
+  const s = box("done", "recheck", "done");
+  s.db.run("INSERT INTO intake_seen (rule, key, ticket_url, state, done_at) VALUES (?, 'b', 'https://github.com/acme/web/issues/102', 'done', ?)", [ID, at(0)]);
+  const closed = async (id: string) => (id === "gh-101" ? Promise.reject(new Error("HTTP 404: Not Found")) : "done");
+  expect(await sweep(s.io, s.save, s.db, { ...s.tr, closed } as never, gh(), "acme/web", ID, s.rule, NOW)).toEqual([{ key: "b", done_at: at(0) }]);
+  expect(s.row()).toEqual({ state: "done", done_at: at(0) });
+  expect(s.logs).toEqual([`intake ${ID}: recheck a failed: HTTP 404: Not Found`]);
+});
