@@ -39,9 +39,9 @@ const world = (watches: Watch[] = [], heartbeat?: typeof fetch) => {
 
 test("the store check fails while the store takes no write, logs once each way, and leaves the feed positions alone", () => {
   const w = world();
-  expect(w.health.report()).toEqual({ ok: false, checks: { store: { ok: false }, tracker: { ok: true }, backup: { ok: false } } });
+  expect(w.health.report()).toEqual({ ok: false, checks: { store: { ok: false }, tracker: { ok: true }, backup: { ok: false }, writes: { ok: true } } });
   const value = () => w.db.query<{ event_id: number }, []>("SELECT event_id FROM read_positions WHERE identity_id = 0 AND scope = 'health'").get()!.event_id;
-  expect(w.after(0)).toEqual({ ok: true, checks: { store: { ok: true, age_ms: 0 }, tracker: { ok: true }, backup: { ok: true, age_ms: expect.any(Number) } } });
+  expect(w.after(0)).toEqual({ ok: true, checks: { store: { ok: true, age_ms: 0 }, tracker: { ok: true }, backup: { ok: true, age_ms: expect.any(Number) }, writes: { ok: true } } });
   const first = value();
   w.after(0);
   expect(value()).not.toBe(first);
@@ -240,7 +240,7 @@ test("hub serve answers ?full=1 from memory, 503 or 200, naming no source or pat
     const full = await get("?full=1");
     expect(writes()).toBe(before);
     expect(full.status).toBe(200);
-    expect(JSON.parse(full.text)).toEqual({ ok: true, version: "1.2.3", checks: { store: { ok: true, age_ms: expect.any(Number) }, tracker: { ok: true, age_ms: expect.any(Number) }, backup: { ok: true, age_ms: expect.any(Number) } } });
+    expect(JSON.parse(full.text)).toEqual({ ok: true, version: "1.2.3", checks: { store: { ok: true, age_ms: expect.any(Number) }, tracker: { ok: true, age_ms: expect.any(Number) }, backup: { ok: true, age_ms: expect.any(Number) }, writes: { ok: true } } });
     expect(await get("")).toEqual({ status: 200, text: '{"ok":true,"version":"1.2.3"}' });
     expect(pings).toEqual([URL_]);
     rmSync(`${file()}.bak`);
@@ -313,4 +313,22 @@ test("hub serve logs an error no route expected through its own log, stack inclu
   } finally {
     await s.stop();
   }
+});
+
+test("the writes check fails once a tracker took none for an hour, not for one ticket or for tickets others were written after", () => {
+  const w = world();
+  const row = (task: number, o: { age?: number; attempts?: number; sent?: number; system?: string } = {}) =>
+    w.db.run("INSERT INTO outbox (adapter_id, task_id, op, payload, idempotency_key, next_try_at, created_at, attempts, error, done_at, outcome) VALUES (?, ?, 'comment', '{}', ?, 0, ?, ?, ?, ?, ?)", [o.system ?? "github", task, crypto.randomUUID(), w.clock.now - (o.age ?? 61) * MIN, o.attempts ?? 7, o.sent === undefined ? "HTTP 403" : null, o.sent === undefined ? null : w.clock.now - o.sent * MIN, o.sent === undefined ? null : "sent"]);
+  const ok = () => w.after(0).checks.writes.ok;
+  row(1);
+  row(1);
+  expect(ok()).toBe(true);
+  row(2, { age: 59 });
+  row(3, { attempts: 4 });
+  row(4, { system: "linear" });
+  expect(ok()).toBe(true);
+  expect(w.after(2 * MIN)).toMatchObject({ ok: false, checks: { writes: { ok: false } } });
+  row(5, { sent: 0 });
+  expect(ok()).toBe(true);
+  expect(w.logs).toEqual(["health: writes failing: github took no write for over an hour; `tender status` shows the last error", "health: writes recovered"]);
 });

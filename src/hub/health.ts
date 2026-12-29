@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { accessSync, constants, statSync } from "node:fs";
 import { printable, type Watch } from "./intake";
+import { ALERT_AFTER, QUEUED } from "./outbox";
 
 const LOOP_STALE = 60_000;
 const TRACKER_STALE = 5 * 60_000;
 const BACKUP_STALE = 3 * 3_600_000;
+const WRITES_STALE = 3_600_000;
 const CLOCK_SLACK = 60_000;
 const PING_TICKS = 6;
 const PING_TIMEOUT = 10_000;
@@ -22,6 +24,7 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
   let storeError: string | undefined;
   let copiedAt: number | undefined;
   let copyError: string | undefined;
+  let refusing: string[] = [];
   // The first check, at start, never pings: a hub that crashes soon after each start must not look alive.
   let quiet = PING_TICKS - 2;
 
@@ -34,8 +37,20 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
       store: check(written !== undefined && storeError === undefined, written === undefined ? undefined : at - written),
       tracker: check(oldest === undefined || within(oldest, TRACKER_STALE), oldest === undefined ? undefined : at - oldest),
       backup: check(copyAge !== undefined && copyAge >= -CLOCK_SLACK && copyAge <= BACKUP_STALE, copyAge),
+      writes: check(!refusing.length),
     };
     return { ok: within(ticked, LOOP_STALE) && Object.values(checks).every((c) => c.ok), checks };
+  };
+
+  // Trackers that took no write since at least two tickets' were queued over an hour ago: one ticket alone may be deleted, and writes older than the last good one are such tickets'.
+  const refusers = () => {
+    const stuck = db.query<{ system: string; task: number; at: number }, [number, number]>(`SELECT adapter_id AS system, task_id AS task, created_at AS at FROM outbox WHERE ${QUEUED} AND error IS NOT NULL AND attempts >= ? AND created_at <= ?`).all(ALERT_AFTER, wall() - WRITES_STALE);
+    return [...Map.groupBy(stuck, (r) => r.system)].flatMap(([system, rows]) => {
+      // The newest write of each stuck ticket; one sent since the second newest leaves at most one ticket refused.
+      const [, second] = [...Map.groupBy(rows, (r) => r.task).values()].map((of) => Math.max(...of.map((r) => r.at))).sort((a, b) => b - a);
+      // From the newest row on, so a tracker that takes writes ends the search at once.
+      return second !== undefined && !db.query("SELECT 1 FROM outbox WHERE adapter_id = ? AND outcome = 'sent' AND done_at >= ? ORDER BY id DESC LIMIT 1").get(system, second) ? [system] : [];
+    });
   };
 
   const say = (name: string, ok: boolean, why: string) => {
@@ -67,6 +82,7 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
         // Identity 0 is the hub. The value must change: SQLite may write nothing for an equal one, and a full disk would pass.
         db.run("INSERT INTO read_positions (identity_id, scope, event_id) VALUES (0, 'health', 1) ON CONFLICT DO UPDATE SET event_id = event_id + 1");
         written = elapsed();
+        refusing = refusers();
         storeError = undefined;
       } catch (e) {
         storeError = printable(e);
@@ -90,6 +106,7 @@ export function hubHealth(db: Database, watches: Watch[], log: (m: string) => vo
       say("store", checks.store.ok, storeError ?? "");
       say("tracker", checks.tracker.ok, `no good poll of ${late.join(", ")} for 5 minutes`);
       say("backup", checks.backup.ok, copyError ?? `${copy} is ${copiedAt! > wall() ? "dated in the future" : "over 3 hours old"}`);
+      say("writes", checks.writes.ok, `${refusing.join(", ")} took no write for over an hour; \`tender status\` shows the last error`);
       quiet++;
       if (!heartbeat || !ok || quiet < PING_TICKS) return;
       quiet = 0;
