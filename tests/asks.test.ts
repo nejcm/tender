@@ -327,13 +327,17 @@ test("holds: each feed event is its own ask, an envelope of a full escaped messa
   register(ndb, T0, { cli: "claude", id: "s1", address: null, repo: "acme/web", mode: "bypassPermissions" });
   const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
   const holder = hubHolder(io, h.nodeOf("laptop", h.laptop));
-  const s = { cli: "claude", id: "s1" } as Parameters<typeof holder>[0];
+  const s = { cli: "claude", id: "s1", task: null } as Parameters<typeof holder>[0];
   const m = { from: "peer", trust: "cloud-agent", task: "T-1", kind: "status", body: "done" } as const;
   await holder(s, m, "done", 7);
   await holder(s, m, "done", 7);
   await holder(s, m, "done", 8);
   await holder(s, m, "&amp;".repeat(8000), 9);
   expect(h.db.query("SELECT id FROM asks").all()).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
+  // One routed from another task is held under the session's own, so that task's end does not drop it.
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Next" });
+  await holder({ ...s, task: "T-2" }, m, "routed", 10);
+  expect(h.db.query("SELECT task_id FROM asks WHERE id = 4").get()).toEqual({ task_id: 2 });
 
   ndb.run("DELETE FROM sessions");
   expect((await h.call(h.owner, "/v1/asks/1/answer", {})).status).toBe(200);
@@ -838,6 +842,28 @@ test("an answer given on the hub leaves one note on the ticket, without its text
   h.say("c1", "8080", h.now() + 1000);
   expect(h.ask(2).state).toBe("answered");
   expect(await h.posted()).toEqual([]);
+});
+
+test("a held message is dropped once its node reports without its session, or its task closes", async () => {
+  const h = setup();
+  const hold = (session: string) => h.call(h.laptop, "/v1/asks", { task: "T-1", kind: "hold", session, question: `for ${session}` });
+  const report = (...refs: string[]) => h.call(h.laptop, "/v1/presence", { sessions: refs.map((session_ref) => ({ session_ref, state: "idle" })) });
+  const states = () => [1, 2].map((id) => h.ask(id).state);
+  await hold("claude:s1");
+  await hold("claude:s2");
+  await report("claude:s1");
+  expect(states()).toEqual(["open", "open"]);
+  h.step(3 * 60_000);
+  await h.call(h.agent, "/v1/presence", { sessions: [] });
+  expect(states()).toEqual(["open", "open"]);
+  await report("claude:s1");
+  expect(states()).toEqual(["open", "dismissed"]);
+  sweep(h.db, h.now());
+  expect(states()).toEqual(["open", "dismissed"]);
+  h.db.run("UPDATE tasks SET state = 'done' WHERE id = 1");
+  sweep(h.db, h.now());
+  expect(states()).toEqual(["dismissed", "dismissed"]);
+  expect((await h.call(h.owner, "/v1/asks/1/answer", {})).body.error).toBe("ask_closed");
 });
 
 test("a held message takes no answer text, and `tender asks refuse` drops it: it never reaches the session", async () => {

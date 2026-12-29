@@ -130,4 +130,4 @@ export function backfill(db: Database, repo: string, ticket: string, task: strin
 export const hubHolder =
   (io: Pick<Io, "fetch">, node: NonNullable<Config["node"]>): Holder =>
   (s, m, text, event) =>
-    call(io, node, "POST", "/v1/asks", { task: m.task, kind: "hold", question: text, session: `${s.cli}:${s.id}` }, { signal: AbortSignal.timeout(DEAD_MS), key: `hold:${createHash("sha256").update(`${s.cli}:${s.id}\n${event ?? ""}\n${text}`).digest("hex")}` });
+    call(io, node, "POST", "/v1/asks", { task: s.task ?? m.task, kind: "hold", question: text, session: `${s.cli}:${s.id}` }, { signal: AbortSignal.timeout(DEAD_MS), key: `hold:${createHash("sha256").update(`${s.cli}:${s.id}\n${event ?? ""}\n${text}`).digest("hex")}` });
