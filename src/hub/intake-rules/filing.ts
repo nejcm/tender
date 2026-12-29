@@ -311,7 +311,8 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       if (open) task(old);
     } else if (row?.state === "quarantined") save("UPDATE intake_seen SET last_seen_at = ? WHERE rule = ? AND key = ?", iso, id, f.key);
     if (row && !(old && returned(io, id, rule, f, row, now))) continue;
-    if (filed >= rule.maxPerRun) {
+    // A finding that is tried again next pass keeps its place.
+    if (filed + failed.length >= rule.maxPerRun) {
       io.log(`intake ${id}: maxPerRun ${rule.maxPerRun} reached, ${f.key} waits for the next run`);
       continue;
     }

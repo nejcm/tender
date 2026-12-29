@@ -256,6 +256,8 @@ test("a stalled task without a ticket names the PR file tender refused, and noth
   expect(await said()).toBe("its runner reported the session stalled");
   await stall("b", "PRIVATE SCREEN\n\ntender refused its PR file: pr.md: it is empty\n\nA second pane is open");
   expect(await said()).toBe("its runner reported the session stalled: tender refused its PR file: pr.md: it is empty");
+  await stall("c", "tender refused its PR file: pr.md: no title\n\ntender refused its PR file: pr.md: a symlink");
+  expect(await said()).toBe("its runner reported the session stalled: tender refused its PR file: pr.md: a symlink");
 });
 
 test("held, stalled, feedback, gate, orphaned, verifying and done each say so", async () => {

@@ -15,7 +15,7 @@ import { freeAreas, trespass } from "./areas";
 import { BLOCKER_READ_MS, printable } from "./intake";
 import { human as humanOf } from "./messages";
 import { feedbackExtra, gateSaid, humanHeld, prFeedback, ticketFeedback } from "./feedback";
-import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
+import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, taskName, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
 import { alert, endAttempt, GATE_MADE, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
@@ -133,7 +133,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   // The Ready to merge note says it, so a hold a person set gets no comment of its own.
   const noted = !!d.chosen && (mode === "off" ? prMode({ ...r, trust: [] }) : mode) !== "shadow" && !!tr.toReadyToMerge;
   if (noted) pr.held = `not auto-merged: ${safe(d.reason)}`;
-  else if (d.reason === hub.wait && mode !== "shadow") pr.held = `auto-merge ${hub.wait}`;
+  else if (d.reason === hub.wait && mode !== "shadow") pr.held = `auto-merge ${safe(d.reason)}`;
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
   const seen = held && !marker.every(other);
@@ -406,8 +406,8 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   const { links, holds } = overlap(db, now(), open);
   steps += links;
   // Read before any merge this round, so a task waits at least one round after what it needs is done.
-  const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => `T-${d.id}`)]));
-  for (const [newer, older] of holds) waits.get(newer)!.push(`T-${older}`);
+  const waits = new Map(open.map((t) => [t.id, db.query<{ id: number }, [number]>(`SELECT d.id FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(t.id).map((d) => taskName(db, d.id, t.id))]));
+  for (const [newer, older] of holds) waits.get(newer)!.push(taskName(db, older, newer));
   // A silent tracker costs the other tickets of the round one wait, not one for each of its own.
   const silent = new Set<string | undefined>();
   for (const { id, slug, repo_id, rep, hit, system, files, state, pin, shut } of open) {

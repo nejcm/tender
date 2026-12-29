@@ -717,7 +717,7 @@ test("a PR touching paths outside its declared area is bounced with those paths,
 
 test("a PR touching another task's active exclusive area is bounced, even while its checks run, until that area is released", async () => {
   const h = setup();
-  const other = propose(h.db, T0, 1, { repo: "acme/web", title: "Rework src" }).task.id;
+  const other = propose(h.db, T0, 1, { repo: "acme/web", title: "Rework src", refs: [{ system: "github", externalId: "acme/web#77", kind: "ticket" }] }).task.id;
   claim(h.db, T0, 1, other, { area: { paths: ["src/**"], mode: "exclusive" } });
   const shared = propose(h.db, T0, 1, { repo: "acme/web", title: "Read src" }).task.id;
   claim(h.db, T0, 1, shared, { area: { paths: ["src/a.ts"], mode: "shared" } });
@@ -791,7 +791,7 @@ test("two PRs in review that change a path in common get one needs link, older P
   expect([h.needs(), h.merges()]).toEqual([[[1, 2]], ["7"]]);
   expect(h.linked()).toEqual([{ by: "gate", needs: "T-2", paths: ["src/a.ts"] }]);
   expect(findTask(h.db, "T-1")!.state).toBe("in_review");
-  expect(h.ready()).toEqual(["ready to merge: https://github.com/acme/web/pull/8; auto-merge waits for T-2 to merge first"]);
+  expect(h.ready()).toEqual(["ready to merge: https://github.com/acme/web/pull/8; auto-merge waits for #2 (T-2) to merge first"]);
   await h.round();
   await h.round();
   expect([h.needs(), h.linked().length, h.merges()]).toEqual([[[1, 2]], 1, ["7", "8"]]);

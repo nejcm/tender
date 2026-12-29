@@ -926,6 +926,17 @@ test("filing: a result that fails to file stays pending, files on the next pass 
 
 const script = (...keys: string[]) => () => ({ out: keys.map((k) => line(k)).join("\n") });
 
+test("a finding whose lookup fails keeps its place in maxPerRun", async () => {
+  const one = setup(script("d", "e"), {}, {}, RULE.replace("maxPerRun: 2", "maxPerRun: 1"));
+  const find = one.tr.markerTickets!;
+  one.tr.markerTickets = async (t, m) => (m.endsWith(":d") ? Promise.reject(new Error("boom")) : find(t, m));
+  await one.go(T0);
+  expect(runRow()).toMatchObject({ error: "marker lookup failed for d", filed: 0 });
+  one.tr.markerTickets = find;
+  await one.go(T0 + 60_000);
+  expect(seen().map((x) => x.key)).toEqual(["d"]);
+});
+
 test("a finding whose lookup or comment fails costs only itself: the rest file, and the failed lookup is tried again", async () => {
   const s = setup(script("a", "b"));
   const lookup = s.tr.markerTickets!;

@@ -87,6 +87,11 @@ export const CLAIMABLE = `state IN ${inSet(CLAIMABLE_STATES)}`;
 export const GATE_MADE = "EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = l.task_id AND kind = 'task.needs' AND json_extract(data, '$.by') = 'gate' AND json_extract(data, '$.needs') = 'T-' || l.needs_task_id)";
 /** The gate's own links order merges only, so they hold back no claim. */
 export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs l JOIN tasks d ON d.id = l.needs_task_id WHERE l.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)} AND NOT ${GATE_MADE})`;
+/** Set while the hub has begun a ticket and not ended it: such a ticket closes with its own PR. */
+export const ticketWork = (db: Database, system: string, externalId: string) => {
+  const t = db.query<{ state: State }, [string, string]>(`SELECT t.state FROM external_refs x JOIN tasks t ON t.id = x.task_id WHERE x.system = ? AND x.external_id = ? AND x.kind = 'ticket' AND t.attempt_id IS NOT NULL AND t.state NOT IN ${inSet(CLOSED)}`).get(system, externalId);
+  return t && (REVIEWING.includes(t.state) ? "in review" : "in work");
+};
 export const claimable = (t: Task) => CLAIMABLE_STATES.includes(t.state);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;

@@ -35,5 +35,5 @@ test("a need_closed alert names the closed prerequisite and its state", () => {
   claim(db, T0, 1, 1);
   notifyOwners(db, T0);
   const body = db.query<{ payload: string }, []>("SELECT payload FROM outbox WHERE op = 'comment'").get()!.payload;
-  expect(JSON.parse(body).body).toContain("T-2 (canceled)");
+  expect(JSON.parse(body).body).toBe("T-1: it was claimed though work it needs will not be done: #2 (T-2) canceled");
 });
