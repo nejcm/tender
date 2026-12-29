@@ -5,7 +5,7 @@ import { withFile } from "../agents/agent";
 import { repoDir, validRepo } from "../config/config";
 import { toolNamed } from "../handoff/registry";
 import { checkArgv, findBin, type HandoffContext, type HandoffTool } from "../handoff/tool";
-import { stopSession, waitingFile, windows } from "./windows";
+import { cloneTarget, stopSession, waitingFile, windows } from "./windows";
 import type { Worker } from "../node/worker";
 import { NATIVE_ID } from "../protocol";
 import { ticketTarget, transcript } from "../ui/tail";
@@ -13,7 +13,7 @@ import type { Config, Io } from "../types";
 import { agentBranch, diskRepos, fdPath, passLocked, put, remove, SAFE_ID, truncate } from "../util";
 
 export function ticketClone(cfg: Config, target: string) {
-  const { repo, id } = ticketTarget(target);
+  const { repo, id } = ticketTarget(cloneTarget(cfg, target));
   if (!SAFE_ID.test(id)) throw new Error(`invalid ticket id ${JSON.stringify(truncate(id, 70))}`);
   const keys = (repo ? [repo] : diskRepos(cfg).filter(validRepo)).filter((k) => lstatSync(join(repoDir(cfg, k), id), { throwIfNoEntry: false })?.isDirectory());
   if (keys.length > 1) throw new Error(`${id} is in several repos (${keys.sort().join(", ")}); use <owner/repo>/${id}`);

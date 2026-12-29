@@ -48,17 +48,31 @@ export function branchTicket(branch: string) {
   return /(?:^|\/)([a-z][a-z0-9]*-\d+)(?![a-z0-9])/i.exec(branch)?.[1]!.toUpperCase();
 }
 
+/** The `#<n>` of a repo-native issue named so or as its clone, `gh-<n>`. */
+export const issueArg = (name: string) => {
+  const n = /^(?:gh-|#)(\d+)$/i.exec(name)?.[1];
+  return n && `#${n}`;
+};
+
 export const ticketArg = (t: string) => (/^\d+$/.test(t) ? `#${t}` : t);
 
 /** In the order to try: `#<n>` is a repo-native issue, anything else a key of every other tracker that takes it. */
 export const ticketRefs = (repo: string, ticket: string, sources: Source[] = []): [system: string, externalId: string][] => {
   if (/^#\d+$/.test(ticket)) return adapters().flatMap((a) => (a.repoNative ? [[a.system, `${repo}${ticket}`] as [string, string]] : []));
+  // A plugin that throws takes no ticket, so the other trackers still do.
+  const owns = (a: Adapter, s?: Source) => {
+    try {
+      return a.ownsId(ticket, s);
+    } catch {
+      return false;
+    }
+  };
   const rank = (a: Adapter) => {
-    const i = sources.findIndex((s) => s.tracker === a.system && a.ownsId(ticket, s));
+    const i = sources.findIndex((s) => s.tracker === a.system && owns(a, s));
     return i < 0 ? sources.length : i;
   };
   return adapters()
-    .filter((a) => !a.repoNative && a.ownsId(ticket))
+    .filter((a) => !a.repoNative && owns(a))
     .sort((a, b) => rank(a) - rank(b))
     .map((a) => [a.system, ticket]);
 };

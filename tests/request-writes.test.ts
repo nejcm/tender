@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { memoryDb, openHubDb, tx } from "../src/db";
 import { hub } from "../src/hub/api";
 import { authenticate, join as redeem, newAgent, ownerToken, revokeToken } from "../src/hub/auth";
-import { enroll, GONE, newPool } from "../src/hub/pools";
+import { enroll, newPool } from "../src/hub/pools";
+import { GONE } from "../src/protocol";
 import { claim, heartbeat, propose } from "../src/hub/tasks";
 import { refusal, root, useTempRoot } from "./helpers";
 

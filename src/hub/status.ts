@@ -5,7 +5,8 @@ import { QUEUED } from "./outbox";
 import { overlapsOf } from "./overlap";
 import { listed } from "./pools";
 import { IN_SCOPE, STALE_MS, scoped, VISIBLE } from "./presence";
-import type { AuthState, HubStatus } from "../protocol";
+import { type AuthState, GONE, type HubStatus } from "../protocol";
+import { redact } from "../redact";
 import { truncate } from "../util";
 
 type Scope = ReturnType<typeof scoped>;
@@ -23,7 +24,7 @@ function current(db: Database, at: number, scope: Scope, holders: number[]) {
   return overlapsOf(db, at, holders, repoIds);
 }
 
-export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>, pulled = new Map<number, number>()): HubStatus {
+export function status(db: Database, at: number, c: Pick<Caller, "identityId" | "scopes">, following: Set<number>, pulled = new Map<number, number>(), started = 0): HubStatus {
   const scope = scoped(c.scopes.repos);
   const nodes = db
     .query<{ id: number; name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; mine: number; auth: string | null; accept: string | null; token_expires_at: number | null }, [number, string, number, number, number]>(
@@ -31,7 +32,7 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
        WHERE i.kind IN ('agent', 'node') AND i.disabled_at IS NULL AND (i.pool_id IS NULL OR ${listed("?5")}) AND (?3 IN (i.id, i.owner_id) OR EXISTS (SELECT 1 FROM tokens t, json_each(t.scopes, '$.repos') r WHERE t.identity_id = i.id AND t.attempt_id IS NULL AND t.revoked_at IS NULL AND t.idle_expires_at > ?5 AND t.expires_at > ?5 AND (?1 OR r.value = '*' OR r.value IN (SELECT value FROM json_each(?2))))) ORDER BY i.name, o.name`,
     )
     .all(...scope, c.identityId, at - STALE_MS, at)
-    .map(({ auth, accept, token_expires_at, ...n }) => ({ ...n, following: following.has(n.id), ...(pulled.has(n.id) && { last_pull_at: pulled.get(n.id) }), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }), ...(token_expires_at !== null && { token_expires_at }) }));
+    .map(({ auth, accept, token_expires_at, ...n }) => ({ ...n, ...(auth && n.last_seen_at !== null && at - Math.max(n.last_seen_at, started) > GONE && { silent: true as const }), following: following.has(n.id), ...(pulled.has(n.id) && { last_pull_at: pulled.get(n.id) }), ...(auth && { auth: shown(JSON.parse(auth), !!n.mine) }), ...(accept && { accept: JSON.parse(accept) }), ...(token_expires_at !== null && { token_expires_at }) }));
   const areas = db
     .query<{ repo: string; task: string | null; holder: string | null; paths: string; mode: string; source: string; expires_at: number | null }, [number, number, string]>(
       "SELECT r.slug AS repo, 'T-' || a.task_id AS task, i.name AS holder, a.paths, a.mode, a.source, a.expires_at FROM areas a JOIN repos r ON r.id = a.repo_id LEFT JOIN attempts t ON a.holder_type = 'attempt' AND t.id = a.holder_id LEFT JOIN identities i ON i.id = iif(a.holder_type = 'attempt', t.agent_id, a.holder_id) WHERE a.released_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > ?1) AND (?2 OR r.slug IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 500",
@@ -39,9 +40,9 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
     .all(at, ...scope)
     .map((a) => ({ ...a, paths: JSON.parse(a.paths) as string[] }));
   const open = (asks(db, c.identityId, c.scopes.repos, undefined, "open") as { id: number; task: string; kind: string; from: string; question: string; created_at: number }[]).map((a) => ({ id: a.id, task: a.task, kind: a.kind, from: a.from, question: truncate(a.question, 200), created_at: a.created_at }));
-  const outbox = db.query<{ n: number }, [number, string]>(`SELECT count(*) AS n FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE ${QUEUED} AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))`).get(...scope)!.n;
+  const outbox = db.query<{ n: number; failing: number; at: number | null; error: string | null }, [number, string]>(`SELECT count(*) AS n, count(o.error) AS failing, max(iif(o.error IS NULL, NULL, o.id)) AS at, o.error FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE ${QUEUED} AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))`).get(...scope)!;
   const overlaps = current(db, at, scope, nodes.filter((n) => n.mine).map((n) => n.id));
-  return { nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
+  return { at, nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox: outbox.n, ...(outbox.failing && { outbox_failing: { count: outbox.failing, error: redact(outbox.error!) } }), ...(overlaps.length && { overlaps }) };
 }
 
 /** Undefined for a pool instance's or a claim's session token, which are replaced without a human. */

@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_NAMES, AGENTS, authSource } from "../agents";
+import { AGENT_NAMES, AGENTS, authSource, withNodeDb } from "../agents";
 import { repoDir, validRepo } from "../config/config";
+import { NODE_DB } from "../db";
+import { NATIVE_ID } from "../protocol";
 import { type Config, type Io } from "../types";
 import { read, SAFE_ID, subdirs, SYSTEMD, write } from "../util";
 import { openQuestion } from "./question";
@@ -131,3 +133,21 @@ export const trashOf = (wt: string) => `${wt}.trash`;
 export const worktreeIds = (dir: string) => [...new Set(subdirs(dir).map((d) => d.replace(/\.trash$/, "")))].filter((d) => SAFE_ID.test(d));
 
 export const IN_REVIEW_FILE = ".in-review";
+
+/** The hub task of each clone by its window name, from `node.db`; none when that cannot be read. */
+export function tasksOf(cfg: Config) {
+  if (!existsSync(join(cfg.workspaceRoot, NODE_DB))) return new Map<string, string>();
+  try {
+    return withNodeDb(cfg, (db) => new Map(db.query<{ repo: string; ticket: string; task: string }, []>("SELECT repo, ticket, task FROM attempts").all().map((a) => [winName(a.repo, a.ticket), a.task])));
+  } catch {
+    return new Map<string, string>();
+  }
+}
+
+/** A runner's `<ID>` as given, or the clone it holds for a task named by its hub ID. */
+export function cloneTarget(cfg: Config, target: string) {
+  if (!NATIVE_ID.test(target)) return target;
+  const held = [...tasksOf(cfg)].filter(([, task]) => task === target).map(([clone]) => clone);
+  if (held.length > 1) throw new Error(`${target} names several clones (${held.sort().join(", ")}); use one of them`);
+  return held[0] ?? target;
+}

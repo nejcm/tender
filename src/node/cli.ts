@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { type AuthState, REQUEST_TOO_LARGE } from "../protocol";
+import { type AuthState, NATIVE_ID, REQUEST_TOO_LARGE, TASK_REF } from "../protocol";
 import type { Config, Io } from "../types";
 import { authWord } from "../ui/status";
-import { clean, flock, json, nonEmpty, quote, retryAfter, save, tenderVersion } from "../util";
+import { clean, flock, json, nonEmpty, quote, retryAfter, save, tenderVersion, withId } from "../util";
 import { ticketArg, ticketRefs } from "../trackers/registry";
 
 // `token`: a session's own token, read from its file by the caller; `session`: inside a live agent session, where a human token refuses hub writes.
@@ -86,7 +86,7 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   for (let attempt = 1; ; attempt++) {
     const signal = given ?? AbortSignal.timeout(timeout);
     const failed = (e: Error & { code?: unknown }): never => {
-      if (e.name === "TimeoutError") throw new Error(`hub ${node.hub}: no answer in time${method === "POST" ? "; it may still have taken this, so look before you repeat it" : ""}`);
+      if (e.name === "TimeoutError") throw new Error(`hub ${node.hub}: no answer in time${method === "POST" && !given ? "; it may still have taken this, so look before you repeat it" : ""}`);
       // Bun's advice is for whoever calls fetch.
       if (typeof e.code === "string" && /^(E[A-Z_]+|Connection\w+|FailedToOpenSocket)$/.test(e.code)) e.message = `hub ${node.hub}: ${e.message.replace(/ For more information, pass `verbose: true`.*/s, "")}`;
       throw e;
@@ -130,6 +130,15 @@ export type Sent = { wall: number; mono: number };
 export const stamp = (): Sent => ({ wall: Date.now(), mono: performance.now() });
 
 const at = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
+/** `name` as the hub takes a task: a ticket's ID costs one lookup, `T-<n>` and `<system>:<id>` none. `method`: of the call it is for, as a write `call` would refuse is refused before the lookup. */
+const taskRef = async (io: Pick<Io, "fetch">, node: Node, method: "GET" | "POST", name: string, opts?: CallOpts): Promise<string> => {
+  if (method === "POST") refuseOwnerWrite(node);
+  if (TASK_REF.test(name)) return name;
+  // A hub that does not know `name` lists its tasks instead, and the first of those is not the one meant.
+  const id: unknown = (await call(io, node, "GET", `/v1/tasks?${new URLSearchParams({ name })}`, undefined, { ...opts, strict: true }))?.task;
+  if (typeof id !== "string" || !NATIVE_ID.test(id)) throw new Error(`hub: it did not look up ${name}, so nothing was done; use the task's T-<n>`);
+  return id;
+};
 const ref = (r: string) => ({ system: r.slice(0, r.indexOf(":")), external_id: r.slice(r.indexOf(":") + 1) });
 export const show = (r: Wire) => json(r, 2);
 
@@ -197,11 +206,11 @@ const asOwner = (command: string) => (e: Error & { code?: string }): never => {
 
 export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args: string[], opts: Opts, claimed?: (task: string, hold: { attempt_id: number; fence: number }) => unknown, wait: Sleep = sleep) {
   const hold = { attempt_id: Number(opts["--attempt"]), fence: Number(opts["--fence"]) };
-  const [id = "", arg] = args;
+  const [first = "", arg] = args;
   const area = { areas: opts["--areas"]?.split(","), paths: opts["--paths"]?.split(",") };
   const retry: CallOpts = { retry: true, wait };
-  if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(id, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
-  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: id, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }, retry));
+  if (sub === "new" && opts["--ticket"] !== undefined && !ticketRefs(first, ticketArg(opts["--ticket"])).length) throw new Error("--ticket must be an issue number of the repo (12) or a ticket key a tracker this config loads takes (ENG-12)");
+  if (sub === "new") return show(await call(io, node, "POST", "/v1/tasks/propose", { repo: first, title: arg, body: bodyOf(opts), ticket: opts["--ticket"] && ticketArg(opts["--ticket"]), refs: opts["--ref"] ? [ref(opts["--ref"])] : undefined, for: opts["--for"], ...area }, retry));
   if (sub === "ls") {
     const q = new URLSearchParams(Object.entries({ state: opts["--state"], repo: opts["--repo"], for: opts["--for"], open: opts["--open"] === undefined ? undefined : "1" }).filter((e): e is [string, string] => e[1] !== undefined));
     const all: Wire[] = [];
@@ -211,8 +220,9 @@ export async function task(io: Pick<Io, "fetch">, node: Node, sub: string, args:
       more = tasks.length === TASK_PAGE;
       if (more) q.set("after", tasks.at(-1).id);
     }
-    return all.map((t) => `${clean(t.id)}\t${clean(t.state)}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
+    return all.map((t) => `${clean(withId(t.id, t.ticket?.id))}\t${clean(t.state)}${t.paused ? " paused" : ""}\t${clean(t.repo)}\t${clean(t.title)}`).join("\n");
   }
+  const id = await taskRef(io, node, sub === "show" ? "GET" : "POST", first, retry);
   if (sub === "show") return show(await call(io, node, "GET", at(id), undefined, retry));
   if (sub === "claim") {
     const r = await call(io, node, "POST", `${at(id)}/claim`, { ...area, session: true }, retry);
@@ -234,20 +244,26 @@ const authLine = (auth: Record<string, AuthState> | undefined) =>
     .join(", ");
 
 export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: boolean, host?: (repo: string, task?: string) => Reason[], now = Date.now()) {
-  const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref })}`);
+  const task = await taskRef(io, node, "GET", ref).catch((e: Error & { code?: string }) => {
+    if (e.code === "not_found") e.message += "; a ticket with no task yet is named <system>:<external id>, as github:acme/web#37";
+    throw e;
+  });
+  const r = await call(io, node, "GET", `/v1/why?${new URLSearchParams({ ref: task })}`);
   const here = host && r.repo ? host(r.repo, r.task ?? undefined) : undefined;
   if (json) return show({ ...r, ...(here && { host: here }) });
   const line = (x: Reason) => `  ${clean(x.code)}: ${clean(x.text, 1000)}`;
   return [
-    r.task ? `${clean(r.task)} ${clean(r.repo)} ${clean(r.state)}` : `${clean(r.ref)}${r.repo ? ` ${clean(r.repo)}` : ""}: no task`,
+    r.task ? `${clean(withId(r.task, r.ticket))} ${clean(r.repo)} ${clean(r.state)}` : `${clean(r.ref)}${r.repo ? ` ${clean(r.repo)}` : ""}: no task`,
     ...(r.reasons as Reason[]).map(line),
     ...(r.runners as Wire[]).flatMap((x) => [`runner ${clean(x.name)}${x.owner ? ` (${clean(x.owner)})` : ""}${x.pool ? ` pool ${clean(x.pool)}` : ""}, seen ${ago(now, x.last_seen_at)}${authLine(x.auth) ? `: ${authLine(x.auth)}` : ""}`, ...(x.reasons as Reason[]).map(line)]),
     ...(here ? ["this host:", ...here.map(line)] : []),
   ].join("\n");
 }
 
-export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep, sender?: string) =>
-  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, sender, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, { retry: true, wait }));
+export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep, sender?: string) => {
+  const retry: CallOpts = { retry: true, wait };
+  return show(await call(io, node, "POST", `${at(await taskRef(io, node, "POST", id, retry))}/messages`, { kind, body, sender, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, retry));
+};
 
 export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log, wait: Sleep = sleep) =>
   feed(io, node, 0, false, (line) => {
@@ -265,7 +281,8 @@ export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | unde
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {
   const bearer = token(node);
   const callOpts: CallOpts = { retry: true, wait };
-  const only = of && Number((await call(io, node, "GET", at(of), undefined, { ...callOpts, bearer })).task.id.slice(2));
+  const id = of && (await taskRef(io, node, "GET", of, { ...callOpts, bearer }));
+  const only = id && Number((id === of ? ((await call(io, node, "GET", at(id), undefined, { ...callOpts, bearer })).task.id as string) : id).slice(2));
   const retries = follow && !of;
   for (let cursor = after, retry = RETRY_MS; ; ) {
     const seconds = follow ? FEED_WAIT : 0;

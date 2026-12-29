@@ -22,12 +22,17 @@ export const MAX_FINDINGS = 5;
 /** The highest `maxFindings`: findings share a task's artifact quota with its phases and notes. */
 export const FINDINGS_CAP = 20;
 export const NATIVE_ID = /^T-\d+$/;
+/** How the hub takes a task; any other name is looked up first. */
+export const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
+export const MESSAGE_KINDS = ["question", "finding", "handoff", "status"] as const;
 
 export const COMMENTS_PAGE = 500;
 /** How much lease a `holds` answer leaves a node to open its window in; the node refuses an answer slower than this. */
 export const LAUNCH_MARGIN = 60_000;
 /** A runner's lease from its claim until it reports `working`: room for a missed renewal, so a grant nobody starts still goes back soon. */
 export const START_LEASE = 210_000;
+/** A runner silent this long (a lease and its orphan grace) has stopped its sessions and lost its claims, so a full pool gives its slot to a new one. */
+export const GONE = 15 * 60_000;
 export const MAX_OBSERVED_SESSIONS = 100;
 export const MAX_AREA_PATHS = 100;
 export const AREA_PATH = /^[^/\0][^\0]{0,1023}$/;
@@ -76,10 +81,14 @@ export type BoardTask = {
 /** `finished_total` counts past the listed ones. */
 export type Board = { queued: BoardTask[]; finished: BoardTask[]; finished_total: number };
 export type HubStatus = {
-  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; sessions: number; following: boolean | null; last_pull_at?: number; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
+  /** The hub's clock, which every other time here is by. */
+  at: number;
+  nodes: { name: string; owner: string | null; pool: string | null; last_seen_at: number | null; silent?: true; sessions: number; following: boolean | null; last_pull_at?: number; auth?: Record<string, AuthState>; accept?: Accept; token_expires_at?: number }[];
   areas: { repo: string; task: string | null; holder: string | null; paths: string[]; mode: string; source: string; expires_at: number | null }[];
   asks: { id: number; task: string; kind: string; from: string; question: string; created_at: number }[];
   outbox: number;
+  /** Tracker writes tried and not sent yet, with the newest one's error. */
+  outbox_failing?: { count: number; error: string };
   /** `ready`: open tasks a runner could take now; `unclaimed`: those a pool's scopes and the routing allow it. */
   queue?: { repos: Record<string, { ready: number; oldest_ready_ms: number }>; pools: Record<string, { unclaimed: number; running: number }> };
   overlaps?: { session: string; repo: string; task: string | null; other: string | null; by: string | null; files: string | null; dirs: string[] }[];

@@ -147,7 +147,7 @@ test("-- ends the flags, and text that starts with a dash without it is refused,
 
 test("a message or status with a task and no text is refused, not sent as the text", () => {
   expect(parseArgs(["msg", "T-1", "finding"])).toEqual({ error: "usage: msg [<task>] <kind> <body> | msg ls [<task>]" });
-  expect(parseArgs(["task", "status", "T-1"])).toEqual({ error: "usage: task status [<task>] <text>" });
+  for (const id of ["T-1", "t-1"]) expect(parseArgs(["task", "status", id])).toEqual({ error: "usage: task status [<task>] <text>" });
   expect(parseArgs(["task", "status", "blocked: waiting"])).toMatchObject({ args: ["blocked: waiting"] });
 });
 
@@ -298,6 +298,14 @@ test("status CLI hides ended rows by default, shows them with --all, and lists a
     ["PER-1", "ended", null],
     ["PER-2", "orphan", "cleanup blocked: 2 local commits not on any remote branch"],
   ]);
+
+  const w = t.tender("watch", "--plain");
+  let frame = "";
+  for await (const chunk of w.stdout) if ((frame += new TextDecoder().decode(chunk)).includes("PER-2")) break;
+  w.kill();
+  await w.exited;
+  expect(frame).not.toContain("PER-1");
+  expect(frame).toContain("1 ended row hidden; tender status --all shows it");
 }, 20_000);
 
 test("a refused lock leaves no descriptor open", async () => {
@@ -363,7 +371,7 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
     ["task", "new", "acme/web", " "],
     ["task", "new", "acme/web", "T", "--ref", "nocolon"],
     ["task", "show"],
-    ["task", "show", "12"],
+    ["task", "show", "a b"],
     ["task", "show", "T-1", "--state", "open"],
     ["task", "claim", "T-1", "extra"],
     ["task", "renew", "T-1"],
@@ -380,7 +388,7 @@ test("parseArgs takes hub serve, join, task and feed and rejects malformed ones"
     expect(parseArgs(argv)).toHaveProperty("error");
   expect(parseArgs(["join"])).toEqual({ error: "join needs a <code>" });
   expect(parseArgs(["task", "renew", "T-1"])).toEqual({ error: "task renew needs --attempt and --fence" });
-  expect(parseArgs(["task", "show", "12"])).toEqual({ error: "12: a task is T-<n> or <system>:<external id>" });
+  expect(parseArgs(["task", "show", "1 2"])).toEqual({ error: "1 2: a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>" });
 });
 
 test("open --exec runs the command in the clone without any tracker secret, repo secret or the pool secret, keeps agent keys and returns the command's exit code", async () => {

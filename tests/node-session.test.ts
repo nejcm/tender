@@ -40,6 +40,9 @@ test("a session's tender runs the hub commands on its own task by default", asyn
   await h.run("msg", "ls");
   expect(h.lines.map((l) => l.replace(/^\[\d+\] /, ""))).toEqual(['status from claude via nejc (cloud-agent): "halfway"', 'finding from claude via nejc (cloud-agent): "a note"']);
   expect(await h.run("asks")).toBe("");
+  h.sent.length = 0;
+  await h.run("msg", "acme/web/t-1", "status", "by its other name");
+  expect(h.sent).toEqual(["GET /v1/tasks", "POST /v1/tasks/T-1/messages"]);
   const child = JSON.parse((await h.run("task", "new", "acme/web", "Follow-up", "--body", "why"))!);
   expect(child.task.parent_id).toBe("T-1");
 });

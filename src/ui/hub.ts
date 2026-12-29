@@ -1,7 +1,7 @@
 import type { Board, BoardTask, HubStatus } from "../protocol";
 import { call, sleep, TASK_PAGE, token, type Sleep, type Wire } from "../node/cli";
 import type { Config, Io } from "../types";
-import { clean, dur } from "../util";
+import { clean, dur, withId } from "../util";
 import { AUTH_EXPIRY_WARN_MS } from "./dash/view";
 import { clip, GLYPH, hintBar, hintKey, type Line, type Look, type Palette, s, scroll, type Span, TONE, wrap } from "./spans";
 import { authWord, iso } from "./status";
@@ -75,7 +75,7 @@ export function teamLines(t: Team | { error: string }, now = Date.now()) {
   return [
     ...t.sessions.map((p) => `session ${who(p.identity, p.owner)}  ${field(p.state, 16)}  ${field(p.repo)}  ${field(p.task, 32)}  ${field(p.branch, 160)}  seen ${dur(Math.max(0, now - p.last_seen_at))} ago`),
     ...(t.instances ?? []).map((i) => `${i.pool ? "runner" : "node"} ${who(i.name, i.owner)}${i.pool ? `  pool ${field(i.pool, 64)}` : ""}  seen ${i.last_seen_at === null ? "never" : `${dur(Math.max(0, now - i.last_seen_at))} ago`}`),
-    ...t.claims.map((c) => `claim ${field(c.id, 32)}  ${c.state === "blocked" ? "awaiting human" : field(c.state, 16)}  ${field(c.repo)}  ${c.holder === null ? "-" : who(c.holder, c.holder_owner)}  ${field(c.title, 120)}`),
+    ...t.claims.map((c) => `claim ${field(withId(c.id, c.ticket?.id))}  ${c.state === "blocked" ? "awaiting human" : field(c.state, 16)}  ${field(c.repo)}  ${c.holder === null ? "-" : who(c.holder, c.holder_owner)}  ${field(c.title, 120)}`),
     ...(t.more ? ["more sessions not shown"] : []),
   ];
 }
@@ -95,7 +95,7 @@ export function teamScreen(t: Team | { error: string } | undefined, sel: number,
       : "check the hub URL and token or run tender hub serve; press r to retry or w/esc to go back";
     body = [[s(P, "bad", ` ${teamLines(t)[0]}`)], ...wrap(hint, Math.max(1, n - 1)).map((l) => [s(P, "dim", ` ${l}`)])];
   } else {
-    const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...(t.instances ?? []).map((): Look => "idle"), ...t.claims.map((): Look => "working")];
+    const looks: (Look | undefined)[] = [...t.sessions.map((p) => LOOK[p.state] ?? "unknown"), ...(t.instances ?? []).map((): Look => "idle"), ...t.claims.map((c): Look => (c.state === "orphaned" ? "orphan" : "working"))];
     const rows = teamLines(t, now);
     sel = Math.max(0, Math.min(sel, rows.length - 1));
     const selRow = rows[sel];
@@ -146,13 +146,13 @@ export function hubLines(url: string, h: HubView, now = Date.now(), t?: Team | {
     return due ? `  token expires ${due}` : "";
   };
   return [
-    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}${expiry(h.token_expires_at)}`,
-    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.accept?.from === "owner" ? "  owner's tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, now - n.last_seen_at))} ago`}${expiry(n.token_expires_at)}${authLine(n.auth)}`),
+    `hub ${clean(url, 80)}  ${plural(h.nodes.length, "node")}${following(h) === null ? "" : `, ${following(h)} following`}  ${plural(h.areas.length, "area")}  ${plural(h.asks.length, "open ask")}  outbox ${h.outbox}${h.outbox_failing ? ` (${h.outbox_failing.count} failing, last: ${clean(h.outbox_failing.error, 200)})` : ""}${expiry(h.token_expires_at)}`,
+    ...h.nodes.map((n) => `node ${who(n.name, n.owner)}${n.pool ? `  pool ${clean(n.pool, 64)}` : ""}${n.accept?.routed_only ? "  routed tickets only" : ""}${n.accept?.from === "owner" ? "  owner's tickets only" : ""}${n.following === null ? "" : n.following ? "  following" : "  not following"}  ${plural(n.sessions, "session")}  seen ${n.last_seen_at === null ? "never" : `${dur(Math.max(0, h.at - n.last_seen_at))} ago`}${n.silent ? ", so its runner is stopped or cannot reach the hub" : ""}${expiry(n.token_expires_at)}${authLine(n.auth)}`),
     ...Object.entries(h.queue?.repos ?? {}).map(([repo, q]) => `queue ${clean(repo, 80)}  ${q.ready} ready  oldest ${dur(q.oldest_ready_ms)}`),
     ...h.areas.map((a) => `area ${clean(a.repo, 80)}  ${a.task ?? "-"}  ${clean(a.holder ?? "-", 64)}  ${a.source} ${a.mode}  ${clean(a.paths.slice(0, 3).join(", "), 160)}${a.paths.length > 3 ? ` +${a.paths.length - 3}` : ""}`),
     ...h.asks.map((a) => `ask ${a.id}  ${a.task}  ${a.kind}  from ${clean(a.from, 64)}  ${clean(a.question, 120)}`),
     ...(h.overlaps ?? []).map(overlapLine),
-    ...(!t ? [] : "error" in t ? [`team ${clean(t.error, 200)}`] : teamLines({ ...t, instances: [] }, now)),
+    ...(!t ? [] : "error" in t ? [`team ${clean(t.error, 200)}`] : teamLines({ ...t, instances: [] }, h.at)),
   ];
 }
 
@@ -181,7 +181,7 @@ export function hubChip(h: HubView | undefined, P: Palette, short = false): Line
   if ("error" in h) return [s(P, "warn", short ? " hub ✕ (r retry) " : " hub ✕ (check hub; r retry) ", { ...bg, b: true })];
   const f = following(h);
   return [
-    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")}${h.areas.length ? ` · ${plural(h.areas.length, "area")}` : ""}${h.outbox ? ` · outbox ${h.outbox}` : ""} `, bg),
+    s(P, "dim", short ? ` ⇄ ${h.nodes.length} ` : ` ⇄ ${f === null ? "" : `${f}/`}${plural(h.nodes.length, "node")}${h.areas.length ? ` · ${plural(h.areas.length, "area")}` : ""}${h.outbox ? ` · outbox ${h.outbox}${h.outbox_failing ? ` (${h.outbox_failing.count} failing)` : ""}` : ""} `, bg),
     ...(h.asks.length ? [s(P, "warn", ` ${plural(h.asks.length, "ask")} `, { ...bg, b: true })] : []),
   ];
 }

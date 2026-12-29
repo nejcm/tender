@@ -15,6 +15,7 @@ import type { AuthState } from "../src/protocol";
 import { header } from "../src/ui/dash/view";
 import { palette } from "../src/ui/spans";
 import { teamPane } from "../src/ui/dash";
+import { GONE } from "../src/protocol";
 import { hubChip, hubLines, hubStatus, team, teamLines, teamScreen } from "../src/ui/hub";
 import { authLines } from "../src/ui/status";
 import { root, useTempRoot } from "./helpers";
@@ -65,7 +66,7 @@ test("status: every node in the caller's repos, active areas, open asks and unse
   expect(s.outbox).toBe(2);
 
   const later = status(h.db, T0 + 10 * MIN, { identityId: h.agentId, scopes: { repos: ["acme/api"], actions: ["*"] } }, new Set());
-  expect(later).toEqual({ nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false, token_expires_at: T0 + 30 * 24 * 60 * MIN }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
+  expect(later).toEqual({ at: T0 + 10 * MIN, nodes: [{ name: "claude", owner: "nejc", pool: null, last_seen_at: T0, sessions: 0, following: false, token_expires_at: T0 + 30 * 24 * 60 * MIN }, { name: "theirs", owner: "other", pool: null, last_seen_at: T0, sessions: 0, following: false }], areas: [expect.objectContaining({ task: "T-2" })], asks: [], outbox: 0 });
 });
 
 test("status shows what a runner last said it accepts, in its node row and line, until a renew sends no accept", async () => {
@@ -76,14 +77,39 @@ test("status shows what a runner last said it accepts, in its node row and line,
   const claude = () => status(h.db, T0 + MIN, { identityId: h.ownerId, scopes: all }, new Set()).nodes.find((n) => n.name === "claude")!;
   expect((await renew({ holds: [], accept: { routed_only: true } })).status).toBe(200);
   expect(claude().accept).toEqual({ routed_only: true });
-  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  not following  1 session  seen 0s ago");
+  expect(hubLines("http://hub", { at: T0 + MIN, nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  not following  1 session  seen 0s ago");
   expect((await renew({ holds: [], accept: { routed_only: true, from: "owner" } })).status).toBe(200);
   expect(claude().accept).toEqual({ routed_only: true, from: "owner" });
-  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  owner's tickets only  not following  1 session  seen 0s ago");
+  expect(hubLines("http://hub", { at: T0 + MIN, nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  routed tickets only  owner's tickets only  not following  1 session  seen 0s ago");
   expect((await renew({ holds: [], accept: { from: "owner" } })).status).toBe(200);
-  expect(hubLines("http://hub", { nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  owner's tickets only  not following  1 session  seen 0s ago");
+  expect(hubLines("http://hub", { at: T0 + MIN, nodes: [claude()], areas: [], asks: [], outbox: 0 }, T0 + MIN)[1]).toBe("node claude via nejc  owner's tickets only  not following  1 session  seen 0s ago");
   await renew({ holds: [] });
   expect(claude()).not.toHaveProperty("accept");
+});
+
+test("status tells a silent runner, tracker writes that keep failing and an orphaned claim", () => {
+  const h = hubWithWork();
+  const read = () => status(h.db, T0 + MIN, { identityId: h.agentId, scopes: { repos: ["*"], actions: ["*"] } }, new Set());
+  expect(read()).not.toHaveProperty("outbox_failing");
+  h.db.run("UPDATE outbox SET attempts = 2, error = 'HTTP 401\nbad login' WHERE id = (SELECT max(id) FROM outbox WHERE done_at IS NULL)");
+  const s = read();
+  expect(s.outbox_failing).toEqual({ count: 1, error: "HTTP 401\nbad login" });
+  expect(hubLines("http://hub", s, T0)[0]).toEndWith("  outbox 2 (1 failing, last: HTTP 401 bad login)");
+
+  const silent = ", so its runner is stopped or cannot reach the hub";
+  const lineAt = (at: number, started?: number, viewer = at) => hubLines("http://hub", status(h.db, at, { identityId: h.agentId, scopes: { repos: ["*"], actions: ["*"] } }, new Set(), undefined, started), viewer)[1]!;
+  const seen = h.db.query<{ at: number }, [number]>("SELECT max(last_used_at) AS at FROM tokens WHERE identity_id = ?").get(h.agentId)!.at;
+  // Only a runner reports its agents' logins.
+  expect(lineAt(seen + 2 * GONE)).not.toContain(silent);
+  h.db.run("UPDATE identities SET auth = ? WHERE id = ?", [JSON.stringify({ claude: { source: "token", status: "ok" } }), h.agentId]);
+  expect(lineAt(seen + GONE + 1)).toContain(`seen 15m ago${silent}`);
+  expect(lineAt(seen + GONE)).not.toContain(silent);
+  // Both times are the hub's: this machine's clock an hour off changes neither.
+  for (const off of [-3_600_000, 3_600_000]) expect(lineAt(seen + MIN, undefined, seen + MIN + off)).toMatch(/ {2}seen 1m ago {2}auth/);
+  // A hub that was down itself has heard nobody yet.
+  expect(lineAt(seen + 5 * GONE, seen + 5 * GONE - MIN)).not.toContain(silent);
+  expect(lineAt(seen + 5 * GONE, seen + 3 * GONE)).toContain(silent);
+  expect(teamLines({ sessions: [], more: false, claims: [{ id: "T-1", ticket: { id: "gh-37" }, state: "orphaned", repo: "acme/web", holder: "box", holder_owner: null, title: "Fix" }] })).toEqual(["claim T-1 (gh-37)  orphaned  acme/web  box  Fix"]);
 });
 
 test("a node's session count holds only the sessions presence shows the caller", () => {
@@ -133,9 +159,9 @@ test("status and the dashboard read it over GET /v1/status; an unreachable hub i
   expect(s).toMatchObject({ nodes: [{ name: "claude", following: false }, { name: "spare" }, { name: "theirs" }], outbox: 2 });
   expect(hubLines(node.hub, s, T0 + 2 * MIN)).toEqual([
     "hub http://hub.test  3 nodes, 0 following  3 areas  1 open ask  outbox 2",
-    "node claude via nejc  not following  1 session  seen 2m ago",
+    "node claude via nejc  not following  1 session  seen 1m ago",
     "node spare via nejc  not following  0 sessions  seen never",
-    "node theirs via other  not following  0 sessions  seen 2m ago",
+    "node theirs via other  not following  0 sessions  seen 1m ago",
     "area acme/web  T-1  claude  declared exclusive  src/**",
     "area acme/api  T-2  claude  declared shared  lib/**",
     "area acme/web  -  claude  observed exclusive  /docs/a.md",

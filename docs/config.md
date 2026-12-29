@@ -481,18 +481,18 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   join (<code> | --pool) [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me] [--open]
-  task show | cancel | reopen | park | unpark <T-12 | system:id>
-  task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
+  task show | cancel | reopen | park | unpark <T-12 | ENG-12 | system:id>
+  task claim <T-12 | ENG-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   task status [<task>] <text>
   msg [<task>] question|finding|handoff|status <body> [--reply-to <message id>] [--mention holder,owner]
   msg ls [<task>]
-  feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
+  feed [--after <event id>] [--task <T-12 | ENG-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id> | refuse <id>]
   inbox [--after <n>]
   team [--json]
-  why <T-12 | system:id> [--json]
+  why <T-12 | ENG-12 | system:id> [--json]
   node
   private
   share

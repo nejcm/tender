@@ -5,6 +5,7 @@ import { validRepo } from "./config/config";
 import { OUTCOMES } from "./hub/tasks";
 import { AGENT_NAMES, DEVICE_AUTH, EXPIRES, type AgentName } from "./agents";
 import { toolNames } from "./handoff/registry";
+import { MESSAGE_KINDS, NATIVE_ID } from "./protocol";
 import { DEFAULT_DAYS } from "./stats";
 import { clean, COMPILED, TENDER_DIR } from "./util";
 
@@ -33,18 +34,18 @@ const USAGE = `usage: ${COMPILED ? "tender" : "bun tender.ts"} <command> [--conf
   join (<code> | --pool) [--hub <url>]
   task new <owner/repo> <title> [--body <text> | --body-file <path>] [--ticket <n|KEY-n|T-n>] [--ref <system:id>] [--for me] [--areas <name,…>] [--paths <glob,…>]
   task ls [--state <state>] [--repo <owner/repo>] [--for me] [--open]
-  task show | cancel | reopen | park | unpark <T-12 | system:id>
-  task claim <T-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
+  task show | cancel | reopen | park | unpark <T-12 | ENG-12 | system:id>
+  task claim <T-12 | ENG-12 | system:id> [--areas <name,…>] [--paths <glob,…>]
   task renew <task> --attempt <n> --fence <n>
   task report <task> working|in_review|failed --attempt <n> --fence <n> [--pr <url>]
   task status [<task>] <text>
   msg [<task>] question|finding|handoff|status <body> [--reply-to <message id>] [--mention holder,owner]
   msg ls [<task>]
-  feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
+  feed [--after <event id>] [--task <T-12 | ENG-12 | system:id>] [--no-follow]
   asks [answer <id> <answer> | release <id> | refuse <id>]
   inbox [--after <n>]
   team [--json]
-  why <T-12 | system:id> [--json]
+  why <T-12 | ENG-12 | system:id> [--json]
   node
   private
   share
@@ -116,7 +117,9 @@ const TARGETED: Record<string, string> = { join: "a <code>", why: "a <task>" };
 const MAX_INTERVAL = Math.floor((2 ** 31 - 1) / 1000);
 const TRUSTS = ["owner", "allowlisted", "other"];
 export const USER_CONFIG = ".config/tender/tender.json";
-const TASK_REF = /^(T-\d+|[a-z][a-z0-9_-]{0,31}:.+)$/;
+// A tracker plugin may print any word as a ticket's ID, so only the hub can tell a wrong one.
+const isTask = (s: string) => /^\S+$/.test(s) || /^[a-z][a-z0-9_-]{0,31}:.+$/.test(s);
+const A_TASK = "a task is T-<n>, its ticket's ID as status shows it (ENG-12, or owner/repo/ENG-12) or <system>:<external id>";
 const count = (v: string | undefined, min: number, max = Number.MAX_SAFE_INTEGER) => v === undefined || (/^\d+$/.test(v) && Number(v) >= min && Number(v) <= max);
 
 export const same = (a: string, b: string) => {
@@ -195,22 +198,22 @@ export function parseArgs(argv: string[]) {
   if (cmd === "task") {
     const [target, outcome] = extra;
     if (id === "new" && (!validRepo(target) || !outcome!.trim())) return fail("usage: task new <owner/repo> <title>");
-    if (want![0] === "<task>" && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
+    if (want![0] === "<task>" && !isTask(target!)) return fail(`${target}: ${A_TASK}`);
     if (id === "report" && !Object.hasOwn(OUTCOMES, outcome!)) return fail(`outcome must be one of ${Object.keys(OUTCOMES).join(", ")}`);
-    if (id === "status" && extra.length === 2 && !TASK_REF.test(target!)) return fail(`${target}: a task is T-<n> or <system>:<external id>`);
-    if (id === "status" && (!extra.at(-1)!.trim() || (extra.length === 1 && /^T-\d+$/.test(target!)))) return fail("usage: task status [<task>] <text>");
+    if (id === "status" && extra.length === 2 && !isTask(target!)) return fail(`${target}: ${A_TASK}`);
+    if (id === "status" && (!extra.at(-1)!.trim() || (extra.length === 1 && NATIVE_ID.test(target!.toUpperCase())))) return fail("usage: task status [<task>] <text>");
     const ref = vals.get("--ref");
     if (ref !== undefined && !/^[a-z][a-z0-9_-]{0,31}:./.test(ref)) return fail("--ref must be <system>:<external id>, e.g. github:acme/web#12");
     if ((id === "renew" || id === "report") && !(vals.has("--attempt") && vals.has("--fence"))) return fail(`task ${id} needs --attempt and --fence`);
     if (!count(vals.get("--attempt"), 1) || !count(vals.get("--fence"), 1)) return fail("--attempt and --fence must be positive integers");
   }
   if (cmd === "asks" && id !== undefined && !/^\d+$/.test(extra[0]!)) return fail(`${extra[0]}: an ask id is a number`);
-  if (cmd === "why" && !TASK_REF.test(id!)) return fail(`${id}: a task is T-<n> or <system>:<external id>`);
+  if (cmd === "why" && !isTask(id!)) return fail(`${id}: ${A_TASK}`);
   if (cmd === "msg") {
     const all = pos.slice(id === "ls" ? 2 : 1);
     const max = id === "ls" ? 1 : 3;
-    if (all.length < max - 1 || all.length > max || (id !== "ls" && all.length === 2 && TASK_REF.test(all[0]!))) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
-    if (all.length === max && !TASK_REF.test(all[0]!)) return fail(`${all[0]}: a task is T-<n> or <system>:<external id>`);
+    if (all.length < max - 1 || all.length > max || (id !== "ls" && all.length === 2 && !(MESSAGE_KINDS as readonly string[]).includes(all[0]!))) return fail("usage: msg [<task>] <kind> <body> | msg ls [<task>]");
+    if (all.length === max && !isTask(all[0]!)) return fail(`${all[0]}: ${A_TASK}`);
   }
   if (cmd === "pool" && id === "new" && !(vals.has("--max") && count(vals.get("--max"), 1))) return fail("pool new needs --max <n>, 1 or more");
   if (!count(vals.get("--reply-to"), 1)) return fail("--reply-to must be a message id");
@@ -228,7 +231,7 @@ export function parseArgs(argv: string[]) {
   }
   if (!count(vals.get("--after"), 0)) return fail(`--after must be ${cmd === "inbox" ? "a page offset" : "an event id"}, 0 or more`);
   if (vals.has("--for") && vals.get("--for") !== "me") return fail("--for takes me");
-  if (vals.has("--task") && !TASK_REF.test(vals.get("--task")!)) return fail(`${vals.get("--task")}: a task is T-<n> or <system>:<external id>`);
+  if (vals.has("--task") && !isTask(vals.get("--task")!)) return fail(`${vals.get("--task")}: ${A_TASK}`);
   const tool = vals.get("--tool");
   if (tool !== undefined && !toolNames().includes(tool)) return fail(`--tool must be one of ${toolNames().join(", ")}`);
   const interval = Number(vals.get("--interval") ?? 2);

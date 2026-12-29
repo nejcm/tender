@@ -6,7 +6,7 @@ import { type Lookup, withFile } from "../agents/agent";
 import { allowedRepo, repoDir } from "../config/config";
 import { NODE_DB } from "../db";
 import { forgeOf } from "../forges";
-import { cloneState, IN_REVIEW_FILE, running, windows, winName, worktreeIds } from "../session/windows";
+import { cloneState, IN_REVIEW_FILE, running, tasksOf, windows, winName, worktreeIds } from "../session/windows";
 import { readParked } from "../session/parked";
 import { WOULD } from "../review/merge";
 import { phaseProgress, type PhaseStatus, savedType, type Step } from "../review/phases";
@@ -17,13 +17,15 @@ import type { Failure } from "../agents/failure";
 import type { AuthState } from "../protocol";
 import { lastFailure, stamp, transcript } from "./tail";
 import type { Config, Io } from "../types";
-import { clean, dur, mtime } from "../util";
+import { clean, dur, mtime, withId } from "../util";
 
 export const WAITS = { awaiting: "waiting for your answer (session stopped, slot free)", answered: "answered, waiting for a slot" };
 const isWaits = (s: string): s is keyof typeof WAITS => s in WAITS;
 
 export interface Row {
   id: string;
+  /** The hub's `T-<n>` for the clone's ticket, from `node.db`. */
+  task?: string;
   repo: string;
   agent: AgentName;
   /** The task type chosen at start, from `<ID>.type`. */
@@ -100,6 +102,7 @@ function parkedOf(dir: string, id: string) {
 }
 
 export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), now = Date.now(), feeds: Partial<Record<AgentName, Lookup>> = {}): Row[] {
+  const tasks = tasksOf(cfg);
   return Object.values(cfg.repos).flatMap((r) => {
     const dir = repoDir(cfg, r.key);
     return worktreeIds(dir).sort().map((id): Row => {
@@ -121,8 +124,10 @@ export function rows(cfg: Config, wins: Map<string, string>, home = homedir(), n
       const fail = lastFailure(wt, agentName, started ?? 0);
       const over = fail?.waitingSince !== undefined && (session !== "running" || fail.until! <= now);
       const failure: Failure | null = fail && !over ? { cause: fail.cause, ...(fail.until !== undefined && { until: fail.until }), ...(fail.waitingSince !== undefined && { waitingSince: fail.waitingSince }) } : null;
+      const task = tasks.get(winName(r.key, id));
       return {
         id,
+        ...(task && { task }),
         repo: r.key,
         agent: agentName,
         type: typeOf(dir, id),
@@ -178,7 +183,7 @@ export function rowReason(r: Pick<Row, "session" | "kept" | "closed" | "pr">) {
   if (merged) return merged;
   if (r.closed) return "closed";
   if (isWaits(r.session)) return WAITS[r.session];
-  if (r.session === "orphan") return n ? `session gone, PR ${n}` : "process gone";
+  if (r.session === "orphan") return n ? `session ended, PR ${n}` : "process gone";
   return null;
 }
 
@@ -257,10 +262,10 @@ export function table(rs: Row[], { all = false } = {}) {
   const hiddenLine = hidden ? `${hidden} ended row${hidden === 1 ? "" : "s"} hidden; tender status --all shows ${hidden === 1 ? "it" : "them"}` : "";
   if (!shown.length) return `no active worktrees (${hiddenLine})`;
   const cells = shown.map((r) => [
-    r.id,
+    withId(r.id, r.task),
     r.repo,
     r.agent,
-    r.session,
+    r.session === "orphan" && r.pr && !r.kept && !r.closed ? "ended" : r.session,
     stateCell(r),
     dur(r.runtimeMs),
     dur(r.idleMs),

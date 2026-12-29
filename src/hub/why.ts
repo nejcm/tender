@@ -7,11 +7,11 @@ import { HubError, RUNNER_NAMED, type Scopes } from "./auth";
 import type { Cursor } from "./feedback";
 import { printable } from "./intake";
 import { QUEUED } from "./outbox";
-import { GONE, listed } from "./pools";
+import { listed } from "./pools";
 import { shown } from "./status";
 import { type Author, authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf } from "./routing";
 import { claimable, GATE_MADE, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
-import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
+import { type Accept, type AuthState, CLOSED, GONE, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
 type WhyRunner = { name: string; owner: string | null; pool: string | null; last_seen_at: number; auth?: Record<string, AuthState>; reasons: Reason[] };

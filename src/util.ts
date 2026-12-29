@@ -137,6 +137,8 @@ export const json = (v: unknown, indent?: number) =>
 /** The first `max` UTF-16 units of `s`, less one where the cut would split an emoji. */
 export const truncate = (s: string, max: number) => s.slice(0, max).replace(/[\ud800-\udbff]$/, "");
 
+/** The one spelling of a ticket's ID beside its task's, the first given being the one the reader's view goes by. */
+export const withId = (id: string, other?: string | null) => (other && other !== id ? `${id} (${other})` : id);
 export const clean = (s: string, max = 200) => truncate(strip(s).replace(/\s+/g, " ").trim(), max);
 
 const givenTwice = (key: string) => new Error(`the key ${JSON.stringify(key)} is given twice in one mapping`);
