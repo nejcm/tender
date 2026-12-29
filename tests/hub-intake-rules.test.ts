@@ -81,7 +81,7 @@ test("an intake task is never session work: listings, claim-next, claims, reserv
   const hold = { attempt_id: g.attempt_id, fence: g.fence };
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "in_review", pr: "https://github.com/acme/web/pull/1" })).body.error).toBe("result_expected");
   for (const [route, body] of [["artifacts", { kind: "finding", body: { title: "t" } }], ["github-token", {}], ["session-token", {}], ["tracker", { op: "park" }], ["refs", { system: "github", external_id: "acme/web#1" }]] as const)
-    expect([route, (await call(agent, "POST", `/v1/tasks/T-${run}/${route}`, { ...hold, ...body })).body.error]).toEqual([route, "forbidden"]);
+    expect([route, (await call(agent, "POST", `/v1/tasks/T-${run}/${route}`, { ...(route !== "refs" && hold), ...body })).body.error]).toEqual([route, "forbidden"]);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, outcome: "working", result: { findings: [], rechecks: [] } })).status).toBe(400);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, result: { findings: [{ key: "a b", title: "t", body: "" }], rechecks: [] } })).status).toBe(400);
   expect((await call(agent, "POST", `/v1/tasks/T-${run}/report`, { ...hold, result: { error: "boom", rechecks: [] } })).status).toBe(200);

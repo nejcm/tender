@@ -471,10 +471,11 @@ test("during the hub login's outage a give-back by a release naming that agent, 
     const c = (await h.send("/v1/tasks/T-1/claim", {})).body;
     return { task: "T-1", attempt_id: c.attempt_id, fence: c.fence };
   };
-  let held: object = h.held;
+  let held: { attempt_id: number; fence: number } = h.held;
+  const own = (c = held) => ({ attempt_id: c.attempt_id, fence: c.fence });
   const giveBacks = async () => {
-    expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "session not started", broken: "codex" })).status).toBe(200);
-    expect((await h.send("/v1/tasks/T-1/exited", await claimed())).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/release", { ...own(), reason: "session not started", broken: "codex" })).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/exited", own(await claimed()))).status).toBe(200);
     await claimed();
     expect((await h.send("/v1/startup", { holds: [] })).body.requeued).toEqual(["T-1"]);
   };
@@ -498,10 +499,11 @@ test("during the hub login's outage a give-back counts unless the runner reporte
     return { task: "T-1", attempt_id: c.attempt_id, fence: c.fence };
   };
   const given = () => h.db.query<{ g: string | number }, []>("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released' ORDER BY id").all().map((r) => r.g);
-  let held: object = h.held;
+  let held: { attempt_id: number; fence: number } = h.held;
+  const own = (c = held) => ({ attempt_id: c.attempt_id, fence: c.fence });
   const giveBacks = async (broken?: string) => {
-    expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "session not started", ...(broken && { broken }) })).status).toBe(200);
-    expect((await h.send("/v1/tasks/T-1/exited", await claimed())).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/release", { ...own(), reason: "session not started", ...(broken && { broken }) })).status).toBe(200);
+    expect((await h.send("/v1/tasks/T-1/exited", own(await claimed()))).status).toBe(200);
     held = await claimed();
   };
   await giveBacks("codex");
@@ -514,13 +516,13 @@ test("during the hub login's outage a give-back counts unless the runner reporte
   await giveBacks();
   await giveBacks("claude");
   expect(given().slice(6)).toEqual([1, "login_outage", 1, "login_outage"]);
-  expect((await h.send("/v1/tasks/T-1/release", { ...held, reason: "x", broken: "Codex!" })).body.error).toBe("bad_request");
+  expect((await h.send("/v1/tasks/T-1/release", { ...own(), reason: "x", broken: "Codex!" })).body.error).toBe("bad_request");
 });
 
 test("a release naming both an agent in the hub login's outage and an agent its runner paused is a login_outage give-back", async () => {
   const h = routeSetup(false);
   await h.send("/v1/renew", { holds: [], auth: { codex: { source: "hub", status: "broken", reason: "no login" }, x: { source: "token", status: "paused", reason: "usage limit", until: T0 + 60_000 } } });
-  expect((await h.send("/v1/tasks/T-1/release", { ...h.held, reason: "session not started", broken: "codex", paused: "x" })).status).toBe(200);
+  expect((await h.send("/v1/tasks/T-1/release", { attempt_id: h.held.attempt_id, fence: h.held.fence, reason: "session not started", broken: "codex", paused: "x" })).status).toBe(200);
   expect(h.db.query("SELECT json_extract(data, '$.given_back') AS g FROM events WHERE kind = 'task.released'").all()).toEqual([{ g: "login_outage" }]);
 });
 
