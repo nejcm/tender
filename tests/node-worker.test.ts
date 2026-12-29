@@ -2979,7 +2979,7 @@ test.skipIf(process.getuid?.() === 0)("the sweep frees a leftover attempt's slot
   mkdirSync(join(left, "a", "x"), { recursive: true });
   writeFileSync(join(left, INTAKE_OWNER), "");
   writeFileSync(join(left, "z"), "");
-  chmodSync(join(left, "a"), 0o500);
+  chmodSync(left, 0o500);
   expect(a.w.intakeRuns()).toBe(1);
   const tick = async (ms: number) => {
     const now = spyOn(performance, "now").mockReturnValue(performance.now() + ms);
@@ -2993,7 +2993,7 @@ test.skipIf(process.getuid?.() === 0)("the sweep frees a leftover attempt's slot
     await tick(INTAKE_CMD_MS);
     expect([a.w.intakeRuns(), existsSync(join(`${left}.done`, INTAKE_OWNER))]).toEqual([0, true]);
   } finally {
-    for (const d of [left, `${left}.done`]) if (existsSync(join(d, "a"))) chmodSync(join(d, "a"), 0o700);
+    for (const d of [left, `${left}.done`]) if (existsSync(d)) chmodSync(d, 0o700);
   }
   await tick(2 * INTAKE_CMD_MS);
   expect(readdirSync(join(root, "a", ".intake"))).toEqual([]);
@@ -3045,7 +3045,7 @@ test.skipIf(process.getuid?.() === 0)("an attempt dir whose removal fails frees 
   const id = judgeTask(h);
   const [g] = await a.w.next({ max: 1, repos: ["acme/web"], kinds: [INTAKE_KIND], intake: true });
   const done = join(root, "a", ".intake", `T-${id}.${g!.attempt_id}.done`);
-  a.w.intake(g!, async (dir) => (mkdirSync(join(dir, "x", "y"), { recursive: true }), chmodSync(join(dir, "x"), 0), { verdict: { reply: 1 } }));
+  a.w.intake(g!, async (dir) => (mkdirSync(join(dir, "x", "y"), { recursive: true }), chmodSync(dir, 0o500), { verdict: { reply: 1 } }));
   try {
     expect(await settled(h, id)).toBe("done");
     await until(() => a.w.intakeRuns() === 0);
@@ -3054,7 +3054,7 @@ test.skipIf(process.getuid?.() === 0)("an attempt dir whose removal fails frees 
     await until(told);
     expect(told()).toBe(true);
   } finally {
-    if (existsSync(done)) chmodSync(join(done, "x"), 0o700);
+    if (existsSync(done)) chmodSync(done, 0o700);
   }
   const now = spyOn(performance, "now").mockReturnValue(performance.now() + INTAKE_CMD_MS);
   try {

@@ -8,13 +8,14 @@ import { CLAUDE_TOKEN } from "../src/agents/claude/auth";
 import { CODEX_AUTH } from "../src/agents/codex/login";
 import { jsonBytes, LIMITS, MAX_RESULT, MAX_STATE, MAX_VERDICT, parseJudgeResult, parseResult } from "../src/intake-protocol";
 import { runIntake, runJudge, runTask } from "../src/session/intake";
-import { TENDER_DIR } from "../src/util";
+import { clean, TENDER_DIR } from "../src/util";
 import { spawnRun } from "../src/run";
 import { baseSha, CODEX_FEATURES, config, FAKE_API_KEY, fakeApiKey, fakeIo, repoFiles, root, setBaseSha, useTempRoot, withEnv } from "./helpers";
 
 useTempRoot();
 
 const RULE = "intake:\n  - name: errs\n    run: .tender/intake/errs.sh\n";
+const NONO = "\n  nono v0.84.0\n  Capabilities:\n    r   /usr/bin (dir)\n   net  outbound blocked\n\n  Applying sandbox...\n\n";
 const collecting = (a: string[]) => a.some((x) => x.endsWith("/errs.sh")) && !a.includes("--recheck");
 
 test("runIntake never throws: a bad recheck is that key's error, a failed collect the result's, and both parse as a result", async () => {
@@ -59,6 +60,62 @@ test("a script that runs out of time is a typed timeout; one exiting 124 on its 
   expect(parseResult(out)).toEqual(out);
   res = { code: 124, err: "gave up" };
   expect(await runIntake(config(), io, TENDER_DIR, run)).not.toHaveProperty("timeout");
+});
+
+test("a failed script's or judge's reason is the line that names it, not nono's banner, the source Bun prints before it or its stack, with tokens redacted whole", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const token = `ghp_${"a".repeat(36)}`;
+  const bun = `${Array.from({ length: 6 }, (_, i) => `${i + 60} |   const some = await source("of the script ${i}", { with: "enough text to fill it" });`).join("\n")}\n                 ^\nerror: 500 from https://sentry.io/issues/ for ${token}\n      at list (/x/sentry.ts:66:18)\n\nBun v1.5.0 (Linux x64)\n`;
+  const why = "500 from https://sentry.io/issues/ for [redacted]";
+  const eacces = `1 | read()\n    ^\nEACCES: permission denied, open '/x'\n    path: "/x",\n    code: "EACCES"\n\n${"      at f (/x/errs.ts:3:30)\n".repeat(12)}\nBun v1.5.0 (Linux x64)\n`;
+  const exited = `\nCommand exited with code 1.\n\n`;
+  const none = "No path denials were observed during this session.\nThe failure may be unrelated to sandbox restrictions.\n";
+  const ipc = "IPC denial: 1 Unix socket operation blocked.\n  connect /run/s (no matching unix_socket capability)\nFix flags: --allow-unix-socket /run/s\n";
+  const said = (own: string, nono: string) => `${NONO}${own}${nono}`;
+  for (const [err, want] of [[bun, `error: ${why}`],
+    [said(bun, exited + none), `error: ${why}`],
+    [said(eacces, exited + none), 'EACCES: permission denied, open \'/x\' path: "/x", code: "EACCES"'],
+    [said("cat: /x: Permission denied\n", exited + none), "cat: /x: Permission denied"],
+    [said("error: no host\n", exited + ipc), "error: no host IPC denial: 1 Unix socket operation blocked. connect /run/s (no matching unix_socket capability) Fix flags: --allow-unix-socket /run/s"],
+    [said("", `\nFailed to execute command (exit code 127).\n\n'/x' was found\nbut its directory is not readable.\n\n${none}`), "Failed to execute command (exit code 127). '/x' was found but its directory is not readable."],
+    [`${NONO.replace("  Applying sandbox...\n", "").replace("/usr/bin", "/home/me/ws")}────\n\nnono: Command execution failed: /x/errs.sh: cannot find binary path\n`, "nono: Command execution failed: /x/errs.sh: cannot find binary path"],
+    ["Traceback:\n  File x\nValueError: no\n", "ValueError: no"], [`${"noise ".repeat(100)}fatal: no such ref`, `${"noise ".repeat(100)}fatal: no such ref`.slice(-300)]] as const) {
+    const { io } = fakeIo((a) => (collecting(a) ? { code: 1, err } : undefined));
+    const got = await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] });
+    expect("error" in got && got.error).toBe(clean(`.tender/intake/errs.sh exited 1: ${want}`, 500));
+  }
+});
+
+test("a timeout's reason leaves out the banner that follows its own word", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const res = { code: 124, err: `nono run --no-rollback-prompt timed out after 300s ${`${NONO}working`.trim()}` };
+  const { io } = fakeIo((a) => (collecting(a) ? res : undefined));
+  expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toMatchObject({ timeout: true, error: ".tender/intake/errs.sh exited 124: nono run --no-rollback-prompt timed out after 300s working" });
+});
+
+test("a script that succeeds has its stderr logged, redacted, without nono's banner or report, and nothing when that is all", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const seen: string[][] = [];
+  const { io, logs } = fakeIo((a) => (collecting(a) ? (seen.push(a), { out: "", err: `${NONO}${seen.length > 1 ? "" : `issue 2 skipped: ghp_${"a".repeat(36)}\n`}\nCommand exited with code 0.\n\nIPC denial: 1 Unix socket operation blocked.\n` }) : undefined));
+  expect(await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] })).toMatchObject({ findings: [] });
+  await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] });
+  expect(logs.filter((l) => l.startsWith("intake acme/web:errs: .tender"))).toEqual(["intake acme/web:errs: .tender/intake/errs.sh: issue 2 skipped: [redacted]"]);
+  expect(seen[0]).not.toContain("--silent");
+});
+
+test("a scratch dir goes though the script left a read-only dir in it", async () => {
+  repoFiles["config.yaml"] = RULE;
+  const { io, logs } = fakeIo((a) => {
+    if (!collecting(a)) return;
+    const locked = join(dirname(a[a.indexOf("--allow-file") + 1]!), "tmp", "mod");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "f"), "");
+    fs.chmodSync(locked, 0o500);
+    return { out: "" };
+  });
+  await runIntake(config(), io, TENDER_DIR, { rule: "acme/web:errs", rechecks: [] });
+  expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  expect(logs.filter((l) => l.includes("not removed"))).toEqual([]);
 });
 
 test("a scratch dir that cannot be removed never replaces a script's timeout", async () => {
@@ -174,6 +231,18 @@ test("judge refuses a profile with an empty provider allowlist before spawning n
     expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "claude", model: "sonnet", prompt: "p" })).toEqual({ error: "judge profile requires a provider domain" });
     expect(cmds.some((cmd) => cmd.startsWith("nono "))).toBe(false);
     expect(readdirSync(join(root, ".intake"))).toEqual([]);
+  } finally {
+    which.mockRestore();
+    resolve.mockRestore();
+  }
+});
+
+test("a judge that says why it failed on stdout alone is quoted, not nono's banner", async () => {
+  const resolve = spyOn(AGENTS.claude.auth.token!, "resolve").mockResolvedValue({ domains: ["api.anthropic.com"] });
+  const which = spyOn(Bun, "which").mockReturnValue(process.execPath);
+  try {
+    const { io } = fakeIo((argv) => (argv[0] === "nono" ? { code: 1, out: "Not logged in", err: `${NONO}\nCommand exited with code 1.\n\nNo path denials were observed during this session.\nThe failure may be unrelated to sandbox restrictions.\n` } : { out: process.execPath }));
+    expect(await runJudge(config(), io, TENDER_DIR, { ask: "verdict", agent: "claude", model: "sonnet", prompt: "p" })).toEqual({ error: "claude exited 1: Not logged in" });
   } finally {
     which.mockRestore();
     resolve.mockRestore();

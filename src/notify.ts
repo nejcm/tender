@@ -1,3 +1,4 @@
+import { redact } from "./redact";
 import type { Config, EventKind, Io, NotifyAbout } from "./types";
 import { clean, processGroup } from "./util";
 
@@ -24,7 +25,7 @@ const headline = (kind: EventKind, data: object | undefined) => {
 };
 
 export function notifyEvent(kind: EventKind, host: string, repo: string, ticket: string, data?: object, about: NotifyAbout = {}, at = new Date()): NotifyEvent {
-  const title = line(about.title ?? "", 120);
+  const title = line(redact(about.title ?? ""), 120);
   const pr = line(about.pr ?? "", 2048);
   const question = line(about.question ?? "", 160);
   return {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { intakeRunner } from "../src/node/intake-run";
 import type { Grant } from "../src/node/tender";
@@ -79,4 +79,17 @@ test("the sweep removes only attempt dirs this runner marked, done or not", () =
   const [marked, done, foreign] = [at("T-1.1", true), at("T-2.1.done", true), at("T-3.1", false)];
   run.sweepIntake();
   expect([existsSync(marked), existsSync(done), existsSync(foreign)]).toEqual([false, false, true]);
+});
+
+test("an attempt dir goes though its run left a read-only dir in it", async () => {
+  const { cfg, run, logs } = setup();
+  run.intake(grant, async (dir) => {
+    mkdirSync(join(dir, "mod"));
+    writeFileSync(join(dir, "mod", "f"), "");
+    chmodSync(join(dir, "mod"), 0o500);
+    return { verdict: { reply: 1 } };
+  });
+  await until(() => run.intakes.size === 0 && !readdirSync(join(cfg.workspaceRoot, ".intake")).length);
+  expect(readdirSync(join(cfg.workspaceRoot, ".intake"))).toEqual([]);
+  expect(logs.filter((l) => l.includes("not removed"))).toEqual([]);
 });

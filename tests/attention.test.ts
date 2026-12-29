@@ -128,6 +128,8 @@ test("notify: the ticket's title, URL and PR reach stdin as one clean line each,
   expect(readFileSync(args, "utf8")).toBe(got.message);
   expect(notifyEvent("question", "box", "acme/web", "gh-1", { round: 1 }).message).toBe("question: acme/web gh-1");
   expect(notifyEvent("park", "box", "acme/web", "gh-1", {}, { title: `${"a".repeat(119)}😀b` }).title).toBe(`${"a".repeat(119)}😀`);
+  const secret = notifyEvent("park", "box", "acme/web", "gh-1", {}, { title: `Rotate ghp_${"a".repeat(36)}` });
+  expect([secret.title, secret.message]).toEqual(["Rotate [redacted]", "parked: acme/web gh-1 Rotate [redacted]"]);
   expect(notifyEvent("park", "box", "acme/web", "gh-1", { why: "feedback rounds" }, { title: "T" }).message).toBe("parked (feedback rounds): acme/web gh-1 T");
 });
 

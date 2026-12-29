@@ -662,12 +662,12 @@ for (const broken of ["git status", "the ticket notice"])
     const { h, a, tr, calls, wt } = await realGitRound();
     writeFileSync(join(wt, "new.txt"), "x");
     const [run0, fetch0] = [a.io.run, a.io.fetch];
-    if (broken === "git status") a.io.run = async (argv, ...rest) => (argv.includes("status") && argv.includes("--porcelain") ? { code: 128, out: "", err: "fatal: bad index" } : run0(argv, ...rest));
+    if (broken === "git status") a.io.run = async (argv, ...rest) => (argv.includes("status") && argv.includes("--porcelain") ? { code: 128, out: "", err: "\n  nono v0.84.0\nfatal: bad index\n" } : run0(argv, ...rest));
     else a.io.fetch = (async (r: Request) => (r.method === "POST" && (await r.clone().text()).includes("uncommitted file") ? Promise.reject(new Error("connection reset")) : fetch0(r))) as typeof fetch;
     await openRound(h);
     await a.run(tr);
     expect([a.starts(), notices(calls), calls.includes("park gh-1")]).toEqual([2, [], false]);
-    expect(a.logs).toContainEqual(expect.stringContaining(broken === "git status" ? "clone check failed: " : "gh-1: dropped files comment failed: "));
+    expect(a.logs).toContainEqual(expect.stringContaining(broken === "git status" ? "clone check failed: fatal: bad index" : "gh-1: dropped files comment failed: "));
   }, CLI_TIMEOUT);
 
 for (const way of ["pushing the work to another branch", "deleting the clone"])

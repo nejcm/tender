@@ -1,11 +1,10 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { INTAKE_CMD_MS } from "../session/intake";
 import { INTAKE_ATTEMPT, INTAKE_OWNER, intakeRoot, intakeRootOk } from "../session/windows";
 import { redact, redactLeaves } from "../redact";
 import type { Config, Io } from "../types";
-import { truncate } from "../util";
+import { removeScratch, truncate } from "../util";
 import { fault, warn } from "../warnings";
 import { type Sent, stamp, type Wire } from "./cli";
 import type { Grant } from "./tender";
@@ -57,7 +56,7 @@ export function intakeRunner(
   const removeAttempt = async (dir: string) => {
     const done = INTAKE_ATTEMPT.test(basename(dir)) ? `${dir}.done` : dir;
     if (done !== dir) renameSync(dir, done);
-    for (const e of readdirSync(done)) if (e !== INTAKE_OWNER) await rm(join(done, e), { recursive: true, force: true });
+    for (const e of readdirSync(done)) if (e !== INTAKE_OWNER) await removeScratch(join(done, e));
     rmSync(done, { recursive: true, force: true });
   };
   const attemptDir = (g: Grant) => join(intakeRoot(cfg), `${g.task.id}.${g.attempt_id}`);

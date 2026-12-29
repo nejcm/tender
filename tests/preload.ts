@@ -18,6 +18,8 @@ writeFileSync(join(process.env.XDG_RUNTIME_DIR, "systemd/private"), "");
 process.env.GIT_CEILING_DIRECTORIES = tmpdir();
 // A tender session's profile passes git config this way; tests check which of it reaches a child.
 for (const k of Object.keys(process.env)) if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/.test(k)) delete process.env[k];
+// `bun test --parallel` sets it on a terminal, and a child's `console.error` would come back coloured.
+delete process.env.FORCE_COLOR;
 // A fixed version, so no test depends on the tags of the clone it runs in.
 process.env.TENDER_VERSION = "0.30.2";
 // Bun.spawn without `env` hands children the launch-time env, not this one.
