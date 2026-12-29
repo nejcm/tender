@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parseConfig } from "../src/config/config";
 import { root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -50,4 +51,56 @@ test.each([["type:bug", [...FORCED, ...TYPES.slice(0, 2)]], ["in-review", FORCED
 
 test("setup.sh without --github creates no labels", () => {
   expect(labelRun(["acme/web"], "", "")).toEqual({ exitCode: 0, stderr: "", labels: [] });
+});
+
+test("setup.sh --help exits 0; a bad flag or a repo that is not owner/repo goes to stderr, before anything is written", () => {
+  const { clone, home, setup } = fakeClone();
+  const help = setup("--help");
+  expect([help.exitCode, help.stdout.toString(), help.stderr.toString()]).toEqual([0, expect.stringContaining("[--jira]"), ""]);
+  for (const [arg, said] of [["--bogus", "usage: "], ["https://github.com/acme/web", "not an owner/repo: https://github.com/acme/web\nusage: "], ["acme/web.git", "not an owner/repo: "], ["web", "not an owner/repo: "], ["acme/.", "not an owner/repo: "], ["acme/web.GIT", "not an owner/repo: "]] as const) {
+    const run = setup(arg);
+    expect([run.exitCode, run.stdout.toString(), run.stderr.toString()]).toEqual([1, "", expect.stringContaining(said)]);
+  }
+  expect([readdirSync(clone), readdirSync(home)]).toEqual([["scripts"], []]);
+});
+
+test("setup.sh without a hostname command still reaches its checks", () => {
+  const { bin, setup } = fakeClone();
+  writeFileSync(join(bin, "hostname"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
+  expect(setup("acme/web").stdout.toString()).toBe("MISSING: node_modules (run: bun install)\n");
+});
+
+test("setup.sh says that a symlink leads nowhere", () => {
+  const { clone, home, setup } = fakeClone();
+  mkdirSync(join(clone, "node_modules/@nejcm/oncue"), { recursive: true });
+  cpSync(resolve(import.meta.dir, "../.env.example"), join(clone, ".env.example"));
+  writeFileSync(join(clone, "tender.json"), "{}");
+  mkdirSync(join(home, ".claude-tender"));
+  symlinkSync("/nope/skills", join(home, ".claude-tender/skills"));
+  const out = setup().stdout.toString();
+  expect(out).toContain(`WARN: ${home}/.claude-tender/skills links to /nope/skills, which does not exist`);
+  expect(out).not.toContain(`ok   ${home}/.claude-tender/skills`);
+});
+
+test("setup.sh --jira writes the example Jira source, and a config that loads", () => {
+  const { clone, bin, setup } = fakeClone();
+  mkdirSync(join(clone, "node_modules/@nejcm/oncue"), { recursive: true });
+  for (const f of [".env.example", "tender.example.json"]) cpSync(resolve(import.meta.dir, "..", f), join(clone, f));
+  // Only the script that writes tender.json runs for real.
+  writeFileSync(join(bin, "bun"), `#!/bin/sh\ncase "$2" in *tender.example.json*) exec '${process.execPath}' "$@" ;; esac\n`, { mode: 0o755 });
+  const run = setup("--jira", "acme/web");
+  expect(run.stdout.toString()).toContain("Jira sources: set site and project");
+  const raw = JSON.parse(readFileSync(join(clone, "tender.json"), "utf8"));
+  expect(parseConfig(raw, clone).sources.map((s) => s.tracker)).toEqual(["jira"]);
+});
+
+test("run.sh answers --help and refuses an unknown job before its preflight", () => {
+  const { clone, bin } = fakeClone();
+  const run = (arg: string) => {
+    const r = Bun.spawnSync([join(clone, "scripts/run.sh"), arg], { env: { HOME: root, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    return [r.exitCode, r.stdout.toString(), r.stderr.toString()];
+  };
+  const usage = expect.stringMatching(/^usage: .*run\.sh \[run\|service\|intake-service\|prs-service\]\n$/);
+  expect(run("--help")).toEqual([0, usage, ""]);
+  expect(run("bogus")).toEqual([1, "", usage]);
 });

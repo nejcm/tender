@@ -7,7 +7,7 @@ import { CLOSED } from "../protocol";
 import { branchTicket, ticketRefs } from "../trackers/registry";
 import type { Config, Io, Share } from "../types";
 import { secretNames, withoutSessionSecrets } from "../session/grants";
-import { GIT, read } from "../util";
+import { GIT, read, yaml } from "../util";
 import { call, renewed, type Wire } from "./cli";
 import { DEAD_MS, fatal } from "./client";
 import { changed } from "./observe";
@@ -34,7 +34,7 @@ export function repoShare(top: string): Share {
   const file = join(top, ".tender", "config.yaml");
   try {
     if (statSync(file).size > 64 * 1024) return "explicit";
-    const v: unknown = Bun.YAML.parse(readFileSync(file, "utf8")) ?? {};
+    const v: unknown = yaml(readFileSync(file, "utf8")) ?? {};
     if (typeof v !== "object" || Array.isArray(v)) return "explicit";
     const share = (v as { share?: unknown }).share;
     return share === undefined ? "ticket-branch" : SHARES.includes(share as Share) ? (share as Share) : "explicit";

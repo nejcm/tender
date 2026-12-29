@@ -275,10 +275,13 @@ const hasCompose = () => {
   }
 };
 
-export function check(dir: string, print = console.log, fail = console.error, { profile, repo }: { profile: Profile; repo?: Repo } = { profile: defaultProfile() }, host = { abi: landlockAbi, compose: hasCompose }) {
+export function check(dir: string, print = console.log, fail = console.error, target?: { profile: Profile; repo?: Repo }, host = { abi: landlockAbi, compose: hasCompose }) {
   let c: RepoConfig;
+  let profile: Profile;
+  const repo = target?.repo;
   try {
     if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${dir}: not a directory`);
+    profile = target?.profile ?? defaultProfile();
     c = parseRepoConfig(dirEntries(dir), profile);
   } catch (e) {
     fail(`${join(dir, ".tender")}: invalid:\n  ${(e as Error).message}`);
@@ -300,6 +303,16 @@ export function check(dir: string, print = console.log, fail = console.error, { 
   ].filter(Boolean);
   if (problems.length) fail(`${join(dir, ".tender")}: needs cannot run on this host:\n  ${problems.join("\n  ")}`);
   return !problems.length;
+}
+
+// On stderr beside a passing check: what it checked may not be what the caller meant.
+function checkNotes(dir: string, cfg?: Config) {
+  const at = join(dir, ".tender");
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
+  return [
+    ...(existsSync(join(at, "config.yaml")) ? [] : [existsSync(join(at, "config.yml")) ? `WARN ${at}/config.yml is not read; name it config.yaml` : `no ${at}/config.yaml: these are the defaults`]),
+    ...(cfg && Object.keys(cfg.repos).length && !checkTarget(cfg, dir).repo ? [`WARN the origin of ${dir} matches no repo in this config's repos: checked with the config's default profile, not as the runner would for a repo`] : []),
+  ];
 }
 
 async function authCommand(cfg: Config, id: string | undefined, opts: Record<string, string>) {
@@ -497,7 +510,11 @@ async function main(argv: string[]) {
   }
   const { interval, n, days, tool, name, owner, args: rest, opts, path, configured, found, plugins, ignored } = args;
   const [cmd, id] = args.cmd === "runner" ? [args.id!, name] : [args.cmd, args.id];
-  if (cmd === "check" && !configured) process.exit(check(resolve(id ?? ".")) ? 0 : 1);
+  if (cmd === "check" && !configured) {
+    const dir = resolve(id ?? ".");
+    for (const w of checkNotes(dir)) logErr(w);
+    process.exit(check(dir, console.log, logErr) ? 0 : 1);
+  }
   if (ignored) {
     const line = "./tender.json: ignored, since only tender's own checkout uses a tender.json by itself; pass --config to use this one";
     console.error(cmd === "hub" && id === "serve" ? stamped(line) : line);
@@ -531,7 +548,7 @@ async function main(argv: string[]) {
     process.exit(1);
   }
   const job = cmd === "service" ? id! : cmd;
-  if (!Object.keys(cfg.repos).length && ["intake", "prs"].includes(job)) {
+  if (!Object.keys(cfg.repos).length && ["intake", "prs", "stats"].includes(job)) {
     console.error(`${path}: ${job} needs repos; this config only joins a hub (a "dev" section and no repos)`);
     process.exit(1);
   }
@@ -549,8 +566,9 @@ async function main(argv: string[]) {
   }
   if (cmd === "notify-test") process.exit(await notifyTest(cfg) ? 0 : 1);
   if (cmd === "check") {
-    for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg)]) console.error(w);
-    process.exit(check(resolve(id ?? "."), console.log, logErr, checkTarget(cfg, resolve(id ?? "."))) ? 0 : 1);
+    const dir = resolve(id ?? ".");
+    for (const w of [...pluginLines(), ...(runsLocal(cfg) ? [localLine(cfg)] : []), ...feedbackWarnings(cfg), ...checkNotes(dir, cfg)]) logErr(w);
+    process.exit(check(dir, console.log, logErr, checkTarget(cfg, dir)) ? 0 : 1);
   }
   if (cmd === "auth") return await authCommand(cfg, id, opts);
   if (cmd === "hook") return await hookCommand(cfg, id!, rest, argv, path, plugins);

@@ -139,6 +139,54 @@ export const truncate = (s: string, max: number) => s.slice(0, max).replace(/[\u
 
 export const clean = (s: string, max = 200) => truncate(strip(s).replace(/\s+/g, " ").trim(), max);
 
+const givenTwice = (key: string) => new Error(`the key ${JSON.stringify(key)} is given twice in one mapping`);
+const unclear = () => new Error("its keys could not be checked for repeats: write each as `key: value` and quote a text only as a whole, on one line");
+
+/** `text` as JSON, a leading BOM dropped, refusing an object's key given twice, of which `JSON.parse` keeps the last. */
+export function parseJson(text: string): unknown {
+  const s = text.replace(/^\uFEFF/, "");
+  const v = JSON.parse(s);
+  const open: Set<string>[] = [];
+  for (const [token, str, colon] of s.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?|[{}]/g)) {
+    if (token === "{") open.push(new Set());
+    else if (token === "}") open.pop();
+    else if (colon) {
+      const key: string = JSON.parse(str!);
+      if (open.at(-1)!.has(key)) throw givenTwice(key);
+      open.at(-1)!.add(key);
+    }
+  }
+  return v;
+}
+
+// A quoted scalar on one line with the colon that makes it a key, a comment, or a plain key's colon.
+const TOKEN = /(?<=(?:^|[[{,:?-])[ \t]*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*')([ \t]*:)?|(?<=^|[ \t])#.*|(?<=\S)[ \t]*:(?=\s|$)/gm;
+/** `text` as YAML, refusing a mapping key given twice, of which Bun keeps the last, and a text whose keys cannot be told. */
+export function yaml(text: string): unknown {
+  const v = Bun.YAML.parse(text);
+  let n = 0;
+  let unique: unknown;
+  try {
+    // Every key made unique by a suffix, a merge's `<<` too, so the parse drops none and a key a merge overrides is no repeat.
+    unique = Bun.YAML.parse(text.replace(TOKEN, (all, quoted?: string, colon?: string) => (colon ? `${quoted!.slice(0, -1)}__${n++}${quoted!.at(-1)}${colon}` : quoted || all.startsWith("#") ? all : `__${n++}${all}`)));
+  } catch {
+    throw unclear();
+  }
+  const seen = new Set<object>();
+  const walk = (x: unknown) => {
+    if (!x || typeof x !== "object" || seen.has(x)) return;
+    seen.add(x);
+    const named = Array.isArray(x) ? [] : Object.keys(x);
+    if (named.some((k) => !/__\d+$/.test(k))) throw unclear();
+    const keys = named.map((k) => k.replace(/__\d+$/, ""));
+    const twice = keys.find((k, i) => keys.indexOf(k) !== i);
+    if (twice !== undefined) throw givenTwice(twice);
+    for (const y of Object.values(x)) walk(y);
+  };
+  walk(unique);
+  return v;
+}
+
 export const dur = (ms: number | null) => {
   if (ms === null) return "-";
   const s = Math.floor(ms / 1000);

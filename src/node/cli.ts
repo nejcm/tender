@@ -81,7 +81,10 @@ export async function call(io: Pick<Io, "fetch">, node: Node, method: "GET" | "P
   const payload = body && JSON.stringify(body);
   let waited = 0;
   for (let attempt = 1; ; attempt++) {
-    const res = await io.fetch(new Request(node.hub + path, { method, headers, body: payload, signal }));
+    const res = await io.fetch(new Request(node.hub + path, { method, headers, body: payload, signal })).catch((e: Error & { code?: unknown }) => {
+      if (typeof e.code === "string" && /^(E[A-Z_]+|Connection\w+|FailedToOpenSocket)$/.test(e.code)) e.message = `hub ${node.hub}: ${e.message}`;
+      throw e;
+    });
     const ms = retryAfter(res);
     if (retry && (res.status === 429 || res.status === 503) && ms !== undefined && attempt < CALL_MAX_TRIES && waited + ms <= CALL_MAX_WAIT_MS && !signal?.aborted) {
       await res.body?.cancel();

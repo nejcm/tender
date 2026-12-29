@@ -15,6 +15,8 @@ export type GitHubSource = SourceBase & {
 export function parseGitHub(r: Record<string, any>, at: string, check: Check) {
   const s = { inProgressLabel: r.inProgressLabel === undefined ? "in-progress" : r.inProgressLabel, inReviewLabel: r.inReviewLabel === undefined ? "in-review" : r.inReviewLabel, readyToMergeLabel: r.readyToMergeLabel === undefined ? "ready-to-merge" : r.readyToMergeLabel };
   for (const [k, v] of Object.entries(s)) check(nonEmpty(v), `${at}.${k}: non-empty string`);
+  // gh splits a label argument on commas.
+  for (const [k, v] of Object.entries({ readyLabel: r.readyLabel, needsHumanLabel: r.needsHumanLabel, ...s })) check(typeof v !== "string" || !v.includes(","), `${at}.${k}: one label name, with no comma`);
   return s;
 }
 

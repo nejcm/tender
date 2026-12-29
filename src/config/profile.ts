@@ -1,8 +1,8 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { AGENT_NAMES, AGENTS, type AgentName, DEFAULT_AGENT, MODEL } from "../agents";
 import type { AgentConfig, Check, Needs, Profile, TaskType } from "../types";
-import { hasLabel, TENDER_DIR } from "../util";
+import { COMPILED, hasLabel, TENDER_DIR, yaml } from "../util";
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const TYPE_KEYS = ["name", "match", "instructions", "agent", "needs", "output", "ends", "mirrorPhases"];
@@ -38,8 +38,16 @@ function instructionFile(dir: string, p: unknown, at: string, check: Check) {
   try {
     file = shaped ? realpathSync(join(dir, p)) : undefined;
   } catch {}
-  check(file && !/^\.\.(\/|$)/.test(relative(realpathSync(dir), file)) && statSync(file).isFile(), `${at}: ${JSON.stringify(p)} is not a .md file in the profile ${dir}`);
-  return file ?? "";
+  const inside = !!file && !/^\.\.(\/|$)/.test(relative(realpathSync(dir), file)) && statSync(file).isFile();
+  check(inside, `${at}: ${JSON.stringify(p)} is not a .md file in the profile ${dir}${typeof p === "string" && /[^\w./-]/.test(p) ? "; its path may hold only A-Z, a-z, 0-9, _ . - and /" : ""}`);
+  if (!inside) return "";
+  try {
+    const text = readFileSync(file!, "utf8");
+    check(text.trim() && !text.includes("\0"), `${at}: ${JSON.stringify(p)} is ${text.trim() ? "not text" : "empty"}`);
+  } catch (e) {
+    check(false, `${at}: ${JSON.stringify(p)} cannot be read: ${(e as NodeJS.ErrnoException).code}`);
+  }
+  return file!;
 }
 
 export function parseTypes(raw: unknown, at: string, dir: string, check: Check): TaskType[] {
@@ -68,7 +76,7 @@ export function loadProfile(dir: string): Profile {
   const check: Check = (ok, msg) => ok || errs.push(msg);
   let raw: unknown;
   try {
-    raw = Bun.YAML.parse(readFileSync(join(dir, "types.yaml"), "utf8"));
+    raw = yaml(readFileSync(join(dir, "types.yaml"), "utf8"));
   } catch (e) {
     throw new Error(`profile ${dir}: ${(e as Error).message}`);
   }
@@ -80,7 +88,11 @@ export function loadProfile(dir: string): Profile {
 }
 
 let shipped: Profile | undefined;
-export const defaultProfile = () => (shipped ??= loadProfile(join(TENDER_DIR, "profile")));
+export const defaultProfile = () => {
+  const dir = join(TENDER_DIR, "profile");
+  if (COMPILED && !shipped && !existsSync(dir)) throw new Error(`${dir} is missing: the tender binary reads its default profile from its checkout, so run it from <checkout>/dist or through a symlink to it there`);
+  return (shipped ??= loadProfile(dir));
+};
 
 /** A repo type replaces the profile's of the same name in place; a new one goes before `default`. */
 export function mergeTypes(base: TaskType[], over: TaskType[]) {

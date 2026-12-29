@@ -217,7 +217,7 @@ test("the repo's share: unset or missing is ticket-branch, an invalid one explic
   const dir = join(root, "r");
   expect(repoShare(dir)).toBe("ticket-branch");
   mkdirSync(join(dir, ".tender"), { recursive: true });
-  for (const [yaml, want] of [["agent: claude\n", "ticket-branch"], ["share: explicit\n", "explicit"], ["share: always\n", "explicit"], [": [\n", "explicit"]]) {
+  for (const [yaml, want] of [["agent: claude\n", "ticket-branch"], ["share: explicit\n", "explicit"], ["share: always\n", "explicit"], ["share: explicit\nshare: ticket-branch\n", "explicit"], [": [\n", "explicit"]]) {
     writeFileSync(join(dir, ".tender", "config.yaml"), yaml!);
     expect(repoShare(dir)).toBe(want as "explicit");
   }

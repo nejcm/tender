@@ -58,6 +58,12 @@
         "tracker": "clickup",
         "team": "9012345",
         "space": "90123456"
+      },
+      {
+        "name": "jira",
+        "tracker": "jira",
+        "site": "https://acme.atlassian.net",
+        "project": "OPS"
       }
     ]
   },
