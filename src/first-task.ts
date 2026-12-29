@@ -18,7 +18,8 @@ type TaskRow = { id: number; title: string; state: string; created_at: number };
 type StepEvent = { kind: string; repo: string; ticket: string; at: string; task: number | null };
 type Progress = { id: number; title: string; ticket: string; steps: number; movedAt: number };
 
-export function leading(tasks: TaskRow[], events: StepEvent[]): Progress | undefined {
+/** `was`, the task shown last, stays while it can still move. */
+export function leading(tasks: TaskRow[], events: StepEvent[], was?: number): Progress | undefined {
   const key = (e: StepEvent) => `${e.repo}/${e.ticket}`;
   const taskOf = new Map(events.flatMap((e) => (e.task === null ? [] : [[key(e), e.task]])));
   const stopped = new Set(tasks.filter((t) => ["blocked", "failed", "canceled"].includes(t.state)).map((t) => t.id));
@@ -31,7 +32,7 @@ export function leading(tasks: TaskRow[], events: StepEvent[]): Progress | undef
       const reached = own.find((e) => e.kind === STEPS[steps - 1]?.kind);
       return [{ id: t.id, title: t.title, ticket: reached?.ticket ?? "", steps, movedAt: reached ? Date.parse(reached.at) : t.created_at }];
     })
-    .sort((a, b) => Number(b.steps === STEPS.length) - Number(a.steps === STEPS.length) || Number(stopped.has(a.id)) - Number(stopped.has(b.id)) || b.steps - a.steps || a.movedAt - b.movedAt || a.id - b.id)[0];
+    .sort((a, b) => Number(b.steps === STEPS.length) - Number(a.steps === STEPS.length) || Number(stopped.has(a.id)) - Number(stopped.has(b.id)) || Number(b.id === was) - Number(a.id === was) || b.steps - a.steps || a.movedAt - b.movedAt || a.id - b.id)[0];
 }
 
 export function progress(t: Progress, was?: Progress): string[] {
@@ -45,10 +46,12 @@ export function progress(t: Progress, was?: Progress): string[] {
 }
 
 const KINDS = STEPS.map((s) => `'${s.kind}'`).join(", ");
-const read = (db: Database) =>
+// Intake's own ticket, which alone carries a dedupe key, is nobody's first task until it gets its ready label.
+const read = (db: Database, was?: number) =>
   leading(
-    db.query<TaskRow, [string, string]>("SELECT id, title, state, created_at FROM tasks WHERE kind NOT IN (?, ?)").all(INTAKE_KIND, PLANNER),
+    db.query<TaskRow, [string, string]>("SELECT id, title, state, created_at FROM tasks WHERE kind NOT IN (?, ?) AND NOT (block_cause IS 'tracker' AND attempt_id IS NULL AND dedupe_key IS NOT NULL)").all(INTAKE_KIND, PLANNER),
     db.query<StepEvent, []>(`SELECT kind, repo, ticket, at, iif(subject_type = 'run', subject_id, NULL) AS task FROM events WHERE kind IN (${KINDS}) ORDER BY id`).all(),
+    was,
   );
 
 const reviewed = (db: Database) => !!db.query("SELECT 1 FROM events WHERE kind = 'review' LIMIT 1").get();
@@ -85,7 +88,7 @@ export function firstTask(cfg: Config, io: Io, hub: { db: Database; owner: NonNu
     try {
       over ??= reviewed(hub.db);
       if (over) return;
-      const t = read(hub.db);
+      const t = read(hub.db, was?.id);
       if (!t) {
         if (!hinted && now() - began >= STUCK_MS) io.log(addOne(cfg)), (hinted = true);
         return;
