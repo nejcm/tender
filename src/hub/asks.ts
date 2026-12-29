@@ -5,6 +5,7 @@ import { unmention } from "../review/findings";
 import type { TicketComment } from "../types";
 import { HubError } from "./auth";
 import { enqueue, ticketRef } from "./outbox";
+import { STALE_MS } from "./presence";
 import { held, type Hold, repoOf } from "./tasks";
 import { type State } from "../protocol";
 import { truncate } from "../util";
@@ -73,6 +74,10 @@ export const refuse = (db: Database, at: number, actor: number, askId: number) =
     if (openAsk(db, actor, askId).kind !== "hold") throw new HubError("bad_request", 400, `ask ${askId} is a question: only a held message can be refused`);
     db.run("UPDATE asks SET state = 'dismissed', answered_by = ?, answered_at = ? WHERE id = ?", [actor, at, askId]);
   });
+
+/** Drops what is held for the sessions `node` no longer reports; a new message may be for one its report just missed. */
+export const dropGone = (db: Database, at: number, node: number, sessions: string[]) =>
+  db.run("UPDATE asks SET state = 'dismissed', answered_at = ?1 WHERE kind = 'hold' AND state = 'open' AND to_owner_id = (SELECT ifnull(owner_id, id) FROM identities WHERE id = ?2) AND from_id = ?2 AND created_at <= ?3 AND session NOT IN (SELECT value FROM json_each(?4))", [at, node, at - STALE_MS, JSON.stringify(sessions)]);
 
 export function answer(db: Database, at: number, actor: number, askId: number, text?: string, via = "hub", ref?: string) {
   return tx(db, () => {

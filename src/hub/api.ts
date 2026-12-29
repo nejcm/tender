@@ -12,7 +12,7 @@ import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, truncate } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
-import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, refuse, undecided } from "./asks";
+import { answer, ask, asks, dropGone, hold as holdMessage, MAX_ANSWER, MAX_ASK, refuse, undecided } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
 import { board } from "./board";
@@ -1227,6 +1227,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         });
         const known = new Set(db.query<{ a: number }, [number, number]>("SELECT attempt_id AS a FROM presence WHERE identity_id = ? AND attempt_id IS NOT NULL AND last_seen_at > ?").all(c.caller.identityId, c.at - STALE_MS).map((r) => r.a));
         reportPresence(db, c.at, c.caller.identityId, sessions);
+        dropGone(db, c.at, c.caller.identityId, sent.map((s) => s.ref));
         // A session newly holding a claim takes over its area's overlaps, so those are told now, not at the repo's next report.
         notice(db, c.at, sessions.flatMap((s) => ("taskId" in s && s.attemptId !== undefined && !known.has(s.attemptId) ? [findTask(db, `T-${s.taskId}`)!.repo_id] : [])));
         // Only the authorized task's own repo, so a checkout elsewhere links nothing outside the token's scope.

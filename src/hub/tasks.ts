@@ -803,6 +803,7 @@ export function sweep(db: Database, at: number) {
     }
     for (const t of due(db, at)) (requeue(db, at, null, t, "lease_lost") ? requeued : blocked).push(t.id);
     db.run(DROP_SESSION_TOKENS, [at - REVOKED_SESSION_KEEP]);
+    db.run(`UPDATE asks SET state = 'dismissed', answered_at = ? WHERE kind = 'hold' AND state = 'open' AND to_owner_id IN (SELECT id FROM identities WHERE kind = 'human') AND EXISTS (SELECT 1 FROM tasks WHERE id = asks.task_id AND state IN ${inSet(CLOSED)})`, [at]);
     return { orphaned, requeued: [...reopened, ...requeued], blocked };
   });
 }
