@@ -9,7 +9,7 @@ import { createIdentity, HubError, trustOf } from "./auth";
 import { enqueue, fromHub, QUEUED, type Route, safeRouted, ticketRef } from "./outbox";
 import { alive } from "./pools";
 import { STALE_MS } from "./presence";
-import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
+import { CLAIMABLE, findTask, fitBody, fitTitle, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
 import { hasLabel, once as logOnce, within } from "../util";
 
@@ -72,7 +72,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
           if (follow(db, at, actor, task.id, to)) changed++;
           if (was === 1 && to === "ready" && task.state === "done") enqueue(db, at, null, task.id, { op: "comment", body: `T-${task.id} is done, so reopening this ticket starts nothing; file a new ticket for what is left` }, `reopened:T-${task.id}:${crypto.randomUUID()}`, undefined, own);
           // A park sent since the read began is newer than this snapshot's labels.
-          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
+          const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? fitTitle(t.title) : null)!.labels;
           if (stored !== task.labels) changed++;
           author(db, task.id, w.system, t.authorId);
           if (to === "closed") unlabel(db, at, task.id, own, labels, w.stateLabels);
@@ -82,7 +82,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
         // Intake reads a ticket only when it changes, so one past the cursor window waits for its next update.
         log(`${w.adapter}: ${externalId} skipped: it names no repo tender may use; once that is fixed, update the ticket (any change) so the hub reads it again`);
       } else if (to === "ready") {
-        const p = propose(db, at, actor, { repo: t.repo ?? "", title: t.title, body: t.body, labels, priority, refs: [{ system: w.system, externalId, kind: "ticket", url: t.url }] });
+        const p = propose(db, at, actor, { repo: t.repo ?? "", title: typeof t.title === "string" ? fitTitle(t.title) : t.title, body: typeof t.body === "string" ? fitBody(t.body) : t.body, labels, priority, refs: [{ system: w.system, externalId, kind: "ticket", url: t.url }] });
         if (p.result === "created") {
           changed++;
           unread(db, p.task.id, !labels);
@@ -236,7 +236,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   const save = (r: { id: number; was: string; system: string; b: string | null; l: string | null; title?: string | null; author?: string | null }) => {
     const by = r.author ? userKey(r.system, r.author) : null;
     // An event since the pass began (a reopen) keeps the mark, and labels, title and author only fill an empty slot, as a listing during the read is newer.
-    if (db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3), title = iif(labels IS NULL AND title = ?7, ifnull(?6, title), title), author_tracker = iif(author_id IS NULL AND ?9 IS NOT NULL, ?8, author_tracker), author_id = ifnull(author_id, ?9) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark, r.title ?? null, r.was, r.system, by]).changes && r.b === null) saved();
+    if (db.run("UPDATE tasks SET blocked = ?1, blocked_at = ?2, labels = ifnull(labels, ?3), title = iif(labels IS NULL AND title = ?7, ifnull(?6, title), title), author_tracker = iif(author_id IS NULL AND ?9 IS NOT NULL, ?8, author_tracker), author_id = ifnull(author_id, ?9) WHERE id = ?4 AND NOT EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = ?4 AND id > ?5)", [r.b, now(), r.l, r.id, mark, r.title ? fitTitle(r.title) : null, r.was, r.system, by]).changes && r.b === null) saved();
     if (r.b?.startsWith("blockers unknown: ")) failed.set(r.system, r.b);
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.

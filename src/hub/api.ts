@@ -59,6 +59,8 @@ const KEY = /^[\x21-\x7e]{1,200}$/;
 const SYSTEM = /^[a-z][a-z0-9_-]{0,31}$/;
 const AGENT = /^[a-z][a-z0-9-]{0,31}$/;
 const REF_KINDS = ["ticket", "error", "pr", "other"];
+const MAX_DEPTH = 100;
+const deeper = (v: unknown, left: number): boolean => typeof v === "object" && v !== null && (left === 0 || Object.values(v).some((x) => deeper(x, left - 1)));
 const JSON_TYPE = { "content-type": "application/json" };
 // GitHub caps a comment at 65,536 characters; the marker and prefix need the rest.
 const MAX_NOTE = 60_000;
@@ -81,6 +83,13 @@ const bad = (message: string) => new HubError("bad_request", 400, message);
 const str = (b: Body, k: string) => {
   const v = b[k];
   if (typeof v !== "string") throw bad(`${k} must be a string`);
+  return v;
+};
+const plainId = (b: Body, k: string, max: number) => {
+  if (b[k] === undefined) return undefined;
+  const v = str(b, k);
+  if (!v.trim() || v.length > max || /\p{Cc}/u.test(v)) throw bad(`${k} must be 1-${max} characters with no control character`);
+  refuseTokens([v], () => k);
   return v;
 };
 const repoIn = (b: Body) => {
@@ -168,7 +177,7 @@ const ref = (v: unknown): Ref => {
   const kind = optStr(r, "kind");
   if (!SYSTEM.test(system)) throw bad(`system ${JSON.stringify(system)} must be lowercase letters, digits, '_' or '-'`);
   if (kind !== undefined && !REF_KINDS.includes(kind)) throw bad(`kind must be one of ${REF_KINDS.join(", ")}`);
-  const [externalId, url] = [str(r, "external_id"), optStr(r, "url")];
+  const [externalId, url] = [plainId(r, "external_id", 2000)!, plainId(r, "url", 2000)];
   refuseTokens([externalId, url], (i) => `a ref's ${["external_id", "url"][i]}`);
   return checkRef({ system, externalId, kind: kind as Ref["kind"], url });
 };
@@ -195,9 +204,14 @@ const trackerOp = (b: Body): Op => {
   refuseTokens([url], () => "url");
   return { op, url };
 };
+const whole = (q: URLSearchParams, k: string) => {
+  const v = q.get(k) ?? "";
+  if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw bad(`${k} must be an integer`);
+  return Number(v);
+};
 const holdsOf = (db: Database, at: number, actor: number, t: Task, q: URLSearchParams) => {
   if (!q.has("attempt_id")) return {};
-  const h = { taskId: t.id, attemptId: Number(q.get("attempt_id")), fence: Number(q.get("fence")) };
+  const h = { taskId: t.id, attemptId: whole(q, "attempt_id"), fence: whole(q, "fence") };
   const mineLive = (s: Standing) => s.as === "holder" && s.live && s.mine;
   const pr = reportedPr(db, h);
   const s = standing(db, at, actor, h);
@@ -308,7 +322,9 @@ const reported = (v: unknown): Omit<Reported, "taskId"> & { task?: string } => {
 const changedPaths = (v: unknown) => {
   const s = obj(v, "a session");
   const paths = list(s, "paths");
-  if (paths.length > MAX_AREA_PATHS || !paths.every((p) => typeof p === "string" && AREA_PATH.test(p))) throw bad(`paths must be at most ${MAX_AREA_PATHS} repo-relative paths`);
+  if (paths.length > MAX_AREA_PATHS) throw bad(`paths must be at most ${MAX_AREA_PATHS}`);
+  const wrong = paths.findIndex((p) => typeof p !== "string" || !AREA_PATH.test(p));
+  if (wrong >= 0) throw bad(`paths[${wrong}] ${truncate(JSON.stringify(paths[wrong]), 200)} must be a path of 1-1024 characters relative to the repo root, with no leading "/"`);
   if (s.session_ref !== undefined && s.session_ref !== null && !(typeof s.session_ref === "string" && SESSION_REF.test(s.session_ref))) throw bad("session_ref must be 1-160 letters, digits, '_', '.', ':' or '-'");
   if (s.task !== undefined && s.task !== null && typeof s.task !== "string") throw bad("task must be a task id");
   if (s.attempt !== undefined && s.attempt !== null && !(Number.isSafeInteger(s.attempt) && (s.attempt as number) > 0)) throw bad("attempt must be an attempt id");
@@ -394,6 +410,35 @@ const SESSION_ROUTES = new Map([
   ["GET /v1/asks", ["task", "state"]],
   ["POST /v1/tasks/propose", ["repo", "title", "body", "areas", "paths"]],
   ["GET /v1/feed", ["after", "wait", "presence"]],
+]);
+const HOLD = ["attempt_id", "fence"];
+// The body keys each write takes; any other is refused by name, so a misspelled one is not silently dropped. Messages are left out: they ignore what a sender adds.
+const BODY_KEYS = new Map([
+  ["/v1/ack", ["event_id"]],
+  ["/v1/tasks/propose", ["repo", "title", "body", "kind", "dedupe_key", "refs", "ticket", "needs", "areas", "paths", "for"]],
+  ["/v1/tasks/:id/refs", ["system", "external_id", "kind", "url"]],
+  ["/v1/tasks/:id/claim", ["areas", "paths", "mode", "session", "reserve"]],
+  ["/v1/claim-next", ["max", "repos", "limits", "skip", "review_full", "kinds", "intake", "accept"]],
+  ["/v1/startup", ["holds"]],
+  ["/v1/renew", ["holds", "auth", "accept"]],
+  ["/v1/tasks/:id/reserve", []],
+  ["/v1/tasks/:id/report", [...HOLD, "outcome", "pr", "merge", "comments", "head", "plan", "result", "verdict"]],
+  ["/v1/tasks/:id/release", [...HOLD, "reason", "broken", "paused", "park", "disk_full"]],
+  ["/v1/tasks/:id/exited", [...HOLD, "note", "cause", "until", "agent", "model", "disk_full"]],
+  ["/v1/tasks/:id/github-token", HOLD],
+  ["/v1/tasks/:id/agent-token", [...HOLD, "agent"]],
+  ["/v1/tasks/:id/session-token", HOLD],
+  ["/v1/tasks/:id/cancel", []],
+  ["/v1/tasks/:id/reopen", []],
+  ["/v1/tasks/:id/park", []],
+  ["/v1/tasks/:id/unpark", []],
+  ["/v1/events", [...HOLD, "kind", "repo", "ticket", "data", "once", "task"]],
+  ["/v1/scopes/observed", ["sessions", "partial"]],
+  ["/v1/presence", ["sessions"]],
+  ["/v1/tasks/:id/tracker", [...HOLD, "op", "body", "escape", "note", "ready", "head", "url"]],
+  ["/v1/tasks/:id/artifacts", [...HOLD, "kind", "body"]],
+  ["/v1/asks", [...HOLD, "task", "kind", "question", "session"]],
+  ["/v1/asks/:id/answer", ["answer"]],
 ]);
 const SESSION_TOKEN_LIFE = { idle: 30 * 86_400_000, ttl: 30 * 86_400_000 };
 const bounded = (b: Body, k: string, max: number) => {
@@ -508,6 +553,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     return allowed;
   };
   const holdsIn = (b: Body) => {
+    // An empty list says "I hold nothing", which frees every claim at startup, so a missing one is not read as empty.
+    if (b.holds === undefined) throw bad("holds must be an array");
     const all = list(b, "holds");
     const max = Math.max(MAX_HOLDS, 2 * Math.max(OPEN_CLAIMS, nodeCap?.claims ?? 0));
     if (all.length > max) throw bad(`at most ${max} holds`);
@@ -719,7 +766,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           if (parent && parent.parent_id !== null) throw new HubError("scope_denied", 403, `T-${parent.id} is a child task; only a top-level task's session proposes children`);
           if (parent && parent.kind === PLANNER) throw new HubError("scope_denied", 403, "a planner's children come from its runner's planner report, not from its session");
           if (parent && db.query<{ n: number }, [number]>("SELECT count(*) AS n FROM tasks WHERE parent_id = ?").get(parent.id)!.n >= MAX_CHILDREN) throw new HubError("scope_denied", 403, `T-${parent.id} has ${MAX_CHILDREN} children already`);
-          const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : optStr(c.body, "kind"), dedupeKey: optStr(c.body, "dedupe_key"), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
+          const p = { repo, title: redact(str(c.body, "title")), body: optText(c.body, "body"), kind: parent ? parent.kind : plainId(c.body, "kind", 100), dedupeKey: plainId(c.body, "dedupe_key", 500), parentId: c.caller.bound?.taskId, refs: [...(ticket === undefined || native ? [] : [ticketRef(repo, ticket)]), ...few(list(c.body, "refs"), "refs").map(ref)].map((r) => refIn(c.caller, repo, r)), needs: few([...new Set(list(c.body, "needs").map(taskId))], "needs"), paths: area(c)?.paths, reservedFor: forMe(c.caller, c.body.for) };
           for (const n of p.needs) taskInScope(c.caller, found(`T-${n}`), `task T-${n}`);
           if (p.kind === INTAKE_KIND || p.dedupeKey?.startsWith("intake:")) throw new HubError("scope_denied", 403, "intake runs and their intake: dedupe keys are the hub's scheduler's own");
           if (native) {
@@ -745,6 +792,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       action: "tasks:read",
       run: (c) => {
         const { repos, kinds, labels } = c.caller.scopes;
+        const repo = c.query.get("repo");
+        if (repo !== null) inScope(c.caller, repoIn({ repo }));
         const ticket = c.query.get("ticket");
         if (ticket !== null && ticket !== "none") throw bad("ticket must be none");
         const after = c.query.get("after");
@@ -765,7 +814,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
           .query<Task & { needs_met: number; holder: string | null; holder_owner: string | null }, [string | null, string | null, number, string, number | null, number, number, number, number, number, number | null, string | null, string | null, number, string, number, string | null, string | null]>(
             `SELECT t.*, ${NEEDS_MET("t.id")} AS needs_met, h.name AS holder, ho.name AS holder_owner FROM tasks t JOIN repos r ON r.id = t.repo_id LEFT JOIN identities h ON h.id = t.claimed_by LEFT JOIN identities ho ON ho.id = h.owner_id WHERE (?8 = 0 OR (t.state IN ('claimed', 'working') AND t.lease_expires_at > ?9) OR t.id IN (SELECT id FROM tasks WHERE ${AWAITING})) AND (?1 IS NULL OR t.state IN (SELECT value FROM json_each(?1)) OR ('open' IN (SELECT value FROM json_each(?1)) AND ${CLAIMABLE})) AND (?2 IS NULL OR r.slug = ?2) AND (?3 OR r.slug IN (SELECT value FROM json_each(?4))) AND (?5 IS NULL OR t.reserved_for = ?5) AND (?6 = 0 OR NOT EXISTS (SELECT 1 FROM external_refs x WHERE x.task_id = t.id AND x.kind = 'ticket')) AND (?10 = 0 OR (t.reserved_for IS ?11 AND (NOT ${CLAIMABLE} OR (${IN_SCOPE("?12", "?13")} AND (NOT ?16 OR ${ROUTED("?17", "?18")}))))) AND (?14 = 0 OR (${CLAIMABLE} AND NOT t.paused AND t.reserved_for IS NULL)) AND (?10 = 0 AND ?14 = 0 OR t.kind <> ?15) AND t.id > ?7 ORDER BY t.id LIMIT 500`,
           )
-          .all(states && JSON.stringify(states), c.query.get("repo"), repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, reservedOnly ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, spellings(db, labels), open === null ? 0 : 1, INTAKE_KIND, worker ? 1 : 0, who?.name ?? null, who?.pool ?? null);
+          .all(states && JSON.stringify(states), repo, repos.includes("*") ? 1 : 0, JSON.stringify(repos), forMe(c.caller, c.query.get("for")) ?? null, ticket === null ? 0 : 1, from, held === null ? 0 : 1, c.at, claimable === null ? 0 : 1, reservedOnly ? (c.caller.ownerId ?? null) : null, kinds ? JSON.stringify(kinds) : null, spellings(db, labels), open === null ? 0 : 1, INTAKE_KIND, worker ? 1 : 0, who?.name ?? null, who?.pool ?? null);
         return { tasks: rows.map(wire) };
       },
     },
@@ -809,13 +858,8 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       path: "/v1/tasks/:id/comments",
       action: "tasks:claim",
       run: (c) => {
-        const n = (k: string) => {
-          const v = c.query.get(k) ?? "";
-          if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw bad(`${k} must be an integer`);
-          return Number(v);
-        };
-        holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: n("attempt_id"), fence: n("fence") });
-        const after = c.query.has("after") ? n("after") : 0;
+        holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: whole(c.query, "attempt_id"), fence: whole(c.query, "fence") });
+        const after = c.query.has("after") ? whole(c.query, "after") : 0;
         // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's, at their sent event.
         const rows = db
           .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null; answer: number }, [number, number, string]>(
@@ -1329,8 +1373,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
   };
 
   const handle = async (req: Request) => {
-    const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/v1/health") {
+    // Bun gives a bare path when the request has no usable Host header, as some load balancers' checks do not.
+    const url = new URL(req.url.startsWith("/") ? `http://hub${req.url}` : req.url);
+    if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/v1/health") {
       const full = url.searchParams.get("full") === "1" ? health?.() : undefined;
       return full ? Response.json({ ok: full.ok, version, checks: full.checks }, { status: full.ok ? 200 : 503 }) : Response.json({ ok: true, version });
     }
@@ -1344,16 +1389,19 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     }
     // Scripts that are not tender read the run log, so it takes a call with no version.
     const skew = req.method === "GET" && url.pathname === "/v1/runs" ? undefined : skewOf(version, req.headers.get("tender-version"));
-    const text = req.method === "POST" ? await req.text() : "";
-    if (req.method === "POST" && Buffer.byteLength(text) > MAX_REQUEST) throw new HubError("payload_too_large", 413, REQUEST_TOO_LARGE);
+    const bytes = req.method === "POST" ? await req.bytes() : new Uint8Array();
+    if (bytes.byteLength > MAX_REQUEST) throw new HubError("payload_too_large", 413, REQUEST_TOO_LARGE);
     // After the body: a slow upload must not authenticate a token by a time before it went idle.
     const at = now();
     const body = () => {
+      let v: unknown;
       try {
-        return obj(text ? JSON.parse(text) : {}, "the body");
-      } catch (e) {
-        throw e instanceof HubError ? e : bad("the body is not JSON");
+        v = bytes.length ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) : {};
+      } catch {
+        throw bad("the body is not JSON in UTF-8");
       }
+      if (deeper(v, MAX_DEPTH)) throw bad(`the body is nested over ${MAX_DEPTH} levels deep`);
+      return obj(v, "the body");
     };
     if (req.method === "POST" && (url.pathname === "/v1/join" || url.pathname === "/v1/enroll")) {
       if (skew) throw skew;
@@ -1374,7 +1422,10 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     // A session token runs its runner's checkout, already checked, and its sandbox may not be able to run `git` for a version.
     if (skew && !caller.bound) throw skew;
     // After the version check: a route only a newer tender knows is that machine's skew, not a 404.
-    if (!m) throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}`);
+    if (!m) {
+      const takes = ["GET", "POST"].filter((x) => match(x, url.pathname));
+      throw new HubError("not_found", 404, `no route ${req.method} ${url.pathname}${takes.length ? `; it takes ${takes.join(" and ")}` : ""}`);
+    }
     const keys = caller.bound && SESSION_ROUTES.get(`${m.route.method} ${m.route.path}`);
     if (keys === undefined) throw new HubError("scope_denied", 403, `a session token cannot call ${m.route.method} ${m.route.path}`);
     if (!grants(caller.scopes.actions, m.route.action!)) throw new HubError("scope_denied", 403, `this token does not allow ${m.route.action}`);
@@ -1388,6 +1439,9 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     const b = body();
     const sent = keys ? [...(req.method === "GET" ? [] : Object.keys(b)).filter((k) => !keys.includes(k)), ...[...url.searchParams.keys()].filter((k) => req.method === "POST" || !keys.includes(k))] : [];
     if (sent.length) throw new HubError("scope_denied", 403, `a session token cannot send ${sent.join(", ")} to ${m.route.method} ${m.route.path}`);
+    const takes = req.method === "POST" ? BODY_KEYS.get(m.route.path) : undefined;
+    const extra = takes && Object.keys(b).find((k) => !takes.includes(k));
+    if (extra !== undefined) throw bad(`${truncate(JSON.stringify(extra), 100)} is not a key of this body; it takes ${takes!.join(", ") || "none"}`);
     const areaRepo = m.route.path === "/v1/tasks/:id/claim" ? task && slug(task.repo_id) : m.route.path === "/v1/tasks/propose" && typeof b.repo === "string" && grants(caller.scopes.repos, b.repo) ? b.repo : undefined;
     const c: Ctx = { caller, bearer, at, body: b, query: url.searchParams, task: task!, id: m.id, signal: req.signal };
     if (req.method === "GET") {
@@ -1407,7 +1461,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
     if (!key || !KEY.test(key)) throw new HubError("idempotency_key_required", 400, "a write needs an Idempotency-Key header of 1-200 printable characters");
     // A claim's key is bound to its token too: a grant replayed to a replacement would carry on its predecessor's attempt.
     const bound = m.route.path === "/v1/claim-next" || m.route.path === "/v1/tasks/:id/claim" ? caller.tokenId : "";
-    const hash = createHash("sha256").update(`${req.method} ${url.pathname} ${bound}\n${text}`).digest("hex");
+    const hash = createHash("sha256").update(`${req.method} ${url.pathname} ${bound}\n`).update(bytes).digest("hex");
     // A session token's keys are its own (KEY admits no newline), so it and its runner never replay or refuse each other's.
     const own = caller.bound ? `${caller.tokenId}\n${key}` : key;
     // Counted before its git work; a replay needs neither.

@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import { type Area, conflicts, freeAreas, holdArea, observedBy, overlapping } from "./areas";
 import { fixed } from "../review/glob";
 import { HubError } from "./auth";
-import { hasLabel } from "../util";
+import { hasLabel, truncate } from "../util";
 import { AUTHOR, authorOf, IN_SCOPE, notOwnerText, ROUTED, ROUTED_HERE, routedText, routedTo, routeOf, whoIs } from "./routing";
 import { type AuthState, type BlockCause, CLOSED, type FailureCause, INTAKE_KIND, PLANNER, START_LEASE, type State } from "../protocol";
 
@@ -111,9 +111,7 @@ export const awaiting = (db: Database, t: Task) => t.state === "blocked" && db.q
 /** The share of their words (Jaccard) at or above which two titles in overlapping areas make a new task a possible duplicate. */
 export const DUPLICATE_TITLE = 0.6;
 
-// A title has no length limit, so only its start is compared.
-const TITLE_CHARS = 1000;
-const words = (title: string) => new Set(title.slice(0, TITLE_CHARS).toLowerCase().match(/[\p{L}\p{N}]+/gu));
+const words = (title: string) => new Set(title.toLowerCase().match(/[\p{L}\p{N}]+/gu));
 function similar(x: Set<string>, y: Set<string>) {
   const common = [...x].filter((w) => y.has(w)).length;
   return common / (x.size + y.size - common || 1);
@@ -314,8 +312,23 @@ export function findTask(db: Database, ref: string) {
   return id === undefined ? undefined : get(db, id);
 }
 
-export const checkProposal = (p: Pick<Proposal, "repo" | "title">) => {
-  if (!p.repo.trim() || !p.title.trim()) throw new HubError("bad_task", 400, "a task needs a repo and a title");
+/** The most a task's title and body hold: every task list carries them whole. An intake run's body is the hub's own JSON, with no limit. */
+export const MAX_TASK_TITLE = 500;
+export const MAX_TASK_BODY = 32_000;
+const REST = "\n\n[cut here: read the rest in the ticket]";
+/** A tracker's ticket is cut to the limits, not refused, or it would never become a task. */
+export const fitTitle = (s: string) => {
+  const line = s.replace(/\p{Cc}+/gu, " ");
+  return line.length > MAX_TASK_TITLE ? `${truncate(line, MAX_TASK_TITLE - 1)}…` : line;
+};
+export const fitBody = (s: string) => (s.length > MAX_TASK_BODY ? truncate(s, MAX_TASK_BODY - REST.length) + REST : s);
+
+export const checkProposal = (p: Pick<Proposal, "repo" | "title" | "body" | "kind">) => {
+  const bad = (message: string) => new HubError("bad_task", 400, message);
+  if (!p.repo.trim() || !p.title.trim()) throw bad("a task needs a repo and a title");
+  if (p.title.length > MAX_TASK_TITLE) throw bad(`title must be at most ${MAX_TASK_TITLE} characters, not ${p.title.length}; put the rest in the body`);
+  if (/\p{Cc}/u.test(p.title)) throw bad("title must be one line with no control character");
+  if (p.kind !== INTAKE_KIND && (p.body?.length ?? 0) > MAX_TASK_BODY) throw bad(`body must be at most ${MAX_TASK_BODY} characters, not ${p.body!.length}; shorten it or split the task`);
 };
 
 /** SQL for the newest task id this store, or a readable store `hub restore` replaced, handed out; `propose` numbers past it. */

@@ -94,7 +94,8 @@ test("the printer follows the store until its first review, then never shows aga
   h.add("Plan", { kind: PLANNER });
   await show();
   expect(h.logs).toEqual([]);
-  const id = h.add("Fix \u001b[31mthe\u202e typo");
+  const id = h.add("Fix the typo");
+  h.db.run("UPDATE tasks SET title = ? WHERE id = ?", ["Fix \u001b[31mthe\u202e typo", id]);
   await show();
   h.event("start", id, "PER-7");
   h.event("claim", id, "PER-7");

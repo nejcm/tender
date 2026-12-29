@@ -1128,7 +1128,10 @@ test("no route lets an agent, node or adapter token set a task to verifying or d
       const send = async (path: string, body: object, bearer = token) =>
         (await api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "idempotency-key": crypto.randomUUID() }, body: JSON.stringify(body) }))).text().then((t) => JSON.parse(t || "{}"));
       const held = await send("/v1/tasks/T-1/claim", {});
-      const res = await send(r.path.replace(":id", "T-1"), { ...done, attempt_id: held.attempt_id, fence: held.fence });
+      const body: Record<string, unknown> = { ...done, attempt_id: held.attempt_id, fence: held.fence };
+      let res = await send(r.path.replace(":id", "T-1"), body);
+      // A route refuses a body whole for a key it does not take, so those go until its own checks are reached.
+      for (let m; (m = /^"(\w+)" is not a key of this body/.exec(res.message)); res = await send(r.path.replace(":id", "T-1"), body)) delete body[m[1]!];
       if (r.path.endsWith("/report")) expect(res.error).toBe("bad_outcome");
       if (r.path.endsWith("/tracker")) expect(res.error).toBe("bad_request");
       await send("/v1/tasks/T-1/reopen", {}, owner);

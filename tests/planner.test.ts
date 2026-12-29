@@ -81,6 +81,7 @@ test("a planner reports only its plan, a plan only a planner, and a child needs 
   expect(await h.call("/v1/tasks/T-1/report", { ...hold, outcome: "in_review", plan: { children: [] } })).toMatchObject({ status: 400, body: { error: "bad_plan" } });
   expect(await h.call("/v1/tasks/T-1/report", { ...hold, outcome: "in_review", plan: { children: [{ title: "a", needs: [0] }] } })).toMatchObject({ status: 400, body: { error: "bad_plan" } });
   expect(await h.call("/v1/tasks/T-1/report", { ...hold, outcome: "in_review", plan: { children: [{ title: "a", paths: ["../x"] }] } })).toMatchObject({ status: 400, body: { error: "bad_request" } });
+  expect(await h.call("/v1/tasks/T-1/report", { ...hold, outcome: "in_review", plan: { children: [{ title: "a" }, { title: "b".repeat(501) }] } })).toMatchObject({ status: 400, body: { error: "bad_task", message: expect.stringMatching(/^child 1: /) } });
   expect(h.db.query("SELECT count(*) AS n FROM tasks").get()).toEqual({ n: 1 });
 
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });

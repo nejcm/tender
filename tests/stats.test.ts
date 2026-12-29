@@ -487,13 +487,18 @@ test("stats never creates or writes tender.db's content, live or not, and refuse
   expect(none.go()).rejects.toThrow("tender.db is not a tender store of this tender version (application_id");
 });
 
-test("stats: a trust path or config error with control characters prints on one row, without them", async () => {
-  const s = setup([pr(1, { files: [{ path: "a\x1b[2J\nfake 40 merged\u202e/x.md" }] })]);
-  repoFiles["config.yaml"] = 'autoMerge: shadow\ntrust:\n  - { paths: ["a\\e[2J\\nfake 40 merged\\u202e/**"], autoMerge: intelligent }\n';
+test.each([
+  ["a fake 40 merged\\u202e/**", "  a fake 40 merged /**"],
+  ["a\\e[2J\\nfake 40 merged/**", "no recommendations: .tender/ unreadable"],
+])("stats: the table holds no control or format character of the trust path %s", async (path, want) => {
+  const s = setup([pr(1, { files: [{ path: "a fake 40 merged\u202e/x.md" }] })]);
+  repoFiles["config.yaml"] = `autoMerge: shadow\ntrust:\n  - { paths: ["${path}"], autoMerge: intelligent }\n`;
   const table = statsTable(await s.go());
-  expect(table).toContain("  a fake 40 merged /**");
+  expect(table).toContain(want);
   expect(table).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
+});
 
+test("stats: a config error with control characters prints on one row, without them", async () => {
   const cfg = config({ repos: [{ name: "acme/web", path: join(root, "src-web"), autoMerge: "all" }] });
   const { io, logs } = fakeIo((a) => (a[1] === "pr" && a[2] === "list" ? { out: "[]" } : a[0] === "git" && a[3] === "rev-parse" ? { code: 1, err: "no\x1b]0;x\x07 clone\u202e" } : undefined));
   const r = await stats(cfg, io, { now: NOW });

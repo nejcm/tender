@@ -28,7 +28,13 @@ export function plan(db: Database, at: number, actor: number, h: Hold & { plan: 
     const repo = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(t.repo_id)!.slug;
     const open = openAreas(db, t.repo_id, t.id);
     const ids: number[] = [];
-    for (const c of children) ids.push(propose(db, at, actor, { repo, title: c.title, body: c.body, paths: c.paths, needs: (c.needs ?? []).map((n) => ids[n]!), parentId: t.id, reservedFor: t.reserved_for ?? undefined }, open).task.id);
+    children.forEach((c, i) => {
+      try {
+        ids.push(propose(db, at, actor, { repo, title: c.title, body: c.body, paths: c.paths, needs: (c.needs ?? []).map((n) => ids[n]!), parentId: t.id, reservedFor: t.reserved_for ?? undefined }, open).task.id);
+      } catch (e) {
+        throw e instanceof HubError ? new HubError(e.code, e.status, `child ${i}: ${e.message}`, e.extra) : e;
+      }
+    });
     const tasks = ids.map((id) => `T-${id}`);
     const body = { ...h.plan, tasks };
     sized(tasks);

@@ -96,6 +96,21 @@ test("one poll over a ready ticket creates one task with an origin ref, and ten 
   expect(paths.slice(1, 3)).toEqual([`repos/acme/web/issues?state=all&since=${iso(-1)}&sort=updated&direction=asc&per_page=100`, `repos/acme/web/issues/comments?since=${iso(-1)}&sort=updated&direction=asc&per_page=100`]);
 });
 
+test("a ticket over the size limits still becomes a task, cut with a note, and a later long title is cut too", () => {
+  const { db } = hub();
+  const { w } = world([]);
+  const seen = (title: string) => apply(db, T0, w, { tickets: [{ externalId: "acme/web#7", repo: "acme/web", state: "ready", title, body: `${"b".repeat(31_999)}👍${"b".repeat(200_000)}`, url: "" }], comments: [], cursor: "c" } as never, () => {});
+  const stored = () => db.query<{ title: string; body: string }, []>("SELECT title, body FROM tasks").get()!;
+  seen(`One\nline ${"t".repeat(2000)}`);
+  expect(stored().title).toBe(`One line ${"t".repeat(490)}…`);
+  expect(stored().body.length).toBe(32_000);
+  expect(stored().body).toEndWith("b\n\n[cut here: read the rest in the ticket]");
+  seen("n".repeat(501));
+  expect(stored().title).toBe(`${"n".repeat(499)}…`);
+  seen("Short");
+  expect(stored().title).toBe("Short");
+});
+
 test("a ticket's labels and priority reach its task and follow later polls, and never touch its pause", async () => {
   const { db } = hub();
   const twelve = issue(12, { labels: ["agent", "priority:low"] });

@@ -109,6 +109,89 @@ test("every route refuses a missing, revoked or under-scoped token and accepts a
   expect((await h.call(narrow, "GET", "/v1/tasks")).body).toEqual({ tasks: [] });
 });
 
+test("every write but a message names a body key it does not take, and runs nothing", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  hold(h.db, T0, authenticate(h.db, T0, h.agent).identityId, 1, "claude:s1", "held");
+  const events = h.count("events");
+  for (const r of h.api.routes.filter((x) => x.method === "POST" && !x.path.endsWith("/messages"))) {
+    const url = r.path.replace(":id", r.path.startsWith("/v1/asks/") ? "1" : "T-1");
+    const res = await h.call(h.owner, "POST", url, { ...SAMPLE[`POST ${r.path}`], holdz: [] });
+    expect([r.path, res.status, res.body.message]).toEqual([r.path, 400, expect.stringContaining('"holdz" is not a key of this body')]);
+  }
+  expect(h.count("events")).toBe(events);
+});
+
+test("startup and renew without holds are refused, and free no claim", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  await h.call(h.agent, "POST", "/v1/tasks/T-1/claim", {});
+  for (const path of ["/v1/startup", "/v1/renew"]) expect((await h.call(h.agent, "POST", path, {})).body).toEqual({ error: "bad_request", message: "holds must be an array" });
+  expect((await h.call(h.owner, "GET", "/v1/tasks/T-1")).body.task.state).toBe("claimed");
+  expect((await h.call(h.agent, "POST", "/v1/startup", { holds: [] })).body.requeued).toEqual(["T-1"]);
+});
+
+test("a request with no usable Host header is answered, and HEAD works on health", async () => {
+  const h = setup();
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: h.api.fetch });
+  const first = (sent: string) =>
+    new Promise<string>((done) => void Bun.connect({ hostname: "127.0.0.1", port: s.port!, socket: { open: (k) => void k.write(sent), data: (k, d) => void (done(d.toString().split("\r\n")[0]!), k.end()) } }));
+  try {
+    for (const host of ["HTTP/1.0\r\n", "HTTP/1.1\r\nHost:\r\n", "HTTP/1.1\r\nHost: a b\r\n"]) expect(await first(`GET /v1/health ${host}\r\n`)).toBe("HTTP/1.1 200 OK");
+    expect(await first("HEAD /v1/health HTTP/1.1\r\nHost: hub\r\n\r\n")).toBe("HTTP/1.1 200 OK");
+  } finally {
+    s.stop(true);
+  }
+});
+
+test("a body nested too deep or not UTF-8 is a 400, and an Idempotency-Key covers the exact bytes", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const send = async (path: string, body: string | Uint8Array<ArrayBuffer>, key: string) => {
+    const res = await h.api.fetch(new Request(`http://hub${path}`, { method: "POST", headers: { authorization: `Bearer ${h.owner}`, "idempotency-key": key }, body }));
+    return { status: res.status, body: await res.json() };
+  };
+  for (const depth of [101, 60_000]) {
+    const nested = `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}`;
+    for (const [i, [path, body]] of ([["/v1/tasks/T-1/artifacts", `{"attempt_id":1,"fence":1,"kind":"plan","body":${nested}}`], ["/v1/events", `{"kind":"start","repo":"acme/web","ticket":"gh-1","data":${nested}}`]] as const).entries())
+      expect(await send(path, body, `deep-${depth}-${i}`)).toMatchObject({ status: 400, body: { error: "bad_request" } });
+  }
+  const said = (byte: number) => Uint8Array.from([...new TextEncoder().encode('{"kind":"status","body":"on '), byte, ...new TextEncoder().encode('"}')]);
+  expect(await send("/v1/tasks/T-1/messages", said(0xff), "k-bytes")).toEqual({ status: 400, body: { error: "bad_request", message: "the body is not JSON in UTF-8" } });
+  expect((await send("/v1/tasks/T-1/messages", '{"kind":"status","body":"on it"}', "k-one")).status).toBe(200);
+  expect((await send("/v1/tasks/T-1/messages", '{"kind":"status","body": "on it"}', "k-one")).body.error).toBe("idempotency_conflict");
+});
+
+test("a proposal's title, body, kind, key, refs and paths are bounded, and the refusal says how", async () => {
+  const h = setup();
+  const send = (b: object) => h.call(h.owner, "POST", "/v1/tasks/propose", { repo: "acme/web", title: "Fix it", ...b }).then((r) => (r.status === 200 ? "ok" : `${r.status} ${r.body.message}`));
+  for (const [b, said] of [
+    [{ title: "x".repeat(501) }, "400 title must be at most 500 characters, not 501"],
+    [{ title: "a\nb" }, "400 title must be one line with no control character"],
+    [{ body: "x".repeat(32_001) }, "400 body must be at most 32000 characters, not 32001"],
+    [{ kind: "" }, "400 kind must be 1-100 characters"],
+    [{ kind: "a\u001bb" }, "400 kind must be 1-100 characters"],
+    [{ dedupe_key: "" }, "400 dedupe_key must be 1-500 characters"],
+    [{ dedupe_key: "x".repeat(501) }, "400 dedupe_key must be 1-500 characters"],
+    [{ refs: [{ system: "other", external_id: "" }] }, "400 external_id must be 1-2000 characters"],
+    [{ paths: ["src/a\u0007b"] }, "400 paths must be globs (no surrounding spaces, control characters"],
+  ] as const) expect(await send(b)).toStartWith(said);
+  expect(h.count("tasks")).toBe(0);
+  expect(await send({ title: "é".repeat(500), body: `${"x".repeat(31_990)}\n\t👩‍💻` })).toBe("ok");
+});
+
+test("a named repo outside the token, a malformed attempt, a bad path and a wrong method each say what is wrong", async () => {
+  const h = setup();
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });
+  const narrow = ownerToken(h.db, T0, "eve");
+  h.scoped(narrow, { repos: ["acme/api"], actions: ["tasks:read"] });
+  expect((await h.call(narrow, "GET", "/v1/tasks?repo=acme/web")).body).toEqual({ error: "scope_denied", message: "this token does not cover repo acme/web" });
+  expect((await h.call(narrow, "GET", "/v1/tasks?repo=acme/api")).body).toEqual({ tasks: [] });
+  for (const q of ["attempt_id=abc&fence=1", "attempt_id=1", "attempt_id=1&fence=x"]) expect((await h.call(h.owner, "GET", `/v1/tasks/T-1?${q}`)).status).toBe(400);
+  expect((await h.call(h.owner, "POST", "/v1/scopes/observed", { sessions: [{ repo: "acme/web", paths: ["src/a.ts", "/etc/passwd"] }] })).body.message).toStartWith('paths[1] "/etc/passwd" must be a path');
+  expect((await h.call(h.owner, "PUT", "/v1/tasks")).body.message).toBe("no route PUT /v1/tasks; it takes GET");
+});
+
 test("a task or ask outside the token's repos answers as an unknown one; its own claim is refused as scope_denied, without the repo", async () => {
   const h = setup();
   const { id } = propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it", refs: [{ system: "github", externalId: "acme/web#7" }] }).task;
@@ -723,7 +806,7 @@ test("accept: claim-next and renew refuse a bad one, routed_only grants only rou
   expect((await h.call(h.agent, "POST", "/v1/claim-next", {})).status).toBe(204);
   expect(stored("claude")).toBeNull();
   const laptop = join(h.db, T0, newAgent(h.db, T0, "laptop", "nejc", { interactive: true })).token;
-  for (const path of ["/v1/renew", "/v1/claim-next"]) expect((await h.call(laptop, "POST", path, { holds: [], accept: { routed_only: true } })).status).toBeLessThan(300);
+  for (const path of ["/v1/renew", "/v1/claim-next"]) expect((await h.call(laptop, "POST", path, { ...(path === "/v1/renew" && { holds: [] }), accept: { routed_only: true } })).status).toBeLessThan(300);
   expect(stored("laptop")).toBeNull();
 });
 
