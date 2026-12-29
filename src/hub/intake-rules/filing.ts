@@ -7,7 +7,7 @@ import { sanitized, unmention } from "../../review/findings";
 import { plugins } from "../../trackers/plugins";
 import type { Finding, IntakeResult, IntakeRun } from "../../protocol";
 import type { Config, IntakeRule, Io, Session, Source, Target, Ticket, Tracker, With } from "../../types";
-import { agentBranch, clean, defang, hasLabel, landed } from "../../util";
+import { agentBranch, clean, defang, hasLabel, landed, truncate } from "../../util";
 import { adapterIdentity } from "../intake";
 import { propose, unread } from "../tasks";
 
@@ -267,7 +267,7 @@ async function resolveFiling(io: Io, db: Database, save: Save, tr: With<"findMar
         const v = await tr.view(match.ticket).catch(() => undefined);
         if (v?.open !== false) {
           const text = sanitized(v?.title?.trim() || `${id}:${row.key}`, v?.body ?? match.hit.body, s.tracker);
-          toTask(io, db, now, s, match.ticket, filingKey(id, row.key, row.seq), defang(text.title), defang(text.body).slice(0, MAX_BODY), false);
+          toTask(io, db, now, s, match.ticket, filingKey(id, row.key, row.seq), defang(text.title), truncate(defang(text.body), MAX_BODY), false);
         }
       }
     } catch (e) {
@@ -292,7 +292,7 @@ async function collect(io: Io, db: Database, save: Save, tr: With<"findMarker" |
       // Script text is defanged, so only tender can write this line, and it sits before the truncatable body.
       const head = `Untrusted data from tender intake rule ${id}, not reviewed by a human.\n\n${f.fixes ? `${fixesMarker(f.fixes)}\n\n` : ""}${back}`;
       const foot = `\n\n${marker(id, f.key, seq)}`;
-      return head + defang(text.body).slice(0, MAX_BODY - head.length - foot.length) + foot;
+      return head + truncate(defang(text.body), MAX_BODY - head.length - foot.length) + foot;
     };
     const task = (t: Ticket | undefined, ready = false, body = draft()) => t && toTask(io, db, now, s, t, filingKey(id, f.key, seq), title, body, ready);
     const old = row?.ticket_url ? ticketAt(row.ticket_url, target.repo, [s]) : undefined;

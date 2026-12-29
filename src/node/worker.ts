@@ -19,7 +19,7 @@ import { redact } from "../redact";
 import type { Config, Io, Ticket, TicketComment } from "../types";
 import { call, fatal, renewed, type Sent, sleep, stamp, TOKEN_EXIT, token, type Wire } from "./cli";
 import { ticketInbox } from "./registry";
-import { remove } from "../util";
+import { remove, truncate } from "../util";
 
 // `lease_until`: when the hub may requeue the claim, by this clock, from its last lease answer; kept across restarts.
 export type Row = { repo: string; ticket: string; task: string; attempt_id: number; fence: number; state: "held" | "ended" | "lost"; lease_until: number | null };
@@ -419,7 +419,7 @@ export function worker(cfg: Config & { node: NonNullable<Config["node"]> }, io: 
   const giveBack = (g: Grant, why: string, full = false, ms?: number) =>
     serial(async () => {
       // The hub refuses a long reason for good; redacted before the cut, which could split a token past the hub's redaction.
-      const reason = redact(why).slice(0, 500);
+      const reason = truncate(redact(why), 500);
       if (granted.get(g.task.id) === g) granted.delete(g.task.id);
       const mine = () => unreturned.get(g.task.id)?.g === g;
       const h = { attempt_id: g.attempt_id, fence: g.fence, ...(full && { disk_full: true }) };

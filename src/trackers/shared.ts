@@ -1,5 +1,5 @@
 import type { Io, Tracker } from "../types";
-import { defang, retryAfter } from "../util";
+import { defang, retryAfter, truncate } from "../util";
 
 const REPO_LINE = /^repo:[ \t]*(.*[^ \t\r\n\u2028\u2029]|)/im;
 
@@ -38,7 +38,7 @@ export async function restJson(io: Io, name: string, base: string, path: string,
     r = await send();
   }
   const text = await r.text();
-  if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${text.slice(0, 300)}`), { response: { status: r.status, text } });
+  if (!r.ok) throw Object.assign(new Error(`${name} ${r.status}: ${truncate(text, 300)}`), { response: { status: r.status, text } });
   return text ? JSON.parse(text) : {};
 }
 

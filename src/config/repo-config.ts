@@ -8,7 +8,7 @@ import { adapter, adapters, secretEnv } from "../trackers";
 import type { AutoMerge, Check, IntakeRule, Io, Profile, Repo, RepoConfig, Session, TaskType } from "../types";
 import { DURATION } from "../intake-protocol";
 import { MAX_AREA_CHARS, MAX_AREA_PATHS } from "../protocol";
-import { GIT, read, TENDER_DIR, write } from "../util";
+import { GIT, read, TENDER_DIR, truncate, write } from "../util";
 
 const MAX_FILE = 64 * 1024;
 export const REPO_CONFIG_KEYS = ["agent", "autoMerge", "feedback", "criticalPaths", "testPaths", "trust", "escapeHatches", "types", "tracker", "intake", "scopes", "share"];
@@ -187,7 +187,7 @@ export async function gitEntries(io: Io, path: string, sha: string): Promise<Ent
   const entries: Entry[] = [];
   for (const line of out.split("\0").filter(Boolean)) {
     const m = /^(\d+) (\w+) ([0-9a-f]+) +(-|\d+)\t\.tender\/(.+)$/s.exec(line);
-    if (!m) throw new Error(`git ls-tree: unexpected output ${JSON.stringify(line.slice(0, 100))}`);
+    if (!m) throw new Error(`git ls-tree: unexpected output ${JSON.stringify(truncate(line, 100))}`);
     const [, mode, type, oid, size, name] = m;
     const e: Entry = { name: name!, regular: type === "blob" && ["100644", "100755"].includes(mode!), size: size === "-" ? 0 : Number(size) };
     if (e.regular && e.size <= MAX_FILE && wanted(e.name)) e.text = await read(io, [...GIT, "-C", path, "cat-file", "blob", oid!]);

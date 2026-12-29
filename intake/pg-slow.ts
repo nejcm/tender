@@ -65,7 +65,7 @@ function line(s: Slow, query: string, prev: Snapshot, now: Snapshot) {
     "pg_stat_statements normalizes the text: constants are $1, $2… placeholders.",
     "Proof in the PR: run EXPLAIN (ANALYZE, BUFFERS) on this query against the local database, with representative values for the placeholders, before and after the change, and include both plans.",
   ];
-  const first = query.replace(/\s+/g, " ").trim().slice(0, 80);
+  const first = query.replace(/\s+/g, " ").trim().slice(0, 80).replace(/[\ud800-\udbff]$/, "");
   return JSON.stringify({ key: `pg-slow:${s.queryid}`, title: `Slow query, ${s.meanMs} ms mean: ${first}`, body: body.join("\n\n"), facts: { calls: s.calls, meanMs: s.meanMs, totalMs: s.totalMs } });
 }
 

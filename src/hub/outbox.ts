@@ -306,8 +306,10 @@ export function mirror(db: Database, at: number, actor: number, h: Hold & { kind
 export const heldFindings = (db: Database, at: number) =>
   db.query<{ id: number; task_id: number; adapter_id: string; payload: string; repo: string }, [number]>(`SELECT id, task_id, adapter_id, payload, (SELECT r.slug FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE t.id = outbox.task_id) AS repo FROM outbox WHERE ${HELD} AND next_try_at > ? ORDER BY id`).all(at);
 
+// GitHub's issue list shows a new ticket only seconds after its create, so one just sent still counts.
+const LIST_LAG = 60_000;
 export const filing = (db: Database, at: number, repo: string) =>
-  db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ? AND o.op = 'file' AND ${QUEUED} AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?)`).get(repo, at) !== null;
+  db.query(`SELECT 1 FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE r.slug = ?1 AND o.op = 'file' AND ((${QUEUED} AND o.id NOT IN (SELECT id FROM outbox WHERE ${HELD} AND next_try_at > ?2)) OR (o.outcome = 'sent' AND o.done_at > ?2 - ${LIST_LAG}))`).get(repo, at) !== null;
 
 export const release = (db: Database, at: number, ids: number[]) => {
   for (const id of ids) db.run(`UPDATE outbox SET next_try_at = ?1 WHERE id = ?2 AND ${HELD} AND next_try_at > ?1`, [at, id]);

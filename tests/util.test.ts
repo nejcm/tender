@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { minorOf } from "../src/protocol";
-import { defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, retryAfter, stamped, tenderVersion, writeRun } from "../src/util";
+import { sanitized } from "../src/review/findings";
+import { prText } from "../src/session/publish";
+import { answerFrame, historyFrame } from "../src/session/question";
+import { clean, defang, diskFull, dur, fdPath, GIT, json, localGit, printable, read, readRun, removeRun, retryAfter, stamped, tenderVersion, truncate, writeRun } from "../src/util";
 import { fakeIo, root, useTempRoot } from "./helpers";
 
 useTempRoot();
@@ -139,6 +142,8 @@ test("a failed command's error keeps the last 4096 characters it printed", async
   const { io } = fakeIo(() => ({ code: 1, err: `${"x".repeat(1e6)}error: failed to push\n` }));
   const said = await read(io, ["gh", "api", "x"]).catch((e: Error) => e.message);
   expect([(said as string).length, (said as string).endsWith("xerror: failed to push")]).toEqual(["gh api x: ".length + 4096, true]);
+  const emoji = await read(fakeIo(() => ({ code: 1, err: `${"🚀".repeat(3000)}!` })).io, ["gh", "api", "x"]).catch((e: Error) => e.message);
+  expect(emoji).toBe(`gh api x: ${"🚀".repeat(2047)}!`);
 });
 
 test("stamped starts every line, a stack's included, with the same ISO time", () => {
@@ -156,5 +161,16 @@ test("json escapes what a terminal would act on or hide, and parses to the same 
     expect(JSON.parse(out)).toEqual(v);
     expect(out.replaceAll("\n", "")).not.toMatch(/\p{Cc}|[\u061c\u202e\u2066\u200b\ufeff\u00ad\u{e0041}]/u);
     expect(out).toContain("é 界 👩‍👩‍👧");
+  }
+});
+
+test("text cut for people never ends in half an emoji", () => {
+  expect([truncate("ab🚀", 3), truncate("ab🚀", 4), truncate("ab", 9)]).toEqual(["ab", "ab🚀", "ab"]);
+  // Odd and even starts, so each limit falls inside a pair for one of them.
+  for (const s of ["🚀".repeat(20_000), `a${"🚀".repeat(20_000)}`]) {
+    const { title, body } = sanitized(s, s);
+    const pr = prText(`${s}\n${s}`);
+    const c = { id: "1", body: s, createdAt: "2026-01-01T00:00:00Z", trust: "owner" };
+    for (const t of [clean(s), clean(s, 199), title, body, pr.title, pr.body, answerFrame(c, "gh-1"), historyFrame([c], "gh-1")]) expect(t.isWellFormed()).toBe(true);
   }
 });

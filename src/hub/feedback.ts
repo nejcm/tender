@@ -5,7 +5,7 @@ import type { Forge, Pr } from "../forges/forge";
 import { CI_GRACE_MS } from "../review/merge";
 import { authorAttr, byOperator, fromOperator } from "../session/question";
 import type { Io, Repo, TicketComment } from "../types";
-import { attr, INVISIBLE, once } from "../util";
+import { attr, INVISIBLE, once, truncate } from "../util";
 import { enqueue, readyHead, ticketRef } from "./outbox";
 import { pause } from "./tasks";
 
@@ -72,7 +72,7 @@ export async function unaltered(io: Io, forge: Forge, url: string, items: Item[]
 
 export const feedbackExtra = (r: Repo): "talk"[] => (r.feedbackAuthors.length ? ["talk"] : []);
 
-const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${s.slice(0, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(feedback|comment|failed-check|log|conflict)\b/gi, "&lt;$1$2");
+const esc = (s: string) => (s.length > MAX_ITEM_CHARS ? `${truncate(s, MAX_ITEM_CHARS)}\n[truncated]` : s).replace(new RegExp(`[${INVISIBLE}]`, "gu"), "").replace(/<(\s*\/?\s*)(feedback|comment|failed-check|log|conflict)\b/gi, "&lt;$1$2");
 
 async function runLog(io: Io, repo: string, run: string) {
   try {

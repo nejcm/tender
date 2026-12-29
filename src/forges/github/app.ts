@@ -3,6 +3,7 @@ import { createSign } from "node:crypto";
 import { HubError } from "../../hub/auth";
 import { human } from "../../hub/messages";
 import type { Task } from "../../hub/tasks";
+import { truncate } from "../../util";
 
 export type GithubApp = { id: number; key: string; fetch: (req: Request) => Promise<Response> };
 
@@ -28,7 +29,7 @@ async function gh(app: GithubApp, path: string, bearer: string, body?: object) {
   });
   const json = (await res.json().catch(() => ({}))) as Record<string, any>;
   const moved = res.status >= 300 && res.status < 400 ? " (the repo was renamed or moved: put its new name in the config)" : "";
-  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? json.message.slice(0, 200) : ""}`.trim() + moved);
+  if (!res.ok) throw new HubError("github_failed", 502, `${what}: ${res.status} ${typeof json.message === "string" ? truncate(json.message, 200) : ""}`.trim() + moved);
   return json;
 }
 

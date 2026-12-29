@@ -1,5 +1,5 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
-import { hasLabel, hasMarker, Kept, nonEmpty, signed } from "../util";
+import { hasLabel, hasMarker, Kept, nonEmpty, signed, truncate } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
 import { type Marked, markOwn, ticketRepo } from "./shared";
 
@@ -46,7 +46,7 @@ export function projectRepo(claims: ProjectClaim[], team: string, p: { id: strin
   const name = typeof p.name === "string" ? p.name.toLowerCase() : undefined;
   const hits = claims.filter((c) => c.project.toLowerCase() === name);
   const repos = hits.map((h) => h.repo).join(", ");
-  if (hits.length > 1) once(`${p.id} ${repos}`, `linear project ${JSON.stringify(String(p.name).slice(0, 100))} is claimed by ${repos}; its tickets need a repo: label or description line`);
+  if (hits.length > 1) once(`${p.id} ${repos}`, `linear project ${JSON.stringify(truncate(String(p.name), 100))} is claimed by ${repos}; its tickets need a repo: label or description line`);
   const hit = hits[0];
   if (!hit || hits.length > 1) return;
   if (hit.team && hit.team !== team) once(`${p.id} ${hit.repo} ${team}`, `linear project ${JSON.stringify(hit.project)} is claimed by ${hit.repo} for team ${hit.team}, but routes a ${team} ticket`);
@@ -82,7 +82,7 @@ async function graphql(io: Io, query: string, variables: object, mutate = false)
     body: JSON.stringify({ query, variables }),
   });
   const j: any = await r.json().catch(() => ({}));
-  if (!r.ok || j?.errors || !j?.data) throw new Error(`linear ${r.status}: ${JSON.stringify(j?.errors ?? j).slice(0, 300)}`);
+  if (!r.ok || j?.errors || !j?.data) throw new Error(`linear ${r.status}: ${truncate(JSON.stringify(j?.errors ?? j), 300)}`);
   return j.data;
 }
 

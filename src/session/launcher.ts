@@ -10,7 +10,7 @@ import { type AgentConfig, type Config, type Io, type Repo, type Session, type S
 import { MAX_FINDINGS } from "../protocol";
 import { globRe } from "../review/merge";
 import { saveType } from "../review/phases";
-import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, removeTree, SLOW_SECS, SYSTEMD, write, writeRun } from "../util";
+import { agentBranch, clean, findBun, inDir, inRun, notOurs, ours, passLocked, put, quote, readIn, remove, removeTree, SLOW_SECS, SYSTEMD, truncate, write, writeRun } from "../util";
 import { secretEnv } from "../trackers/registry";
 import { clearParked } from "./parked";
 import { checkFeedbackClone, removeClone } from "./dispose";
@@ -164,7 +164,7 @@ export async function start(cfg: Config, s: Source, host: Repo, t: Ticket, tr: R
     }
     return false;
   }
-  const body = t.body.length > MAX_BODY ? `${t.body.slice(0, MAX_BODY)}\n[truncated: read the full ticket at its URL]` : t.body;
+  const body = t.body.length > MAX_BODY ? `${truncate(t.body, MAX_BODY)}\n[truncated: read the full ticket at its URL]` : t.body;
   const type = typeFor(r.types, t.labels);
   const typed = withAgent(r, type.agent);
   const picked = labelAgent({ name: typed.agent, model: typed.model, effort: typed.effort }, t.labels);

@@ -28,7 +28,7 @@ const base = `${host}/api/projects/${encodeURIComponent(a.project)}/error_tracki
 
 async function post(path: "issues" | "issue_events", body: object) {
   const res = await fetch(`${base}/${path}/`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error(`${res.status} from ${path}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(`${res.status} from ${path}: ${(await res.text()).slice(0, 200).replace(/[\ud800-\udbff]$/, "")}`);
   return (await res.json()) as any;
 }
 
@@ -81,7 +81,7 @@ for (let offset = 0, pages = 1; ; pages++) {
 }
 
 // Anyone with the project token writes this text; controls take 6 bytes each in JSON, and over 1 MiB of output fails the run.
-const text = (v: unknown, max: number) => String(v).replace(/[^\P{Cc}\n\t]/gu, " ").slice(0, max);
+const text = (v: unknown, max: number) => String(v).replace(/[^\P{Cc}\n\t]/gu, " ").slice(0, max).replace(/[\ud800-\udbff]$/, "");
 const frame = (f: any) => text(`- \`${f.source || "?"}${f.line ? `:${f.line}` : ""}\` in \`${f.resolved_name || f.mangled_name || "?"}\``, 200);
 for (const [n, i] of issues.slice(0, 100).entries()) {
   const ev = n < top ? (await post("issue_events", { issueId: i.id, dateRange, include: ["exception", "stacktrace", "release"], limit: 1 })).results[0] : undefined;

@@ -7,7 +7,7 @@ import { type Failure, resetAt, SAFEGUARDS, USAGE_LIMIT, usageWait } from "../fa
 import { codexHome } from "../codex";
 import type { Live, State } from "../../session/state";
 import type { Io } from "../../types";
-import { clean, inDir, procStat, quote, readIn } from "../../util";
+import { clean, inDir, procStat, quote, readIn, truncate } from "../../util";
 
 const CLAUDE = new Map<unknown, State>([["busy", "working"], ["waiting", "waiting"], ["idle", "idle"]]);
 const MAX_SESSION = 64 * 1024;
@@ -141,7 +141,7 @@ export const claude: Agent = {
   failure: (o, since) => {
     const at = Date.parse(o?.timestamp);
     if (!(at >= since)) return undefined;
-    if (o.isApiErrorMessage === true) return apiError(o.error, o.apiError, textOf(o.message?.content).slice(0, 2000), at);
+    if (o.isApiErrorMessage === true) return apiError(o.error, o.apiError, truncate(textOf(o.message?.content), 2000), at);
     if (o.type === "system" && o.subtype === "informational" && typeof o.content === "string" && at <= Date.now()) return usageWait(o.content, at);
   },
   transcriptId: new RegExp(`^[^/]+/(${UUID})\\.jsonl$`),

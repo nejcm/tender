@@ -38,7 +38,7 @@ async function configError(dir: string, parser: string, host: string | undefined
 
 function git(dir: string, ...args: string[]) {
   const r = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
-  if (r.exitCode !== 0) throw new Error(`git ${args[0]} exited ${r.exitCode}: ${r.stderr.toString().slice(0, 300)}`);
+  if (r.exitCode !== 0) throw new Error(`git ${args[0]} exited ${r.exitCode}: ${r.stderr.toString().slice(0, 300).replace(/[\ud800-\udbff]$/, "")}`);
   return r.stdout.toString();
 }
 
@@ -66,7 +66,7 @@ function unmatched(dir: string, globs: Map<string, [string, string]>): Item[] {
     const re = globRe(glob);
     if (files.some((f) => re.test(f))) return [];
     const body = `\`${glob}\` in \`${field}\` of \`.tender/config.yaml\` matches no tracked file, so it protects or trusts nothing. Point it at the files it was meant for (they may have moved) or remove it. Proof in the PR: \`tender check .\` passes and the glob matches a file in \`git ls-files\`.`;
-    return [{ key, title: `tender contract: ${field} glob ${glob} matches no file`, body, facts: { check: field, glob: glob.slice(0, 200) } }];
+    return [{ key, title: `tender contract: ${field} glob ${glob} matches no file`, body, facts: { check: field, glob: glob.slice(0, 200).replace(/[\ud800-\udbff]$/, "") } }];
   });
 }
 

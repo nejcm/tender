@@ -170,6 +170,21 @@ test("a dropped update records a triage event for its refile, and one that alrea
   expect(s.events().slice(2)).toEqual([{ ticket: "gh-12", action: "new", ref: null, reason: "outbox 3 (T-1 update) dropped, its finding filed as new: github:acme/web#5 is closed", row: 1 }]);
 });
 
+test("a repo gets no ask for a minute after a finding was filed there, as the tracker's list may not show it yet", async () => {
+  const s = setup({ reply: () => ({ decisions: [d(1, "new")] }) });
+  await s.post("A");
+  await triageCycle(s.cfg, s.io, s.db, { left: 10 }, s.route, s.call, T0 + 1);
+  await s.send(T0 + 2);
+  expect(s.files().map((r) => r.outcome)).toEqual(["sent"]);
+  await s.session(13)("A, again");
+  const run = (at: number) => triage(s.cfg, s.io, s.db, { left: 10 }, s.route, at);
+  await run(T0 + 60_001);
+  expect(s.asks().length).toBe(1);
+  expect(s.logs).toContain("triage T-3: waits for the next run, after the findings ahead of it in acme/web");
+  await run(T0 + 60_002);
+  expect(s.asks().length).toBe(2);
+});
+
 test("a session whose ticket is another repo's gets no ask, and that repo's issues are not read", async () => {
   const s = setup();
   s.db.run("UPDATE external_refs SET external_id = 'acme/api#12'");
@@ -212,7 +227,7 @@ test("a repo has one ask open at a time, and none in a pass that files its findi
   expect(asked()).toEqual([[1]]);
   expect(s.logs).toContain("triage T-2: waits for the next run, after the findings ahead of it in acme/web");
   await s.send(T0 + 3);
-  await pass(T0 + 4);
+  await pass(T0 + 60_003);
   expect(asked()).toEqual([[1], [2]]);
 });
 
@@ -245,7 +260,7 @@ test("a repo gets no ask while a finding there is still to be filed: one a drain
   expect(s.asks()).toHaveLength(1);
   s.f.tr.createTicket = file;
   await s.send(T0 + 3_600_000);
-  await pass(T0 + 3_600_001);
+  await pass(T0 + 3_660_000);
   expect(s.asks()).toHaveLength(2);
 
   const t = setup({ body: (title) => (title.length > 1 ? "\ud800".repeat(4000) : title), cfg: judged({}, { db: join(root, "released.db") }) });
@@ -283,7 +298,7 @@ test("triage asks within maxPerRun on a full intake pass, and an ask in flight c
   await runAsks(s.cfg, s.io, s.db, T0 + 2, s.call);
   await pass(T0 + 3);
   await s.send(T0 + 3);
-  await pass(T0 + 4);
+  await pass(T0 + 60_003);
   expect(s.asks().map((a) => [a.state, JSON.parse(a.body).rows])).toEqual([["done", [1]], ["open", [2]]]);
   expect(s.files().map((r) => JSON.parse(r.payload).batch)).toEqual([s.asks()[0]!.id, undefined]);
 });
@@ -334,7 +349,7 @@ test("a finding posted while its task's ask is open waits for the next batch, an
   expect(s.events().map((e) => e.row)).toEqual([2]);
   expect(s.files().map((r) => [r.outcome, JSON.parse(r.payload).batch])).toEqual([[null, undefined], ["skipped", s.asks()[0]!.id], [null, undefined]]);
   await s.send(T0 + 3);
-  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 4);
+  await triage(s.cfg, s.io, s.db, { left: 10 }, s.route, T0 + 60_003);
   expect(s.asks().map((a) => JSON.parse(a.body).rows)).toEqual([[1, 2], [3]]);
 });
 

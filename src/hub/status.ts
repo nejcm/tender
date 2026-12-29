@@ -6,6 +6,7 @@ import { overlapsOf } from "./overlap";
 import { listed } from "./pools";
 import { IN_SCOPE, STALE_MS, scoped, VISIBLE } from "./presence";
 import type { AuthState, HubStatus } from "../protocol";
+import { truncate } from "../util";
 
 type Scope = ReturnType<typeof scoped>;
 // A broken credential's reason names files on its runner, so only that runner's owner reads it.
@@ -37,7 +38,7 @@ export function status(db: Database, at: number, c: Pick<Caller, "identityId" | 
     )
     .all(at, ...scope)
     .map((a) => ({ ...a, paths: JSON.parse(a.paths) as string[] }));
-  const open = (asks(db, c.identityId, c.scopes.repos, undefined, "open") as { id: number; task: string; kind: string; from: string; question: string; created_at: number }[]).map((a) => ({ id: a.id, task: a.task, kind: a.kind, from: a.from, question: a.question.slice(0, 200), created_at: a.created_at }));
+  const open = (asks(db, c.identityId, c.scopes.repos, undefined, "open") as { id: number; task: string; kind: string; from: string; question: string; created_at: number }[]).map((a) => ({ id: a.id, task: a.task, kind: a.kind, from: a.from, question: truncate(a.question, 200), created_at: a.created_at }));
   const outbox = db.query<{ n: number }, [number, string]>(`SELECT count(*) AS n FROM outbox o JOIN tasks t ON t.id = o.task_id JOIN repos r ON r.id = t.repo_id WHERE ${QUEUED} AND (?1 OR r.slug IN (SELECT value FROM json_each(?2)))`).get(...scope)!.n;
   const overlaps = current(db, at, scope, nodes.filter((n) => n.mine).map((n) => n.id));
   return { nodes: nodes.map(({ id, mine, ...n }) => n), areas, asks: open, outbox, ...(overlaps.length && { overlaps }) };
