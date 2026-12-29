@@ -480,7 +480,8 @@ async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | u
     return code
       ? (ending ??= node.stopAll().then(() => {
           console.error(`the hub refused this node's token (${code}); sessions stopped`);
-          return process.exit(TOKEN_EXIT[code]);
+          // A local hub writes its runner a new token at each start, so there a restart is the fix.
+          return process.exit(cfg.node!.local ? 1 : TOKEN_EXIT[code]);
         }))
       : undefined;
   };

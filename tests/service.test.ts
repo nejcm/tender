@@ -13,6 +13,11 @@ test.skipIf(process.platform !== "linux")("the runner's systemd unit keeps the d
   expect(unit).not.toMatch(/KillMode=(process|none)/);
 });
 
+test.skipIf(process.platform !== "linux")("the runner's and the node's units stay stopped once the hub refused their token; the hub's restarts on any failure", () => {
+  const stops = (name: string) => /^RestartPreventExitStatus=(.*)$/m.exec(installService(serviceJob(name, ["/bin/tender"], "/c/t.json", "/c", false), true).join("\n"))?.[1];
+  expect(["run", "node", "hub"].map(stops)).toEqual(["3 4 6", "3 4 6", undefined]);
+});
+
 test("the service PATH resolves every tool to the copy the installing shell does, though an earlier tool's dir holds another copy", () => {
   const bin = (dir: string, ...names: string[]) => {
     mkdirSync(join(root, dir), { recursive: true });
