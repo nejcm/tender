@@ -10,7 +10,9 @@ import { gate } from "../src/hub/gate";
 import { adapterIdentity, linkPr } from "../src/hub/intake";
 import { drain, fromHub, notifyOwners, trackerWrite } from "../src/hub/outbox";
 import type { Area } from "../src/hub/areas";
-import { cancel, claim, findTask, follow, linkRef, park, propose, reopen, report, unpark } from "../src/hub/tasks";
+import { queue } from "../src/hub/queue";
+import { cancel, claim, claimNext, findTask, follow, linkRef, park, propose, reopen, report, unpark } from "../src/hub/tasks";
+import { holds } from "../src/hub/why";
 import { task } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent } from "../src/node/deliver";
@@ -251,9 +253,69 @@ test("an attempt's first refusal is one ticket comment, the owner's alert, even 
   expect(h.alerts()).toEqual([refusal("touches critical path package.json")]);
   expect(h.logs.filter((l) => l.includes("tracker down"))).toEqual([]);
   h.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  h.gh.files = [{ filename: "bun.lock", status: "modified", additions: 10, deletions: 5 }];
   h.f.tr.comment = async (_t, body) => void h.f.calls.push(body);
   await h.round();
-  expect([h.alerts().length, h.f.calls]).toEqual([1, [`not auto-merged: touches critical path package.json${MARK}`]]);
+  expect([h.alerts().length, h.f.calls]).toEqual([1, [`not auto-merged: touches critical path bun.lock${MARK}`]]);
+});
+
+test("a refusal equal to the last one commented is not commented again by a new attempt or head, but still bounces; a changed one is", async () => {
+  const h = setup();
+  const refused = async (head: string, over: object) => {
+    if (h.state() === "open") h.rereport();
+    h.gh.pr = facts({ headRefOid: head.repeat(40), ...over });
+    await h.round();
+    return [h.steps().length, h.alerts().length + h.f.calls.length];
+  };
+  const [failed, draft] = [{ statusCheckRollup: [greenCheck, red] }, { isDraft: true }];
+  expect([await refused("b", failed), await refused("c", failed), await refused("d", draft), await refused("e", failed)]).toEqual([[1, 1], [2, 1], [3, 2], [4, 3]]);
+});
+
+const personHolds: [string, object, object, string][] = [
+  ["a no-automerge label", { labels: [{ name: "No-AutoMerge" }] }, {}, "labelled no-automerge"],
+  ["trust set to off", {}, { trust: [{ paths: ["src/**"], autoMerge: "off" }] }, "trust sets src/a.ts to off"],
+  ["autoMerge off, lifted for other paths only,", {}, { autoMerge: "off", trust: [{ paths: ["docs/**"], autoMerge: "all" }] }, "autoMerge is off"],
+];
+for (const [what, over, repo, why] of personHolds) {
+  test(`${what} is said in the Ready to merge note, not in a comment of its own, but on a tracker without that status it is`, async () => {
+    repoFiles["config.yaml"] = JSON.stringify({ autoMerge: "all", ...repo });
+    const said: string[][] = [];
+    for (const status of [true, false]) {
+      const h = setup();
+      if (status) h.f.tr.toReadyToMerge = async (_t, note) => void h.f.calls.push(note);
+      h.gh.pr = facts(over);
+      await h.round();
+      await h.round();
+      await drainAlerts(h);
+      expect([h.steps(), h.merges()]).toEqual([[["task.bounced", why]], []]);
+      said.push(h.f.calls.map((c) => c.split("\n")[0]!));
+      for (const f of ["gh-1.merge", "gh-1.said"]) rmSync(join(root, "acme/web", f), { force: true });
+    }
+    expect(said).toEqual([[`ready to merge: ${PR}; not auto-merged: ${why}`], [expect.stringContaining(refusal(why))]]);
+  });
+}
+
+for (const [what, over, repo, why] of personHolds.slice(0, 2))
+  test(`shadow says ${what} in a comment of its own, also beside the Ready to merge note`, async () => {
+    repoFiles["config.yaml"] = JSON.stringify({ autoMerge: "shadow", ...repo });
+    const h = setup();
+    h.f.tr.toReadyToMerge = async (_t, note) => void h.f.calls.push(note);
+    h.gh.pr = facts(over);
+    await h.round();
+    await drainAlerts(h);
+    expect(h.f.calls.map((c) => c.split("\n")[0]!).sort()).toEqual([expect.stringContaining(refusal(why)), `ready to merge: ${PR}`]);
+  });
+
+test("a refusal that comes back after the Ready to merge note said another hold is commented again", async () => {
+  const h = setup();
+  h.f.tr.toReadyToMerge = async () => {};
+  const said = async (head: string, over: object) => {
+    h.gh.pr = facts({ headRefOid: head.repeat(40), ...over });
+    await h.round();
+    return h.alerts().length + h.f.calls.length;
+  };
+  const label = { labels: [{ name: "no-automerge" }] };
+  expect([await said("b", { isDraft: true }), await said("c", label), await said("d", { isDraft: true })]).toEqual([1, 1, 2]);
 });
 
 test("a refusal with no owner to alert is still commented on the ticket", async () => {
@@ -281,8 +343,8 @@ test("a rebase that keeps the PR's patch-id keeps its decision; a changed patch-
   h.rereport();
   await h.round();
   expect(h.steps()).toEqual([["task.bounced", "1 check(s) failed"], ["task.bounced", "1 check(s) failed"]]);
-  expect([h.f.calls, h.alerts()]).toEqual([[], Array(2).fill(refusal("1 check(s) failed"))]);
-  expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual(Array(2).fill({ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }));
+  expect([h.f.calls, h.alerts()]).toEqual([[], [refusal("1 check(s) failed")]]);
+  expect(h.db.query("SELECT subject_id, json_extract(data, '$.task') AS task, json_extract(data, '$.reason') AS reason FROM events WHERE kind = 'alert.gate_failed'").all()).toEqual([{ subject_id: 1, task: "T-1", reason: "1 check(s) failed" }]);
   const ranges = h.cmds.filter((c) => c.includes("patch-id")).map((c) => c.split(" ").find((w) => w.includes("/compare/")));
   expect(ranges).toEqual([`repos/acme/web/compare/${"f".repeat(40)}...${"a".repeat(40)}`, ...["b", "c"].map((x) => `repos/acme/web/compare/${"e".repeat(40)}...${x.repeat(40)}`)]);
 });
@@ -303,9 +365,11 @@ test("a verdict comment that quotes the agent's reason pings no one and carries 
   await h.round();
   await drainAlerts(h);
   expect(h.f.calls).toEqual([expect.stringMatching(/^comment gh-1 T-1: \S+ was not auto-merged: agent confidence is low: ask @\u200bacme\/ops about tender_intake: errs:a\n\ntender-hub: T-1 alert:\d+$/)]);
-  h.gh.pr = facts({ headRefOid: "b".repeat(40) });
+  h.gh.pr = facts({ headRefOid: "b".repeat(40), isDraft: true });
   await h.round();
-  expect(h.f.calls.slice(1)).toEqual([`comment gh-1 not auto-merged: agent confidence is low: ask @\u200bacme/ops about tender_intake: errs:a${MARK}`]);
+  h.gh.pr = facts({ headRefOid: "c".repeat(40) });
+  await h.round();
+  expect(h.f.calls.slice(2)).toEqual([`comment gh-1 not auto-merged: agent confidence is low: ask @\u200bacme/ops about tender_intake: errs:a${MARK}`]);
 });
 
 test("the merge file reported with the PR is what the gate judges a medium change by", async () => {
@@ -399,7 +463,7 @@ test("a PR closed unmerged on an open ticket blocks its task, out of maxInReview
   notifyOwners(d.db, d.clock.now);
   await d.round();
   expect(d.task().state).toBe("blocked");
-  expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
+  expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening that PR (restore its branch first if it was deleted) or merging it puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
   expect(start().attemptId).toBeGreaterThan(0);
 });
 
@@ -411,7 +475,7 @@ for (const autoMerge of ["all", "intelligent", "shadow"] as const) {
     notifyOwners(d.db, d.clock.now);
     await d.round();
     expect(d.task().state).toBe("blocked");
-    expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
+    expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was closed unmerged, so it is blocked; reopening that PR (restore its branch first if it was deleted) or merging it puts it back in review, \`tender task reopen T-1\` starts it again, or, if the work is abandoned, \`tender task cancel T-1\``]);
     expect(d.db.query("SELECT kind FROM events WHERE kind IN ('task.bounced', 'alert.gate_failed')").all()).toEqual([]);
   });
 }
@@ -424,6 +488,56 @@ test("a blocked worker task whose closed PR is reopened and merged, closing its 
   Object.defineProperty(d.views, d.t.id, { get: () => ((d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() })), { open: false }) });
   await d.round();
   expect(d.task().state).toBe("done");
+});
+
+for (const autoMerge of ["off", "all"] as const)
+  test(`a PR merged into another base blocks its task with the reason, once, and is never taken as done: autoMerge ${autoMerge}`, async () => {
+    const d = gateRig({ autoMerge });
+    const events = () => d.db.query<{ n: number }, []>("SELECT count(*) AS n FROM events").get()!.n;
+    d.gh.pr = prView({ state: "CLOSED" });
+    await d.round();
+    d.gh.pr = prView({ baseRefName: "release", isDraft: true });
+    await d.round();
+    expect(d.task().state).toBe("in_review");
+    notifyOwners(d.db, d.clock.now);
+    await d.round();
+    d.f.calls.length = 0;
+    d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString(), baseRefName: "release" });
+    expect(await d.round()).toBe(1);
+    notifyOwners(d.db, d.clock.now);
+    await d.round();
+    const idle = events();
+    await d.round();
+    expect([d.task().state, events()]).toEqual(["blocked", idle]);
+    expect(d.f.calls).toEqual([`comment gh-1 T-1: its PR ${d.url} was merged into release, not main, so it is blocked; \`tender task cancel T-1\` if that finishes the work, or \`tender task reopen T-1\` for a new PR`]);
+    d.views[d.t.id] = { open: false };
+    await d.round();
+    expect(d.task().state).toBe("canceled");
+  });
+
+for (const open of [true, false])
+  test(`a merged PR whose base branch cannot be read changes nothing until it is read: ticket ${open ? "open" : "closed"}`, async () => {
+    for (const was of ["in_review", "blocked"]) {
+      const d = gateRig();
+      if (was === "blocked") (d.gh.pr = prView({ state: "CLOSED" })), await d.round();
+      d.views[d.t.id] = { open };
+      const merged = { state: "MERGED", mergedAt: new Date(d.clock.now).toISOString() };
+      for (const baseRefName of [undefined, null]) {
+        d.gh.pr = prView({ ...merged, baseRefName });
+        await d.round();
+        expect([was, d.task().state, d.db.query("SELECT 1 FROM events WHERE kind IN ('task.bounced', 'alert.gate_failed') OR data LIKE '%merged into%'").all()]).toEqual([was, was, []]);
+      }
+      d.gh.pr = prView(merged);
+      await d.round();
+      expect(d.task().state).toBe("done");
+    }
+  });
+
+test("a PR merged straight into another base is blocked with no gate refusal", async () => {
+  const d = gateRig({ autoMerge: "all" });
+  d.gh.pr = prView({ state: "MERGED", mergedAt: new Date(d.clock.now).toISOString(), baseRefName: "release" });
+  await d.round();
+  expect([d.task().state, d.f.calls, d.db.query("SELECT kind FROM events WHERE kind IN ('task.bounced', 'alert.gate_failed')").all()]).toEqual(["blocked", [], []]);
 });
 
 test("canceling a blocked worker task whose ticket closed with its PR closed counts as a gate step", async () => {
@@ -533,7 +647,7 @@ test("a merge file over its reason cap stays unusable however much redaction wou
 test("checks or labels the forge left unread, or a state it does not name, never merge", async () => {
   const unread = async (raw: object | null) => {
     const h = setup();
-    rmSync(join(root, "acme/web/gh-1.merge"), { force: true });
+    for (const f of ["gh-1.merge", "gh-1.said"]) rmSync(join(root, "acme/web", f), { force: true });
     h.gh.pr = raw as any;
     await h.round();
     return [h.state(), h.merges(), [...h.f.calls, ...h.alerts()], h.logs.filter((l) => l.startsWith("gate T-1 failed")).length];
@@ -941,6 +1055,45 @@ test("an unread PR holds no newer one that its own task already needs, so neithe
 
 test("PR number 0 names no PR, so it is never read as one that could hold others", () => {
   expect(forgeOf("acme/web").prNumber("acme/web", "https://github.com/acme/web/pull/0")).toBeUndefined();
+});
+
+test("a feedback round starts while the gate's link still orders its PR after an older one, and the merge order stays", async () => {
+  const { h, over } = await closing();
+  over[7] = PENDING;
+  over[8] = { statusCheckRollup: [greenCheck, red] };
+  await h.round();
+  const t = () => findTask(h.db, "T-1")!;
+  const blocks = () => holds(h.db, T0, t(), { pace: {}, ticketHold: () => undefined });
+  expect([t().state, h.needs(), blocks()]).toEqual(["open", [[1, 2]], []]);
+  h.db.run("INSERT INTO task_needs VALUES (1, 3)");
+  propose(h.db, T0, 1, { repo: "acme/web", title: "Declared first" });
+  expect(blocks()).toEqual([{ code: "needs_open", text: "T-1 needs T-3 (open) to be done, failed or canceled first" }]);
+  expect(() => claim(h.db, T0, 1, 1)).toThrow("T-1 needs a task that is not done, failed or canceled");
+  cancel(h.db, T0, 1, 3);
+  const g = claimNext(h.db, T0, 1, { repos: ["*"] })!;
+  expect(g.task.id).toBe(1);
+  over[8] = {};
+  report(h.db, T0, 1, { taskId: 1, attemptId: g.attemptId, fence: g.fence, outcome: "in_review", pr: "https://github.com/acme/web/pull/8" });
+  await h.round();
+  expect([h.needs(), h.merges()]).toEqual([[[1, 2], [1, 3]], []]);
+  over[7] = {};
+  await h.round();
+  await h.round();
+  expect(h.merges()).toEqual(["7", "8"]);
+});
+
+test("a link the gate made neither shortens the wait the queue shows nor raises need_closed at the claim", async () => {
+  const { h, over } = await closing();
+  over[7] = PENDING;
+  over[8] = { statusCheckRollup: [greenCheck, red] };
+  await h.round();
+  expect([findTask(h.db, "T-1")!.state, h.needs()]).toEqual(["open", [[1, 2]]]);
+  h.db.run("UPDATE tasks SET updated_at = ? WHERE id = 2", [T0 + 3_600_000]);
+  const waits = queue(h.db, T0 + 7_200_000, { identityId: 1, scopes: { repos: ["*"] } as never }, { pace: () => ({}), ticketHold: () => undefined });
+  expect(waits.repos["acme/web"]).toEqual({ ready: 1, oldest_ready_ms: 7_200_000 });
+  cancel(h.db, T0, 1, 2);
+  claim(h.db, T0, 1, 1);
+  expect(h.db.query("SELECT 1 FROM events WHERE kind = 'alert.need_closed'").all()).toEqual([]);
 });
 
 test("a PR in a feedback round gets no link as the newer one, so its round stays claimable until it is back in review", async () => {

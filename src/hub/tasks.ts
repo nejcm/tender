@@ -82,7 +82,10 @@ export const OUTCOMES = { working: null, in_review: "completed", failed: "failed
 export const inSet = (states: readonly State[]) => `(${states.map((s) => `'${s}'`).join(", ")})`;
 const CLAIMABLE_STATES: State[] = ["open", "requeued"];
 export const CLAIMABLE = `state IN ${inSet(CLAIMABLE_STATES)}`;
-export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)})`;
+/** Of the `task_needs` row `l`; a declared link is written with its task, never with a `task.needs` event. */
+export const GATE_MADE = "EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = l.task_id AND kind = 'task.needs' AND json_extract(data, '$.by') = 'gate' AND json_extract(data, '$.needs') = 'T-' || l.needs_task_id)";
+/** The gate's own links order merges only, so they hold back no claim. */
+export const NEEDS_MET = (id: string) => `NOT EXISTS (SELECT 1 FROM task_needs l JOIN tasks d ON d.id = l.needs_task_id WHERE l.task_id = ${id} AND d.state NOT IN ${inSet(CLOSED)} AND NOT ${GATE_MADE})`;
 export const claimable = (t: Task) => CLAIMABLE_STATES.includes(t.state);
 const get = (db: Database, id: number) => db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? undefined;
 const exactRef = (db: Database, system: string, externalId: string) => db.query<{ task_id: number }, [string, string]>("SELECT task_id FROM external_refs WHERE system = ? AND external_id = ?").get(system, externalId)?.task_id;
@@ -416,7 +419,7 @@ export function claim(db: Database, at: number, actor: number, taskId: number, o
     if (session) db.run("UPDATE attempts SET session = 1 WHERE id = ?", [attemptId]);
     if (area) holdArea(db, seen.repo_id, taskId, attemptId, won.fence, area);
     event(db, at, actor, "task.claimed", taskId, { attempt_id: attemptId, fence: won.fence, lease_expires_at: at + lease, ...(area && { area }) });
-    const unmet = db.query<{ task: string; state: string }, [number]>("SELECT 'T-' || d.id AS task, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state IN ('failed', 'canceled') ORDER BY d.id").all(taskId);
+    const unmet = db.query<{ task: string; state: string }, [number]>(`SELECT 'T-' || d.id AS task, d.state FROM task_needs l JOIN tasks d ON d.id = l.needs_task_id WHERE l.task_id = ? AND d.state IN ('failed', 'canceled') AND NOT ${GATE_MADE} ORDER BY d.id`).all(taskId);
     if (unmet.length) alert(db, at, actor, taskId, "need_closed", { needs: unmet }, `T-${taskId}`);
     return { task: get(db, taskId)!, attemptId, fence: won.fence };
   })();
@@ -561,7 +564,10 @@ export function report(db: Database, at: number, actor: number, h: Hold & { outc
 export const pinBlocked = (db: Database, taskId: number, attemptId: number) =>
   db.query("SELECT 1 FROM tasks WHERE id = ?1 AND state = 'blocked' AND attempt_id = ?2 AND block_cause = 'pr_unmergeable'").get(taskId, attemptId) !== null;
 
-export const unmergeable = (state: string, draft: boolean, onBase: boolean) => (state === "closed" ? "closed unmerged" : !onBase ? "retargeted off the merge base" : state === "open" && draft ? "converted to draft" : undefined);
+export const unmergeable = (state: string, draft: boolean, onBase: boolean) => (state === "closed" ? "closed unmerged" : !onBase ? (state === "merged" ? "merged into another base" : "retargeted off the merge base") : state === "open" && draft ? "converted to draft" : undefined);
+
+/** Matches the block reason of a PR merged into another base, which nothing done to that PR lifts. */
+export const MERGED_OFF = /^merged into /;
 
 export function pinned(db: Database, at: number, taskId: number, pr: string, why?: string, attemptId?: number) {
   return tx(db, () => {
@@ -571,7 +577,7 @@ export function pinned(db: Database, at: number, taskId: number, pr: string, why
       const blocked = { attempt_id: t.attempt_id, fence: t.fence, cause: "pr_unmergeable", pr, why };
       db.run("UPDATE tasks SET state = 'blocked', block_cause = 'pr_unmergeable', updated_at = ? WHERE id = ?", [at, taskId]);
       event(db, at, null, "task.blocked", taskId, { by: "hub", ...blocked });
-      alert(db, at, t.claimed_by, taskId, "pr_unmergeable", { ...blocked, session: sessionAttempt(db, t.attempt_id) }, `T-${taskId}@${t.attempt_id}`);
+      alert(db, at, t.claimed_by, taskId, "pr_unmergeable", { ...blocked, session: sessionAttempt(db, t.attempt_id) }, `T-${taskId}@${t.attempt_id}${MERGED_OFF.test(why) ? ":merged" : ""}`);
       return true;
     }
     if (why || t.attempt_id === null || !pinBlocked(db, taskId, t.attempt_id)) return false;

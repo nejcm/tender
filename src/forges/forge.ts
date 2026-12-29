@@ -48,7 +48,8 @@ export type Pr = {
   noise?: string[];
   /** The base's checks, or the config that asks for them, could not be read, so its failed checks may be `noise`. */
   noiseUnread?: boolean;
-  waits?: string;
+  /** Why auto-merge holds it, as the Ready to merge note says it. */
+  held?: string;
   /** Reviews with something to say, then comments; `changes` marks a review requesting changes, `own` a comment by the CLI's own login. */
   talk?: { id: string; body: string; createdAt: string; author?: string; changes?: boolean; own?: boolean; edited?: boolean }[];
 };
@@ -84,7 +85,7 @@ export interface Forge {
   /** The immutable user id `tender hub link` stores, not a login. */
   prAuthor(io: Io, repo: string, n: string): Promise<string>;
   prText(io: Io, repo: string, url: string): Promise<{ title: string; body: string }>;
-  prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head">>;
+  prOwner(io: Io, repo: string, n: string): Promise<Pick<Pr, "url" | "state" | "fork" | "head" | "base">>;
   prHistory(io: Io, repo: string, n: string): Promise<Pick<Pr, "state" | "mergedAt" | "head" | "fork" | "files" | "talk">>;
   /** The heads force-pushes replaced on PR `n`, so each was on the remote once; none unless the PR merged. */
   replacedHeads(io: Io, repo: string, n: string): Promise<string[]>;

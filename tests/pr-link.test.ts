@@ -337,6 +337,8 @@ test("a reviewed PR that can no longer merge blocks its task and is never swappe
   expect(await everyOrder(reviewedT, branch({ state: "closed" }), kept)).toEqual(blocked);
   expect(await everyOrder(reviewedT, branch({ target: "staging" }), kept)).toEqual(blocked);
   expect(await everyOrder(reviewedT, branch({ draft: true }), kept)).toEqual(blocked);
+  const why = (h: ReturnType<typeof world>) => h.db.query<{ data: string }, []>("SELECT data FROM events WHERE kind = 'alert.pr_unmergeable'").all().map((e) => JSON.parse(e.data).why);
+  expect(await everyOrder(reviewedT, branch({ target: "staging", state: "closed", merged: true }), why)).toEqual([["merged into another base"]]);
   expect(await everyOrder(reviewedT, branch({ state: "closed", merged: true }), kept)).toEqual([["in_review", url(7), [url(7)], { n: 0 }]]);
   // The gate entered verifying (before a merge it then did not make) when the PR was retargeted.
   const verifying = async (h: ReturnType<typeof world>) => {

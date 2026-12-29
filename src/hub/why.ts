@@ -10,7 +10,7 @@ import { QUEUED } from "./outbox";
 import { GONE, listed } from "./pools";
 import { shown } from "./status";
 import { type Author, authorOf, inScopes, notOwnerText, routedHere, routedTo, routedText, routeOf } from "./routing";
-import { claimable, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
+import { claimable, GATE_MADE, heldAgents, HOLDING, inSet, JUDGE_AGENT, LAST_REVIEW, paced, type Pace, refusals, REVIEWING, stalled, type Task } from "./tasks";
 import { type Accept, type AuthState, CLOSED, INTAKE_KIND, PLANNER } from "../protocol";
 
 export type Reason = { code: string; text: string };
@@ -78,14 +78,14 @@ function runners(db: Database, at: number, t: Task, repo: string, viewer: number
 const lastEvent = (db: Database, taskId: number, kinds: string[]) =>
   db.query<{ at: string; data: string | null; actor: string | null }, [number, string]>("SELECT e.at, e.data, i.name AS actor FROM events e LEFT JOIN identities i ON i.id = e.actor_id WHERE e.subject_type = 'task' AND e.subject_id = ? AND e.kind IN (SELECT value FROM json_each(?)) ORDER BY e.id DESC LIMIT 1").get(taskId, JSON.stringify(kinds));
 
-const unmet = (db: Database, id: number) =>
-  db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = ? AND d.state NOT IN ${inSet(CLOSED)} ORDER BY d.id`).all(id).map((n) => `T-${n.id} (${n.state})`).join(", ");
+const unmet = (db: Database, id: number, declared = false) =>
+  db.query<{ id: number; state: string }, [number]>(`SELECT d.id, d.state FROM task_needs l JOIN tasks d ON d.id = l.needs_task_id WHERE l.task_id = ? AND d.state NOT IN ${inSet(CLOSED)}${declared ? ` AND NOT ${GATE_MADE}` : ""} ORDER BY d.id`).all(id).map((n) => `T-${n.id} (${n.state})`).join(", ");
 
 /** What holds open task `t` back from whoever may claim it. */
 export function holds(db: Database, at: number, t: Task, deps: Pick<WhyDeps, "pace" | "ticketHold">) {
   const unreserved = t.reserved_for === null;
   const out = refusals(t, unreserved, deps.ticketHold).map(said);
-  const needs = unmet(db, t.id);
+  const needs = unmet(db, t.id, true);
   if (needs) out.push({ code: "needs_open", text: `T-${t.id} needs ${needs} to be done, failed or canceled first` });
   if (unreserved) {
     try {

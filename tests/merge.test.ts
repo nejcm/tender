@@ -24,7 +24,7 @@ const medium = { additions: 200, deletions: 100, changedFiles: 8 };
 
 test("merge decision: hard blockers hold back any size and any mode but off", () => {
   const m = (pr: Partial<Pr>, a?: object, s: object = smart, labels: string[] = []) => mergeDecision(prFacts(pr), a as any, { ...smart, ...s }, labels);
-  expect(m({}, undefined, { autoMerge: "off" })).toEqual({ merge: false, reason: "autoMerge is off" });
+  expect(m({}, undefined, { autoMerge: "off" })).toEqual({ merge: false, reason: "autoMerge is off", chosen: true });
   for (const mode of ["intelligent", "all"]) {
     const s = { autoMerge: mode };
     expect(m({ draft: true }, undefined, s).reason).toBe("PR is a draft");
@@ -357,6 +357,10 @@ test("an empty or odd diff answer holds the merge, unless no file changed", asyn
   expect(await ask(rename, { additions: 0 })).toBe("");
   expect(await ask("", { additions: 0, changedFiles: 0 })).toBe("");
   expect(await ask(hunk("a.ts", "+ok()"))).toBe("");
+  hatchCache.clear();
+  const answers = ["", hunk("a.ts", "+ok()")];
+  const { io } = fakeIo(() => ({ out: answers.shift() ?? "" }));
+  expect([await prHatch(io, "acme/web", pr, []), await prHatch(io, "acme/web", pr, []), await prHatch(io, "acme/web", pr, [])]).toEqual([why, "", ""]);
 });
 
 test("escape hatches: repo regexes run in a worker cut off after its time limit, which holds the merge back", async () => {

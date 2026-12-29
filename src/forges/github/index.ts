@@ -82,6 +82,15 @@ function appEnv(dir: string, id: string) {
   return token === undefined ? undefined : { env: { ...(process.env as Record<string, string>), GH_TOKEN: token } };
 }
 
+// gh prints only `Validation Failed`; the reasons are in the response body.
+function reasons(out: string) {
+  try {
+    return (JSON.parse(out).errors as { message?: unknown }[]).flatMap((e) => (typeof e.message === "string" ? e.message : [])).join("; ");
+  } catch {
+    return "";
+  }
+}
+
 async function openPr(io: Io, dir: string, p: { repo: string; id: string; base: string; title: string; body: string }) {
   const argv = ["gh", "api", "-X", "POST", `repos/${p.repo}/pulls`, "-f", `title=${p.title}`, "-f", `head=${agentBranch(p.id)}`, "-f", `base=${p.base}`, "-f", `body=${p.body}`];
   io.log(`${io.dry ? "dry: " : ""}${[...argv.slice(0, -1), `body=(${argv.at(-1)!.length - 5} chars)`].join(" ")}`);
@@ -89,7 +98,7 @@ async function openPr(io: Io, dir: string, p: { repo: string; id: string; base: 
   const res = await io.run(argv, undefined, undefined, appEnv(dir, p.id));
   const exists = res.code !== 0 && /pull request already exists/i.test(res.out + res.err);
   if (res.code !== 0 && !exists) {
-    const msg = `gh api pulls: ${res.err.trim() || `exit ${res.code}`}`;
+    const msg = `gh api pulls: ${[res.err.trim() || `exit ${res.code}`, reasons(res.out)].filter(Boolean).join(": ")}`;
     throw /HTTP 422/.test(res.err) ? new BadPr(`pr.md: ${msg}`, `${p.repo}/${p.id}:pr:${msg}`) : new Kept(msg, `${p.repo}/${p.id}:pr:${msg}`);
   }
   let url: string | undefined;
@@ -357,7 +366,7 @@ export const githubForge: Forge = {
     const pr = JSON.parse(await read(io, ["gh", "api", `repos/${repo}/pulls/${url.slice(url.lastIndexOf("/") + 1)}`]));
     return { title: pr.title, body: pr.body ?? "" };
   },
-  prOwner: (io, repo, n) => view(io, repo, n, "url,state,isCrossRepository,headRefName"),
+  prOwner: (io, repo, n) => view(io, repo, n, "url,state,isCrossRepository,headRefName,baseRefName"),
   prHistory: (io, repo, n) => view(io, repo, n, "state,mergedAt,headRefName,isCrossRepository,files,reviews,comments"),
   replacedHeads,
   prFiles,
