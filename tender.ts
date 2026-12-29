@@ -24,7 +24,7 @@ import { follow, forward, NODE_DB, openNodeDb } from "./src/node/client";
 import { deliverEvent, holdQueued, hubHolder } from "./src/node/deliver";
 import { OBSERVE_MS, reportObserved } from "./src/node/observe";
 import { bindClaim, tend } from "./src/node/link";
-import { type Cli, hook, inLiveSession, installHooks, reap, reportPresence, setShare, taskOf } from "./src/node/registry";
+import { type Cli, hook, inLiveSession, installHooks, reap, reportPresence, senderOf, setShare, taskOf } from "./src/node/registry";
 import { RENEW_MS, worker } from "./src/node/worker";
 import { AGENT_NAMES, AGENTS, authName, clearPauses, hearHub, optedIn, type AgentName } from "./src/agents";
 import { handoff, isNative, nodePark, ticketClone } from "./src/session/handoff";
@@ -689,9 +689,9 @@ async function main(argv: string[]) {
         const all = cmd === "msg" && id !== "ls" ? [id!, ...rest] : rest;
         const given = all.length === (cmd === "task" ? 2 : id === "ls" ? 1 : 3) ? all.shift() : undefined;
         if (id !== "ls") refuseOwnerWrite(target());
-        const t = withNodeDb((db) => taskOf(db, given));
+        const [t, sender] = withNodeDb((db) => [taskOf(db, given), senderOf(db)] as const);
         if (id === "ls") return void (await thread({ fetch }, node, t));
-        return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts));
+        return console.log(await say({ fetch }, node, t, cmd === "task" ? "status" : all[0]!, all.at(-1)!, opts, undefined, sender));
       }
       if (cmd === "private" || cmd === "share") {
         if (!withNodeDb((db) => !!db && setShare(db, cmd === "private" ? "private" : "ticket-branch"))) throw new Error(`no live registered session runs this command; run it from inside an agent session that has tender's hooks (\`tender hook install ${AGENT_NAMES.join("|")}\`)`);

@@ -11,6 +11,8 @@ export const ARTIFACT_KINDS = ["plan", "finding", "contract", "phases", "result"
 export const HOP_LIMIT = 4;
 export const MESSAGES_PER_HOUR = 30;
 export const MAX_MESSAGE = 8000;
+// A held envelope escapes each character of its message to at most five.
+export const MAX_HOLD = 5 * MAX_MESSAGE + 1000;
 // A 64 KiB phases file grows when sent: the `{phases, final}` wrapper plus a `body` parsePhases fills in per phase.
 export const MAX_PHASES_ARTIFACT = 65 * 1024;
 export const MAX_ARTIFACTS = 100;
@@ -19,7 +21,7 @@ export const MENTIONS = ["holder", "owner"] as const;
 
 const HOUR = 3_600_000;
 
-export type Post = { kind: (typeof MESSAGE_KINDS)[number]; body: string; replyTo?: number; mentions?: (typeof MENTIONS)[number][] };
+export type Post = { kind: (typeof MESSAGE_KINDS)[number]; body: string; replyTo?: number; mentions?: (typeof MENTIONS)[number][]; sender?: string };
 
 /** The trust a caller's messages on a task with human `owner` carry: an interactive (reserved-claims) agent runs on its owner's machine, so it is local only on its owner's tasks; a session token is its sandboxed session's, whoever runs it. */
 export const callerTrust = (c: Caller, owner: number | null) =>
@@ -53,7 +55,7 @@ export function post(db: Database, at: number, c: Caller, task: Task, p: Post, h
   const id = Number(db.run("INSERT INTO messages (task_id, reply_to, author_id, kind, body, trust, payload_hash, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [task.id, p.replyTo ?? null, c.identityId, p.kind, p.body, trust, hash, hops, at]).lastInsertRowid);
   const needing = p.kind === "finding" && !c.bound ? db.query<{ task_id: number }, [number]>(NEEDING).all(task.id).map((r) => `T-${r.task_id}`) : [];
   const said = { message_id: id, kind: p.kind, body: p.body, trust, from, reply_to: p.replyTo ?? null, hops };
-  append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, owner_id: owner, mentions: roles, to: [`T-${task.id}`, ...needing] } });
+  append(db, { at, actorId: c.identityId, kind: "task.message", subjectType: "task", subjectId: task.id, payload: { ...said, ...(p.sender && { sender: p.sender }), ...(c.bound && { attempt_id: c.bound.attemptId }), owner_id: owner, mentions: roles, to: [`T-${task.id}`, ...needing] } });
   const { slug: repo } = db.query<{ slug: string }, [number]>("SELECT slug FROM repos WHERE id = ?").get(task.repo_id)!;
   for (const who of new Set(to)) {
     db.run("INSERT INTO mentions (message_id, identity_id) VALUES (?, ?)", [id, who]);

@@ -4,7 +4,7 @@ import { forgeOf } from "../forges";
 import type { PrFeed, SeenPr } from "../forges/forge";
 import { branchTicket, ticketRefs, userKey } from "../trackers";
 import type { Changes, Tracker } from "../types";
-import { trackerAnswer } from "./asks";
+import { mayAnswer, takeAnswer } from "./asks";
 import { createIdentity, HubError, trustOf } from "./auth";
 import { enqueue, fromHub, QUEUED, type Route, safeRouted, ticketRef } from "./outbox";
 import { alive } from "./pools";
@@ -93,6 +93,7 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       log(`${w.adapter}: ${externalId} skipped: ${(e as Error).message}`);
     }
   }
+  const replied = new Set<number>();
   for (const c of seen.comments) {
     const externalId = idText(c?.externalId);
     const id = idText(c?.id);
@@ -116,10 +117,12 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
     const listed = !!c.author && !!w.authors?.(repo).some((a) => a.toLowerCase() === c.author!.toLowerCase());
     const mapped = c.authorId ? trustOf(db, w.system, c.authorId) : "other";
     const trust = mapped === "other" && listed ? "allowlisted" : mapped;
-    append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt }, once });
-    trackerAnswer(db, at, w.system, task.id, { id, body: c.body, createdAt: c.createdAt, author: c.author, authorId: c.authorId }, listed);
+    const askId = mayAnswer(db, w.system, task.id, c, listed);
+    append(db, { at, actorId: actor, kind: "task.tracker_comment", subjectType: "task", subjectId: task.id, payload: { comment_id: id, author: c.author ?? null, trust, body: c.body, created_at: c.createdAt, ...(askId && { ask_id: askId }) }, once });
+    if (askId) replied.add(task.id);
     changed++;
   }
+  for (const id of replied) takeAnswer(db, at, id);
   if (w.forge) for (const pr of seen.prs ?? []) if (linkPr(db, at, actor, pr, log)) changed++;
   return changed;
 }

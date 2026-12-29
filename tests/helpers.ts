@@ -221,6 +221,7 @@ export const ticket = (n: number, repo = "acme/web"): Ticket => ({ id: `gh-${n}`
 
 export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inReview?: Ticket[]; done?: string[]; canceled?: string[]; deleted?: string[]; readyToMerge?: boolean; markers?: Record<string, string>; markerTickets?: Record<string, { url: string; body: string; own: boolean }[]>; views?: Record<string, { title?: string; body?: string; labels?: string[]; open?: boolean; authorId?: string }>; blocked?: Record<string, string[] | Error>; comments?: Record<string, TicketComment[]>; recent?: Awaited<ReturnType<NonNullable<Tracker["listRecent"]>>> }) {
   const calls: string[] = [];
+  const own: TicketComment[] = [];
   const subs: { ref: string; title: string; body?: string }[] = [];
   const asked: string[] = [];
   const tr: FullTracker & HubTracker = {
@@ -254,10 +255,12 @@ export function fakeTracker(s: { ready?: Ticket[]; inProgress?: Ticket[]; inRevi
       // A real adapter adds the prefix itself.
       if (b.startsWith("tender: ")) throw new Error(`comment already prefixed: ${b}`);
       calls.push(`comment ${t.id} ${b}`);
-      if (s.comments) (s.comments[t.id] ??= []).push({ id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" });
+      const c = { id: `c-${calls.length}`, body: b, createdAt: new Date().toISOString(), author: "tender" };
+      if (s.comments) (s.comments[t.id] ??= []).push(c);
+      else own.push(c);
     },
     comments: async (t) => s.comments?.[t.id] ?? [],
-    ownComments: (t, since) => tr.comments(t, since),
+    ownComments: async (t, since) => [...own, ...(await tr.comments(t, since))],
     createPhase: async (t, title, body, go) => (go?.(), calls.push(`create ${t.id} ${title}`), subs.push({ ref: `sub-${calls.length}`, title, body }), `sub-${calls.length}`),
     createTicket: async (t, title, body, go) => (go?.(), calls.push(`file ${t.id} ${title} | ${body}`), `https://x/acme/web/issues/${calls.length}`),
     fileTicket: async (target, title, body, labels, go) => (go?.(), calls.push(`intake ${target.repo} ${title} [${labels}] | ${body}`), `https://github.com/${target.repo}/issues/${100 + calls.length}`),

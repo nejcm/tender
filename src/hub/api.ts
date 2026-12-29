@@ -12,7 +12,7 @@ import { adapter, ticketRefs } from "../trackers";
 import { EVENT_KINDS, type EventKind, PHASES } from "../types";
 import { clean, has, hasLabel, truncate } from "../util";
 import { type Area, CUT, type Observed, observe, taken } from "./areas";
-import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, MAX_HOLD } from "./asks";
+import { answer, ask, asks, hold as holdMessage, MAX_ANSWER, MAX_ASK, refuse, undecided } from "./asks";
 import { authenticate, type Caller, HubError, issue, join, Limited } from "./auth";
 import { ack, backlog, feed, type Page, position } from "./feed";
 import { board } from "./board";
@@ -21,7 +21,7 @@ import { forgeOf } from "../forges";
 import type { GithubApp } from "../forges/github/app";
 import type { HubLogins } from "./logins";
 import { adapterIdentity, linkPr, printable, serial, settle, unlinked, type Watch } from "./intake";
-import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
+import { ARTIFACT_KINDS, artifacts, attach, HOP_LIMIT, MAX_HOLD, MAX_MESSAGE, MAX_PHASES_ARTIFACT, MENTIONS, MESSAGE_KINDS, ownerName, ownerOf, type Post, post } from "./messages";
 import { enqueue, type Op, parkQueued, PR_THREAD, readyHead, resumeReview, safeRouted, TICKET_ROW, ticketRef as ticketOf, type Route as TicketRoute, trackerWrite } from "./outbox";
 import { type Child, MAX_CHILDREN, plan, type Plan } from "./planner";
 import { notice } from "./overlap";
@@ -348,7 +348,9 @@ const message = (b: Body): Post => {
   if (body.length > MAX_MESSAGE) throw bad(`body must be at most ${MAX_MESSAGE} characters; shorten it or summarize`);
   const mentions = list(b, "mentions");
   if (!mentions.every((m) => MENTIONS.includes(m as never))) throw bad(`mentions may name only ${MENTIONS.join(" and ")}`);
-  return { kind: oneOf(b, "kind", MESSAGE_KINDS), body: redact(body), replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
+  const sender = optStr(b, "sender");
+  if (sender !== undefined && !/^[0-9a-f]{16}$/.test(sender)) throw bad("sender must be 16 hex digits");
+  return { sender, kind: oneOf(b, "kind", MESSAGE_KINDS), body: redact(body), replyTo: b.reply_to === undefined ? undefined : int(b, "reply_to"), mentions: mentions as Post["mentions"] };
 };
 const artifact = (b: Body) => {
   const body = obj(b.body, "body");
@@ -438,7 +440,7 @@ const BODY_KEYS = new Map([
   ["/v1/tasks/:id/tracker", [...HOLD, "op", "body", "escape", "note", "ready", "head", "url"]],
   ["/v1/tasks/:id/artifacts", [...HOLD, "kind", "body"]],
   ["/v1/asks", [...HOLD, "task", "kind", "question", "session"]],
-  ["/v1/asks/:id/answer", ["answer"]],
+  ["/v1/asks/:id/answer", ["answer", "refuse"]],
 ]);
 const SESSION_TOKEN_LIFE = { idle: 30 * 86_400_000, ttl: 30 * 86_400_000 };
 const bounded = (b: Body, k: string, max: number) => {
@@ -860,12 +862,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
       run: (c) => {
         holding(db, c.at, c.caller.identityId, { taskId: c.task.id, attemptId: whole(c.query, "attempt_id"), fence: whole(c.query, "fence") });
         const after = c.query.has("after") ? whole(c.query, "after") : 0;
+        // The page ends before a comment that may yet be the answer, so the runner's cursor cannot pass it.
+        const end = undecided(db, c.task.id, after) ?? Number.MAX_SAFE_INTEGER;
         // Intake never reads back the hub's own comments, so the ones it sent come from the outbox, marked as tender's, at their sent event.
         const rows = db
-          .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null; answer: number }, [number, number, string]>(
-            `SELECT e.id, e.kind, e.data, o.payload, o.done_at, EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND answer_ref = json_extract(e.data, '$.comment_id')) AS answer FROM events e LEFT JOIN outbox o ON e.kind = 'task.tracker_sent' AND o.id = json_extract(e.data, '$.outbox_id') WHERE e.subject_type = 'task' AND e.subject_id = ?1 AND e.id > ?2 AND (e.kind = 'task.tracker_comment' OR (e.kind = 'task.tracker_sent' AND o.op = 'comment' AND o.adapter_id <> ?3)) ORDER BY e.id LIMIT ${COMMENTS_PAGE}`,
+          .query<{ id: number; kind: string; data: string; payload: string | null; done_at: number | null; answer: number }, [number, number, string, number]>(
+            `SELECT e.id, e.kind, e.data, o.payload, o.done_at, EXISTS (SELECT 1 FROM asks WHERE task_id = ?1 AND answer_ref = json_extract(e.data, '$.comment_id')) AS answer FROM events e LEFT JOIN outbox o ON e.kind = 'task.tracker_sent' AND o.id = json_extract(e.data, '$.outbox_id') WHERE e.subject_type = 'task' AND e.subject_id = ?1 AND e.id > ?2 AND e.id < ?4 AND (e.kind = 'task.tracker_comment' OR (e.kind = 'task.tracker_sent' AND o.op = 'comment' AND o.adapter_id <> ?3)) ORDER BY e.id LIMIT ${COMMENTS_PAGE}`,
           )
-          .all(c.task.id, after, PR_THREAD);
+          .all(c.task.id, after, PR_THREAD, end);
         return {
           comments: rows.map((r) => {
             if (r.kind === "task.tracker_sent") return { seq: r.id, id: `outbox:${JSON.parse(r.data).outbox_id}`, author: "tender", trust: "hub", body: `tender: ${JSON.parse(r.payload!).body}`, created_at: new Date(r.done_at!).toISOString() };
@@ -1294,7 +1298,14 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         if (taskId === undefined) throw new HubError("not_found", 404, `no ask ${c.id}`);
         taskInScope(c.caller, found(`T-${taskId}`), `ask ${c.id}`);
       },
-      run: (c) => answer(db, c.at, c.caller.identityId, Number(c.id), c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER)),
+      run: (c) => {
+        if (c.body.refuse !== undefined) {
+          if (c.body.refuse !== true) throw bad("refuse must be true");
+          if (c.body.answer !== undefined) throw bad("give answer or refuse, not both");
+          return refuse(db, c.at, c.caller.identityId, Number(c.id));
+        }
+        return answer(db, c.at, c.caller.identityId, Number(c.id), c.body.answer === undefined ? undefined : bounded(c.body, "answer", MAX_ANSWER));
+      },
     },
   ];
 

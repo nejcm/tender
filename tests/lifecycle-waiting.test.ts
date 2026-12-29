@@ -88,6 +88,7 @@ test("a ticket comment that is no answer starts nothing while the session is sto
   ticketComment(h.db, h.now(), "k1", "also add a test");
   await pass();
   expect([a.starts(), existsSync(file("gh-1.waiting")), task().state]).toEqual([1, true, "blocked"]);
+  h.db.run("UPDATE outbox SET done_at = ?, outcome = 'sent', result = ? WHERE idempotency_key = 'ask:1'", [h.now(), new Date(h.now()).toISOString()]);
   ticketComment(h.db, h.now(), "k2", "Postgres", "op", h.now() + 1000);
   await pass();
   a.live.wins = [WIN];

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join as path } from "node:path";
 import { memoryDb, openDb } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -7,9 +8,10 @@ import { backlog, feed } from "../src/hub/feed";
 import { artifacts, callerTrust, HOP_LIMIT, MAX_ARTIFACTS, MAX_MESSAGE, MESSAGE_KINDS, MESSAGES_PER_HOUR } from "../src/hub/messages";
 import { MAX_ARTIFACT, MAX_NOTES_ARTIFACT } from "../src/protocol";
 import { propose } from "../src/hub/tasks";
+import { say } from "../src/node/cli";
 import { NODE_DB } from "../src/node/client";
 import { deliverEvent, policy } from "../src/node/deliver";
-import { pull, register } from "../src/node/registry";
+import { pull, register, senderOf } from "../src/node/registry";
 import { root, useTempRoot, nodeStore } from "./helpers";
 
 useTempRoot();
@@ -186,6 +188,25 @@ test("a finding on a task reaches the session holding a task that needs it; othe
   expect(pull(node, "claude", "dependent")).toEqual([finding]);
   expect(pull(node, "claude", "unrelated")).toEqual([]);
   expect(pull(node, "claude", "own")).toEqual([finding, '<hub-message from="worker via nejc" trust="cloud-agent" task="T-1" kind="status">halfway</hub-message>']);
+});
+
+test("a session never gets back the message it posted; another session on the task does, and so does the poster its answer", async () => {
+  const h = setup();
+  const node = nodeStore(path(root, NODE_DB));
+  const mine = { pid: 41, start: "a" };
+  for (const [id, proc] of [["mine", mine], ["other", { pid: 42, start: "b" }]] as const) register(node, T0, { cli: "claude", id, address: null, repo: "acme/web", mode: "default" }, proc);
+  node.run("UPDATE sessions SET task = 'T-1'");
+  const io = { fetch: ((r: Request) => h.api.fetch(r)) as typeof fetch };
+  writeFileSync(path(root, "tok"), h.laptop);
+  const at = { hub: "http://hub", tokenFile: path(root, "tok") };
+  await say(io, at, "T-1", "status", "all finished", {}, undefined, senderOf(node, mine));
+  await say(io, at, "T-1", "status", "thanks", {}, undefined, senderOf(node, { pid: 42, start: "b" }));
+  await say(io, at, "T-1", "status", "from a shell", {}, undefined, senderOf(node, { pid: 43, start: "c" }));
+  for (const e of h.events(h.laptop)) await deliverEvent(node, {}, e, () => {});
+  const got = (id: string) => pull(node, "claude", id).map((m) => />(.*)</.exec(m)![1]);
+  expect([got("mine"), got("other")]).toEqual([["thanks", "from a shell"], ["all finished", "from a shell"]]);
+  expect((await h.say(h.laptop, { kind: "status", body: "x", sender: "claude:s1" })).status).toBe(400);
+  expect(JSON.stringify(h.events(h.laptop))).not.toContain("claude:mine");
 });
 
 test("the holder attaches typed artifacts under its fence; the task shows them", async () => {

@@ -41,7 +41,7 @@ const USAGE = `usage: ${COMPILED ? "tender" : "bun tender.ts"} <command> [--conf
   msg [<task>] question|finding|handoff|status <body> [--reply-to <message id>] [--mention holder,owner]
   msg ls [<task>]
   feed [--after <event id>] [--task <T-12 | system:id>] [--no-follow]
-  asks [answer <id> <answer> | release <id>]
+  asks [answer <id> <answer> | release <id> | refuse <id>]
   inbox [--after <n>]
   team [--json]
   why <T-12 | system:id> [--json]
@@ -106,7 +106,7 @@ export const SUBCOMMANDS: Record<string, Record<string, string[]>> = {
   pool: { new: ["<name>"], ls: [], revoke: ["<name>"] },
   task: { new: ["<owner/repo>", "<title>"], ls: [], show: TASK, claim: TASK, cancel: TASK, reopen: TASK, park: TASK, unpark: TASK, renew: TASK, report: [...TASK, "<outcome>"], status: ["<text>"] },
   hook: { ...Object.fromEntries(AGENT_NAMES.map((n) => [n, []])), install: ["<cli>"] },
-  asks: { answer: ["<id>", "<answer>"], release: ["<id>"] },
+  asks: { answer: ["<id>", "<answer>"], release: ["<id>"], refuse: ["<id>"] },
   service: { run: [], intake: [], prs: [], hub: [], node: [], backup: [] },
 };
 export const flagsFor = (cmd: string, sub?: string) => CMD_FLAGS[`${cmd} ${sub}`] ?? CMD_FLAGS[cmd];

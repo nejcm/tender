@@ -10,6 +10,7 @@ import { plugins } from "../trackers/plugins";
 import { markerLookup, ownLabels } from "../intake";
 import { CLOSED, MAX_FINDINGS } from "../protocol";
 import { fault } from "../warnings";
+import { asked, settledAsk } from "./asks";
 import { HubError } from "./auth";
 import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
 
@@ -179,7 +180,13 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   const marker = hubMarker(r.task_id, r.idempotency_key);
   const note: string | undefined = r.op === "comment" ? p.body : r.op === "to_review" || r.op === "to_ready" ? p.note : r.op === "link_pr" && !tr.linkPr ? `PR: ${p.url}` : r.op === "update" ? updateNote(db, r, route, p, repo, attribution) : undefined;
   // A try that may have landed (the hub died or the answer was lost) left its marker, which stops a second comment.
-  if (note !== undefined && r.attempts > 0 && (await landed(tr, t, r.created_at - SKEW, marker))) return;
+  // A question's row keeps the tracker's time of it in `result`, as an answer must be newer by the same clock.
+  const asking = asked(r.idempotency_key);
+  // The hub stopped after it had read the question back.
+  if (asking && r.result !== null) return;
+  const lookup = () => landed(tr, t, r.created_at - SKEW, marker);
+  const was = note !== undefined && r.attempts > 0 ? await lookup() : undefined;
+  if (was) return asking ? keep(db, r, was.createdAt) : undefined;
   const text = `${defang(note ?? "")}\n\n${marker}`;
   // Checked again after every read, the adapter's own lookups too; what is left is the mutation already sent.
   const go = () => {
@@ -239,7 +246,20 @@ async function send(db: Database, now: () => number, r: Row, route: Route, io?: 
   } else if (r.op === "update") {
     if (!(await tr.view(t)).open) throw new Superseded(`outbox ${r.id} (T-${r.task_id} update) dropped, its finding filed as new: ${r.adapter_id}:${p.external_id} is closed`);
     await tr.comment(t, text);
-  } else await tr.comment(t, text);
+  } else {
+    const unfound = "the question was sent, but its comment was not found on the ticket";
+    if (asking && maybeSent(r)) throw new Error(unfound);
+    if (asking) {
+      if (!db.query("SELECT 1 FROM asks WHERE id = ? AND state = 'open'").get(asking)) throw new Superseded(`outbox ${r.id} (T-${r.task_id} comment) dropped: its question was answered or replaced before it was posted`);
+      db.run("UPDATE outbox SET payload = json_set(payload, '$.sent_at', ?) WHERE id = ?", [now(), r.id]);
+    }
+    await tr.comment(t, text);
+    if (!asking) return;
+    creating(db, r);
+    const own = await lookup();
+    if (!own) throw new Error(unfound);
+    keep(db, r, own.createdAt);
+  }
 }
 const signed = (t: Ticket, repo: string | undefined, attribution?: (repo: string) => boolean) =>
   repo && attribution?.(repo) ? `Filed by tender from the agent session on ${t.id}${t.url ? ` (${t.url})` : ""}: agent-written, not reviewed by a human.` : `From ${t.id}${t.url ? ` (${t.url})` : ""}`;
@@ -356,6 +376,7 @@ function failed(db: Database, at: number, r: Row, error: string, outcome?: "unco
   tx(db, () => {
     // Again from now: a send that ran into its time limit has used up the wait set before it.
     db.run("UPDATE outbox SET error = ?, done_at = ?, outcome = ?, next_try_at = ? WHERE id = ?", [error, outcome ? at : null, outcome ?? null, at + backoff(r.attempts + 1), r.id]);
+    if (outcome) settledAsk(db, at, r);
     const batch = batchOf(r);
     if (outcome && batch !== undefined) summarize(db, at, r.task_id, batch);
     if (!outcome && r.attempts + 1 !== ALERT_AFTER) return;
@@ -516,6 +537,7 @@ export async function drain(db: Database, now: () => number, route: Route, log: 
     let refiled: number | undefined;
     tx(db, () => {
       db.run("UPDATE outbox SET done_at = ?, error = NULL, outcome = ? WHERE id = ?", [now(), outcome, r.id]);
+      settledAsk(db, now(), r);
       if (r.op === "update" && outcome !== "sent") refiled = db.query<{ id: number }, [number, string]>("UPDATE outbox SET done_at = NULL, outcome = NULL, next_try_at = ? WHERE idempotency_key = ? AND op = 'file' AND outcome = 'triaged' RETURNING id").get(now(), r.idempotency_key.slice(0, -":update".length))?.id;
       const batch = batchOf(r);
       if (batch !== undefined) summarize(db, now(), r.task_id, batch);

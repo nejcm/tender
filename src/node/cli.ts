@@ -233,8 +233,8 @@ export async function why(io: Pick<Io, "fetch">, node: Node, ref: string, json: 
   ].join("\n");
 }
 
-export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep) =>
-  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, { retry: true, wait }));
+export const say = async (io: Pick<Io, "fetch">, node: Node, id: string, kind: string, body: string, opts: Opts = {}, wait: Sleep = sleep, sender?: string) =>
+  show(await call(io, node, "POST", `${at(id)}/messages`, { kind, body, sender, reply_to: opts["--reply-to"] === undefined ? undefined : Number(opts["--reply-to"]), mentions: opts["--mention"]?.split(",") }, { retry: true, wait }));
 
 export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (line: string) => void = console.log, wait: Sleep = sleep) =>
   feed(io, node, 0, false, (line) => {
@@ -246,7 +246,7 @@ export const thread = (io: Pick<Io, "fetch">, node: Node, id: string, print: (li
 export async function asks(io: Pick<Io, "fetch">, node: Node, sub: string | undefined, args: string[], wait: Sleep = sleep) {
   const retry: CallOpts = { retry: true, wait };
   if (sub === undefined) return ((await call(io, node, "GET", "/v1/asks?state=open", undefined, retry)).asks as Wire[]).map((a) => `${a.id}\t${a.kind}\t${a.task}\t${a.from}\t${clean(a.question)}`).join("\n");
-  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : {}, retry).catch(asOwner(`asks ${sub} ${args[0]}${sub === "answer" ? " <text>" : ""}`)));
+  return show(await call(io, node, "POST", `/v1/asks/${args[0]}/answer`, sub === "answer" ? { answer: args[1] } : sub === "refuse" ? { refuse: true } : {}, retry).catch(asOwner(`asks ${sub} ${args[0]}${sub === "answer" ? " <text>" : ""}`)));
 }
 
 export async function feed(io: Pick<Io, "fetch"> & Partial<Pick<Io, "log">>, node: Node, after: number | undefined, follow: boolean, print: (line: string) => void = console.log, of?: string, wait: Sleep = sleep) {

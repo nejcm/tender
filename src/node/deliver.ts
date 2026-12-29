@@ -5,7 +5,7 @@ import type { FeedEvent } from "../protocol";
 import type { Config, Io } from "../types";
 import { call } from "./cli";
 import { DEAD_MS, fatal } from "./client";
-import { bypasses, type Cli, enqueue, type Session, sessions } from "./registry";
+import { bypasses, type Cli, enqueue, senderTag, type Session, sessions } from "./registry";
 
 export type Trust = "owner" | "allowlisted-human" | "local-agent" | "cloud-agent" | "external";
 export type Message = { from: string; trust: Trust; task: string; kind: string; body: string };
@@ -107,10 +107,12 @@ export async function deliverEvent(db: Database, native: Deliverers, e: FeedEven
     return;
   }
   const to = new Set([m.task, ...(e.kind === "task.message" ? ((e.payload as { to?: string[] }).to ?? []) : [])]);
-  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task)) await deliver(db, native, s, s.task === m.task ? m : routedOf(m), log, holder, e.id);
+  // A session never gets back what it posted itself.
+  const by: { sender?: string; attempt_id?: number } = (e.kind === "task.message" && e.payload) || {};
+  for (const s of sessions(db)) if (s.dead_at === null && s.task !== null && to.has(s.task) && senderTag(s) !== by.sender) await deliver(db, native, s, s.task === m.task ? m : routedOf(m), log, holder, e.id);
   // Tracker comments reach a worker session through its own pass; task messages and bounces wait there for its next prompt, those sent in review coming with the round's grant (`backfill`, `through`).
   if (e.kind === "task.tracker_comment") return;
-  for (const a of db.query<{ repo: string; ticket: string; task: string }, [number]>("SELECT repo, ticket, task FROM attempts WHERE state = 'held' AND ifnull(through, 0) < ?").all(e.id)) if (to.has(a.task)) inbox(db, a.repo, a.ticket, a.task, m, e.id);
+  for (const a of db.query<{ repo: string; ticket: string; task: string; attempt_id: number }, [number]>("SELECT repo, ticket, task, attempt_id FROM attempts WHERE state = 'held' AND ifnull(through, 0) < ?").all(e.id)) if (to.has(a.task) && a.attempt_id !== by.attempt_id) inbox(db, a.repo, a.ticket, a.task, m, e.id);
 }
 
 const routedOf = (m: Message) => ({ ...m, trust: ROUTED_TRUST[m.trust] ?? m.trust });
