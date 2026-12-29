@@ -5,7 +5,7 @@ import type { Caller, HubError, Scopes } from "./auth";
 import { POOL_SHOWN } from "./pools";
 import { IN_SCOPE, scoped } from "./presence";
 import { authorOf } from "./routing";
-import { alert, AWAITING, CLAIMABLE, HOLDING, inSet, type Pace, type Task } from "./tasks";
+import { alert, AWAITING, CLAIMABLE, GATE_MADE, HOLDING, inSet, type Pace, type Task } from "./tasks";
 import { claimers, holds, refuser } from "./why";
 
 type Deps = { pace: (repo: string) => Pace; ticketHold: (t: Task) => HubError | undefined };
@@ -22,7 +22,7 @@ const MAX_GAP = 5 * 60_000;
 const waiting = (db: Database, repos: string[]) =>
   db
     .query<Waiting, [number, string, string, string]>(
-      `SELECT t.*, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs n JOIN tasks d ON d.id = n.needs_task_id WHERE n.task_id = t.id), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.reserved_for IS NULL AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE}`,
+      `SELECT t.*, r.slug, max(t.updated_at, ifnull((SELECT max(d.updated_at) FROM task_needs l JOIN tasks d ON d.id = l.needs_task_id WHERE l.task_id = t.id AND NOT ${GATE_MADE}), 0)) AS since FROM tasks t JOIN repos r ON r.id = t.repo_id WHERE ${CLAIMABLE} AND t.reserved_for IS NULL AND t.kind NOT IN (?3, ?4) AND ${IN_SCOPE}`,
     )
     .all(...scoped(repos), INTAKE_KIND, PLANNER)
     // Not in SQL, whose sort copies every body.

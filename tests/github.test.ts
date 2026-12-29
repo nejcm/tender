@@ -391,6 +391,8 @@ test("openPr: no file or an unpushed branch opens nothing; an existing PR is ado
   rmSync(join(dirOf(), "gh-1.prfile"));
   const noCommits = prIo((a) => (a[4] === "repos/acme/web/pulls" ? { code: 1, err: "gh: Validation Failed: No commits between main and agent/gh-1 (HTTP 422)" } : undefined));
   await expect(openPr(web(c), t1(), noCommits.io, dirOf())).rejects.toBeInstanceOf(BadPr);
+  const bare = prIo((a) => (a[4] === "repos/acme/web/pulls" ? { code: 1, out: '{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"No commits between main and agent/gh-1"}]}', err: "gh: Validation Failed (HTTP 422)" } : undefined));
+  await expect(openPr(web(c), t1(), bare.io, dirOf())).rejects.toThrow("pr.md: gh api pulls: gh: Validation Failed (HTTP 422): No commits between main and agent/gh-1");
   const down = prIo((a) => (a[4] === "repos/acme/web/pulls" ? { code: 1, err: "gh: HTTP 502" } : undefined));
   const e = await openPr(web(c), t1(), down.io, dirOf()).catch((x) => x);
   expect(e).toBeInstanceOf(Kept);

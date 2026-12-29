@@ -92,17 +92,17 @@ export const prField = <T>(v: T | undefined, name: string): T => {
   return v;
 };
 
-/** The assessment is agent-written and untrusted: it can only hold a merge back. */
-export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string } {
+/** The assessment is agent-written and untrusted: it can only hold a merge back. `chosen`: a person asked for this hold. */
+export function mergeDecision(pr: Pr, a: Assessment | undefined, s: Pick<Session, "autoMerge" | "ceiling" | "trust" | "criticalPaths" | "testPaths" | "baseBranch" | "intake">, ticketLabels: string[] = []): { merge: boolean | "wait"; reason: string; chosen?: true } {
   const no = (reason: string) => ({ merge: false, reason });
   const mode = prMode(s, pr.files);
   const offAt = pr.files && trusted(s, pr.files).find((p) => p.mode === "off")?.path;
-  if (mode === "off") return no(offAt ? `trust sets ${offAt} to off` : "autoMerge is off");
+  if (mode === "off") return { ...no(offAt ? `trust sets ${offAt} to off` : "autoMerge is off"), chosen: true };
   if (pr.fork) return no("PR is from a fork");
   if (pr.base !== s.baseBranch) return no(`PR targets ${pr.base}, not ${s.baseBranch}`);
   if (pr.state !== "open") return no(`PR is ${pr.state.toUpperCase()}`);
   if (pr.draft) return no("PR is a draft");
-  if ([...prField(pr.labels, "labels"), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return no(`labelled ${OPT_OUT}`);
+  if ([...prField(pr.labels, "labels"), ...ticketLabels].some((x) => x.toLowerCase() === OPT_OUT)) return { ...no(`labelled ${OPT_OUT}`), chosen: true };
   if (pr.mergeable === "no") return no("PR has merge conflicts");
   if (pr.review === "changes") return no("changes requested in review");
   const checks = prField(pr.checks, "checks").map((c) => c.state);
@@ -163,7 +163,10 @@ export async function prHatch(io: Io, repo: string, pr: Pick<Pr, "number" | "bas
   const hit = hatchCache.get(`${repo}#${pr.number}`);
   if (hit?.key === key) return hit.hatch;
   const out = await forgeOf(repo).diff(io, repo, pr.baseSha, pr.headSha, MAX_DIFF_BYTES);
-  const hatch = Buffer.byteLength(out) > MAX_DIFF_BYTES ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : unread(out, pr) ? "its diff could not be read in full" : await hatchInWorker(out, extra);
+  const over = Buffer.byteLength(out) > MAX_DIFF_BYTES;
+  // Not cached, so the next round reads it again.
+  if (!over && unread(out, pr)) return "its diff could not be read in full";
+  const hatch = over ? `diff is over ${MAX_DIFF_BYTES / 1024 / 1024} MB` : await hatchInWorker(out, extra);
   hatchCache.delete(`${repo}#${pr.number}`);
   hatchCache.set(`${repo}#${pr.number}`, { key, hatch });
   if (hatchCache.size > 256) hatchCache.delete(hatchCache.keys().next().value!);

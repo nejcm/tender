@@ -11,7 +11,7 @@ import { markerLookup, ownLabels } from "../intake";
 import { CLOSED, MAX_FINDINGS } from "../protocol";
 import { fault } from "../warnings";
 import { HubError } from "./auth";
-import { accepted, alert, type Hold, LAST_REVIEW, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
+import { accepted, alert, type Hold, LAST_REVIEW, MERGED_OFF, notMerging, inSet, pause, pinBlocked, repoOf, type Standing, standing } from "./tasks";
 
 export const ALERT_AFTER = 5;
 export const BACKOFF = 30_000;
@@ -387,9 +387,11 @@ const ALERTS: Record<string, (p: Alert) => string> = {
     return `it ran out of retries (last end: ${p.end_reason}${why ? `, ${why}` : ""}), so it stays blocked until \`tender task reopen ${p.task}\``;
   },
   pr_unmergeable: (p) =>
-    p.session === false
-      ? `its PR ${p.pr} was ${p.why}, so it is blocked; reopening or merging that PR puts it back in review, \`tender task reopen ${p.task}\` starts it again, or, if the work is abandoned, \`tender task cancel ${p.task}\``
-      : `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
+    MERGED_OFF.test(String(p.why))
+      ? `its PR ${p.pr} was ${p.why}, so it is blocked; \`tender task cancel ${p.task}\` if that finishes the work, or \`tender task reopen ${p.task}\` for a new PR`
+    : p.session === false
+      ? `its PR ${p.pr} was ${p.why}, so it is blocked; reopening that PR (restore its branch first if it was deleted) or merging it puts it back in review, \`tender task reopen ${p.task}\` starts it again, or, if the work is abandoned, \`tender task cancel ${p.task}\``
+      : `its PR ${p.pr} was ${p.why}, so it is blocked; fix that PR (restore its branch first if it was deleted) and it goes back to review, or, for a new PR, \`tender task reopen ${p.task}\` then \`tender task claim ${p.task}\` in the session on its branch; if the work is abandoned, \`tender task cancel ${p.task}\``,
   session_dead: (p) => {
     const why = stopped(p);
     if (!why) return "its session ended without a PR or a report; it was requeued for another try";

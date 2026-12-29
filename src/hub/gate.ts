@@ -17,11 +17,11 @@ import { human as humanOf } from "./messages";
 import { feedbackExtra, humanHeld, prFeedback, ticketFeedback } from "./feedback";
 import { droppedReview, enqueue, hubMarker, type Op, parkQueued, readyHead, resumeReview, safeRouted, ticketRef, type Route, viaPlugin } from "./outbox";
 import { rolledUp } from "./planner";
-import { alert, endAttempt, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
+import { alert, endAttempt, GATE_MADE, inSet, paused, pinBlocked, pinned, REVIEWING, sessionAttempt, unmergeable } from "./tasks";
 import { CLOSED, PLANNER, type State } from "../protocol";
 import { fault } from "../warnings";
 
-type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; refuse: (reason: string, once: string) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
+type HubGate = { url: string; branch?: string; holder: (author: string) => boolean; mark: string; system?: string; merge?: string; since: number; about: () => NotifyAbout; step: (to: keyof typeof NEXT, reason: string, once?: string) => boolean; refuse: (reason: string, once: string, quiet: boolean) => boolean; scope: (files?: PrFile[]) => string | undefined; wait?: string; held: () => boolean; parked: () => Promise<boolean>; unread: () => boolean; merging: { free: () => boolean; set: () => void }; clear: (pr: Pr) => Promise<boolean> };
 
 const NEXT = {
   verifying: { from: ["in_review"], to: "verifying" },
@@ -64,7 +64,8 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const n = forge.numberOf(hub.url);
   if (!n) return;
   // The reason may quote the agent.
-  const signed = (text: string, reason: string) => `${text}: ${defang(unmention(clean(reason, 600), hub.system))}\n\n${hub.mark}`;
+  const safe = (reason: string) => defang(unmention(clean(reason, 600), hub.system));
+  const signed = (text: string, reason: string) => `${text}: ${safe(reason)}\n\n${hub.mark}`;
   const ours = async () => {
     const name = await forge.canonical(io, r.key, true);
     return !!name && forge.sameRepo(name, r.key);
@@ -72,6 +73,7 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const pr = await forge.viewPr(io, r.key, n, ["branch", ...extra]);
   // Merged only after the attempt started.
   if (foreignPr(pr, hub.url, t.id, hub.branch) || (pr.state === "merged" && !(Date.parse(pr.mergedAt ?? "") >= hub.since))) return void io.log(`merge ${t.id}: ${hub.url} is not this attempt's PR`);
+  prField(pr.base || undefined, "base");
   const f = join(dir, `${t.id}.merge`);
   // Head SHA, then its patch-id, then one JSON line per reason already judged on that head, `would `-prefixed for a shadow "would auto-merge", latest last.
   const marker = existsSync(f) ? readFileSync(f, "utf8").split("\n") : [];
@@ -87,8 +89,9 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     return void io.event?.("done", r.key, t.id, { pr: pr.url }, pr.url);
   }
   if (parked) return hub.step("back", "held for a human"), pr;
-  // The gate blocks a closed PR's task itself, with one comment.
+  // The gate blocks the task of a PR closed, or merged into another base, itself, with one comment.
   if (pr.state === "closed") return hub.step("back", "PR is CLOSED"), pr;
+  if (pr.state === "merged" && pr.base !== r.baseBranch) return hub.step("back", astray(pr, r.baseBranch)), pr;
   let a: Assessment | undefined;
   try {
     const raw = hub.merge;
@@ -126,7 +129,10 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const noisy = !!noise.length && d.merge === true;
   if (noisy) d = { merge: false, reason: `base noise: ${noise.join(", ")} also failed on ${pr.base}` };
   const mode = prMode(r, pr.files);
-  if (d.reason === hub.wait && mode !== "shadow") pr.waits = hub.wait;
+  // The Ready to merge note says it, so a hold a person set gets no comment of its own.
+  const noted = !!d.chosen && (mode === "off" ? prMode({ ...r, trust: [] }) : mode) !== "shadow" && !!tr.toReadyToMerge;
+  if (noted) pr.held = `not auto-merged: ${safe(d.reason)}`;
+  else if (d.reason === hub.wait && mode !== "shadow") pr.held = `auto-merge ${hub.wait}`;
   const line = `${d.merge === true && mode === "shadow" ? WOULD : ""}${JSON.stringify(d.reason)}`;
   const other = (l: string, i: number) => !i || (l.startsWith(WOULD) ? l.slice(WOULD.length) : l) !== JSON.stringify(d.reason);
   const seen = held && !marker.every(other);
@@ -173,13 +179,15 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
   const before = held ? marker : [`${pr.headSha} ${id ?? (await prPatchId(io, r.key, pr)) ?? ""}`.trimEnd()];
   // The caller read the labels before this round's awaits, so a hand-off since then would get a stale verdict.
   if ((await hub.parked()) || hub.held()) return hub.step("back", "held for a human"), pr;
-  // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
-  const alerted = !d.merge && !noisy && hub.refuse(d.reason, `${pr.headSha}:${line}`);
-  put(io, f, [...before, line].join("\n"));
-  // Shadow's last verdict on the PR, kept across heads, so a push alone does not repeat it.
+  // The last verdict commented on the PR, kept across heads and attempts, so a push or a feedback round alone does not repeat it.
   const said = join(dir, `${t.id}.said`);
   const verdict = `${pr.url} ${line}`;
-  if (mode === "shadow" && existsSync(said) && readFileSync(said, "utf8") === verdict) return gate(), pr;
+  const quiet = noted || (existsSync(said) && readFileSync(said, "utf8") === verdict);
+  // Before the comment, so a crash after it cannot lose the bounce; `once` keeps a retried comment from bouncing again.
+  const alerted = !d.merge && !noisy && hub.refuse(d.reason, `${pr.headSha}:${line}`, quiet);
+  put(io, f, [...before, line].join("\n"));
+  if (noted) put(io, said, verdict);
+  if (quiet) return gate(), pr;
   try {
     // The owner's alert says the same on the ticket.
     if (!alerted) await tr.comment(t, signed(d.merge ? "would auto-merge" : "not auto-merged", d.reason));
@@ -188,15 +196,14 @@ async function autoMerge(cfg: Config, r: Session, t: Ticket, tr: Tracker, io: Io
     else remove(io, f);
     throw e;
   }
-  if (mode === "shadow") put(io, said, verdict);
-  else remove(io, said);
+  put(io, said, verdict);
   gate();
   return pr;
 }
 
 // A bounce is an event every time autoMerge reports one (once per head and reason) on a task still in the gate; the other steps only when the state moves.
 // Only while the attempt judged is still the task's, so a re-claim mid-round is never moved on the old PR's verdict.
-function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr?: string; reason: string; by?: "tracker" }, once?: string) {
+function move(db: Database, at: number, taskId: number, attemptId: number, step: keyof typeof NEXT, payload: { pr?: string; reason: string; by?: "tracker" }, once?: string, quiet = false) {
   return tx(db, () => {
     const { from, to } = NEXT[step];
     const t = db.query<{ state: string; attempt_id: number | null; claimed_by: number | null }, [number]>("SELECT state, attempt_id, claimed_by FROM tasks WHERE id = ?").get(taskId);
@@ -207,7 +214,7 @@ function move(db: Database, at: number, taskId: number, attemptId: number, step:
     const dup = once !== undefined && !!db.query("SELECT 1 FROM events WHERE kind = ? AND repo = '' AND ticket = '' AND once = ?").get(kind, once);
     const told = !dup && (moves || (step === "bounced" && state === to));
     if (told) append(db, { at, actorId: null, kind, subjectType: "task", subjectId: taskId, payload, once });
-    const alerted = told && kind === "task.bounced" && alert(db, at, t!.claimed_by, taskId, "gate_failed", { attempt_id: attemptId, pr: payload.pr, reason: payload.reason }, `T-${taskId}@${attemptId}`);
+    const alerted = told && !quiet && kind === "task.bounced" && alert(db, at, t!.claimed_by, taskId, "gate_failed", { attempt_id: attemptId, pr: payload.pr, reason: payload.reason }, `T-${taskId}@${attemptId}`);
     if (moves && (to === "done" || to === "canceled")) freeAreas(db, at, taskId);
     return { ok: moves || state === to, told, alerted };
   });
@@ -238,7 +245,7 @@ function ready(db: Database, at: number, t: { id: number; attempt: number; held:
     const why = whyBack(pr, head) ?? (red ? "a check failed" : !promote ? (pr.review === "required" ? "needs review" : "blocked by branch protection") : fb !== "clear" ? "new feedback" : undefined);
     return why && queue({ op: "to_review", note: `back in review, ${why}: ${pr.url}`, ready: true, ...(pr.state === "closed" && { closed: true as const }) }) ? (["review", { pr: pr.url, why }] as const) : undefined;
   }
-  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.waits ? `; auto-merge ${pr.waits}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
+  if (promote && !red && fb === "clear" && prReady(pr) && queue({ op: "to_ready", note: `ready to merge: ${pr.url}${pr.held ? `; ${pr.held}` : ""}`, head: pr.headSha })) return ["ready-to-merge", { pr: pr.url, head: pr.headSha }] as const;
 }
 
 const changed = (files: PrFile[]) => [...new Set(files.flatMap((f) => [f.filename, ...(f.previous ? [f.previous] : [])]))];
@@ -269,8 +276,6 @@ function overlap(db: Database, at: number, open: { id: number; slug: string; n: 
   return { links, holds };
 }
 
-// A declared link is written with its task, never with a `task.needs` event.
-const GATE_MADE = "EXISTS (SELECT 1 FROM events WHERE subject_type = 'task' AND subject_id = l.task_id AND kind = 'task.needs' AND json_extract(data, '$.by') = 'gate' AND json_extract(data, '$.needs') = 'T-' || l.needs_task_id)";
 const release = (db: Database, older: number) => db.run(`DELETE FROM task_needs AS l WHERE l.needs_task_id = ? AND ${GATE_MADE}`, [older]).changes;
 
 const DAY = 86_400_000;
@@ -328,15 +333,19 @@ async function dropRound(db: Database, now: () => number, io: Io, id: number, sl
   });
 }
 
-// A worker's review blocked on its closed PR goes back to review once that PR is open again or merged, and is canceled once its ticket closes.
-async function unpin(db: Database, now: () => number, io: Io, id: number, slug: string, attempt: number, url: string, ticketOpen: () => Promise<boolean>) {
-  const forge = forgeOf(slug);
+const astray = (pr: Pick<Pr, "base">, base: string) => `merged into ${pr.base}, not ${base}`;
+
+// A worker's review blocked on its PR goes back to review once that PR is open again or merged into the base branch, and is canceled once its ticket closes.
+async function unpin(db: Database, now: () => number, io: Io, id: number, r: Repo, attempt: number, url: string, ticketOpen: () => Promise<boolean>) {
+  const forge = forgeOf(r.key);
   const n = forge.numberOf(url);
   // Ticket first, so a merge that closes it between the reads is seen as merged.
   const open = await ticketOpen().catch((e) => (io.log(`gate T-${id}: ticket unread: ${e.message}`), true));
-  const pr = n ? await forge.prState(io, slug, n).catch((e) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`)) : undefined;
-  if (pr?.state === "open" || pr?.state === "merged") return pinned(db, now(), id, url, undefined, attempt);
-  if (pr?.state === "closed" && !open && move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" }).told) return "canceled";
+  const unread = (e: Error) => void io.log(`gate T-${id}: ${url} unread: ${e.message}`);
+  const pr = n ? await forge.prOwner(io, r.key, n).catch(unread) : undefined;
+  const base = pr?.state === "merged" ? await baseBranch(io, r).then((b) => prField(pr.base || undefined, "base") && b).catch(unread) : undefined;
+  if (pr?.state === "open" || (base && pr?.base === base)) return pinned(db, now(), id, url, undefined, attempt);
+  if ((pr?.state === "closed" || base) && !open && move(db, now(), id, attempt, "canceled", { pr: url, reason: "ticket closed", by: "tracker" }).told) return "canceled";
   return false;
 }
 
@@ -364,7 +373,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
   const read = tasks.flatMap((t) => {
     const r = safeRouted(db, route, t.id);
     if (r && "error" in r) return unrouted(io, t.id, r), [];
-    // A link on a task in a feedback round would stop its claim, so it only ever goes before others.
+    // A round may still change the PR's files, so it is linked as the newer one only once back in review.
     const round = !REVIEWING.includes(t.state) && !t.pin;
     return [{ ...t, round, rep: reported(t.id), hit: r ? r.hit : hubOnly(t.id, t.slug), system: r?.ref.system, n: 0, files: undefined as PrFile[] | undefined, unread: false, shut: false }];
   });
@@ -407,15 +416,15 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
       continue;
     }
     if (pin) {
-      const u = await unpin(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open));
+      const u = await unpin(db, now, io, id, r, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open));
       if (u) steps++;
       if (u !== true) continue;
     } else if (!REVIEWING.includes(state)) {
       if (!(await dropRound(db, now, io, id, slug, rep.attempt, url, () => hit.tracker.view(hit.ticket).then((v) => v.open)))) continue;
       steps++;
     }
-    const moved = (to: keyof typeof NEXT, reason: string, once?: string) => {
-      const m = move(db, now(), id, rep.attempt, to, { pr: url, reason, ...(to === "canceled" && { by: "tracker" as const }) }, once && `T-${id}@${rep.attempt}:${once}`);
+    const moved = (to: keyof typeof NEXT, reason: string, once?: string, quiet?: boolean) => {
+      const m = move(db, now(), id, rep.attempt, to, { pr: url, reason, ...(to === "canceled" && { by: "tracker" as const }) }, once && `T-${id}@${rep.attempt}:${once}`, quiet);
       if (m.told) steps++;
       return m;
     };
@@ -471,7 +480,7 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         url: ticketRef(db, id)?.url || hit.ticket.url,
         pr: url,
       });
-      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), refuse: (reason, once) => moved("bounced", reason, once).alerted, scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
+      const pr = await autoMerge(cfg, rs, t, hit.tracker, io, parked || !judged, feedbackExtra(r), { url, branch: rep.branch ?? undefined, holder, mark: hubMarker(id, `gate:${rep.attempt}`), system: ticketRef(db, id)?.system, merge: rep.merge ?? undefined, since: rep.since, about, step: (to, reason, once) => (unloaded && to === "back") || step(to, reason, once), refuse: (reason, once, quiet) => moved("bounced", reason, once, quiet).alerted, scope, wait: shut ? "waits for the next round, as its PR was closed when this one began" : wait.length ? `waits for ${wait.join(", ")} to merge first` : undefined, held, parked: labelled, unread: () => rounds && ticketFeedback(db, id, rep.attempt).items.length > 0, merging, clear });
       const asks = !!pr && pr.state !== "merged" && v.open && !parked && reviewing();
       // `clear` may have opened the round or parked already.
       const got = asks ? await feedback(pr) : fb;
@@ -492,10 +501,11 @@ export async function gate(db: Database, now: () => number, cfg: Config, io: Io,
         const moved = ready(db, now(), { id, attempt: rep.attempt, held }, pr, got, !(!!ses && prMode(ses, pr.files) !== "off" && policyBlocked(pr)));
         if (moved) io.event?.(moved[0], slug, hit.ticket.id, moved[1], moved[0] === "ready-to-merge" ? pr.headSha : undefined, about());
       }
-      // Read after the ticket, so a close made by this PR's merge is seen as merged here; a round dropped this pass blocks on its closed PR next pass.
-      if (pr && ((!v.open && pr.state !== "merged") || (pr.state === "closed" && REVIEWING.includes(state)))) {
-        // A PR closed on an open ticket, or a session's PR that cannot merge, blocks its review rather than cancel it, as PR intake would.
-        const why = v.open ? "closed unmerged" : sessionAttempt(db, rep.attempt) && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
+      // Read after the ticket, so a close made by this PR's merge is seen as merged here; a round dropped this pass blocks on its PR next pass.
+      const off = pr?.state === "merged" && pr.base !== rs.baseBranch && astray(pr, rs.baseBranch);
+      if (pr && ((!v.open && (off || pr.state !== "merged")) || ((off || pr.state === "closed") && REVIEWING.includes(state)))) {
+        // A PR closed, or merged into another base, on an open ticket, or a session's PR that cannot merge, blocks its review rather than cancel it, as PR intake would.
+        const why = v.open ? off || "closed unmerged" : sessionAttempt(db, rep.attempt) && unmergeable(prField(pr.state === "unknown" ? undefined : pr.state, "state"), pr.draft, pr.base === rs.baseBranch);
         if (!why) step("canceled", "ticket closed");
         // A PR observation by intake since this read began supersedes it.
         else if (tx(db, () => db.query("SELECT 1 FROM prs WHERE url = ? AND seen_at >= ?").get(url, read) === null && pinned(db, now(), id, url, why, rep.attempt))) steps++;
