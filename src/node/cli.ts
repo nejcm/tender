@@ -66,7 +66,7 @@ export function token(node: Node) {
   try {
     return readFileSync(node.tokenFile, "utf8").trim();
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`hub token ${node.tokenFile} cannot be read: ${(e as Error).message}`);
     throw new Error(`no hub token at ${node.tokenFile}; run \`tender join <code>\``);
   }
 }

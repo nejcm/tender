@@ -494,10 +494,13 @@ bun tender.ts <command> [--config tender.json] [--no-plugins]
   team [--json]
   why <T-12 | system:id> [--json]
   node
-  private | share
+  private
+  share
   hook claude | codex | antigravity [--print]
   hook install claude | codex | antigravity
   service run | intake | prs | hub | node | backup [--print]
+  --version
+  --help, or <command> --help
 ```
 
 From any directory but tender's checkout, run `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null <tender>/tender.ts <command>` or the binary `bun run build` makes: plain `bun` loads the `bunfig.toml`, `.env` and `tsconfig.json` of the directory it runs in, so a repo's files could run code as you.
@@ -506,7 +509,9 @@ From any directory but tender's checkout, run `bun --no-env-file --config=/dev/n
 |---|---|---|
 | `--config` | every command, path | host config, default `./tender.json` in tender's own checkout, else `~/.config/tender/tender.json` ([which file is read](#host-config)); `check` reads it only when given, for the repo's profile, and says on stderr when the repo has no `.tender/config.yaml` or its origin matches no repo in `repos` |
 | `--no-plugins` | every command | load no [tracker plugin](tracker-plugins.md) for this config. `hook --print`/`install`, `service` and `scripts/service.ts` add it to the command they generate when the config was found in tender's own checkout, so that command keeps the config's no-plugin rule |
-| `--help`, `-h` | every command | print the usage above and exit; so does `help` as the command |
+| `--help`, `-h` | every command | print the usage above, or only the command's, and exit; so does `help [<command>]`. A usage error prints the command's too, and exits 2 |
+| `--version` | alone | print tender's version and exit |
+| `--` | every command | ends the flags, so text after it may start with a dash: `tender task status -- "- fixed the login"` |
 | `--dry-run` | `intake`, `prs` | log what would happen; files, comments and writes nothing to trackers or `tender.db` |
 | `--json` | `status`, `stats`, `team`, `why` | machine-readable output |
 | `--all` | `status` | also show finished rows (`ended`, neither parked nor kept), hidden by default; see [Watching](watching.md) |
