@@ -1,7 +1,8 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { closeSync, existsSync, openSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Config, EventKind, Io } from "./types";
+import { real } from "./util";
 
 export const DB_FILE = "tender.db";
 
@@ -102,6 +103,7 @@ const BUSY_MS = 250;
 export const HUB_BUSY_MS = 5000;
 
 const DELETE_HINT = "; delete it and its -wal and -shm to start fresh";
+export const RESTORE_HINT = "; put a backup back with tender hub restore <file>";
 const MIGRATE_HINT = "; start tender hub serve or tender runner run of this version: it backs the store up and migrates it";
 
 // One statement, so one snapshot: a store another process creates meanwhile is seen empty or whole. `temp.` keeps a same-named table from answering.
@@ -190,7 +192,22 @@ function walMode(db: Database) {
   if (mode !== "wal") throw new Error(`journal_mode is ${mode}, not wal`);
 }
 
-export function openDb(file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) {
+/** The file itself is broken, not the disk or a lock. */
+export const isDamage = (e: unknown) => e instanceof SQLiteError && /^SQLITE_(NOTADB|CORRUPT)/.test(e.code ?? "");
+
+/** SQLite's errors name no file. */
+export function named<T>(file: string, f: () => T, damagedHint = ""): T {
+  try {
+    return f();
+  } catch (e) {
+    if (e instanceof SQLiteError && !e.message.includes(file)) e.message = `${file}: ${e.message}${isDamage(e) ? damagedHint : ""}`;
+    throw e;
+  }
+}
+
+export const openDb = (file: string, busyMs = BUSY_MS, schema: Schema = SCHEMA) => named(file, () => open(file, busyMs, schema), schema === SCHEMA ? RESTORE_HINT : DELETE_HINT);
+
+function open(file: string, busyMs: number, schema: Schema) {
   checkSqlite();
   // Private to its owner: SQLite gives -wal and -shm the main file's mode.
   if (file !== ":memory:" && !existsSync(file)) closeSync(openSync(file, "a", 0o600));
@@ -308,6 +325,7 @@ export function recorder(file: string, host: string, log: (m: string) => void): 
   };
 }
 
-export const hubFile = (cfg: Config) => cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE);
+/** Through symlinks, as SQLite opens it, so every name of a store gives the same lock, sidecars and backups. */
+export const hubFile = (cfg: Config) => real(cfg.hub?.db ?? join(cfg.workspaceRoot, DB_FILE));
 
 export const events = (cfg: Config, dry: boolean, log: (m: string) => void) => (dry ? undefined : recorder(hubFile(cfg), cfg.host, log));

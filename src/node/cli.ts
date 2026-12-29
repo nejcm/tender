@@ -135,7 +135,7 @@ export async function joinHub(io: Pick<Io, "fetch">, node: Node, code: string, c
     throw new Error(`${dirname(file)} is not writable (${(e as Error).message}); join needs a writable token file, and a token mounted read-only, such as a Kubernetes Secret, is the runner's input, not join's`);
   }
   const held = tokenLock(file);
-  const lock = openSync(held, "a");
+  const lock = openSync(held, "a", 0o600);
   try {
     if (!flock(lock)) throw new Error(`a tender runner run or another join holds ${held}; stop it first`);
     for (const f of config ? [config.path, file] : []) if (existsSync(f)) throw new Error(`${f} exists; join from another directory or pass another --config`);

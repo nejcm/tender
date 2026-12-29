@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { openDb, openHubDb, SCHEMA } from "../src/db";
 import { hub } from "../src/hub/api";
@@ -89,7 +89,7 @@ test("restore drill: stop, replace the store, start; a node cursor in the backup
 
   const marker = restore(`${file()}.bak`, file(), 0);
   expect(marker).toBe(lost + ID_GAP);
-  expect(existsSync(`${file()}.restore`)).toBe(false);
+  expect(existsSync(`${file()}.restoring`)).toBe(false);
   db = openHubDb(file());
   const api = hub(db);
 
@@ -137,10 +137,24 @@ test("restore refuses a file that is not a tender store and leaves the live stor
   expect(() => restore(join(root, "foreign.db"), file())).toThrow("not a tender store of this tender version (application_id 0, schema 1)");
   openNodeDb(join(root, "node.db")).close();
   expect(() => restore(join(root, "node.db"), file())).toThrow("not a tender store of this tender version");
-  expect(existsSync(`${file()}.restore`)).toBe(false);
+  expect(existsSync(`${file()}.restoring`)).toBe(false);
   const live = openHubDb(file());
   expect(count(live)).toBe(1);
   live.close();
+});
+
+test("restore refuses a backup kept where it works, and leaves it there", () => {
+  openHubDb(file()).close();
+  const scratch = `${file()}.restoring`;
+  backup(file(), scratch);
+  expect(() => restore(scratch, file())).toThrow("move it elsewhere");
+  expect(existsSync(scratch)).toBe(true);
+  rmSync(scratch);
+  mkdirSync(scratch);
+  backup(file(), join(scratch, "store"));
+  symlinkSync(join(scratch, "store"), join(root, "link.bak"));
+  for (const from of [join(scratch, "store"), join(root, "link.bak")]) expect(() => restore(from, file())).toThrow("move it elsewhere");
+  expect(existsSync(join(scratch, "store"))).toBe(true);
 });
 
 test("hub backup and restore from the CLI; restore waits for hub serve's lock", async () => {

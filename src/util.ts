@@ -226,7 +226,7 @@ export async function flockWithin(fd: number, ms: number) {
 export async function passLocked<T>(cfg: Config, log: (m: string) => void, fn: () => Promise<T>): Promise<T> {
   const file = join(cfg.workspaceRoot, ".pass.lock");
   mkdirSync(cfg.workspaceRoot, { recursive: true });
-  const fd = openSync(file, "a");
+  const fd = openSync(file, "a", 0o600);
   try {
     if (!flock(fd)) {
       log(`waiting for the poll holding ${file}`);

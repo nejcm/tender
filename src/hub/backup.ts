@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { openExisting, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
+import { isDamage, named, openExisting, RESTORE_HINT, SCHEMA, tx, upgrade, upgradesFrom } from "../db";
 import { links, type Trust, unlink } from "./auth";
 import { MOVES, TICKET_ROW } from "./outbox";
 import { inSet, TASK_HEAD } from "./tasks";
@@ -11,8 +11,13 @@ import { clean, flock } from "../util";
 
 const headOf = (db: Database) => db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()?.id ?? 0;
 
+const sizeOf = (file: string) => statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+
+/** As SQLite sees it: also for a file of 1 byte it starts a new store, and it deletes the -wal beside either, even when only reading. */
+export const emptyStore = (file: string) => sizeOf(file) <= 1;
+
 function ofReplaced<T>(file: string, read: (old: Database) => T) {
-  if (!existsSync(file)) return undefined;
+  if (emptyStore(file)) return undefined;
   try {
     const old = new Database(file, { readonly: true });
     try {
@@ -83,9 +88,79 @@ function sync(path: string) {
   }
 }
 
-const rmSidecars = (file: string) => {
-  for (const f of [`${file}-wal`, `${file}-shm`]) rmSync(f, { force: true });
-};
+const SIDES = ["-journal", "-wal", ""];
+
+// A damaged store may still give its newest rows to sqlite3's `.recover`, so a restore over it keeps it.
+function keepDamaged(file: string, dir: string) {
+  // The main file last, so `<store>.damaged.<n>` is never there without the rest.
+  const parts = SIDES.filter((s) => existsSync(file + s));
+  let n = 1;
+  while (SIDES.some((s) => existsSync(`${file}.damaged.${n}${s}`))) n++;
+  const kept = `${file}.damaged.${n}`;
+  const copy = join(dir, "damaged");
+  try {
+    for (const s of parts) {
+      copyFileSync(file + s, copy + s, constants.COPYFILE_FICLONE);
+      chmodSync(copy + s, 0o600);
+      sync(copy + s);
+    }
+    for (const s of parts) renameSync(copy + s, kept + s);
+    sync(dirname(file));
+  } catch (e) {
+    for (const s of parts) rmSync(kept + s, { force: true });
+    throw new Error(`${file} is damaged or unreadable and could not be kept as ${kept}: ${(e as Error).message}; move it and its -wal away yourself, then restore again`);
+  }
+  return kept;
+}
+
+function healthy(file: string) {
+  try {
+    const db = new Database(file, { readonly: true });
+    try {
+      return db.query<{ quick_check: string }, []>("PRAGMA quick_check(1)").get()!.quick_check === "ok";
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    if (isDamage(e)) return false;
+    throw e;
+  }
+}
+
+// Writes the -wal into the store, as the next open would, so that it is whole without it. False for a damaged one, left as it is.
+function settled(file: string) {
+  if (emptyStore(file)) return !SIDES.some((s) => sizeOf(file + s));
+  try {
+    if (!healthy(file)) return false;
+    if (!sizeOf(`${file}-wal`)) return true;
+    const db = openExisting(file);
+    try {
+      if (db.query<{ busy: number }, []>("PRAGMA wal_checkpoint(TRUNCATE)").get()!.busy) throw new Error("it is in use");
+    } finally {
+      db.close();
+    }
+    return true;
+  } catch (e) {
+    throw new Error(`${file} is not replaced, since checking it or writing its -wal into it failed: ${(e as Error).message}; stop any process that has it open or free some space, or move it and its -wal or -journal away yourself, then restore again`);
+  }
+}
+
+function replace(next: string, file: string, dir: string) {
+  const old = join(dir, "old");
+  const sides = ["-journal", "-wal", "-shm"].filter((s) => existsSync(file + s));
+  try {
+    for (const s of sides) renameSync(file + s, old + s);
+    // On disk before the rename: a power cut must not leave an old -wal beside the new store.
+    sync(dirname(file));
+    renameSync(next, file);
+  } catch (e) {
+    // The old store stays, and `settled` may have taken a read error for damage: its newest writes are then still in its -wal.
+    for (const s of sides) if (existsSync(old + s)) renameSync(old + s, file + s);
+    if ((e as NodeJS.ErrnoException).code !== "EBUSY") throw e;
+    throw new Error(`${file} cannot be replaced: ${(e as Error).message}; if it is mounted as a single file, mount its directory instead`);
+  }
+  sync(dirname(file));
+}
 
 const rolledBack = new Error("rolled back");
 
@@ -100,6 +175,8 @@ function prepare(db: Database, from: string, live: { events: number; tasks: numb
     db.run("INSERT INTO events (id, at, host, repo, ticket, kind, data, subject_type, subject_id) VALUES (?, ?, '', '', '', 'hub.restored', ?, 'hub', 0)", [marker, new Date().toISOString(), JSON.stringify({ from, head, live: live.events, tasks: live.tasks })]);
     return marker;
   } catch (e) {
+    // Any other code is the disk's or the file's trouble, not a missing table or column.
+    if ((e as { code?: string }).code !== "SQLITE_ERROR") throw e;
     throw new Error(`${from}: not a tender store: ${(e as Error).message}`);
   }
 }
@@ -182,7 +259,7 @@ export function backup(file: string, to = `${file}.bak`) {
   const lock = openSync(dirname(to), "r");
   try {
     for (const end = performance.now() + 60_000; !flock(lock); Bun.sleepSync(20)) if (performance.now() >= end) throw new Error(`another backup into ${dirname(to)} is still running after a minute`);
-    copyStore(file, to, () => keepGeneration(to, dir));
+    named(file, () => copyStore(file, to, () => keepGeneration(to, dir)));
     if (existsSync(dir)) for (const n of expired(readdirSync(dir), new Date())) rmSync(join(dir, n), { force: true });
   } finally {
     closeSync(lock);
@@ -226,12 +303,14 @@ function copyStore(file: string, to: string, keepOld: (copy: string) => void, as
 
 export function migratesFrom(file: string) {
   if (!existsSync(file)) return undefined;
-  const db = openExisting(file);
-  try {
-    return upgradesFrom(db);
-  } finally {
-    db.close();
-  }
+  return named(file, () => {
+    const db = openExisting(file);
+    try {
+      return upgradesFrom(db);
+    } finally {
+      db.close();
+    }
+  }, RESTORE_HINT);
 }
 
 /** The caller keeps every other process off the store. */
@@ -256,30 +335,35 @@ export function migrateStore(file: string) {
   return { from, to: SCHEMA.version, backup: copy };
 }
 
-/** Skips `ID_GAP` past the newest id of either store and past `now`, so no event id is given out twice and a feed cursor past the backup stays refused. */
+/** Skips `ID_GAP` past the newest id of either store and past `now`, so no event id is given out twice and a feed cursor past the backup stays refused. The caller keeps every other process off the store. */
 export function restore(from: string, file: string, now = Date.now(), warn: (line: string) => void = () => {}) {
   const live = liveHead(file);
-  const dir = mkdtempSync(join(dirname(file), ".restore-"));
+  const scratch = `${file}.restoring`;
+  if (existsSync(from) && existsSync(scratch) && `${realpathSync(from)}/`.startsWith(`${realpathSync(scratch)}/`)) throw new Error(`${from} is where a restore puts its working copy: move it elsewhere, then restore it`);
+  const dir = emptied(scratch);
   const tmp = join(dir, "store");
   try {
-    copyFileSync(from, tmp);
+    try {
+      copyFileSync(from, tmp);
+    } catch (e) {
+      throw new Error(`${from} could not be copied: ${(e as Error).message.replace(/, copyfile .*/s, "")}`);
+    }
     chmodSync(tmp, 0o600);
-    const db = new Database(tmp);
     let id: number;
     let warnings: string[];
+    const db = named(from, () => new Database(tmp));
     try {
-      id = tx(db, () => prepare(db, from, live, now));
+      id = named(from, () => tx(db, () => prepare(db, from, live, now)));
       // Read apart, so a store too old to name its tickets still names its revokes.
       warnings = [...new Set([broughtBack, stuckTickets].flatMap((f) => ofReplaced(file, (old) => f(old, db, now)) ?? [UNREAD]))];
       // Back out of WAL, so the renamed file holds every page and leaves no -wal behind.
-      db.run("PRAGMA journal_mode = DELETE");
+      named(from, () => db.run("PRAGMA journal_mode = DELETE"));
     } finally {
       db.close();
     }
     sync(tmp);
-    rmSidecars(file);
-    renameSync(tmp, file);
-    sync(dirname(file));
+    if (!settled(file)) warn(`WARN ${file} is damaged or unreadable, so it is kept as ${keepDamaged(file, dir)}, for sqlite3's .recover: delete it once you need nothing from it`);
+    replace(tmp, file, dir);
     warnings.forEach(warn);
     return id;
   } finally {

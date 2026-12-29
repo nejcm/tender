@@ -575,6 +575,7 @@ test("a join holds the token's lock through saving it: a second join to the same
   expect(readFileSync(config.path, "utf8")).toBe("{}\n");
   expect(statSync(config.path).mode & 0o777).toBe(0o600);
   expect(statSync(node.tokenFile).mode & 0o777).toBe(0o600);
+  expect(statSync(tokenLock(node.tokenFile)).mode & 0o777).toBe(0o600);
   await expect(joinHub(io, node, b, config)).rejects.toThrow("tender.json exists");
   expect(await joinHub(io, node, b)).toBeGreaterThan(0);
 });

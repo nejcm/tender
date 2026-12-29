@@ -25,7 +25,7 @@ test("new stores, their -wal and -shm, backups and restored stores are readable 
     db.close();
     restore(`${file}.bak`, file);
     expect(mode(file)).toBe("600");
-    expect(readdirSync(root).filter((f) => f.startsWith(".restore-"))).toEqual([]);
+    expect(readdirSync(root).filter((f) => f.endsWith(".restoring"))).toEqual([]);
 
     const old = join(root, "old.db");
     writeFileSync(old, "", { mode: 0o644 });
