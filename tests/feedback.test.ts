@@ -110,7 +110,7 @@ test("feedback: the round limit parks the ticket with one comment; removing the 
   await d.round();
   await d.round();
   expect(d.task().state).toBe("in_review");
-  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed`]);
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed. Finish it by hand, or remove the park to allow 1 more, starting with the feedback that waits`]);
   expect(cursor(d)).toMatchObject({ rounds: 1, hold: { by: "cap" } });
   d.t.labels = [];
   await d.round();
@@ -799,7 +799,7 @@ test("feedback: a round-limit park lifted before the next gate round takes the h
   d.gh.pr = prView({ statusCheckRollup: [fail], headRefOid: "c" });
   await d.round();
   expect(d.task().state).toBe("open");
-  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed`]);
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed. Finish it by hand, or remove the park to allow 1 more, starting with the feedback that waits`]);
 });
 
 test("feedback: a park, hand-off, pause or cancel that lands while the round limit is read caps nothing", async () => {
@@ -1197,7 +1197,7 @@ test("feedback: the round limit parks again on an attempt that got its review ba
   d.gh.pr = prView({ headRefOid: "b", comments: [{ id: "c1", author: { login: "op" }, body: "rename foo", createdAt: ago(600_000) }] });
   d.f.calls.length = 0;
   await d.round();
-  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed`]);
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed. Finish it by hand, or remove the park to allow 1 more, starting with the feedback that waits`]);
   await d.round();
   expect(d.task().state).toBe("in_review");
 });
@@ -1475,7 +1475,7 @@ test("ticket feedback: a comment waits on a parked ticket, and past the round li
   await d.round();
   await d.round();
   expect(d.task().state).toBe("in_review");
-  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed`]);
+  expect(d.f.calls).toEqual(["park gh-1", `comment gh-1 PR feedback stopped after 1 round on ${d.url}: a human is needed. Finish it by hand, or remove the park to allow 1 more, starting with the feedback that waits`]);
   d.t.labels = [];
   await d.round();
   expect(d.task().feedback).toContain("two");

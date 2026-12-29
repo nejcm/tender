@@ -705,6 +705,29 @@ test("a closed ticket's ref keeps whether it was completed, whatever its task's 
   expect(await step({ state_reason: "not_planned" }, 5)).toEqual(["canceled", 0]);
 });
 
+test("a done task's ticket gets one comment each time it is reopened as ready, and none while it still reads open from before its close", async () => {
+  const { db } = hub();
+  const twelve = issue(12);
+  const { w } = world([twelve]);
+  await tick(db, w);
+  db.run("UPDATE tasks SET state = 'done'");
+  const told: number[] = [];
+  const step = async (o: object, min: number) => {
+    Object.assign(twelve, o, { updated_at: iso(min) });
+    await tick(db, w, min);
+    told.push(db.query("SELECT 1 FROM outbox WHERE op = 'comment'").all().length);
+  };
+  await step({}, 2);
+  await step({ state: "closed", state_reason: "completed" }, 3);
+  await step({ state: "open", state_reason: "reopened" }, 4);
+  await step({ comments: 1 }, 5);
+  await step({ state: "closed", state_reason: "completed" }, 6);
+  await step({ state: "open", state_reason: "reopened" }, 7);
+  expect(told).toEqual([0, 0, 1, 1, 1, 2]);
+  expect(db.query("SELECT payload ->> '$.body' AS body FROM outbox LIMIT 1").get()).toEqual({ body: "T-1 is done, so reopening this ticket starts nothing; file a new ticket for what is left" });
+  expect(findTask(db, "github:acme/web#12")!.state).toBe("done");
+});
+
 test("a claimed ticket closed outside the gate loses only the lifecycle labels, read fresh, and stays parked; one reopened first, never claimed or only given back, keeps them", async () => {
   const { db, agent } = hub();
   const [twelve, thirteen, fourteen, fifteen] = [issue(12), issue(13), issue(14), issue(15)];

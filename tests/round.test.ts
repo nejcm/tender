@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoDir } from "../src/config/config";
 import { forgeOf } from "../src/forges";
@@ -10,6 +10,7 @@ import { prFeedback } from "../src/hub/feedback";
 import { deliverEvent } from "../src/node/deliver";
 import { cancel, claim, claimNext, MAX_GIVEN_BACK, propose, unpark } from "../src/hub/tasks";
 import { drain } from "../src/hub/outbox";
+import { IDLE, UNPARKED } from "../src/pass";
 import { resume } from "../src/session/launcher";
 import { readParked } from "../src/session/parked";
 import { memoryDb } from "../src/db";
@@ -77,6 +78,32 @@ test("a feedback round goes to the next runner that asks, with the feedback, and
   await a.run(tr);
   expect(h.state()).toBe("in_review");
   expect(a.rows().map((r) => r.state)).toEqual(["ended"]);
+});
+
+test("a round whose session goes idle without a new pr.md is parked on its claim with its window kept, and told once unparked", async () => {
+  const { h, a, tr, calls } = await inReview();
+  await openRound(h);
+  await a.run(tr);
+  const dir = repoDir(a.cfg, "acme/web");
+  const { attempt_id } = a.rows().at(-1)!;
+  a.live.wins = ["acme/web/gh-1"];
+  const old = new Date(Date.now() - 40 * 60_000);
+  const tx = claudeFile(join(dir, "gh-1"), "s.jsonl");
+  for (const f of [tx, join(dir, "gh-1.sh"), ...["steer", "question"].map((x) => join(dir, `gh-1.${x}`)).filter(existsSync)]) utimesSync(f, old, old);
+  const typed: string[] = [];
+  const run = a.io.run;
+  a.io.run = async (argv, ...rest) => {
+    if (argv[1] === "set-buffer") typed.push(argv.at(-1)!);
+    return argv[1] === "list-panes" ? { code: 0, out: `%5 0 "exec '${join(dir, "gh-1.sh")}'"\n`, err: "" } : run(argv, ...rest);
+  };
+  await a.run(tr, async () => "idle");
+  expect([typed, calls.includes("park gh-1")]).toEqual([[IDLE], false]);
+  utimesSync(join(dir, "gh-1.told"), old, old);
+  await a.run(tr, async () => "idle");
+  expect([calls.includes("park gh-1"), a.live.wins]).toEqual([true, ["acme/web/gh-1"]]);
+  h.db.run("UPDATE tasks SET labels = '[]' WHERE id = 1");
+  await a.run(tr, async () => "idle");
+  expect([typed, a.starts(), a.rows().at(-1)]).toEqual([[IDLE, UNPARKED], 2, expect.objectContaining({ attempt_id, state: "held" })]);
 });
 
 // A forge that opens PR 7 for runner `a` and answers no label call while `down`.

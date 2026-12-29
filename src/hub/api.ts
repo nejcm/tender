@@ -1095,7 +1095,7 @@ export function hub(db: Database, now: () => number = Date.now, watches: Watch[]
         // A stall binds only to the attempt it was sent under, so one landing after the next claim is not that claim's.
         const taskId = t && t.claimed_by === c.caller.identityId && slug(t.repo_id) === repo && (kind !== "stall" || c.body.attempt_id === t.attempt_id) ? t.id : undefined;
         record(db, c.at, host, c.caller.identityId, { kind: kind as EventKind, repo, ticket, data, once, taskId });
-        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null, ...(note && { note }) }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
+        if (kind === "stall" && taskId !== undefined) alert(db, c.at, c.caller.identityId, taskId, "stall", { attempt_id: t!.attempt_id, quiet_minutes: Number.isInteger(data?.quietMinutes) ? data!.quietMinutes : null, ...((data?.at === "idle" || data?.at === "start") && { at: data.at }), ...(note && { note }) }, `T-${taskId}@${t!.attempt_id}${once === undefined ? "" : `:${once}`}`);
       },
     },
     {

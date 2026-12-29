@@ -1,5 +1,6 @@
-import { expect, test, setSystemTime } from "bun:test";
+import { expect, spyOn, test, setSystemTime } from "bun:test";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INBOX_WAITER } from "../src/agents/claude";
@@ -193,6 +194,21 @@ test("question: a symlinked question.md parks once, told in words, no path", asy
   expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: must be a regular file, not a symlink); parked, left running"]);
 });
 
+test("question: a symlink in place of .tender or .tender/run is told in words", async () => {
+  for (const [link, target] of [[".tender", "elsewhere"], [".tender/run", "elsewhere/run"]] as const) {
+    const { calls, run } = setup();
+    ask("Which DB?");
+    const wt = join(root, "acme/web/gh-1");
+    fs.renameSync(join(wt, ".tender"), join(root, "elsewhere"));
+    if (link === ".tender/run") mkdirSync(join(wt, ".tender"));
+    symlinkSync(join(root, target), join(wt, link));
+    await run();
+    expect(calls).toEqual(["park gh-1", "comment gh-1 question from agent not posted (.tender/run/question.md: .tender/run must be a directory, not a symlink); parked, left running"]);
+    rmSync(join(root, "acme"), { recursive: true });
+    rmSync(join(root, "elsewhere"), { recursive: true });
+  }
+});
+
 test("question: a symlink's target is never read for its time, so a write to it reports nothing again", async () => {
   const { calls, run } = setup();
   ask("Which DB?");
@@ -382,7 +398,7 @@ test("answer: Claude without a waiter (launched before the hook, or its last tur
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
 });
 
-test("answer: answerId is recorded before answer.md, keys after it", async () => {
+test("answer: answer.md, then the question's removal, then answerId, then the keys", async () => {
   const d = deliver();
   ask("Which DB?");
   await d.run();
@@ -394,11 +410,11 @@ test("answer: answerId is recorded before answer.md, keys after it", async () =>
     return push(...xs);
   };
   await d.run();
-  expect(d.order).toEqual(["keys answerId=ask:1 answer=true question=true"]);
+  expect(d.order).toEqual(["keys answerId=ask:1 answer=true question=false"]);
   expect(existsSync(question())).toBe(false);
 });
 
-test("answer: a failed answer.md write after answerId is recorded loses the paste, never repeats it; the question is asked again", async () => {
+test("answer: a failed answer.md write is told on the ticket once, tried again and pasted once; the question is not asked again", async () => {
   const d = deliver();
   ask("Which DB?");
   await d.run();
@@ -406,12 +422,63 @@ test("answer: a failed answer.md write after answerId is recorded loses the past
   writeFileSync(join(root, "outside"), "keep");
   symlinkSync(join(root, "outside"), answered());
   await d.run();
-  expect(d.sidecar().answerId).toBe("ask:1");
   await d.run();
-  expect(d.calls).toHaveLength(2);
-  expect(d.keys()).toEqual([]);
+  await d.run();
+  expect([d.sidecar().answerId, d.keys()]).toEqual([undefined, []]);
+  expect(d.calls.slice(1)).toEqual(["comment gh-1 the answer could not be written to .tender/run/answer.md (must be a regular file); tender tries again at every poll"]);
   expect(readFileSync(join(root, "outside"), "utf8")).toBe("keep");
   expect(d.logs.some((l) => l.includes("answer gh-1 failed"))).toBe(true);
+  rmSync(answered());
+  await d.run();
+  await d.run();
+  expect([d.sidecar().answerId, d.keys().length, d.calls.length]).toEqual(["ask:1", 3, 2]);
+});
+
+// Pastes finished by the first run, and by all of them.
+test.each<[string, number, number]>([
+  ["answer.md", 0, 1],
+  ["question.md", 0, 1],
+  [".question", 0, 0],
+  ["set-buffer", 0, 0],
+  ["paste-buffer", 0, 0],
+  ["send-keys", 1, 1],
+])("answer: a runner killed right after the step on %s pastes at most once and never asks again", async (last, before, after) => {
+  let dead = false;
+  let armed = false;
+  const step = (name: string) => {
+    if (dead) throw new Error("killed");
+    if (armed && name.endsWith(last)) (dead = true), (armed = false);
+    if (dead) return true;
+  };
+  const d = deliver({
+    respond: (a) => {
+      if (dead) throw new Error("killed");
+      if (/^(set-buffer|paste-buffer|send-keys)$/.test(a[1]!) && step(a[1]!)) throw new Error("killed");
+      return undefined;
+    },
+  });
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  const { renameSync, unlinkSync } = fs;
+  const after1 = <A extends unknown[]>(real: (...a: A) => void, name: (...a: A) => string) => (...a: A) => {
+    if (dead) throw new Error("killed");
+    real(...a);
+    if (step(name(...a))) throw new Error("killed");
+  };
+  using _r = spyOn(fs, "renameSync").mockImplementation(after1(renameSync, (_from, to) => String(to)) as typeof fs.renameSync);
+  using _u = spyOn(fs, "unlinkSync").mockImplementation(after1(unlinkSync, (f) => String(f)) as typeof fs.unlinkSync);
+  armed = true;
+  await d.run().catch(() => {});
+  expect(dead).toBe(true);
+  const pasted = () => d.keys().filter((k) => k.includes("send-keys")).length;
+  expect(pasted()).toBe(before);
+  dead = false;
+  const sent = d.keys().length;
+  for (let i = 0; i < 3; i++) await d.run();
+  expect([pasted(), d.keys().length - sent]).toEqual([after, after === before ? 0 : 3]);
+  expect(d.calls.filter((x) => x.includes("question from agent"))).toEqual(["comment gh-1 question from agent:\n\nWhich DB?"]);
+  expect([d.sidecar().answerId, existsSync(question()), existsSync(answered())]).toEqual(["ask:1", false, true]);
 });
 
 test("answer: a new question after delivery starts a new round", async () => {
@@ -455,7 +522,7 @@ test("answer: the same question asked again and answered, its sidecar then lost,
   expect(d.sidecar()).toMatchObject({ askId: 2, answerId: "ask:2" });
 });
 
-test("answer: after a failed answer.md write the question is asked again; its sidecar then lost, the first answer is never delivered over the open round", async () => {
+test("answer: after a failed answer.md write and a lost sidecar the answer is delivered once, its question not asked again", async () => {
   const d = deliver();
   ask("Which DB?");
   await d.run();
@@ -463,17 +530,12 @@ test("answer: after a failed answer.md write the question is asked again; its si
   writeFileSync(join(root, "outside"), "keep");
   symlinkSync(join(root, "outside"), answered());
   await d.run();
-  await d.run();
-  expect(d.calls).toHaveLength(2);
   rmSync(sidecar());
   rmSync(answered());
   await d.run();
   await d.run();
-  expect(existsSync(answered())).toBe(false);
-  expect(d.calls).toHaveLength(2);
-  d.answer("MySQL");
-  await d.run();
-  expect(readFileSync(answered(), "utf8")).toContain("MySQL");
+  expect(readFileSync(answered(), "utf8")).toContain("Postgres");
+  expect([d.calls.length, d.keys().length]).toEqual([2, 3]);
 });
 
 const rewrite = (text: string) => {
@@ -534,7 +596,7 @@ test("answer: a rewrite answered while its ask reply is lost never takes the dis
   expect(d.keys()).toHaveLength(3);
 });
 
-test("answer: after a failed answer.md write and a lost sidecar, a rewrite is still asked, and its answer delivered once", async () => {
+test("answer: after a failed answer.md write and a lost sidecar, the answer goes out, and a rewrite is still asked and its answer delivered once", async () => {
   const d = deliver();
   ask("Which DB?");
   await d.run();
@@ -552,7 +614,7 @@ test("answer: after a failed answer.md write and a lost sidecar, a rewrite is st
   d.answer("8080");
   for (let i = 0; i < 3; i++) await d.run();
   expect(readFileSync(answered(), "utf8")).toContain("8080");
-  expect(d.keys()).toHaveLength(3);
+  expect(d.keys()).toHaveLength(6);
 });
 
 test("answer: a question holding a token is stored and posted redacted, and its answer still reaches the session", async () => {
@@ -657,7 +719,7 @@ test("answer: a pane in copy mode is skipped before answerId is recorded, then d
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5", "tmux send-keys -t %5 Enter"]);
 });
 
-test("answer: a failed paste leaves answerId set and sends no Enter; the still-open question is asked again, the paste never repeated", async () => {
+test("answer: a failed paste sends no Enter and is never repeated, nor is the question asked again", async () => {
   const d = deliver({ respond: (a) => (a[1] === "paste-buffer" ? { code: 1 } : undefined) });
   ask("Which DB?");
   await d.run();
@@ -665,10 +727,26 @@ test("answer: a failed paste leaves answerId set and sends no Enter; the still-o
   await d.run();
   expect(d.sidecar().answerId).toBe("ask:1");
   await d.run();
-  expect(d.calls).toHaveLength(2);
+  expect(d.calls).toHaveLength(1);
   expect(d.keys()).toEqual([`tmux set-buffer -b tender-gh-1 -- ${POINTER}`, "tmux paste-buffer -p -d -b tender-gh-1 -t %5"]);
-  expect(existsSync(question())).toBe(true);
+  expect([existsSync(question()), existsSync(answered())]).toEqual([false, true]);
   expect(d.logs.some((l) => l.includes("answer gh-1 failed"))).toBe(true);
+});
+
+test("answer: a question written as soon as the pointer lands is kept and asked, even with the text just answered", async () => {
+  const d = deliver({
+    respond: (a) => {
+      if (a[1] === "send-keys") ask("Which DB?");
+      return undefined;
+    },
+  });
+  ask("Which DB?");
+  await d.run();
+  d.answer();
+  await d.run();
+  expect(readFileSync(question(), "utf8")).toBe("Which DB?");
+  await d.run();
+  expect(d.calls).toHaveLength(2);
 });
 
 test("answer: a ticket reply from a feedbackAuthors login answers through the hub's intake, delivered once and not again as a message", async () => {
@@ -1406,7 +1484,7 @@ test("question: a stopped session's answer goes behind its question in answer.md
   const { io } = fakeIo();
   const dir = join(root, "acme/web");
   const asked: number[] = [];
-  const take = (a?: TicketComment) => takeAnswer(io, dir, "gh-1", async (id) => (asked.push(id), a));
+  const take = (a?: TicketComment) => takeAnswer(ticket(1), fakeTracker({}).tr, io, dir, async (id) => (asked.push(id), a));
   expect([await take(), existsSync(join(dir, "gh-1/.tender/run/answer.md"))]).toEqual([false, false]);
   expect(await take(c("a-1", "2026-01-01T10:00:00Z", "nejc"))).toBe(true);
   const text = readFileSync(join(dir, "gh-1/.tender/run/answer.md"), "utf8");
@@ -1416,6 +1494,20 @@ test("question: a stopped session's answer goes behind its question in answer.md
   expect(readFileSync(join(dir, "gh-1/.tender/run/answer.md"), "utf8")).toBe(text);
 });
 
+test("question: a stopped session's answer that cannot be written is told on the ticket once, and given once it can be", async () => {
+  const { run } = setup();
+  ask("Which DB?");
+  await run();
+  const dir = join(root, "acme/web");
+  mkdirSync(answered());
+  const f = fakeTracker({});
+  const take = () => takeAnswer(ticket(1), f.tr, fakeIo().io, dir, async () => c("a-1", "2026-01-01T10:00:00Z", "nejc"));
+  for (let i = 0; i < 2; i++) await expect(take()).rejects.toThrow("answer.md: must be a regular file");
+  expect(f.calls).toEqual([expect.stringContaining("the answer could not be written")]);
+  rmSync(answered(), { recursive: true });
+  expect([await take(), JSON.parse(readFileSync(sidecar(), "utf8")).answerId, f.calls.length]).toEqual([true, "a-1", 1]);
+});
+
 test("question: one rewritten just before the stop stays for a new round, and the answer to the old one is still given", async () => {
   const { run } = setup();
   ask("Which DB?");
@@ -1423,7 +1515,7 @@ test("question: one rewritten just before the stop stays for a new round, and th
   ask("Which cache?");
   const { io } = fakeIo();
   const dir = join(root, "acme/web");
-  expect(await takeAnswer(io, dir, "gh-1", async () => c("a-1", "2026-01-01T10:00:00Z", "nejc"))).toBe(true);
+  expect(await takeAnswer(ticket(1), fakeTracker({}).tr, io, dir, async () => c("a-1", "2026-01-01T10:00:00Z", "nejc"))).toBe(true);
   expect(readFileSync(join(dir, "gh-1/.tender/run/answer.md"), "utf8")).toBe('<answer from="nejc" ticket="gh-1">\ngo with B\n</answer>\n');
   expect(existsSync(join(dir, "gh-1/.tender/run/question.md"))).toBe(true);
 });

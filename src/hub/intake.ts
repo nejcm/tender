@@ -65,10 +65,12 @@ export function apply(db: Database, at: number, w: Pick<Watch, "adapter" | "syst
       const to = t.state === "closed" ? "closed" : t.otherAssignee ? "taken" : t.state === "ready" ? "ready" : "open";
       if (task) {
         if (t.url) db.run("UPDATE external_refs SET url = ?1 WHERE system = ?2 AND external_id = ?3 AND url IS NOT ?1", [t.url, w.system, externalId]);
+        const was = db.query<{ completed: number | null }, [string, string]>("SELECT completed FROM external_refs WHERE system = ? AND external_id = ?").get(w.system, externalId)?.completed;
         db.run("UPDATE external_refs SET completed = ?1 WHERE system = ?2 AND external_id = ?3 AND completed IS NOT ?1", [t.state === "closed" && t.completed === true ? 1 : 0, w.system, externalId]);
         const own = ticketRef(db, task.id);
         if (own?.system === w.system && own.external_id === externalId) {
           if (follow(db, at, actor, task.id, to)) changed++;
+          if (was === 1 && to === "ready" && task.state === "done") enqueue(db, at, null, task.id, { op: "comment", body: `T-${task.id} is done, so reopening this ticket starts nothing; file a new ticket for what is left` }, `reopened:T-${task.id}:${crypto.randomUUID()}`, undefined, own);
           // A park sent since the read began is newer than this snapshot's labels.
           const stored = db.query<{ labels: string | null }, [string | null, number | null, number, number, string | null]>("UPDATE tasks SET labels = iif(EXISTS (SELECT 1 FROM outbox WHERE task_id = ?3 AND op = 'park' AND done_at > ?4), labels, ifnull(?1, labels)), priority = ?2, title = ifnull(?5, title) WHERE id = ?3 RETURNING labels").get(labels ? JSON.stringify(labels) : null, priority ?? null, task.id, readAt, typeof t.title === "string" && t.title.trim() ? t.title : null)!.labels;
           if (stored !== task.labels) changed++;
