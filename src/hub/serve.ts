@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { hub, type HubOptions } from "./api";
-import { poll, POLL_MS, printable, readBlockers, unlinkedSources, type Watch } from "./intake";
+import { BLOCKER_READ_MS, poll, POLL_MS, printable, readBlockers, unlinkedSources, type Watch } from "./intake";
 import { MAX_REQUEST } from "../protocol";
 import type { Io } from "../types";
-import { drain, notifyOwners, type Route } from "./outbox";
+import { within } from "../util";
+import { drain, dueSystems, notifyOwners, type Route } from "./outbox";
 import { sweep } from "./tasks";
 import type { HubLogins } from "./logins";
 import { hubHealth } from "./health";
@@ -29,7 +30,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   const health = hubHealth(db, watches, log, heartbeat === undefined ? undefined : { url: heartbeat, fetch: io?.fetch ?? fetch });
   let fullSaid = -Infinity;
   const crashed = (e: unknown) => {
-    if ((e as { code?: string }).code !== "SQLITE_FULL") return log(Bun.inspect(e));
+    if ((e as { code?: string } | null)?.code !== "SQLITE_FULL") return log(Bun.inspect(e));
     // Every write fails until space is freed, and a stack for each would fill the log's disk too.
     if (performance.now() - fullSaid < 60_000) return;
     fullSaid = performance.now();
@@ -42,7 +43,7 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
   let stopping: Promise<void> | undefined;
   return {
     url: server.url,
-    // Long polls answer as on their timeout, in-flight requests get up to DRAIN_MS, then what is left is cut; the loops' work is always waited for.
+    // Long polls answer as on their timeout, in-flight requests get up to DRAIN_MS, then what is left is cut; the loops' own work is always waited for, a tracker's answer as long as a request.
     stop: () =>
       (stopping ??= (async () => {
         api.close();
@@ -60,11 +61,14 @@ export function serve(db: Database, hostname: string, port: number, log: (m: str
 export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string) => void, o: LoopOptions) {
   const { route, watches, gate, gateMs, mention = {}, now = Date.now, io, logins, attribution, health } = o;
   const busy = new Set<Promise<unknown>>();
-  const track = (p: Promise<unknown>) => (busy.add(p), void p.finally(() => busy.delete(p)));
+  // Work a tracker's silence can hold up. A stop may leave it: a write cut off there is looked for at the next start, as after a crash.
+  const calls = new Set<Promise<unknown>>();
+  const track = (p: Promise<unknown>, set = busy) => (set.add(p), void p.finally(() => set.delete(p)));
+  const halted = Promise.withResolvers<void>();
   // Once stopped, work already running finishes its current item and starts no other.
   let stopped = false;
   const isStopped = () => stopped;
-  let draining = false;
+  const draining = new Set<string>();
   const tick = () => {
     // Queued, so it runs whatever throws below, and at start after `hub serve` printed its start lines but before any request.
     if (health)
@@ -92,39 +96,46 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
       log(`alerts failed: ${(e as Error).message}`);
     }
     if (logins) track(logins.tick(now()));
-    if (!draining) {
-      draining = true;
-      track(
-        drain(db, now, route, log, io, isStopped, attribution)
-          .then((n) => n && api.notify(), (e) => log(`outbox failed: ${(e as Error).message}`))
-          .finally(() => (draining = false)),
-      );
-    }
-  };
-  let reading = false;
-  const readAll = () => {
-    if (reading || stopped) return;
-    reading = true;
-    track(
-      readBlockers(db, now, route, log, undefined, api.notify)
-        .catch((e) => log(`blocker reads failed: ${printable(e)}`))
-        .finally(() => (reading = false)),
-    );
-  };
-  let polling = false;
-  const pollAll = async () => {
-    if (polling) return;
-    polling = true;
-    for (const w of watches) if (w.tracker.changes && !stopped) await poll(db, now, w, log, () => health?.read(w)).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${(e as Error).message}`));
-    if (!stopped) {
-      readAll();
-      try {
-        track(api.reconcile());
-      } catch (e) {
-        log(`reconcile failed: ${(e as Error).message}`);
+    try {
+      for (const system of dueSystems(db, now())) {
+        if (draining.has(system)) continue;
+        draining.add(system);
+        track(
+          drain(db, now, route, log, io, isStopped, attribution, system)
+            .then((n) => n && api.notify(), (e) => log(`outbox failed: ${printable(e)}`))
+            .finally(() => draining.delete(system)),
+          calls,
+        );
       }
+    } catch (e) {
+      log(`outbox failed: ${printable(e)}`);
     }
-    polling = false;
+  };
+  const polling = new Set<string>();
+  // "" stands for the systems no watch covers, whose tasks still get their blocker reads.
+  const bySystem = Map.groupBy(watches, (w) => w.system).set("", []);
+  const inSystem = (system: string) => (s: string) => (bySystem.has(s) ? s : "") === system;
+  const pollSystem = async (system: string, ws: Watch[]) => {
+    polling.add(system);
+    try {
+      for (const w of ws) if (w.tracker.changes && !stopped) await poll(db, now, w, log, () => health?.read(w)).then((n) => n && api.notify(), (e) => log(`${w.adapter}: poll failed: ${printable(e)}`));
+    } finally {
+      // `polling` keeps the next poll off until these end. Outside the system's queue, where a silent ticket read would hold up its webhooks.
+      const reads = stopped ? Promise.resolve() : readBlockers(db, now, route, log, undefined, api.notify, inSystem(system));
+      track(reads.catch((e) => log(`blocker reads failed: ${printable(e)}`)).finally(() => polling.delete(system)), calls);
+    }
+  };
+  const pollAll = async () => {
+    const started = [...bySystem].filter(([system]) => !polling.has(system)).map(([system, ws]) => pollSystem(system, ws));
+    for (const p of started) track(p, calls);
+    // A tracker silent for longer does not hold up the PR recheck.
+    await Promise.race([within(BLOCKER_READ_MS, Promise.all(started)).catch(() => {}), halted.promise]);
+    if (stopped) return;
+    try {
+      track(api.reconcile());
+    } catch (e) {
+      log(`reconcile failed: ${(e as Error).message}`);
+    }
   };
   let gating = false;
   const gateAll = () => {
@@ -132,7 +143,7 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
     gating = true;
     track(
       gate(isStopped)
-        .then((n) => n && api.notify(), (e) => log(`gate failed: ${(e as Error).message}`))
+        .then((n) => n && api.notify(), (e) => log(`gate failed: ${printable(e)}`))
         .finally(() => (gating = false)),
     );
   };
@@ -144,7 +155,11 @@ export function loops(db: Database, api: ReturnType<typeof hub>, log: (m: string
   const timers = [setInterval(tick, SWEEP_MS), setInterval(pollTracked, POLL_MS), setInterval(gateAll, gateMs)];
   return async () => {
     stopped = true;
+    halted.resolve();
     timers.forEach(clearInterval);
-    while (busy.size) await Promise.allSettled(busy);
+    const settled = async (set: typeof busy) => {
+      while (set.size) await Promise.allSettled(set);
+    };
+    await Promise.all([settled(busy), within(DRAIN_MS, settled(calls)).catch(() => log("stopped without waiting for a tracker that does not answer"))]);
   };
 }

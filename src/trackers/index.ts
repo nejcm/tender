@@ -3,6 +3,8 @@ import type { Watch } from "../hub/intake";
 import { redact } from "../redact";
 import type { Config, Io, Source, Ticket, Tracker } from "../types";
 import type { Context } from "./adapter";
+import { within } from "../util";
+import { asError, plugins } from "./plugins";
 import { adapter, adapters } from "./registry";
 
 export type { Adapter, Context, SourceBase } from "./adapter";
@@ -16,19 +18,42 @@ export { adapter, adapters, branchTicket, register, secretEnv, sourceSystems, ti
 export function makeTracker(s: Source, io: Io, repos: string[], repoTargets: Context["repoTargets"] = async () => [], bases: Record<string, string> = {}): Tracker {
   const a = adapter(s.tracker);
   if (!a?.make) throw new Error(`source ${s.name}: tracker ${s.tracker} is not registered`);
-  return redacting(a.make(s, { io, repos, bases, repoTargets }));
+  return guarded(a.make(s, { io, repos, bases, repoTargets }), plugins().some((p) => p.system === s.tracker));
 }
+
+const PLUGIN_MS = 2 * 60_000;
+// These may read a whole tracker, page by page.
+const PLUGIN_SCANS = ["changes", "findMarker", "markerTickets", "listRecent"];
+const PLUGIN_SCAN_MS = 15 * 60_000;
 
 const PUBLISHED_ARGS: Partial<Record<keyof Tracker, number[]>> = { comment: [1], toReview: [1], toReadyToMerge: [1], createPhase: [1, 2], createTicket: [1, 2], fileTicket: [1, 2] };
 
 // A new object reading the real one on each use, not a proxy: a frozen plugin or one with #private fields breaks under a proxy.
-const redacting = (t: Tracker): Tracker => {
+const guarded = (t: Tracker, plugin: boolean): Tracker => {
   if (!t || typeof t !== "object") return t;
   const keys = new Set<string>();
   for (let o: object | null = t; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (k !== "constructor") keys.add(k);
   const call = (k: string, f: Function) => {
     const at = PUBLISHED_ARGS[k as keyof Tracker] ?? [];
-    return (...args: unknown[]) => f.apply(t, args.map((x, i) => (at.includes(i) && typeof x === "string" ? redact(x) : x)));
+    const safe = (args: unknown[]) => args.map((x, i) => (at.includes(i) && typeof x === "string" ? redact(x) : x));
+    if (!plugin) return (...args: unknown[]) => f.apply(t, safe(args));
+    return (...args: unknown[]) => {
+      let over = false;
+      const fail = (e: unknown) => {
+        over = true;
+        throw asError(e);
+      };
+      // A call given up on must not write once its slow read ends: the write may have been sent again by then.
+      const still = (v?: unknown) => (over ? fail(`${k} already timed out or failed`) : v);
+      const back = (v: any) => (typeof v?.then === "function" ? v.then(still) : v);
+      const live = safe(args).map((x) => (typeof x === "function" ? (...a: unknown[]) => (still(), back(x(...a))) : x));
+      try {
+        const out = f.apply(t, live);
+        return typeof out?.then === "function" ? within(PLUGIN_SCANS.includes(k) ? PLUGIN_SCAN_MS : PLUGIN_MS, Promise.resolve(out)).catch(fail) : out;
+      } catch (e) {
+        fail(e);
+      }
+    };
   };
   const wrapper = {};
   for (const k of keys)

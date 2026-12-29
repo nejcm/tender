@@ -24,12 +24,14 @@ export async function markOwn(exact: { url: string; body: string; by?: string }[
 }
 
 const MAX_WAIT_MS = 60_000;
+/** One request, body included; a read of many pages gets it for each. */
+export const REQUEST_MS = 60_000;
 
 /** A read's 429 waits as told (at most a minute) and is retried once; a write's is not, so it never outlives its caller's guard. */
 export async function restJson(io: Io, name: string, base: string, path: string, init: { method: string; headers: Record<string, string>; body?: object }, mutate = init.method !== "GET", wait = (ms: number) => Bun.sleep(ms)): Promise<any> {
   if (mutate) io.log(`${io.dry ? "dry: " : ""}${name} ${init.method} ${path}${init.body ? ` ${JSON.stringify(init.body)}` : ""}`);
   if (mutate && io.dry) return {};
-  const send = () => io.fetch(`${base}${path}`, { method: init.method, headers: init.headers, ...(init.body && { body: JSON.stringify(init.body) }) });
+  const send = () => io.fetch(`${base}${path}`, { method: init.method, headers: init.headers, ...(init.body && { body: JSON.stringify(init.body) }), signal: AbortSignal.timeout(REQUEST_MS) });
   let r = await send();
   if (r.status === 429) {
     const ms = retryAfter(r, Date.now());

@@ -38,8 +38,8 @@ Phases, intake and judge need every member listed; each single is checked on its
 
 Write the default export, an `Adapter` with `apiVersion: 1` and `system` equal to `<name>`, against `adapter.ts`, with `<tender>/src/trackers/jira.ts` as the reference built-in. Read secrets from the environment and list every one, webhook secrets included, in `secretEnv`. `make` must not call the network nor throw for a missing secret; check secrets on first use.
 
-- **Built-in:** import `restJson` and `ticketRepo` from `./shared` (`../shared` from a folder). `restJson` logs and skips writes in dry runs and retries one 429 on reads.
-- **Plugin:** import only types from tender, by absolute path to the install (`import type { Adapter } from "<tender>/src/trackers/adapter"`); types are erased, so the plugin needs no tender code at runtime. Any runtime code from tender, such as `restJson` and `ticketRepo` from `src/trackers/shared.ts`, must be copied into the plugin's own folder: code imported from outside the plugin's file or folder is not trust-checked. Without `restJson`, a write still has to honour `io.dry`.
+- **Built-in:** import `restJson` and `ticketRepo` from `./shared` (`../shared` from a folder). `restJson` logs and skips writes in dry runs and retries one 429 on reads, and gives each request 60 seconds; a client that does not use it needs the same `signal: AbortSignal.timeout(REQUEST_MS)`.
+- **Plugin:** import only types from tender, by absolute path to the install (`import type { Adapter } from "<tender>/src/trackers/adapter"`); types are erased, so the plugin needs no tender code at runtime. Any runtime code from tender, such as `restJson` and `ticketRepo` from `src/trackers/shared.ts`, must be copied into the plugin's own folder: code imported from outside the plugin's file or folder is not trust-checked. Without `restJson`, a write still has to honour `io.dry`, and every request needs its own time limit (`signal: AbortSignal.timeout(60_000)`): the hub gives up on a call that hangs but cannot stop it.
 
 ## 4. Test with a fake fetch
 

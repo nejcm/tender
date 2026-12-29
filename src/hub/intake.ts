@@ -11,7 +11,7 @@ import { alive } from "./pools";
 import { STALE_MS } from "./presence";
 import { CLAIMABLE, findTask, follow, HOLDING, inSet, linkRef, pinned, prOwner, propose, report, reservedId, REVIEWING, sessionAttempt, unmergeable, unread } from "./tasks";
 import { CLOSED } from "../protocol";
-import { hasLabel, once as logOnce } from "../util";
+import { hasLabel, once as logOnce, within } from "../util";
 
 export const POLL_MS = 20_000;
 
@@ -226,12 +226,11 @@ export const printable = (e: unknown) => {
   }
 };
 
-export async function readBlockers(db: Database, now: () => number, route: Route, log: (m: string) => void, ms = BLOCKER_READ_MS, saved: () => void = () => {}) {
+export async function readBlockers(db: Database, now: () => number, route: Route, log: (m: string) => void, ms = BLOCKER_READ_MS, saved: () => void = () => {}, only: (system: string) => boolean = () => true) {
   const start = now();
   const mark = db.query<{ id: number | null }, []>("SELECT max(id) AS id FROM events").get()!.id ?? 0;
   const failed = new Map<string, string>();
   const reads = [];
-  const late = () => Bun.sleep(ms).then(() => Promise.reject(new Error(`no answer in ${ms < 1000 ? `${ms} ms` : `${ms / 1000} s`}`)));
   const save = (r: { id: number; was: string; system: string; b: string | null; l: string | null; title?: string | null; author?: string | null }) => {
     const by = r.author ? userKey(r.system, r.author) : null;
     // An event since the pass began (a reopen) keeps the mark, and labels, title and author only fill an empty slot, as a listing during the read is newer.
@@ -240,7 +239,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
   };
   // A pass waits for every started read and its save attempt to settle, even if setup or another save fails, so no newer pass runs under an older write.
   try {
-    const rows = db.query<{ id: number; repo: string; title: string; labels: string | null; read: number }, []>(`SELECT id, (SELECT slug FROM repos WHERE id = repo_id) AS repo, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! }));
+    const rows = db.query<{ id: number; repo: string; title: string; labels: string | null; read: number }, []>(`SELECT id, (SELECT slug FROM repos WHERE id = repo_id) AS repo, title, labels, blocked_at IS NOT NULL AS read FROM tasks WHERE ${CLAIMABLE} AND id IN (SELECT task_id FROM external_refs WHERE kind = 'ticket') ORDER BY ifnull(blocked_at, created_at), id`).all().map((t) => ({ ...t, r: safeRouted(db, route, t.id)! })).filter((t) => only(t.r.ref.system));
     const unrouted = ({ labels, r }: (typeof rows)[number]) => !("error" in r) && (!r.hit || (!r.hit.tracker.blockers && labels !== null));
     const queued = new Map<string, { fresh: number[]; old: number[] }>();
     for (const t of rows) {
@@ -272,7 +271,7 @@ export async function readBlockers(db: Database, now: () => number, route: Route
           if (!stringList(b)) throw new Error("not a list of blocker ids");
           return b.length ? `blocked by ${Array.from(b).sort().join(", ")}` : null;
         });
-      const read = Promise.race([Promise.all([why, seen]), late()]).then(([b, v]) => ({ b, l: v?.l ?? null, title: v?.title, author: v?.author }), (e) => ({ b: `blockers unknown: ${printable(e)}`, l: null }));
+      const read = within(ms, Promise.all([why, seen])).then(([b, v]) => ({ b, l: v?.l ?? null, title: v?.title, author: v?.author }), (e) => ({ b: `blockers unknown: ${printable(e)}`, l: null }));
       reads.push(read.then((r) => save({ id, was: title, system: own.system, ...r })));
     }
   } finally {

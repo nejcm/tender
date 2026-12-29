@@ -1,7 +1,7 @@
 import type { Changes, Check, Io, Seen, Ticket, TicketComment, FullTracker } from "../types";
 import { hasLabel, hasMarker, Kept, nonEmpty, signed, truncate } from "../util";
 import type { Adapter, SourceBase } from "./adapter";
-import { listIn, type Marked, markOwn, ticketRepo } from "./shared";
+import { listIn, type Marked, markOwn, REQUEST_MS, ticketRepo } from "./shared";
 
 export type LinearSource = SourceBase & {
   tracker: "linear";
@@ -80,8 +80,9 @@ async function graphql(io: Io, query: string, variables: object, mutate = false)
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: key },
     body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(REQUEST_MS),
   });
-  const j: any = await r.json().catch(() => ({}));
+  const j: any = await r.json().catch((e) => (e.name === "TimeoutError" ? Promise.reject(e) : {}));
   if (!r.ok || j?.errors || !j?.data) throw new Error(`linear ${r.status}: ${truncate(JSON.stringify(j?.errors ?? j), 300)}`);
   return j.data;
 }

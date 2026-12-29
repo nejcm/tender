@@ -47,7 +47,7 @@ import { hubLines, hubStatus, type HubView, inbox, team, teamLines } from "./src
 import { agentLogins, authLines, type ForgeLogin, forgeLogin, hostWhy, snapshot, startLimits, table } from "./src/ui/status";
 import { tail } from "./src/ui/tail";
 import { linkUser, makeTracker, refRouter, watches, withoutTrackerSecrets } from "./src/trackers";
-import { pluginLines, said } from "./src/trackers/plugins";
+import { pluginLines, said, survivePlugins } from "./src/trackers/plugins";
 import type { Watch } from "./src/hub/intake";
 import { intake } from "./src/hub/intake-rules";
 import { runOperatorRule } from "./src/session/intake";
@@ -379,6 +379,7 @@ async function hookCommand(cfg: Config, id: string, rest: string[], argv: string
 
 async function hubServe(cfg: Config, hubDb: string, path: string) {
   const log = (m: string) => logErr(stamped(m));
+  survivePlugins(log);
   lockOrExit(`${hubDb}.lock`, `another hub serve, restore or local tender runner run holds ${hubDb}.lock; stop it first`);
   // Its warning comes once, so this must run before anything opens the store.
   opened(path, () => checkSqlite(log));
@@ -436,6 +437,7 @@ async function nodeDaemon(cfg: Config, node: NonNullable<Config["node"]>, fetch:
 }
 
 async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | undefined) {
+  survivePlugins(io.log);
   await cloneAll(cfg, io);
   const remote = !cfg.judge && cfg.node ? await hubStatus(io, cfg.node) : undefined;
   for (const w of await bareKeyWarnings(cfg, { ...io, dry: true, event: undefined, log: () => {} }, remote && !("error" in remote) ? remote.judge : undefined)) io.log(w);
