@@ -389,6 +389,22 @@ test("over the write or open-claim limit the answer is 429 with Retry-After, and
   expect((await h.call(h.agent, "POST", `/v1/tasks/T-${OPEN_CLAIMS + 1}/claim`, {}, "last")).status).toBe(200);
 });
 
+test("a claim parked for a human leaves room for another, up to twice the open claims in all", async () => {
+  const { tr } = fakeTracker({});
+  const h = setup((_system, id) => ({ tracker: tr, ticket: { ...ticket(12), id }, label: "needs-human", readyLabel: "agent" }), 2);
+  propose(h.db, T0, 1, { repo: "acme/web", title: "t1", labels: [], refs: [{ system: "github", externalId: "acme/web#12", kind: "ticket" }] });
+  h.db.run("UPDATE tasks SET blocked = NULL");
+  for (let i = 2; i <= 5; i++) propose(h.db, T0, 1, { repo: "acme/web", title: `t${i}` });
+  const claims = async (n: number) => (await h.call(h.agent, "POST", `/v1/tasks/T-${n}/claim`, {})).status;
+  expect([await claims(1), await claims(2), await claims(3)]).toEqual([200, 200, 429]);
+  h.db.run("UPDATE tasks SET labels = '[\"needs-human\"]' WHERE id = 1");
+  expect([await claims(3), await claims(4)]).toEqual([200, 429]);
+  h.db.run("UPDATE tasks SET paused = 1 WHERE id IN (2, 3)");
+  expect(await claims(4)).toBe(200);
+  h.db.run("UPDATE tasks SET paused = 1 WHERE id = 4");
+  expect(await claims(5)).toBe(429);
+});
+
 test.each([false, true])("a release with park %p refuses a reason over 60,000 characters and leaves the claim held", async (park) => {
   const h = setup();
   propose(h.db, T0, 1, { repo: "acme/web", title: "Fix it" });

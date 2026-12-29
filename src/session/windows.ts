@@ -7,6 +7,7 @@ import { NODE_DB } from "../db";
 import { NATIVE_ID } from "../protocol";
 import { type Config, type Io } from "../types";
 import { read, SAFE_ID, subdirs, SYSTEMD, write } from "../util";
+import { stallOf } from "./parked";
 import { openQuestion } from "./question";
 import type { CloneState } from "./state";
 
@@ -66,8 +67,20 @@ export async function stopSession(cfg: Config, io: Io, key: string, id: string, 
 // Only tmux's own "no server" or "no session" answer proves there is no window; a timeout or any other error does not.
 export const NO_SESSION = /^(can't find session|no server running on |error connecting to .* \(No such file or directory\))/;
 
+const repoOf = (win: string) => win.slice(0, win.lastIndexOf("/"));
+/** The windows of sessions parked as idle: each frees its slot. */
+export const idleParked = (cfg: Config, wins: Map<string, string>) =>
+  [...wins.keys()].filter((n) => {
+    const [key, id] = [repoOf(n), n.slice(n.lastIndexOf("/") + 1)];
+    return validRepo(key) && SAFE_ID.test(id) && stallOf(repoDir(cfg, key), id)?.startsWith("idle:");
+  });
 // A repo dropped from `repos` may still run one; read from `wins` each time, so a start or stop counts at once.
-export const running = (wins: Map<string, string>, key?: string) => [...wins.keys()].map((n) => n.slice(0, n.lastIndexOf("/"))).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
+export const running = (cfg: Config, wins: Map<string, string>, key?: string) => {
+  const parked = idleParked(cfg, wins);
+  return [...wins.keys()].filter((n) => !parked.includes(n)).map(repoOf).filter((k) => (key === undefined ? validRepo(k) : k === key)).length;
+};
+/** The slots new work leaves free: one for each session past `maxConcurrent` that is parked as idle, which bounds the host's memory. */
+export const overParked = (cfg: Config, wins: Map<string, string>) => Math.max(0, idleParked(cfg, wins).length - cfg.maxConcurrent);
 export const intakeRoot = (cfg: Config) => join(cfg.workspaceRoot, ".intake");
 export const INTAKE_ATTEMPT = /^T-\d+\.\d+$/;
 /** The record a runner writes into each attempt dir it makes; its sweep removes only dirs that hold one. */
@@ -86,7 +99,8 @@ export const intakeRuns = (cfg: Config) => {
     throw e;
   }
 };
-export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(wins) + inFlight < cfg.maxConcurrent && running(wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
+/** Whether a session that holds its claim already may go on. */
+export const hasRoom = (cfg: Config, wins: Map<string, string>, key: string, inFlight = intakeRuns(cfg)) => running(cfg, wins) + inFlight < cfg.maxConcurrent && running(cfg, wins, key) < (cfg.repos[key]!.maxConcurrent ?? Infinity);
 
 /** `listed` only if every row parsed; `absent` when tmux confirmed there is no session. */
 export async function windows(cfg: Config, io: Io, secs?: number) {

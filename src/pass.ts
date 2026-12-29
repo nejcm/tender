@@ -11,7 +11,7 @@ import { forgeOf } from "./forges";
 import { BadPr } from "./forges/forge";
 import { claim, newTmux, restart, start } from "./session/launcher";
 import { secretNames } from "./session/grants";
-import { cloneState, dropLogins, handedOff, hasRoom, IN_REVIEW_FILE, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
+import { cloneState, dropLogins, handedOff, hasRoom, idleParked, IN_REVIEW_FILE, overParked, running, scopeUnit, setAside, sourceOf, stopSession, sweepScopes, takesIntake, waitingFile, windows, winName, worktreeIds } from "./session/windows";
 import { MAX_MERGE_BYTES } from "./review/merge";
 import { BadPhases, syncPhases } from "./review/phases";
 import { composeError, composeTeardown } from "./session/needs";
@@ -276,6 +276,11 @@ async function checkIdle(cfg: Config, s: Source, t: Ticket & { repo: string }, t
   if (why?.startsWith("idle:")) {
     // At work again, or given a comment or an answer since the park, it needs no line; one whose state is lost can get none.
     if (live === "working" || live === "unknown" || ["steer", "question"].some((x) => (mtime(`${wt}.${x}`) ?? 0) > mtime(stall)!)) return goOn();
+    if (!hasRoom(cfg, wins, t.repo, worker.intakeRuns())) {
+      const name = winName(t.repo, t.id);
+      queued.add(name);
+      return void once(io, `${name} was unparked; it goes on once a slot is free`);
+    }
     return void (await tell(io, dir, t.id, win, unit, UNPARKED, limit, () => state(dir, t.id), goOn));
   }
   if (why?.startsWith("start:")) {
@@ -332,7 +337,8 @@ const waitingClaims = (cfg: Config, worker: Worker) =>
 // `<ID>.waiting` goes first: a crash before the stop leaves a live window, which the next pass stops or keeps; the other order would report the session dead.
 async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, dir: string, wins: Map<string, string>, worker: Worker, state: ReturnType<typeof liveStates>) {
   const after = cfg.releaseWaitingAfter;
-  const full = () => waitingClaims(cfg, worker).filter((x) => x.key !== t.repo || x.id !== t.id).length >= cfg.maxConcurrent;
+  const name = winName(t.repo, t.id);
+  const full = () => [...waitingClaims(cfg, worker).map((x) => winName(x.key, x.id)), ...idleParked(cfg, wins)].filter((n) => n !== name).length >= cfg.maxConcurrent;
   // Beside a stale `<ID>.ended`, which wins once the window is gone, the answer would never restart the session.
   if (after === undefined || existsSync(join(dir, `${t.id}.ended`)) || full() || !(await stillWaits(dir, t.id, after * 60_000, () => state(dir, t.id), (askId) => worker.answer(t.repo, t.id, askId)))) return;
   put(io, waitingFile(dir, t.id), new Date().toISOString());
@@ -340,7 +346,7 @@ async function releaseSlot(cfg: Config, t: Ticket & { repo: string }, io: Io, di
   io.log(`stopped ${t.repo}/${t.id}: its question waits for an answer; claim and clone kept`);
 }
 
-// The stopped sessions due to start again that found no free slot at their last pass; one that failed to restart for another reason holds no slot back.
+// The stopped or idle parked sessions due to go on that found no free slot at their last pass; one that failed to restart for another reason holds no slot back.
 const queued = new Set<string>();
 
 function brokenLogin(cfg: Config, io: Io, key: string, dir: string, id: string) {
@@ -421,6 +427,9 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (!pr && !parked) await step(io, `push ${t.id}`, () => pushPhases(cfg.repos[key]!, w, io, dir, tenderDir, worker, secretNames(cfg)));
         // A feedback round ends when the agent writes pr.md again, after its push.
         const round = !!t.round && !written;
+        const wasIdle = () => stallOf(dir, t.id)?.startsWith("idle:");
+        // Its slot counts again, its park still on or not.
+        const woken = () => wasIdle() && put(io, join(dir, `${t.id}.stall`), "unparked");
         if (pr && !round && !held) {
           // Before the report, while the claim still holds the task.
           if (!parked) await step(io, `findings ${t.id}`, () => fileFindings(w, io, dir, worker).catch((e) => tellUnfiled(w, tr, io, dir, e)));
@@ -428,6 +437,7 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
           // The hub moves the ticket to review with the report.
           const head = await pushedHead(io, cfg.repos[key]!, join(dir, t.id), agentBranch(t.id), tenderDir, secretNames(cfg));
           if (!(await worker.report(key, t.id, pr, mergeFile(io, dir, t.id), givenComments(dir, t.id), head))) return;
+          woken();
           return io.event?.("review", key, t.id, { pr });
         }
         const live = !parked && wins.has(winName(key, t.id)) ? failureOf(dir, t.id) : undefined;
@@ -436,20 +446,24 @@ async function reconcileSource(cfg: Config, s: Source, tr: HubTracker, io: Io, w
         if (failure) await stopSession(cfg, io, key, t.id, wins);
         const win = wins.get(winName(key, t.id));
         if (win) {
+          // Only `checkIdle` below finds that it still waits for a slot.
+          queued.delete(winName(key, t.id));
+          if (wasIdle() && (await state(dir, t.id, undefined, true)) === "working") woken();
           let sent = false;
           if (!parked) await step(io, `stall ${t.id}`, async () => void (sent = (await checkStall(cfg, s, w, tr, io, dir, win, state, about)) === true));
           await step(io, `question ${t.id}`, () => syncQuestion(w, tr, io, dir, join(dir, t.id), (q, round) => worker.ask(key, t.id, q, round), (askId) => worker.answer(key, t.id, askId), about, cfg.notifyQuestion && ((q) => redactedFirstLine(q, secretValues(cfg, join(dir, t.id))))));
           // The inbox holds one line: a message waits a pass behind a resume prompt, an answer behind either.
-          if (sent) return;
+          if (sent) return void woken();
           const unit = scopeUnit(cfg, key, t.id);
           await step(io, `message ${t.id}`, async () => void (sent = await deliverMessages(w, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (after) => worker.comments(key, t.id, after), worker.inbox(key, t.id), !pr)));
-          if (sent) return;
+          if (sent) return void woken();
           // An answer just delivered may still lie in the inbox.
           const asking = openQuestion(dir, t.id);
           await step(io, `answer ${t.id}`, () => deliverAnswer(w, tr, io, dir, win, unit, (raw) => state(dir, t.id, undefined, raw), (askId) => worker.answer(key, t.id, askId), !pr));
+          if (asking && !openQuestion(dir, t.id)) woken();
           const bad = refusal ? `tender could not open your PR: ${refusal}. Fix that, and write .tender/run/pr.md again if its text must change; tender tries again by itself.` : phases && `tender could not read your phases file: ${phases}. Write .tender/run/phases.json again.`;
-          if (bad && !parked && !asking) await step(io, `tell ${t.id}`, async () => void (sent = await tellOnce(io, dir, t.id, win, unit, bad, cfg.repos[key]!.stallMinutes * 60_000, () => state(dir, t.id))));
-          if (sent) return;
+          if (bad && !parked && !asking && !(wasIdle() && !hasRoom(cfg, wins, key, worker.intakeRuns()))) await step(io, `tell ${t.id}`, async () => void (sent = await tellOnce(io, dir, t.id, win, unit, bad, cfg.repos[key]!.stallMinutes * 60_000, () => state(dir, t.id))));
+          if (sent) return void woken();
           if (pending || held || handedOff(dir, t.id)) return;
           if (!pr) await step(io, `waiting ${t.id}`, () => releaseSlot(cfg, w, io, dir, wins, worker, state));
           if (!asking && !parked && !hasLabel(w.labels, s.needsHumanLabel)) await step(io, `idle ${t.id}`, () => checkIdle(cfg, s, w, tr, io, dir, win, wins, tenderDir, worker, state, refusal, about));
@@ -617,11 +631,11 @@ export async function pass(cfg: Config, io: Io, worker: Worker, tenderDir = TEND
 
 // Only repos that resolve on their forge (cached), so an outage grants nothing to give back; with no room for a session, only intake work.
 async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Map<string, number>, worker: Worker) {
-  const waiting = queued.size ? waitingClaims(cfg, worker).filter((c) => queued.has(winName(c.key, c.id))) : [];
-  const room = (k: string) => Math.max(0, (cfg.repos[k]!.maxConcurrent ?? Infinity) - running(wins, k));
-  // Slots kept for answered sessions, which start again before new work.
-  const due = (k: string) => Math.min(room(k), waiting.filter((c) => c.key === k).length);
-  const free = cfg.maxConcurrent - running(wins) - worker.intakeRuns() - Object.keys(cfg.repos).reduce((n, k) => n + due(k), 0);
+  const waiting = queued.size ? [...waitingClaims(cfg, worker).map((c) => winName(c.key, c.id)), ...idleParked(cfg, wins)].filter((n) => queued.has(n)) : [];
+  const room = (k: string) => Math.max(0, (cfg.repos[k]!.maxConcurrent ?? Infinity) - running(cfg, wins, k));
+  // Slots kept for answered and unparked sessions, which go on before new work.
+  const due = (k: string) => Math.min(room(k), waiting.filter((n) => n.startsWith(`${k}/`)).length);
+  const free = cfg.maxConcurrent - running(cfg, wins) - overParked(cfg, wins) - worker.intakeRuns() - Object.keys(cfg.repos).reduce((n, k) => n + due(k), 0);
   if (free <= 0) return;
   const intake = takesIntake(cfg);
   const keys: string[] = [];
@@ -639,7 +653,7 @@ async function ask(cfg: Config, io: Io, wins: Map<string, string>, reviewing: Ma
 
 async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[], wins: Map<string, string>, reviewing: Map<string, number>, tenderDir: string) {
   let started = 0;
-  const busy = () => running(wins) + worker.intakeRuns();
+  const busy = () => running(cfg, wins) + overParked(cfg, wins) + worker.intakeRuns();
   const run = (signal: AbortSignal, cap: (secs: number) => number): Io => ({ ...x.io, run: async (a, c, s = 60, o) => x.io.run(a, c, cap(s), { ...o, signal }) });
   for (const g of grants) {
     const open = wins.size;
@@ -651,7 +665,7 @@ async function startAll(cfg: Config, x: Native, worker: Worker, grants: Grant[],
       ? await Promise.resolve()
           .then(() => (busy() < cfg.maxConcurrent ? worker.intake(g, (root, signal, cap) => runTask(cfg, run(signal, cap), tenderDir, g.task, g.state, undefined, root)) : "this host is at its cap"))
           .catch(failed)
-      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), failed(e)));
+      : await startGrant(cfg, x.s, x.tr, x.io, g, wins, (key) => (key === undefined ? busy() : running(cfg, wins, key)), reviewing, tenderDir, worker).catch((e: Error) => (fault(x.io, "session_start", g.task.repo, hubTicket(g.task).id, e), failed(e)));
     if (intake ? !why : wins.size > open) {
       started++;
       continue;
