@@ -496,7 +496,7 @@ async function runLoop(cfg: Config, io: Io, hub: ReturnType<typeof localHub> | u
   const showFirst = firstTask(cfg, io, hub);
   void showFirst();
   for (;;) {
-    await poll();
+    await poll().catch((e) => io.log(`pass failed: ${e.message}`));
     void showFirst();
     for (const until = Date.now() + cfg.pollIntervalMs; Date.now() < until; void showFirst())
       await idle(cfg, io, node, Math.min(MAX_PULL_WAIT, Math.ceil((until - Date.now()) / 1000)), TENDER_DIR, (f) => passLocked(cfg, io.log, f)).catch((e) => io.log(`pull failed: ${e.message}`)).then(ended);

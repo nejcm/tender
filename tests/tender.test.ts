@@ -621,6 +621,21 @@ test("runner doctor and a local run's start each warn once that no second hub ma
   expect((await new Response(run.stdout).text()).split(warning)).toHaveLength(2);
 }, 30_000);
 
+test("a run whose pass fails logs it and tries again at the next poll", async () => {
+  const t = localCli();
+  writeFileSync(t.cfg, JSON.stringify(raw({ hub: { sources: [] }, runner: { pollIntervalMs: 5000 } })));
+  mkdirSync(join(root, ".pass.lock"));
+  const run = t.tender("runner", "run");
+  let out = "";
+  try {
+    for await (const chunk of run.stdout) if ((out += new TextDecoder().decode(chunk)).split("pass failed: EISDIR").length > 2) break;
+  } finally {
+    run.kill("SIGKILL");
+    await run.exited;
+  }
+  expect(out.split("pass failed: EISDIR").length).toBeGreaterThan(2);
+}, 30_000);
+
 test("with no sources, task, asks and msg work the local hub through the CLI, and a run's start follows its feed into node.db", async () => {
   const t = localCli();
   const out = async (...argv: string[]) => {
